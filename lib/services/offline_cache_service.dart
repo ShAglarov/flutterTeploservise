@@ -19,6 +19,7 @@ import 'equipment_service.dart';
 import 'heating_network_service.dart';
 import 'retry_interceptor.dart';
 import 'realtime_scopes.dart';
+import 'realtime_transport.dart' show httpOnlyExtraKey;
 import 'tenant_service.dart';
 import 'location_service.dart';
 import 'offline_cache_interceptor.dart';
@@ -44,11 +45,22 @@ class _IncompleteLocationDelta implements Exception {
   const _IncompleteLocationDelta();
 }
 
+// Одну версию раздела могут одновременно запросить прогрев и восстановление
+// после переподключения. Индикатором управляет только прогрев.
+class _BootstrapDownload {
+  _BootstrapDownload(this.key);
+
+  final ({Object? watermark, int count, Object token, int version}) key;
+  late final Future<void> done;
+  ValueChanged<int>? onPage;
+}
+
 /// Прогресс фоновой предзагрузки базы на устройство для работы без интернета.
 class OfflineWarmProgress {
   final bool running;
   final int doneSections;
   final int totalSections;
+  final double sectionFraction;
   final String currentLabel;
   final int downloadedAccounts;
   final int downloadedDocs;
@@ -58,13 +70,14 @@ class OfflineWarmProgress {
     this.running = false,
     this.doneSections = 0,
     this.totalSections = 0,
+    this.sectionFraction = 0,
     this.currentLabel = '',
     this.downloadedAccounts = 0,
     this.downloadedDocs = 0,
     this.lastError,
   });
 
-  double? get fraction => totalSections > 0 ? (doneSections / totalSections).clamp(0.0, 1.0) : null;
+  double? get fraction => totalSections > 0 ? ((doneSections + sectionFraction) / totalSections).clamp(0.0, 1.0) : null;
 }
 
 final Provider<OfflineCacheService> offlineCacheServiceProvider = Provider<OfflineCacheService>((ref) {
@@ -168,9 +181,11 @@ class OfflineCacheService {
   /// Размер порций при фоновой загрузке («потихоньку», без таймаутов и фризов).
   static const _accountsPage = 1000;
   static const _docsPage = 500;
+  static const _bootstrapPage = 1000;
   static const _pageYield = Duration(milliseconds: 60);
 
   Future<void>? _running;
+  final _downloads = <String, _BootstrapDownload>{};
   bool _cancelled = false;
   CancelToken? _token;
   bool _disposed = false;
@@ -184,6 +199,7 @@ class OfflineCacheService {
   void cancel() {
     _locationCancellation++;
     _locationProbe = null;
+    _downloads.clear();
     _cancelled = true;
     _token?.cancel('Остановлена предзагрузка');
   }
@@ -207,7 +223,7 @@ class OfflineCacheService {
       return active;
     }
     return _running = _warm(force).catchError((Object error, StackTrace trace) {
-      _lastError = 'Загрузка прервана. Проверьте соединение и свободное место.';
+      _lastError = 'Загрузка прервана. Проверьте соединение и свободное место';
       logDebug('⚠️ [OfflineCache] Не удалось завершить обновление: $error\n$trace');
     }).whenComplete(() {
       if (!_disposed && progress.value.running) {
@@ -228,17 +244,23 @@ class OfflineCacheService {
     progress.dispose();
   }
 
-  void _emitProgress(String label, {bool running = true}) {
+  void _emitProgress(String label, {bool running = true, double sectionFraction = 0}) {
     if (_disposed) return;
     progress.value = OfflineWarmProgress(
       running: running,
       doneSections: _doneSections,
       totalSections: _totalSections,
+      sectionFraction: sectionFraction,
       currentLabel: label,
       downloadedAccounts: _downloadedAccounts,
       downloadedDocs: _downloadedDocs,
       lastError: _lastError,
     );
+  }
+
+  void _reportSectionProgress(String label, int done, int total) {
+    if (_isAborted || total <= 0) return;
+    _emitProgress('$label ($done из $total)', sectionFraction: done / total);
   }
 
   Future<void> _warm(bool force) async {
@@ -266,7 +288,7 @@ class OfflineCacheService {
     _emitProgress('Проверка изменений');
     Map? status;
     try {
-      final response = await _dio.get('/sync/status', options: _noStore, cancelToken: _token);
+      final response = await _dio.get('/sync/status', options: _snapshotRead(), cancelToken: _token);
       if (response.data is! Map || response.extra[offlineCacheExtraKey] == true) {
         throw const FormatException('Некорректный ответ /sync/status');
       }
@@ -319,7 +341,7 @@ class OfflineCacheService {
       if (_warmBoilerHousesFn != null && _hasPermission(PermissionKey.boilerHouseRead))
         ('boiler_houses', 'Котельные', _warmBoilerHousesFn),
       if (_warmLocationsFn != null && _hasPermission(PermissionKey.savedLocationRead))
-        ('locations', 'Дома', warmLocations),
+        ('locations', 'Дома', () => warmLocations(onPage: _emitProgress)),
       if (_warmIncidentsFn != null && _hasPermission(PermissionKey.incidentRead))
         ('incidents', 'Инциденты', _warmIncidentsFn),
       if (_hasPermission(PermissionKey.accountRead)) ...[
@@ -333,7 +355,7 @@ class OfflineCacheService {
         ('payment_documents', 'Платёжные документы', _warmPaymentDocs),
       ],
       for (final name in changes)
-        (name, OfflineCollections.bootstrap[name]!.$3, () => _bootstrap(name, sections![name] as Map)),
+        (name, OfflineCollections.bootstrap[name]!.$3, () => _warmBootstrap(name, sections![name] as Map)),
       if (_hasPermission(PermissionKey.managementCompanyRead))
         ('management_companies', 'Управляющие компании', _warmManagementCompanies),
       if (_hasPermission(PermissionKey.userRead)) ('users', 'Сотрудники', _warmUsers),
@@ -374,6 +396,7 @@ class OfflineCacheService {
       }
       _emitProgress(label);
       final ok = await _section(key, body);
+      if (!ok && !_isAborted) _lastError ??= 'Не удалось обновить раздел «$label»';
       results.add(ok);
       _doneSections++;
       _emitProgress(label);
@@ -472,7 +495,7 @@ class OfflineCacheService {
     );
   }
 
-  Options get _locationOptions => _noStore.copyWith(headers: const {'Cache-Control': 'no-store, no-cache'});
+  Options get _locationOptions => _snapshotRead().copyWith(headers: const {'Cache-Control': 'no-store, no-cache'});
 
   CancelToken? get _locationToken => _token?.isCancelled == true ? null : _token;
 
@@ -580,7 +603,7 @@ class OfflineCacheService {
     return probe.current && probe.manifest?.delta == true;
   }
 
-  Future<void> warmLocations() async {
+  Future<void> warmLocations({ValueChanged<String>? onPage}) async {
     if (_isAborted) return;
     final version = _repository.snapshotVersion(_locationScope);
     final checkCurrent = _locationGuard(version);
@@ -597,7 +620,7 @@ class OfflineCacheService {
     checkCurrent();
     final manifest = probe.manifest ?? await _locationManifest();
     checkCurrent();
-    await _downloadLocations(version, checkCurrent, probe.saved, manifest);
+    await _downloadLocations(version, checkCurrent, probe.saved, manifest, onPage: onPage);
   }
 
   Future<_LocationProbe> _probeLocations(int version, void Function() checkCurrent) {
@@ -734,6 +757,7 @@ class OfflineCacheService {
     Map<String, dynamic>? saved,
     _LocationManifest manifest, {
     String? since,
+    ValueChanged<String>? onPage,
   }) async {
     final delta = since != null;
     final stage = 'stage:${const Uuid().v4()}';
@@ -769,7 +793,7 @@ class OfflineCacheService {
           deleted = const [];
           more = cursor.advance(items);
           ids.addAll(items.map((r) => r['id'] as int));
-          _emitProgress('Дома (${ids.length} из ${manifest.count})');
+          onPage?.call('Дома (${ids.length} из ${manifest.count})');
         }
         await _store.putRecords(stage, [
           OfflineRecord('${pages++}', {'items': items, if (delta) 'deleted_ids': deleted}),
@@ -848,29 +872,69 @@ class OfflineCacheService {
                 await _store.countServerRecords(OfflineCollections.paymentDocument));
   }
 
-  /// Читаем строго по возрастающему ключу. До последней страницы старое
-  /// состояние полностью доступно, в том числе во время перезапуска без сети.
-  Future<void> _bootstrap(String section, Map info) async {
-    final (collection, path, label) = OfflineCollections.bootstrap[section]!;
+  Future<void> _warmBootstrap(String section, Map info) async {
+    final (collection, _, label) = OfflineCollections.bootstrap[section]!;
+    final total = info['count'] as int;
+    // Пока шли предыдущие разделы, фоновое восстановление могло уже
+    // установить этот снимок. Не скачиваем его второй раз.
+    if (!await _store.matchesRevision(section, info)) {
+      await _bootstrap(section, info, onPage: (count) => _reportSectionProgress(label, count, total));
+    }
+    if (_isAborted) return;
+    if (collection == OfflineCollections.account) _downloadedAccounts = total;
+    if (collection == OfflineCollections.paymentDocument) _downloadedDocs = total;
+  }
+
+  Future<void> _bootstrap(String section, Map info, {ValueChanged<int>? onPage}) {
+    final (collection, path, _) = OfflineCollections.bootstrap[section]!;
     final typedScope = collection == OfflineCollections.incidentComment
         ? 'incident_comment'
         : OfflineCollections.equipmentTables.contains(collection) ? 'equipment' : null;
     final version = typedScope == null ? 0 : _repository.snapshotVersion(typedScope);
     final token = _store.version(path);
+    // Не объединяем запросы через границу смены прав или события WebSocket.
+    final total = info['count'];
+    if (total is! int || total < 0) throw FormatException('Некорректный размер $section');
+    final key = (watermark: info['watermark'], count: total, token: token, version: version);
+    final active = _downloads[section];
+    if (active != null && active.key == key) {
+      if (onPage != null) active.onPage = onPage;
+      return active.done;
+    }
+    final download = _BootstrapDownload(key)..onPage = onPage;
+    _downloads[section] = download;
+    return download.done = _downloadBootstrap(section, info, typedScope, download).whenComplete(() {
+      if (_downloads[section] == download) _downloads.remove(section);
+    });
+  }
+
+  /// Читаем строго по возрастающему ключу. До последней страницы старое
+  /// состояние полностью доступно, в том числе во время перезапуска без сети.
+  Future<void> _downloadBootstrap(String section, Map info, String? typedScope, _BootstrapDownload download) async {
+    final (collection, path, _) = OfflineCollections.bootstrap[section]!;
+    final (:token, :version, count: total, watermark: _) = download.key;
+    void checkCurrent() {
+      _requireLive();
+      if (_downloads[section] != download || token != _store.version(path)) {
+        throw StateError('Снимок $section устарел');
+      }
+    }
     final stage = 'stage:${const Uuid().v4()}';
     var cursor = 0;
     var count = 0;
     try {
-      do {
-        if (_isAborted) return;
+      while (true) {
+        checkCurrent();
         final response = await _dio.get(
           '/sync/bootstrap',
-          queryParameters: {'section': section, 'cursor': cursor, 'limit': 1000},
-          options: _noStore,
+          queryParameters: {'section': section, 'cursor': cursor, 'limit': _bootstrapPage},
+          // У RPC есть лимит ответа. Большие страницы сразу запрашиваем
+          // по HTTP со сжатием, оставляя WebSocket для событий и точечных запросов.
+          options: _snapshotRead(bulk: total >= _bootstrapPage),
           cancelToken: _token,
         );
-        if (_isAborted) return;
-        if (response.extra[offlineCacheExtraKey] == true || token != _store.version(path)) {
+        checkCurrent();
+        if (response.extra[offlineCacheExtraKey] == true) {
           throw StateError('Снимок $section устарел');
         }
         final page = response.data;
@@ -880,8 +944,14 @@ class OfflineCacheService {
             page['has_more'] is! bool) {
           throw FormatException('Недопустимый ответ для $section');
         }
+        final items = page['items'] as List;
+        if (items.length > _bootstrapPage ||
+            count + items.length > total ||
+            page['has_more'] == true && count + items.length == total) {
+          throw FormatException('Размер снимка $section изменился');
+        }
         final records = <OfflineRecord>[];
-        for (final item in page['items'] as List) {
+        for (final item in items) {
           if (item is! Map || item['id'] is! int || (item['id'] as int) <= cursor) {
             throw FormatException('Нарушена последовательность $section');
           }
@@ -895,22 +965,21 @@ class OfflineCacheService {
           records.add(OfflineRecord('$id', row, parentId: parent));
         }
         await _store.putRecords(stage, records);
+        checkCurrent();
         count += records.length;
-        if (collection == OfflineCollections.account) _downloadedAccounts = count;
-        if (collection == OfflineCollections.paymentDocument) _downloadedDocs = count;
-        _emitProgress('$label ($count)');
+        download.onPage?.call(count);
         if (page['has_more'] == false) break;
         if (records.isEmpty || page['next_cursor'] != cursor) {
           throw FormatException('Некорректный курсор $section');
         }
         await Future<void>.delayed(_pageYield);
-      } while (!_isAborted);
-      if (_isAborted) return;
-      if (info['count'] != count || await _store.countServerRecords(stage) != count) {
-        throw StateError('Неполный снимок $section ($count из ${info['count']})');
+      }
+      checkCurrent();
+      if (total != count || await _store.countServerRecords(stage) != count) {
+        throw StateError('Неполный снимок $section ($count из $total)');
       }
       final saved = await _store.saveIfCurrent(path, token, () async {
-        if (_isAborted) return;
+        checkCurrent();
         if (typedScope != null) {
           if (typedScope == 'equipment') {
             await _repository.installEquipmentSnapshot(stage, section, version);
@@ -926,10 +995,11 @@ class OfflineCacheService {
         if (collection == OfflineCollections.paymentDocument) {
           await _store.markWarmed('payment_documents_full');
         }
+        checkCurrent();
       });
       if (!saved) throw StateError('Снимок $section устарел');
     } on DioException catch (e) {
-      if (e.response?.statusCode == 403 && !_isAborted) {
+      if (e.response?.statusCode == 403 && !_isAborted && _downloads[section] == download) {
         await _store.purgeRevoked({collection});
       }
       rethrow;
@@ -947,7 +1017,7 @@ class OfflineCacheService {
     }
   }
 
-  Future<void> _warmNetworkReports() => _warmBatch([
+  Future<void> _warmNetworkReports() => _warmBatch('Дежурства и аварийность', [
     for (final years in const [3, 1, 5])
       ('/heating-network/analytics/emergency-segments', {'years': years, 'limit': 100}),
     ('/heating-network/temporary-repairs', {'active_only': true}),
@@ -994,12 +1064,13 @@ class OfflineCacheService {
         ],
       ],
     ];
-    await _warmBatch(tasks);
+    await _warmBatch('Цифровые двойники', tasks);
     if (full && !_isAborted) await _store.markWarmed(coverage);
   }
 
-  Future<void> _warmBatch(List<(String, Map<String, dynamic>?)> tasks) async {
+  Future<void> _warmBatch(String label, List<(String, Map<String, dynamic>?)> tasks) async {
     var cursor = 0;
+    var completed = 0;
     Object? error;
     Future<void> worker() async {
       while (!_isAborted && cursor < tasks.length) {
@@ -1011,6 +1082,9 @@ class OfflineCacheService {
           if (e.response == null) return;
         } catch (e) {
           error = e;
+        } finally {
+          // Запросы завершаются не по порядку. Считаем ответы, а не запуски.
+          _reportSectionProgress(label, ++completed, tasks.length);
         }
       }
     }
@@ -1099,8 +1173,31 @@ class OfflineCacheService {
       ],
       if (_hasPermission(PermissionKey.announcementRead)) '/whatsapp/groups',
     ];
+    final orgId = _store.organizationId;
+    final tasks = <(String, Map<String, dynamic>?)>[
+      for (final path in paths) (path, null),
+      if (_hasPermission(PermissionKey.announcementRead)) ...[
+        ('/whatsapp/bot/settings', {'residents_only': true}),
+        // Начальный фильтр экрана рассылок. История и диалоги идут через bootstrap.
+        (
+          '/whatsapp/recipients',
+          {
+            'only_with_phone': true,
+            'only_debtors': false,
+            'only_not_sent_this_month': false,
+            'sort_by': 'debt_desc',
+            'skip': 0,
+            'limit': 250,
+          },
+        ),
+      ],
+      if (TenantService.isSuperadmin) ...[
+        ('/organizations/', {'include_inactive': true}),
+        if (orgId != null) ('/backups/$orgId', null),
+      ],
+    ];
     Object? error;
-    Future<void> warmOne(String path, [Map<String, dynamic>? query]) async {
+    for (final (index, (path, query)) in tasks.indexed) {
       if (_isAborted) return;
       try {
         await _warmExact(path, query);
@@ -1108,29 +1205,9 @@ class OfflineCacheService {
         error = e;
         logDebug('⚠️ [OfflineCache] $path failed: $e');
       }
+      _reportSectionProgress('Справочники и настройки разделов', index + 1, tasks.length);
     }
-
-    for (final path in paths) {
-      await warmOne(path);
-    }
-    if (_hasPermission(PermissionKey.announcementRead)) {
-      await warmOne('/whatsapp/bot/settings', {'residents_only': true});
-      // Начальный фильтр экрана рассылок. История и диалоги идут через bootstrap.
-      await warmOne('/whatsapp/recipients', {
-        'only_with_phone': true,
-        'only_debtors': false,
-        'only_not_sent_this_month': false,
-        'sort_by': 'debt_desc',
-        'skip': 0,
-        'limit': 250,
-      });
-    }
-    if (TenantService.isSuperadmin) {
-      await warmOne('/organizations/', {'include_inactive': true});
-      final orgId = _store.organizationId;
-      if (orgId != null) await warmOne('/backups/$orgId');
-    }
-    if (error != null) throw error!;
+    if (error != null) throw error;
   }
 
   Future<bool> _section(String name, Future<void> Function() body) async {
@@ -1140,7 +1217,6 @@ class OfflineCacheService {
       await _store.markWarmed(name);
       return true;
     } catch (e) {
-      _lastError = '$name: $e';
       logDebug('⚠️ [OfflineCache] $name failed: $e');
       return false;
     }
@@ -1149,6 +1225,12 @@ class OfflineCacheService {
   Options get _noStore => Options(
     receiveTimeout: const Duration(seconds: 60),
     extra: const {offlineNoStoreExtraKey: true, retrySkipExtraKey: true},
+  );
+
+  // Для манифеста и страниц архива оставляем штатные ограниченные повторы
+  // GET в RetryInterceptor. Ответ из кэша не подтверждает свежесть снимка.
+  Options _snapshotRead({bool bulk = false}) => _noStore.copyWith(
+    extra: {offlineNoStoreExtraKey: true, if (bulk) httpOnlyExtraKey: true},
   );
 
   void _requireLive() {
@@ -1284,6 +1366,7 @@ class OfflineCacheService {
     Map<String, Set<String>> entityIds = const {},
     Set<String>? rowMarkers,
     bool updateCompanyLabels = false,
+    bool reuseUnchangedBilling = false,
   }) async {
     final refreshed = <String>{};
     if (_disposed || !_isBackgroundAllowed()) throw StateError('Warm paused');
@@ -1293,7 +1376,7 @@ class OfflineCacheService {
     final done = <String>{};
     final active = installed ?? await _store.installedProjections(collections, full: false);
     Future<Map> loadManifest() async {
-      final status = await _dio.get('/sync/status', options: _noStore);
+      final status = await _dio.get('/sync/status', options: _snapshotRead(), cancelToken: _token);
       _requireLive();
       final sections = (status.data as Map)['sections'];
       if (sections is! Map || status.extra[offlineCacheExtraKey] == true) {
@@ -1304,6 +1387,9 @@ class OfflineCacheService {
 
     Future<Map>? pendingManifest;
     final readers = pool ?? RealtimeRefreshPool(_requireLive);
+    bool useBootstrap(String name, String section) =>
+        OfflineCollections.bootstrap.containsKey(section) &&
+        (manifest != null || active.contains(name) || !const {'accounts', 'payment_documents'}.contains(section));
 
     // A revoked section invalidates all HTTP generations. Purge it before
     // starting parallel snapshots, not halfway through an unrelated read.
@@ -1311,8 +1397,7 @@ class OfflineCacheService {
     for (final name in collections) {
       final section = OfflineCacheStore.warmSection(name);
       if (section == null) continue;
-      if (OfflineCollections.bootstrap.containsKey(section) &&
-          (active.contains(name) || !const {'accounts', 'payment_documents'}.contains(section))) {
+      if (useBootstrap(name, section)) {
         if (manifest != null && manifest[section] is! Map) revoked.add(name);
       } else {
         final allowed = switch (name) {
@@ -1333,10 +1418,9 @@ class OfflineCacheService {
       _requireLive();
       final section = OfflineCacheStore.warmSection(name);
       if (section == null) return;
-      if (OfflineCollections.bootstrap.containsKey(section) &&
-          (active.contains(name) || !const {'accounts', 'payment_documents'}.contains(section))) {
+      if (useBootstrap(name, section)) {
         final scope = realtimePointScope(name);
-        final ids = bootstrapIds && scope != null ? realtimePointIds(entityIds[scope]) : null;
+        final ids = bootstrapIds && active.contains(name) && scope != null ? realtimePointIds(entityIds[scope]) : null;
         if (ids != null && await _patchBootstrap(section, ids)) {
           for (final id in ids) {
             rowMarkers?.add('realtime:row:$scope:$id');
@@ -1346,7 +1430,12 @@ class OfflineCacheService {
         final sections = manifest ?? await (pendingManifest ??= loadManifest());
         final info = sections[section];
         if (info is Map) {
-          if (!name.startsWith('whatsapp_') || !await _store.matchesRevision(section, info)) {
+          // В ПД есть вложенные судебные дела. При смене прав сервер
+          // может исключить их, даже когда ревизия самих ПД не менялась.
+          final canReuse =
+              name.startsWith('whatsapp_') ||
+              reuseUnchangedBilling && const {'accounts', 'cashier_operations'}.contains(section);
+          if (!canReuse || !await _store.matchesRevision(section, info)) {
             await _bootstrap(section, info);
           }
           _requireLive();
@@ -1357,7 +1446,7 @@ class OfflineCacheService {
         return;
       }
       final (permission, reload) = switch (name) {
-        OfflineCollections.account => (PermissionKey.accountRead, _warmAccounts),
+        OfflineCollections.account ||
         OfflineCollections.paymentDocument => (PermissionKey.accountRead, () => _warmPaged(name)),
         OfflineCollections.managementCompany => (
           PermissionKey.managementCompanyRead,
@@ -1408,9 +1497,9 @@ class OfflineCacheService {
     return refreshed;
   }
 
-  Future<void> _warmAccounts() => _warmPaged(OfflineCollections.account);
+  Future<void> _warmAccounts() => _warmPaged(OfflineCollections.account, reportProgress: true);
 
-  Future<void> _warmPaged(String collection) async {
+  Future<void> _warmPaged(String collection, {bool reportProgress = false}) async {
     final (path, permission, limit) = switch (collection) {
       OfflineCollections.account => ('/accounts/', PermissionKey.accountRead, _accountsPage),
       OfflineCollections.paymentDocument => ('/payment-documents/', PermissionKey.accountRead, _docsPage),
@@ -1445,7 +1534,7 @@ class OfflineCacheService {
             },
             ...companyCursor?.parameters ?? {'skip': skip, 'limit': limit},
           },
-          options: _noStore,
+          options: accounts || docs ? _snapshotRead(bulk: true) : _noStore,
           cancelToken: _token,
         );
         if (_isAborted) return;
@@ -1465,12 +1554,9 @@ class OfflineCacheService {
           throw FormatException('Invalid or repeated $collection id');
         }
         await _store.putRecords(stage, records);
-        if (accounts) {
-          _downloadedAccounts += items.length;
-          _emitProgress('Лицевые счета ($_downloadedAccounts)');
-        } else if (docs) {
-          _downloadedDocs += items.length;
-          _emitProgress('Платёжные документы ($_downloadedDocs)');
+        if (reportProgress) {
+          final label = accounts ? 'Лицевые счета' : 'Платёжные документы';
+          _emitProgress('$label (${seen.length})');
         }
         if (items.length < limit) break;
         await Future<void>.delayed(_pageYield);
@@ -1482,6 +1568,8 @@ class OfflineCacheService {
         if (docs) await _store.markWarmed('payment_documents_full');
       });
       if (!saved) throw StateError('Stale snapshot: $collection');
+      if (reportProgress && accounts) _downloadedAccounts = seen.length;
+      if (reportProgress && docs) _downloadedDocs = seen.length;
     } finally {
       await _store.discardStaged(stage);
     }
@@ -1489,7 +1577,7 @@ class OfflineCacheService {
 
   Future<void> _warmPaymentDocs() async {
     if (!_hasPermission(PermissionKey.accountRead)) return;
-    await _warmPaged(OfflineCollections.paymentDocument);
+    await _warmPaged(OfflineCollections.paymentDocument, reportProgress: true);
     if (_isAborted) return;
     // Заодно прогреваем справочники фильтров экрана «Платёжные документы» в HTTP-кэш.
     try {

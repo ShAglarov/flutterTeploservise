@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -114,6 +115,7 @@ class RealtimeTransport {
   bool _busy = false;
   bool _replayFailed = false;
   Timer? _retry;
+  final _jitter = Random();
   int _retryStep = 0;
   String _epoch = '';
   int _after = 0;
@@ -219,7 +221,9 @@ class RealtimeTransport {
     diagnostics._report(ReplayPhase.retrying, issue);
     if (_retry != null || !_current || !_replay) return;
     final generation = _generation;
-    final delay = Duration(milliseconds: 80 << _retryStep);
+    // После общего обрыва клиенты не должны одновременно запрашивать архивы.
+    final baseMs = 80 << _retryStep;
+    final delay = Duration(milliseconds: baseMs + _jitter.nextInt(baseMs ~/ 4));
     if (_retryStep < 7) _retryStep++;
     _retry = Timer(delay, () {
       _retry = null;

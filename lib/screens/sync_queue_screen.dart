@@ -530,27 +530,11 @@ class _StatusCard extends ConsumerWidget {
   }
 }
 
-class _OfflineDataCard extends ConsumerStatefulWidget {
+class _OfflineDataCard extends ConsumerWidget {
   const _OfflineDataCard();
 
   @override
-  ConsumerState<_OfflineDataCard> createState() => _OfflineDataCardState();
-}
-
-class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
-  bool _warming = false;
-
-  Future<void> _refresh() async {
-    setState(() => _warming = true);
-    try {
-      await ref.read(offlineCacheServiceProvider).warmCache(force: true);
-    } finally {
-      if (mounted) setState(() => _warming = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final warmedAt = ref.watch(offlineCacheFreshnessProvider).value;
     final isOffline = ref.watch(isOfflineProvider);
     final cacheService = ref.watch(offlineCacheServiceProvider);
@@ -570,7 +554,14 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
     return ValueListenableBuilder<OfflineWarmProgress>(
       valueListenable: cacheService.progress,
       builder: (context, warmProgress, _) {
-        final busy = _warming || warmProgress.running;
+        final busy = warmProgress.running;
+        final hasSteps = warmProgress.totalSections > 0;
+        final stats = [
+          if (hasSteps) 'Разделы ${warmProgress.doneSections} из ${warmProgress.totalSections}',
+          if (warmProgress.downloadedAccounts > 0) 'Лицевые счета ${warmProgress.downloadedAccounts}',
+          if (warmProgress.downloadedDocs > 0) 'Документы ${warmProgress.downloadedDocs}',
+        ];
+        final error = warmProgress.lastError;
         return IosGlassCard(
           padding: const EdgeInsets.all(16),
           child: Column(
@@ -602,16 +593,17 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        if (busy && warmProgress.totalSections > 0)
+                        if (busy && hasSteps)
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: LinearProgressIndicator(
                               value: warmProgress.fraction,
+                              backgroundColor: onSurface.withAlpha(25),
                               minHeight: 4,
                               borderRadius: BorderRadius.circular(2),
                             ),
                           )
-                        else if (stale)
+                        else if (!busy && stale)
                           Text(
                             'Данные могли устареть — рекомендуется обновить',
                             style: TextStyle(color: orange, fontSize: 12),
@@ -624,14 +616,12 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
               const SizedBox(height: 10),
               Text(
                 busy
-                    ? 'Разделы ${warmProgress.doneSections} из ${warmProgress.totalSections} · '
-                      'Лицевые счета ${warmProgress.downloadedAccounts} · Документы ${warmProgress.downloadedDocs}'
-                    : warmProgress.lastError != null
-                        ? warmedAt == null
-                            ? 'Загрузка не завершена. Повторите её при устойчивой связи, прежде чем работать без сети.'
-                            : 'Не все разделы обновились. Доступны ранее сохранённые данные. Повторите загрузку при устойчивой связи.'
-                        : 'Загружаются доступные вам разделы, включая всю историю платёжных документов и кассовых операций. '
-                          'Перед работой без сети дождитесь завершения загрузки.',
+                    ? (hasSteps ? stats.join(' · ') : 'Проверяем, какие разделы нужно обновить.')
+                    : error != null
+                    ? '$error. ${warmedAt == null ? 'Повторите загрузку перед работой без сети.' : 'Доступны ранее сохранённые данные.'}'
+                    : warmedAt == null
+                    ? 'Перед работой без сети загрузите данные на устройство.'
+                    : 'Доступные вам разделы сохранены на устройстве.',
                 style: TextStyle(fontSize: 12.5, color: onSurface.withAlpha(145), height: 1.35),
               ),
               const SizedBox(height: 14),
@@ -640,7 +630,7 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
                 runSpacing: 8,
                 children: [
                   FilledButton.tonalIcon(
-                    onPressed: isOffline || busy ? null : _refresh,
+                    onPressed: isOffline || busy ? null : () => cacheService.warmCache(force: true),
                     icon: busy
                         ? const SizedBox(
                             width: 16,
@@ -649,9 +639,11 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
                           )
                         : const Icon(Icons.download_rounded, size: 18),
                     label: Text(
-                      busy && warmProgress.totalSections > 0
+                      !busy
+                          ? 'Обновить сейчас'
+                          : hasSteps
                           ? 'Загрузка ${warmProgress.doneSections}/${warmProgress.totalSections}'
-                          : 'Обновить сейчас',
+                          : 'Проверка…',
                     ),
                   ),
                   ValueListenableBuilder<TileWarmProgress>(

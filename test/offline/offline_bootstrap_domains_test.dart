@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:typed_data';
+import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:teploservice_flutter/services/offline_blob_store.dart';
 import 'package:drift/drift.dart' show Value;
@@ -12,6 +14,8 @@ import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
+import 'package:teploservice_flutter/services/realtime_transport.dart' show httpOnlyExtraKey;
+import 'package:teploservice_flutter/services/retry_interceptor.dart';
 
 import 'fake_adapter.dart';
 
@@ -19,10 +23,16 @@ void main() {
   late AppDatabase db;
   late OfflineCacheStore store;
   late FakeAdapter server;
+  late Dio dio;
   late OfflineCacheService service;
   late Map<String, List<Map<String, dynamic>>> sections;
   late String revision;
   late bool corrupt;
+
+  Map<String, Map<String, Object>> manifest() => {
+    for (final entry in sections.entries)
+      entry.key: {'count': entry.value.length, 'watermark': entry.key == 'payment_documents' ? revision : 'v1'},
+  };
 
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -90,19 +100,7 @@ void main() {
         {'id': 1, 'year': 2026, 'location_id': 5, 'work_code': '123'},
       ],
     };
-    server.on(
-      'GET',
-      '/api/v1/sync/status',
-      (_) => FakeReply(200, {
-        'sections': {
-          for (final entry in sections.entries)
-            entry.key: {
-              'count': entry.value.length,
-              'watermark': entry.key == 'payment_documents' ? revision : 'v1',
-            },
-        },
-      }),
-    );
+    server.on('GET', '/api/v1/sync/status', (_) => FakeReply(200, {'sections': manifest()}));
     server.on('GET', '/api/v1/sync/bootstrap', (request) {
       final section = request.queryParameters['section'] as String;
       final cursor = request.queryParameters['cursor'] as int;
@@ -122,7 +120,7 @@ void main() {
         {'code': 'A'},
       ]),
     );
-    final dio = fakeDio(server);
+    dio = fakeDio(server);
     service = OfflineCacheService(
       dio: dio,
       store: store,
@@ -138,6 +136,253 @@ void main() {
 
   Future<dynamic> local(String path, [Map<String, String> query = const {}]) =>
       OfflineResolver.resolve(store, path, query);
+
+  group('Фоновая синхронизация', () {
+    const docs = OfflineCollections.paymentDocument;
+    const cash = OfflineCollections.cashierOperation;
+
+    // Удерживаем первую страницу, чтобы обе операции гарантированно пересеклись.
+    ({Future<void> paused, void Function() resume}) pauseFirstPage() {
+      final paused = Completer<void>();
+      final release = Completer<void>();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) async {
+            if (request.path == '/sync/bootstrap' && !paused.isCompleted) {
+              paused.complete();
+              await release.future;
+            }
+            handler.next(request);
+          },
+        ),
+      );
+      return (paused: paused.future, resume: release.complete);
+    }
+
+    Iterable<Object?> documentCursors() => server.requests
+        .where((r) => r.path == '/sync/bootstrap' && r.queryParameters['section'] == 'payment_documents')
+        .map((r) => r.queryParameters['cursor']);
+
+    test('обновление ПД и кассы не включает индикатор загрузки', () async {
+      final updates = <OfflineWarmProgress>[];
+      service.progress.addListener(() => updates.add(service.progress.value));
+      await service.refreshKnownCollections({docs, cash}, installed: {docs, cash}, manifest: manifest());
+      expect(await store.countServerRecords(docs), 3);
+      expect(await store.countServerRecords(cash), 1);
+      expect(updates, isEmpty);
+      expect(service.progress.value.running, isFalse);
+    });
+
+    test('поздний ответ кассы не возвращает завершённую загрузку в состояние 100%', () async {
+      await store.putRecords(cash, [
+        const OfflineRecord('1', {'id': 1}),
+      ]);
+      await store.saveRevision('cashier_operations', manifest()['cashier_operations']!);
+      final page = pauseFirstPage();
+      final background = service.refreshKnownCollections({cash}, installed: {cash}, manifest: manifest());
+      await page.paused;
+      final progress = <OfflineWarmProgress>[];
+      service.progress.addListener(() => progress.add(service.progress.value));
+      try {
+        await service.warmCache();
+        final finished = service.progress.value;
+        expect(finished.running, isFalse);
+        expect(finished.doneSections, finished.totalSections);
+        expect(finished.downloadedDocs, 3);
+        final firstPage = progress.firstWhere((p) => p.currentLabel == 'Платёжные документы (1 из 3)');
+        expect(firstPage.fraction, closeTo((firstPage.doneSections + 1 / 3) / firstPage.totalSections, 1e-6));
+        expect(firstPage.downloadedDocs, 0);
+        expect(progress.any((p) => p.currentLabel.startsWith('Справочники и настройки разделов (')), isTrue);
+        final fractions = progress.map((p) => p.fraction).whereType<double>().toList();
+        expect(fractions, orderedEquals([...fractions]..sort()));
+      } finally {
+        page.resume();
+        await background;
+      }
+      expect((await store.getRecord(cash, '1'))?['amount'], 15);
+      expect(service.progress.value.running, isFalse);
+      expect(service.progress.value.downloadedDocs, 3);
+    });
+
+    test('обновление других разделов не меняет подпись и счётчики активной загрузки', () async {
+      final page = pauseFirstPage();
+      final warm = service.warmCache();
+      await page.paused;
+      try {
+        final before = service.progress.value;
+        expect(before.running, isTrue);
+        expect(before.currentLabel, contains('Лицевые счета'));
+        await service.refreshKnownCollections({docs, cash}, installed: {docs, cash}, manifest: manifest());
+        expect(service.progress.value, same(before));
+      } finally {
+        page.resume();
+        await warm;
+      }
+      expect(service.progress.value.running, isFalse);
+      expect(service.progress.value.lastError, isNull);
+    });
+
+    OfflineCacheService allowedReader() {
+      final reader = OfflineCacheService(
+        dio: dio,
+        store: store,
+        repository: SyncRepository(db),
+        hasPermission: (_) => true,
+        refreshProfile: () async {},
+      );
+      addTearDown(reader.dispose);
+      return reader;
+    }
+
+    test('проверка домов переживает обрыв без полной загрузки и ограничивает повторы', () async {
+      final reader = allowedReader();
+      expect(await reader.recordSmallLocationSnapshot(revision: 'v1', count: 0, ids: 0), isTrue);
+      dio.interceptors.add(RetryInterceptor(dio: dio, delayFn: (_) async {}));
+      var attempts = 0;
+      server.on('GET', '/api/v1/locations/count', (request) {
+        expect(request.extra[offlineNoStoreExtraKey], isTrue);
+        if (++attempts != 2) return const FakeReply.offline();
+        return const FakeReply(200, {'count': 0, 'ids': 0, 'revision': 'v1', 'supports_delta': true});
+      });
+      await reader.warmLocations();
+      expect(attempts, 2);
+      await expectLater(reader.warmLocations(), throwsA(isA<DioException>()));
+      expect(attempts, 6);
+      expect(server.calls, everyElement('GET /api/v1/locations/count'));
+    });
+
+    test('после обрыва повторяется только текущая страница ПД', () async {
+      sections.removeWhere((name, _) => name != 'payment_documents');
+      dio.interceptors.add(RetryInterceptor(dio: dio, delayFn: (_) async => corrupt = false));
+      corrupt = true;
+      await service.warmCache();
+      expect(documentCursors(), [0, 4, 4, 6]);
+      expect(service.progress.value.downloadedDocs, 3);
+      expect(service.progress.value.lastError, isNull);
+      expect(service.progress.value.running, isFalse);
+    });
+
+    test('при наличии манифеста неполный архив ПД получает снимок с ревизией', () async {
+      await store.putRecords(docs, [
+        const OfflineRecord('4', {'id': 4}),
+      ]);
+      final info = manifest();
+      await allowedReader().refreshKnownCollections({docs}, manifest: info);
+      expect(server.calls, isNot(contains('GET /api/v1/payment-documents/')));
+      expect(documentCursors(), [0, 4, 6]);
+      expect(await store.matchesRevision('payment_documents', info['payment_documents']!), isTrue);
+      expect(await store.warmedAt('payment_documents_full'), isNotNull);
+    });
+
+    test('на старом сервере обычный запрос ПД также не включает индикатор', () async {
+      server.on('GET', '/api/v1/sync/status', (_) => const FakeReply(200, {'entity_counts': {}}));
+      server.on('GET', '/api/v1/payment-documents/', (_) => FakeReply(200, {'items': sections['payment_documents']}));
+      final reader = allowedReader();
+      final before = reader.progress.value;
+      await reader.refreshKnownCollections({docs});
+      expect(await store.countServerRecords(docs), 3);
+      expect(reader.progress.value, same(before));
+    });
+
+    test('большой архив идёт по HTTP и останавливается на границе объявленного размера', () async {
+      await store.putRecords(docs, [
+        const OfflineRecord('9', {'id': 9, 'total_paid': 25}),
+      ]);
+      const previous = {'count': 1, 'watermark': 'old'};
+      await store.saveRevision('payment_documents', previous);
+      server.on('GET', '/api/v1/sync/bootstrap', (request) {
+        expect(request.extra[httpOnlyExtraKey], isTrue);
+        final cursor = request.queryParameters['cursor'] as int;
+        return FakeReply(200, {
+          'section': 'payment_documents',
+          'items': List.generate(1000, (i) => {'id': cursor + i + 1}),
+          'has_more': cursor == 0,
+          'next_cursor': cursor + 1000,
+        });
+      });
+      await expectLater(
+        service.refreshKnownCollections(
+          {docs},
+          manifest: const {
+            'payment_documents': {'count': 1000, 'watermark': 'new'},
+          },
+        ),
+        throwsFormatException,
+      );
+      expect(documentCursors(), [0]);
+      expect(await store.matchesRevision('payment_documents', previous), isTrue);
+      expect((await store.getRecord(docs, '9'))?['total_paid'], 25);
+    });
+
+    test('отмена перед сохранением последней страницы оставляет предыдущую версию', () async {
+      sections.removeWhere((name, _) => name != 'payment_documents');
+      await store.putRecords(docs, [
+        const OfflineRecord('9', {'id': 9}),
+      ]);
+      service.progress.addListener(() {
+        if (service.progress.value.currentLabel == 'Платёжные документы (3 из 3)') service.cancel();
+      });
+      await service.warmCache();
+      expect(await store.getRecord(docs, '9'), isNotNull);
+      expect(await store.countServerRecords(docs), 1);
+      expect(await store.warmedAt('all'), isNull);
+      expect(service.progress.value.running, isFalse);
+      expect(service.progress.value.downloadedDocs, 0);
+    });
+
+    test('полная загрузка присоединяется к фоновому запросу и учитывает его документы', () async {
+      sections.removeWhere((name, _) => name != 'payment_documents');
+      final page = pauseFirstPage();
+      final background = service.refreshKnownCollections({docs}, installed: {docs}, manifest: manifest());
+      await page.paused;
+      final reading = Completer<void>();
+      service.progress.addListener(() {
+        if (!reading.isCompleted && service.progress.value.currentLabel.contains('Платёжные документы')) {
+          reading.complete();
+        }
+      });
+      final warm = service.warmCache();
+      await reading.future;
+      page.resume();
+      await background;
+      await warm;
+      expect(documentCursors(), [0, 4, 6]);
+      expect(service.progress.value.downloadedDocs, 3);
+      expect(service.progress.value.running, isFalse);
+      expect(service.progress.value.lastError, isNull);
+    });
+
+    for (final fail in [false, true]) {
+      test('общая загрузка ПД — ${fail ? "обрыв и повтор" : "один запрос на страницу"}', () async {
+        sections.removeWhere((name, _) => name != 'payment_documents');
+        corrupt = fail;
+        final page = pauseFirstPage();
+        final warm = service.warmCache();
+        await page.paused;
+        final background = service.refreshKnownCollections({docs}, installed: {docs}, manifest: manifest());
+        page.resume();
+        if (fail) {
+          await expectLater(background, throwsA(isA<DioException>()));
+          await warm;
+          expect(service.progress.value.lastError, isNotNull);
+          expect(service.progress.value.running, isFalse);
+          expect(await store.warmedAt('payment_documents_full'), isNull);
+          expect(documentCursors(), [0, 4]);
+          corrupt = false;
+          server.requests.clear();
+          await service.warmCache();
+        } else {
+          await background;
+          await warm;
+        }
+        expect(documentCursors(), [0, 4, 6]);
+        expect(service.progress.value.lastError, isNull);
+        expect(service.progress.value.running, isFalse);
+        expect(service.progress.value.downloadedDocs, 3);
+        expect(await store.countServerRecords(docs), 3);
+      });
+    }
+  });
 
   test('Постраничная история, последний период, монитор и отбор за прошлые месяцы', () async {
     await service.warmCache();

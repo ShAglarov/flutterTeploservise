@@ -966,6 +966,100 @@ void main() {
     },
   );
 
+  group('v3 восстановление финансовых данных после смены прав', () {
+    const scopes = {'user_permission', 'action_log', 'network_node'};
+    const docs = OfflineCollections.paymentDocument;
+    const cash = OfflineCollections.cashierOperation;
+    const docInfo = {'count': 1, 'watermark': 'docs-v1'};
+    const cashInfo = {'count': 1, 'watermark': 'cash-v1'};
+    const manifest = {'payment_documents': docInfo, 'cashier_operations': cashInfo};
+    late int cashAmount;
+
+    setUp(() async {
+      // Прежняя версия сохраняла ПД без ревизии, а кассу уже через bootstrap.
+      cashAmount = 10;
+      await cache.putRecords(docs, [
+        const OfflineRecord('9', {'id': 9, 'account_id': 7, 'total_paid': 10}, parentId: 7),
+      ]);
+      await cache.markWarmed('payment_documents_full');
+      await cache.putRecords(cash, [
+        const OfflineRecord('15', {'id': 15, 'payment_document_id': 9, 'amount': 10}, parentId: 9),
+      ]);
+      await cache.markWarmed('cashier_operations');
+      await cache.saveRevision('cashier_operations', cashInfo);
+      server.on('GET', '/api/v1/sync/status', (request) {
+        expect(request.queryParameters['cursor_only'], isNull);
+        final allowed = container.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
+        return FakeReply(200, {'last_action_id': 103, 'bootstrap_ids': true, 'sections': allowed ? manifest : {}});
+      });
+      server.on('GET', '/api/v1/sync/bootstrap', (request) {
+        final section = request.queryParameters['section'];
+        expect(request.queryParameters['cursor'], 0);
+        return FakeReply(200, {
+          'section': section,
+          'items': [
+            if (section == 'payment_documents') {'id': 9, 'account_id': 7, 'total_paid': 25},
+            if (section == 'cashier_operations') {'id': 15, 'payment_document_id': 9, 'amount': cashAmount},
+          ],
+          'has_more': false,
+        });
+      });
+    });
+
+    Iterable<Object?> downloads() =>
+        server.requests.where((r) => r.path == '/sync/bootstrap').map((r) => r.queryParameters['section']);
+
+    test('ПД без ревизии загружаются один раз, неизменная касса остаётся на устройстве', () async {
+      await sync.applyCommittedScopes(scopes, recovery: true, actionHead: 103);
+      expect(downloads(), ['payment_documents']);
+      expect(server.calls, isNot(contains('GET /api/v1/payment-documents/')));
+      expect(await cache.matchesRevision('payment_documents', docInfo), isTrue);
+      expect((await cache.getRecord(docs, '9'))?['total_paid'], 25);
+      expect((await cache.getRecord(cash, '15'))?['amount'], 10);
+    });
+
+    test('когда нет ни одной ревизии, запрашивается полный манифест даже с курсором', () async {
+      await cache.purgeRevoked({cash});
+      await sync.applyCommittedScopes(scopes, recovery: true, actionHead: 103);
+      expect(downloads(), ['payment_documents']);
+      expect(await cache.matchesRevision('payment_documents', docInfo), isTrue);
+    });
+
+    test('явное событие кассы обновляет операции даже при совпадении ревизии', () async {
+      cashAmount = 25;
+      await sync.applyCommittedScopes({...scopes, cash}, recovery: true, actionHead: 103);
+      expect(downloads(), unorderedEquals(['payment_documents', 'cashier_operations']));
+      expect((await cache.getRecord(cash, '15'))?['amount'], 25);
+    });
+
+    test('смена прав обновляет вложенные поля ПД даже при совпадении ревизии', () async {
+      await cache.putRecords(docs, [
+        const OfflineRecord('9', {
+          'id': 9,
+          'account_id': 7,
+          'legal_case': {'id': 17},
+        }, parentId: 7),
+      ]);
+      await cache.saveRevision('payment_documents', docInfo);
+      await sync.applyCommittedScopes(scopes, recovery: true, actionHead: 103);
+      expect(downloads(), ['payment_documents']);
+      expect((await cache.getRecord(docs, '9'))!.containsKey('legal_case'), isFalse);
+    });
+
+    test('при отзыве доступа удаляются и полные архивы с совпадающими ревизиями', () async {
+      await cache.saveRevision('payment_documents', docInfo);
+      expect(await cache.matchesRevision('payment_documents', docInfo), isTrue);
+      expect(await cache.matchesRevision('cashier_operations', cashInfo), isTrue);
+      (container.read(permissionStateProvider.notifier) as _Permissions).accountAccess(false);
+      await sync.applyCommittedScopes(scopes, recovery: true, actionHead: 103);
+      expect(downloads(), isEmpty);
+      expect(await cache.hasCollection(docs), isFalse);
+      expect(await cache.hasCollection(cash), isFalse);
+      expect(await cache.warmedAt('payment_documents_full'), isNull);
+      expect(await cache.installedProjections({cash, docs}, full: false), isEmpty);
+    });
+  });
+
   test(
     'Смена прав очищает недоступные ЛС и повторно загружает их после возврата доступа',
     () async {

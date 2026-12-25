@@ -1005,6 +1005,12 @@ class DataSyncService {
         entityIds: entityIds,
         appeal: gisAppealImport,
         resetReplay: reset,
+        // Событие изменения прав может прийти вместе с другими правками.
+        // Только при отсутствии финансовых изменений можно оставить уже
+        // проверенные архивы, если сервер по-прежнему разрешает их читать.
+        reuseUnchangedBilling:
+            permissionsChanged &&
+            !selected.expand(realtimeHttpPrefixes).any(const {'/accounts', '/payment-documents'}.contains),
         actionHead: actionHead,
         onInvalidated: readAhead ? () => events.forEach(bus.publishForRemoteReaders) : null,
       );
@@ -1071,6 +1077,7 @@ class DataSyncService {
     required bool recovery,
     required Map<String, Set<String>> entityIds,
     bool resetReplay = false,
+    bool reuseUnchangedBilling = false,
     bool appeal = false,
     int? actionHead,
     void Function()? onInvalidated,
@@ -1169,7 +1176,10 @@ class DataSyncService {
     Map? manifest;
     // A broad bootstrap requires the manifest anyway. Read its watermark
     // in the same roundtrip instead of asking for cursor_only first.
-    final needManifest = installed.any((name) {
+    // У старых копий ЛС/ПД есть строки, но ещё нет сохранённой ревизии.
+    // При полном восстановлении им тоже нужен манифест для /sync/bootstrap.
+    final fullBilling = full && known.any(const {'account', 'payment_document'}.contains);
+    final needManifest = fullBilling || installed.any((name) {
       if (full) return true;
       final scope = realtimePointScope(name);
       if (scope == null) return true;
@@ -1416,6 +1426,7 @@ class DataSyncService {
                 pool: pool,
                 installed: installed,
                 manifest: manifest,
+                reuseUnchangedBilling: reuseUnchangedBilling,
                 bootstrapIds: bootstrapIds,
                 entityIds: full ? const {} : entityIds,
                 rowMarkers: rows,
