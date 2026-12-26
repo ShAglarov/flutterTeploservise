@@ -451,9 +451,20 @@ class _HouseWorkReportsScreenState
 
   // ─────────────── UI ───────────────
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 480;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final canPop = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final compactSubHeight = (12.5 * textScale * 1.25 + 10).ceilToDouble();
     final filledCount = _items.where((w) =>
         w.hasData && (_templatePlan == null || _templatePlan!.containsKey(w.workUuid))).length;
 
@@ -469,23 +480,38 @@ class _HouseWorkReportsScreenState
       child: Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Фиксация работ'),
-            const SizedBox(height: 1),
-            Text(
-              widget.houseName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w400,
-                color: cs.onSurface.withAlpha(140),
+        centerTitle: compact ? false : null,
+        titleSpacing: compact ? (canPop ? 0 : 12) : null,
+        toolbarHeight: compact && textScale > 1.2
+            ? (17 * textScale * 1.15 * 2 + 10).clamp(56.0, 96.0)
+            : null,
+        title: compact
+            ? const Padding(
+                padding: EdgeInsets.only(right: 6),
+                child: Text(
+                  'Фиксация работ',
+                  maxLines: 2,
+                  softWrap: true,
+                  style: TextStyle(fontSize: 17, height: 1.15),
+                ),
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Фиксация работ'),
+                  const SizedBox(height: 1),
+                  Text(
+                    widget.houseName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w400,
+                      color: secondary,
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
-        ),
         actions: [
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
@@ -523,10 +549,33 @@ class _HouseWorkReportsScreenState
           const SizedBox(width: 12),
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(0.75),
-          child: Container(
-            height: 0.75,
-            color: AppTheme.glassBorder(context),
+          preferredSize: Size.fromHeight(
+            compact ? compactSubHeight + 0.75 : 0.75,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (compact)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Text(
+                    widget.houseName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.25,
+                      fontWeight: FontWeight.w500,
+                      color: secondary,
+                    ),
+                  ),
+                ),
+              Container(
+                height: 0.75,
+                color: AppTheme.glassBorder(context),
+              ),
+            ],
           ),
         ),
       ),
@@ -616,7 +665,11 @@ class _HouseWorkReportsScreenState
 
   Widget _periodSelector() {
     final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
     final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final compact = width < 420;
+    final stackCountPill = compact && textScale > 1.15;
     final hPad = AppTheme.pageHorizontalPadding(width);
 
     return IosAdaptiveBody(
@@ -625,7 +678,10 @@ class _HouseWorkReportsScreenState
       child: Padding(
         padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 4),
         child: IosGlassCard(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 10,
+            vertical: 8,
+          ),
           child: Row(
             children: [
               IosCircleIconButton(
@@ -633,40 +689,65 @@ class _HouseWorkReportsScreenState
                 tooltip: 'Предыдущий месяц',
                 onPressed: _loading ? null : () => _changeMonth(-1),
               ),
+              const SizedBox(width: 4),
               Expanded(
                 child: Center(
                   child: InkWell(
                     onTap: _loading ? null : _pickMonthYear,
                     borderRadius: BorderRadius.circular(14),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 6),
-                      child: Row(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: compact ? 6 : 12,
+                        vertical: 6,
+                      ),
+                      child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(
-                            Icons.calendar_month_rounded,
-                            size: 18,
-                            color: AppTheme.systemMint,
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.calendar_month_rounded,
+                                size: 18,
+                                color: AppTheme.systemMint,
+                              ),
+                              SizedBox(width: compact ? 6 : 8),
+                              Flexible(
+                                child: Text(
+                                  '${_monthNames[_month]} $_year',
+                                  textAlign: TextAlign.center,
+                                  softWrap: true,
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    color: cs.onSurface,
+                                    letterSpacing: -0.2,
+                                    height: 1.15,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.unfold_more_rounded,
+                                size: 17,
+                                color: secondary,
+                              ),
+                              if (!_loading &&
+                                  _error == null &&
+                                  !stackCountPill) ...[
+                                const SizedBox(width: 8),
+                                IosStatusPill(
+                                  label: '${_items.length}',
+                                  color: AppTheme.systemMint,
+                                ),
+                              ],
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${_monthNames[_month]} $_year',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              color: cs.onSurface,
-                              letterSpacing: -0.2,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.unfold_more_rounded,
-                            size: 17,
-                            color: cs.onSurface.withAlpha(120),
-                          ),
-                          if (!_loading && _error == null) ...[
-                            const SizedBox(width: 8),
+                          if (!_loading &&
+                              _error == null &&
+                              stackCountPill) ...[
+                            const SizedBox(height: 4),
                             IosStatusPill(
                               label: '${_items.length}',
                               color: AppTheme.systemMint,
@@ -678,6 +759,7 @@ class _HouseWorkReportsScreenState
                   ),
                 ),
               ),
+              const SizedBox(width: 4),
               IosCircleIconButton(
                 icon: Icons.chevron_right_rounded,
                 tooltip: 'Следующий месяц',
@@ -715,17 +797,7 @@ class _HouseWorkReportsScreenState
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return IosEmptyState(
-        icon: Icons.error_outline_rounded,
-        iconColor: AppTheme.red(context),
-        title: 'Ошибка загрузки',
-        subtitle: _error!,
-        action: FilledButton.icon(
-          onPressed: _load,
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Повторить'),
-        ),
-      );
+      return _errorState();
     }
     if (_items.isEmpty) {
       return IosEmptyState(
@@ -770,6 +842,128 @@ class _HouseWorkReportsScreenState
           );
         },
       ),
+    );
+  }
+
+  Widget _errorState() {
+    final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
+    final red = AppTheme.red(context);
+
+    return LayoutBuilder(
+      builder: (ctx, box) {
+        final compact = box.maxHeight < 280;
+        final inlineAction = compact && box.maxWidth >= 460;
+        final hPad = AppTheme.pageHorizontalPadding(box.maxWidth);
+        final retryBtn = FilledButton.icon(
+          onPressed: _load,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Повторить'),
+        );
+
+        return SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? hPad : 24,
+            vertical: compact ? 6 : 20,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (box.maxHeight - (compact ? 12 : 40))
+                  .clamp(0.0, double.infinity),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: compact ? 640 : 460),
+                child: compact
+                    ? IosGlassCard(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                IosSquircleIcon(
+                                  icon: Icons.error_outline_rounded,
+                                  color: red,
+                                  size: 36,
+                                  iconSize: 20,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Ошибка загрузки',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.2,
+                                      color: cs.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                if (inlineAction) ...[
+                                  const SizedBox(width: 10),
+                                  retryBtn,
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              _error!,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.35,
+                                color: secondary,
+                              ),
+                            ),
+                            if (!inlineAction) ...[
+                              const SizedBox(height: 12),
+                              retryBtn,
+                            ],
+                          ],
+                        ),
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.error_outline_rounded,
+                            color: red,
+                            size: 56,
+                            iconSize: 28,
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            'Ошибка загрузки',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.3,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _error!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 14,
+                              height: 1.45,
+                              color: secondary,
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          retryBtn,
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1219,6 +1413,7 @@ class _PeriodPickerDialog extends StatefulWidget {
 class _PeriodPickerDialogState extends State<_PeriodPickerDialog> {
   late int _selYear;
   late int _selMonth;
+  bool _pickingYear = false;
 
   @override
   void initState() {
@@ -1232,45 +1427,105 @@ class _PeriodPickerDialogState extends State<_PeriodPickerDialog> {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondary =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+    final screenSize = MediaQuery.sizeOf(context);
+    final isShort = screenSize.height < 420;
+    final isNarrow = screenSize.width < 380;
+    final hPad = isNarrow ? 12.0 : 16.0;
+    final vPad = isShort ? 4.0 : 14.0;
+    final firstYear = _selYear < 2000 ? _selYear : 2000;
+    final lastYear = _selYear > 2100 ? _selYear : 2100;
 
     return IosDialogShell(
       maxWidth: 420,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 12 : 16,
+        vertical: isShort ? 6 : 24,
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           IosSheetHeader(
             showHandle: false,
             title: 'Выбор периода',
+            titleMaxLines: 2,
             icon: Icons.calendar_month_rounded,
             iconColor: accent,
             onClose: () => Navigator.pop(context),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IosGlassCard(
+          Flexible(
+            child: LayoutBuilder(
+              builder: (ctx, box) {
+                final yearBar = IosGlassCard(
                   borderRadius: AppTheme.fieldCornerRadius,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: isShort ? 2 : 6,
+                  ),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       IosCircleIconButton(
                         icon: Icons.chevron_left_rounded,
                         tooltip: 'Предыдущий год',
                         onPressed: () => setState(() => _selYear--),
                       ),
-                      Text(
-                        '$_selYear год',
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.25,
-                          color: cs.onSurface,
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Center(
+                          child: Tooltip(
+                            message: _pickingYear
+                                ? 'Вернуться к выбору месяца'
+                                : 'Выбрать год',
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: () => setState(
+                                  () => _pickingYear = !_pickingYear,
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: isShort ? 4 : 6,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          '$_selYear год',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: -0.25,
+                                            color: _pickingYear
+                                                ? accent
+                                                : cs.onSurface,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        _pickingYear
+                                            ? Icons.expand_less_rounded
+                                            : Icons.unfold_more_rounded,
+                                        size: 18,
+                                        color: _pickingYear
+                                            ? accent
+                                            : secondary,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 4),
                       IosCircleIconButton(
                         icon: Icons.chevron_right_rounded,
                         tooltip: 'Следующий год',
@@ -1278,27 +1533,89 @@ class _PeriodPickerDialogState extends State<_PeriodPickerDialog> {
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 14),
-                for (int row = 0; row < 3; row++) ...[
-                  if (row > 0) const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      for (int col = 0; col < 4; col++) ...[
-                        if (col > 0) const SizedBox(width: 8),
-                        Expanded(
-                          child: _monthTile(
-                            month: row * 4 + col + 1,
-                            accent: accent,
-                            isDark: isDark,
-                            onSurface: cs.onSurface,
+                );
+
+                Widget buildYearGrid(double viewportHeight) {
+                  return SizedBox(
+                    height: viewportHeight,
+                    child: _PeriodYearGrid(
+                      key: ValueKey(
+                        'period_year_grid_${firstYear}_$lastYear',
+                      ),
+                      firstYear: firstYear,
+                      lastYear: lastYear,
+                      selectedYear: _selYear,
+                      viewportHeight: viewportHeight,
+                      accent: accent,
+                      isDark: isDark,
+                      onSurface: cs.onSurface,
+                      onSelected: (year) => setState(() {
+                        _selYear = year;
+                        _pickingYear = false;
+                      }),
+                    ),
+                  );
+                }
+
+                if (_pickingYear && box.maxHeight >= 150) {
+                  return Padding(
+                    padding: EdgeInsets.fromLTRB(hPad, vPad, hPad, vPad),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        yearBar,
+                        SizedBox(height: isShort ? 4 : 12),
+                        Flexible(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 240),
+                            child: LayoutBuilder(
+                              builder: (_, gridBox) => buildYearGrid(
+                                gridBox.maxHeight.isFinite
+                                    ? gridBox.maxHeight
+                                    : 240.0,
+                              ),
+                            ),
                           ),
                         ),
                       ],
+                    ),
+                  );
+                }
+
+                return SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(hPad, vPad, hPad, vPad),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      yearBar,
+                      SizedBox(height: isShort ? 4 : 14),
+                      if (_pickingYear)
+                        buildYearGrid(112.0)
+                      else
+                        for (int row = 0; row < 3; row++) ...[
+                          if (row > 0) SizedBox(height: isShort ? 5 : 8),
+                          Row(
+                            children: [
+                              for (int col = 0; col < 4; col++) ...[
+                                if (col > 0)
+                                  SizedBox(width: isNarrow ? 6 : 8),
+                                Expanded(
+                                  child: _monthTile(
+                                    month: row * 4 + col + 1,
+                                    accent: accent,
+                                    isDark: isDark,
+                                    onSurface: cs.onSurface,
+                                    compact: isShort,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
                     ],
                   ),
-                ],
-              ],
+                );
+              },
             ),
           ),
           Divider(
@@ -1307,18 +1624,43 @@ class _PeriodPickerDialogState extends State<_PeriodPickerDialog> {
             color: AppTheme.glassBorder(context),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            padding: EdgeInsets.fromLTRB(
+              hPad,
+              isShort ? 6 : 12,
+              hPad,
+              isShort ? 6 : 14,
+            ),
             child: Row(
               children: [
                 Expanded(
                   child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: isShort ? 6 : 10,
+                      ),
+                      minimumSize: Size(0, isShort ? 36 : 42),
+                      tapTargetSize: isShort
+                          ? MaterialTapTargetSize.shrinkWrap
+                          : null,
+                    ),
                     onPressed: () => Navigator.pop(context),
                     child: const Text('Отмена'),
                   ),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: isNarrow ? 8 : 10),
                 Expanded(
                   child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: isShort ? 6 : 10,
+                      ),
+                      minimumSize: Size(0, isShort ? 36 : 42),
+                      tapTargetSize: isShort
+                          ? MaterialTapTargetSize.shrinkWrap
+                          : null,
+                    ),
                     onPressed: () => Navigator.pop(
                       context,
                       {'year': _selYear, 'month': _selMonth},
@@ -1339,6 +1681,7 @@ class _PeriodPickerDialogState extends State<_PeriodPickerDialog> {
     required Color accent,
     required bool isDark,
     required Color onSurface,
+    bool compact = false,
   }) {
     final selected = month == _selMonth;
     return Material(
@@ -1350,7 +1693,11 @@ class _PeriodPickerDialogState extends State<_PeriodPickerDialog> {
         onTap: () => setState(() => _selMonth = month),
         borderRadius: BorderRadius.circular(12),
         child: Container(
-          height: 40,
+          constraints: BoxConstraints(minHeight: compact ? 32 : 40),
+          padding: EdgeInsets.symmetric(
+            horizontal: 4,
+            vertical: compact ? 3 : 6,
+          ),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
@@ -1369,6 +1716,160 @@ class _PeriodPickerDialogState extends State<_PeriodPickerDialog> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _PeriodYearGrid extends StatefulWidget {
+  final int firstYear;
+  final int lastYear;
+  final int selectedYear;
+  final double viewportHeight;
+  final Color accent;
+  final bool isDark;
+  final Color onSurface;
+  final ValueChanged<int> onSelected;
+
+  const _PeriodYearGrid({
+    super.key,
+    required this.firstYear,
+    required this.lastYear,
+    required this.selectedYear,
+    required this.viewportHeight,
+    required this.accent,
+    required this.isDark,
+    required this.onSurface,
+    required this.onSelected,
+  });
+
+  @override
+  State<_PeriodYearGrid> createState() => _PeriodYearGridState();
+}
+
+class _PeriodYearGridState extends State<_PeriodYearGrid> {
+  static const int _cols = 3;
+  static const double _rowSpacing = 6.0;
+  static const double _vPad = 4.0;
+
+  ScrollController? _controller;
+  double _lastTextScale = 1.0;
+
+  double _rowHeightFor(double textScale) =>
+      (15.0 * textScale * 1.2 + 16.0).clamp(40.0, 72.0);
+
+  double _offsetFor(int year, double viewportHeight, double textScale) {
+    final total = widget.lastYear - widget.firstYear + 1;
+    if (total <= 0) return 0.0;
+    final rowHeight = _rowHeightFor(textScale);
+    final stride = rowHeight + _rowSpacing;
+    final totalRows = (total + _cols - 1) ~/ _cols;
+    final contentHeight =
+        totalRows * rowHeight + (totalRows - 1) * _rowSpacing + _vPad * 2;
+    final maxExtent = (contentHeight - viewportHeight).clamp(0.0, double.infinity);
+    final idx = (year - widget.firstYear).clamp(0, total - 1);
+    final row = idx ~/ _cols;
+    final rowCenter = _vPad + row * stride + rowHeight / 2;
+    return (rowCenter - viewportHeight / 2).clamp(0.0, maxExtent);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    _lastTextScale = textScale;
+    _controller ??= ScrollController(
+      initialScrollOffset: _offsetFor(
+        widget.selectedYear,
+        widget.viewportHeight,
+        textScale,
+      ),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _PeriodYearGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_controller != null &&
+        _controller!.hasClients &&
+        (widget.selectedYear != oldWidget.selectedYear ||
+            widget.viewportHeight != oldWidget.viewportHeight ||
+            widget.firstYear != oldWidget.firstYear ||
+            widget.lastYear != oldWidget.lastYear)) {
+      _controller!.jumpTo(
+        _offsetFor(widget.selectedYear, widget.viewportHeight, _lastTextScale),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final rowHeight = _rowHeightFor(textScale);
+    final count = widget.lastYear - widget.firstYear + 1;
+    final currentYear = DateTime.now().year;
+
+    return GridView.builder(
+      controller: _controller,
+      padding: const EdgeInsets.symmetric(vertical: _vPad),
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: _cols,
+        mainAxisExtent: rowHeight,
+        mainAxisSpacing: _rowSpacing,
+        crossAxisSpacing: 8,
+      ),
+      itemCount: count,
+      itemBuilder: (ctx, index) {
+        final year = widget.firstYear + index;
+        final selected = year == widget.selectedYear;
+        final isCurrent = year == currentYear;
+
+        return Semantics(
+          selected: selected,
+          button: true,
+          child: Material(
+            color: selected
+                ? widget.accent
+                : AppTheme.subtleFill(ctx),
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              onTap: () => widget.onSelected(year),
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: selected || isCurrent
+                        ? widget.accent
+                        : AppTheme.glassBorder(ctx),
+                    width: selected || isCurrent ? 1.2 : 0.75,
+                  ),
+                ),
+                child: Text(
+                  '$year',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: selected || isCurrent
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: selected
+                        ? Colors.white
+                        : isCurrent
+                            ? widget.accent
+                            : widget.onSurface,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1439,57 +1940,286 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondary =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+    final hintColor =
+        isDark ? const Color(0xFFC2C2CA) : const Color(0xFF484852);
+    final screenSize = MediaQuery.sizeOf(context);
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final usableH = screenSize.height - keyboardInset;
+    final compactVertical = usableH < 380;
+    final wideHeader = screenSize.width >= 520;
     final nodes = _filtered;
+
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.85,
+      initialChildSize: screenSize.height < 640 ? 0.94 : 0.85,
       minChildSize: 0.5,
       maxChildSize: 0.95,
-      builder: (_, scrollCtrl) => Column(
-        children: [
-          IosSheetHeader(
-            title: 'Справочник работ и услуг',
-            subtitle: 'Выбрано: ${_selected.length}',
-            icon: Icons.assignment_turned_in_rounded,
-            iconColor: AppTheme.systemMint,
+      builder: (_, scrollCtrl) => LayoutBuilder(
+        builder: (ctx, sheetBox) {
+          final maxBottomPad =
+              (sheetBox.maxHeight - 132).clamp(0.0, keyboardInset);
+          return Padding(
+            padding: EdgeInsets.only(bottom: maxBottomPad),
+            child: Column(
+              children: [
+                if (compactVertical)
+                  const SizedBox.shrink()
+                else
+                  Center(
+                    child: Container(
+                      margin: const EdgeInsets.only(top: 10, bottom: 4),
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: cs.onSurface.withAlpha(65),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    compactVertical ? 12 : 16,
+                    compactVertical ? 8 : 4,
+                    compactVertical ? 10 : 12,
+                    compactVertical ? 8 : 10,
+                  ),
+                  child: Row(
+                    children: [
+                      IosSquircleIcon(
+                        icon: Icons.assignment_turned_in_rounded,
+                        color: AppTheme.systemMint,
+                        size: compactVertical ? 30 : 36,
+                        iconSize: compactVertical ? 17 : 20,
+                      ),
+                      SizedBox(width: compactVertical ? 10 : 12),
+                      Expanded(
+                        child: compactVertical && wideHeader
+                            ? Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      'Справочник работ и услуг',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: cs.onSurface,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: -0.25,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Выбрано: ${_selected.length}',
+                                    style: TextStyle(
+                                      color: secondary,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Справочник работ и услуг',
+                                    maxLines: 2,
+                                    softWrap: true,
+                                    style: TextStyle(
+                                      color: cs.onSurface,
+                                      fontSize: compactVertical ? 15.5 : 17,
+                                      height: 1.15,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.25,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Выбрано: ${_selected.length}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: secondary,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                      ),
+                      const SizedBox(width: 6),
+                      IosCircleIconButton(
+                        icon: Icons.close_rounded,
+                        tooltip: 'Закрыть',
+                        size: 32,
+                        iconSize: 18,
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(
+                  height: 0.75,
+                  thickness: 0.75,
+                  color: AppTheme.glassBorder(context),
+                ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    compactVertical ? 12 : 16,
+                    compactVertical ? 6 : 10,
+                    compactVertical ? 12 : 16,
+                    compactVertical ? 6 : 10,
+                  ),
+                  child: IosSearchBar(
+                    controller: _queryCtrl,
+                    hintText: 'Поиск работ...',
+                    hintColor: hintColor,
+                    height: compactVertical ? 40 : 44,
+                    onChanged: (v) => setState(() => _query = v),
+                  ),
+                ),
+                Expanded(
+                  child: nodes.isEmpty
+                      ? _emptySearchState(
+                          context,
+                          scrollCtrl: scrollCtrl,
+                          secondary: secondary,
+                        )
+                      : ListView.separated(
+                          controller: scrollCtrl,
+                          padding: const EdgeInsets.only(bottom: 24),
+                          itemCount: nodes.length,
+                          separatorBuilder: (_, _) => Divider(
+                            height: 0.75,
+                            thickness: 0.75,
+                            indent: 16,
+                            endIndent: 16,
+                            color: AppTheme.glassBorder(context),
+                          ),
+                          itemBuilder: (_, i) => _buildNode(nodes[i], 0),
+                        ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _emptySearchState(
+    BuildContext context, {
+    required ScrollController scrollCtrl,
+    required Color secondary,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return LayoutBuilder(
+      builder: (_, box) {
+        final compact = box.maxHeight < 185;
+        return SingleChildScrollView(
+          controller: scrollCtrl,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 16 : 24,
+            vertical: compact ? 8 : 20,
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-            child: IosSearchBar(
-              controller: _queryCtrl,
-              hintText: 'Поиск работ...',
-              onChanged: (v) => setState(() => _query = v),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (box.maxHeight - (compact ? 16 : 40))
+                  .clamp(0.0, double.infinity),
+            ),
+            child: Center(
+              child: compact
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        IosSquircleIcon(
+                          icon: Icons.search_off_rounded,
+                          color: secondary,
+                          size: 36,
+                          iconSize: 20,
+                        ),
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Ничего не найдено',
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: cs.onSurface,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Попробуйте изменить поисковый запрос',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  height: 1.3,
+                                  color: secondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IosSquircleIcon(
+                          icon: Icons.search_off_rounded,
+                          color: secondary,
+                          size: 52,
+                          iconSize: 26,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Ничего не найдено',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.25,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Попробуйте изменить поисковый запрос',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.4,
+                            color: secondary,
+                          ),
+                        ),
+                      ],
+                    ),
             ),
           ),
-          Expanded(
-            child: nodes.isEmpty
-                ? IosEmptyState(
-                    icon: Icons.search_off_rounded,
-                    iconColor: cs.onSurfaceVariant,
-                    title: 'Ничего не найдено',
-                    subtitle: 'Попробуйте изменить поисковый запрос',
-                  )
-                : ListView.separated(
-                    controller: scrollCtrl,
-                    padding: const EdgeInsets.only(bottom: 24),
-                    itemCount: nodes.length,
-                    separatorBuilder: (_, _) => Divider(
-                      height: 0.75,
-                      thickness: 0.75,
-                      indent: 16,
-                      endIndent: 16,
-                      color: AppTheme.glassBorder(context),
-                    ),
-                    itemBuilder: (_, i) => _buildNode(nodes[i], 0),
-                  ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 
   Widget _buildNode(_CatalogNode node, int indent) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondary =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+    final narrow = MediaQuery.sizeOf(context).width < 380;
+    final leftPad = (16.0 + indent * (narrow ? 12.0 : 16.0)).clamp(12.0, 56.0);
     final accent = AppTheme.accent(context);
     final isExpanded = _expanded.contains(node.code) || _query.isNotEmpty;
     final isSelected = _selected.contains(node.uuid);
@@ -1520,7 +2250,7 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
             }
           },
           child: Padding(
-            padding: EdgeInsets.fromLTRB(16.0 + indent * 16, 9, 14, 9),
+            padding: EdgeInsets.fromLTRB(leftPad, 9, 14, 9),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1532,7 +2262,7 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
                               ? Icons.expand_more_rounded
                               : Icons.chevron_right_rounded,
                           size: 20,
-                          color: cs.onSurface.withAlpha(130),
+                          color: secondary,
                         )
                       : Icon(
                           isSelected
@@ -1541,7 +2271,7 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
                           size: 20,
                           color: isSelected
                               ? accent
-                              : cs.onSurface.withAlpha(85),
+                              : cs.onSurface.withAlpha(155),
                         ),
                 ),
                 const SizedBox(width: 10),
@@ -1552,16 +2282,15 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
                       Text(
                         node.code,
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 11.5,
                           fontWeight: FontWeight.w600,
-                          color: node.isParent
-                              ? accent
-                              : cs.onSurface.withAlpha(140),
+                          color: node.isParent ? accent : secondary,
                         ),
                       ),
                       const SizedBox(height: 1),
                       Text(
                         node.title,
+                        softWrap: true,
                         style: TextStyle(
                           fontSize: 13.5,
                           height: 1.3,

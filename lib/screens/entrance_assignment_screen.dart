@@ -7,6 +7,7 @@ import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/house_field_label.dart';
 import '../widgets/ios_ui.dart';
 
 /// Адрес остаётся над прокручиваемым содержимым обоих экранов.
@@ -407,12 +408,86 @@ class _EntranceAssignmentScreenState
     return '$error';
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+  }
+
+  Color _warningTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFFFB340) : const Color(0xFF9A3412);
+  }
+
+  bool _fieldLabelFits(
+    BuildContext context,
+    String text,
+    double fieldWidth, {
+    required TextStyle labelStyle,
+    required double horizontalInset,
+  }) {
+    if (!fieldWidth.isFinite) return true;
+    final theme = Theme.of(context);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
+        .merge(theme.inputDecorationTheme.labelStyle)
+        .merge(labelStyle);
+    final unfloatedMaxW =
+        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
+    final unfloated = TextPainter(
+      text: TextSpan(text: text, style: effectiveLabelStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
+    unfloated.dispose();
+    if (!fitsUnfloated) return false;
+
+    final effectiveFloatingStyle = effectiveLabelStyle
+        .merge(theme.inputDecorationTheme.floatingLabelStyle)
+        .copyWith(
+          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
+        );
+    final floatingMaxW =
+        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
+    final floating = TextPainter(
+      text: TextSpan(text: text, style: effectiveFloatingStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsFloating = floating.width <= floatingMaxW;
+    floating.dispose();
+    return fitsFloating;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cs = theme.colorScheme;
     final accent = AppTheme.accent(context);
+    final secondary = _secondaryTextColor(context);
+    final media = MediaQuery.of(context);
+    final textScale = media.textScaler.scale(1.0);
+    final clampedScale = textScale.clamp(1.0, 1.5);
+    final isShort = media.size.height < 420;
+    final resolvedContentPad = theme.inputDecorationTheme.contentPadding
+        ?.resolve(Directionality.of(context));
+    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldLabelStyle = TextStyle(
+      fontSize: 14,
+      letterSpacing: 0,
+      color: secondary,
+    );
+    final compactFieldPad = isShort
+        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
+        : null;
+
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         titleSpacing: 4,
         title: const Text(
@@ -424,23 +499,34 @@ class _EntranceAssignmentScreenState
       ),
       body: Center(
         child: IosAdaptiveBody(
+          maxWidth: 760,
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 48),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Подъезд проставляется лицевым счетам по номеру помещения. '
-                  'В выгрузке это колонка C листа «Жилые помещения» шаблона '
-                  'сведений о МКД: по ней портал связывает квартиру с '
-                  'подъездом.',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: cs.onSurface.withAlpha(155),
-                    height: 1.35,
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: cs.surface.withAlpha(isDark ? 190 : 220),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppTheme.glassBorder(context),
+                    ),
+                  ),
+                  child: Text(
+                    'Подъезд проставляется лицевым счетам по номеру помещения. '
+                    'В выгрузке это колонка C листа «Жилые помещения» шаблона '
+                    'сведений о МКД: по ней портал связывает квартиру с '
+                    'подъездом.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: secondary,
+                      height: 1.42,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
 
                 // Главная кнопка: ничего заполнять не нужно, приложение само
                 // считает подъезды и помещения.
@@ -451,6 +537,7 @@ class _EntranceAssignmentScreenState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           IosSquircleIcon(
                             icon: Icons.auto_awesome_rounded,
@@ -463,25 +550,26 @@ class _EntranceAssignmentScreenState
                               'Не знаете, какие квартиры в каком подъезде?',
                               style: TextStyle(
                                 fontSize: 14.5,
+                                height: 1.28,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 10),
                       Text(
                         'Приложение возьмёт подъезды дома (или их количество из '
                         'карточки) и раскинет помещения подряд и поровну — так '
                         'они и пронумерованы в доме. Нежилые помещения не '
                         'трогает: у них своя нумерация.',
                         style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurface.withAlpha(170),
-                          height: 1.35,
+                          fontSize: 13,
+                          color: secondary,
+                          height: 1.42,
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 14),
                       _buttons(
                         OutlinedButton(
                           onPressed: _busy
@@ -499,62 +587,138 @@ class _EntranceAssignmentScreenState
                     ],
                   ),
                 ),
-                const SizedBox(height: 20),
-                const IosSectionHeader(
-                  'Или задайте диапазоны вручную',
-                  padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
-                ),
-
-                IosGlassCard(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                const SizedBox(height: 22),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      _buttons(
-                        TextField(
-                          controller: _total,
-                          enabled: !_busy,
-                          onChanged: _onInput,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          decoration: InputDecoration(
-                            labelText: 'Всего квартир в доме',
-                            helperText: _placedCount == null
-                                ? null
-                                : 'Размещено помещений: $_placedCount',
-                            helperMaxLines: 2,
-                            isDense: true,
+                      Icon(Icons.tune_rounded, size: 18, color: accent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Или задайте диапазоны вручную',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            height: 1.25,
+                            fontWeight: FontWeight.w700,
+                            color: cs.onSurface,
                           ),
-                        ),
-                        OutlinedButton(
-                          onPressed: _busy ? null : _splitEvenly,
-                          child: const Text('Разбить поровну'),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      for (var i = 0; i < _rows.length; i++) _rowEditor(i),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: _busy
-                              ? null
-                              : () => setState(() {
-                                  _invalidate();
-                                  _rows.add(_Row(''));
-                                }),
-                          icon: const Icon(Icons.add_rounded, size: 18),
-                          label: const Text('Ещё подъезд'),
                         ),
                       ),
                     ],
                   ),
                 ),
 
+                IosGlassCard(
+                  padding: EdgeInsets.fromLTRB(
+                    14,
+                    textScale >= 1.3 ? 18 : 14,
+                    14,
+                    14,
+                  ),
+                  child: LayoutBuilder(
+                    builder: (cardCtx, cardBox) {
+                      final totalW = cardBox.maxWidth < 360
+                          ? cardBox.maxWidth
+                          : (cardBox.maxWidth - 10) / 2;
+                      final totalUseExternal = !_fieldLabelFits(
+                        cardCtx,
+                        'Всего квартир в доме',
+                        totalW,
+                        labelStyle: fieldLabelStyle,
+                        horizontalInset: fieldHorizontalInset,
+                      );
+                      final totalField = TextField(
+                        controller: _total,
+                        enabled: !_busy,
+                        onChanged: _onInput,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        scrollPadding: EdgeInsets.fromLTRB(
+                          20,
+                          (totalUseExternal ? 34.0 : 22.0) * clampedScale,
+                          20,
+                          12,
+                        ),
+                        decoration: InputDecoration(
+                          floatingLabelStyle: houseFieldLabel(context),
+                          labelText:
+                              totalUseExternal ? null : 'Всего квартир в доме',
+                          labelStyle: fieldLabelStyle,
+                          helperText: _placedCount == null
+                              ? null
+                              : 'Размещено помещений: $_placedCount',
+                          helperMaxLines: 3,
+                          helperStyle: TextStyle(
+                            fontSize: 12,
+                            color: secondary,
+                          ),
+                          isDense: true,
+                          contentPadding: compactFieldPad,
+                        ),
+                      );
+                      final totalInput = totalUseExternal
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Всего квартир в доме',
+                                  softWrap: true,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.28,
+                                    fontWeight: FontWeight.w600,
+                                    color: cs.onSurface,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                totalField,
+                              ],
+                            )
+                          : totalField;
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buttons(
+                            totalInput,
+                            OutlinedButton(
+                              onPressed: _busy ? null : _splitEvenly,
+                              child: const Text('Разбить поровну'),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          for (var i = 0; i < _rows.length; i++) _rowEditor(i),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () => setState(() {
+                                      _invalidate();
+                                      _rows.add(_Row(''));
+                                    }),
+                              icon: const Icon(Icons.add_rounded, size: 18),
+                              label: const Text('Ещё подъезд'),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+
                 const SizedBox(height: 12),
                 IosGlassCard(
                   child: SwitchListTile.adaptive(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
                     value: _overwrite,
                     onChanged: _busy
                         ? null
@@ -569,12 +733,16 @@ class _EntranceAssignmentScreenState
                         fontWeight: FontWeight.w500,
                       ),
                     ),
-                    subtitle: Text(
-                      'По умолчанию счёт с уже указанным подъездом не трогаем: '
-                      'его могли поправить вручную.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurface.withAlpha(145),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        'По умолчанию счёт с уже указанным подъездом не трогаем: '
+                        'его могли поправить вручную.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.38,
+                          color: secondary,
+                        ),
                       ),
                     ),
                   ),
@@ -627,6 +795,21 @@ class _EntranceAssignmentScreenState
 
   Widget _rowEditor(int index) {
     final row = _rows[index];
+    final secondary = _secondaryTextColor(context);
+    final warningColor = _warningTextColor(context);
+    final media = MediaQuery.of(context);
+    final textScale = media.textScaler.scale(1.0);
+    final clampedScale = textScale.clamp(1.0, 1.5);
+    final isShort = media.size.height < 420;
+    final fieldLabelStyle = TextStyle(
+      fontSize: 14,
+      letterSpacing: 0,
+      color: secondary,
+    );
+    final compactFieldPad = isShort
+        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
+        : null;
+
     Widget field(
       String label,
       TextEditingController ctrl, {
@@ -640,7 +823,19 @@ class _EntranceAssignmentScreenState
         inputFormatters: number
             ? [FilteringTextInputFormatter.digitsOnly]
             : null,
-        decoration: InputDecoration(labelText: label, isDense: true),
+        scrollPadding: EdgeInsets.fromLTRB(
+          20,
+          22.0 * clampedScale,
+          20,
+          12,
+        ),
+        decoration: InputDecoration(
+          floatingLabelStyle: houseFieldLabel(context),
+          labelText: label,
+          labelStyle: fieldLabelStyle,
+          isDense: true,
+          contentPadding: compactFieldPad,
+        ),
       );
     }
 
@@ -664,7 +859,13 @@ class _EntranceAssignmentScreenState
         final to = field('по кв.', row.to);
         final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
         if (constraints.maxWidth < 240 * scale) {
-          return Column(children: [from, const SizedBox(height: 8), to]);
+          return Column(
+            children: [
+              from,
+              SizedBox(height: scale >= 1.3 ? 12 : 8),
+              to,
+            ],
+          );
         }
         return Row(
           children: [
@@ -691,26 +892,31 @@ class _EntranceAssignmentScreenState
 
     return Padding(
       key: ObjectKey(row),
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (index > 0) ...[
+            Divider(
+              height: 1,
+              color: AppTheme.glassBorder(context),
+            ),
+            const SizedBox(height: 10),
+          ],
           Padding(
-            padding: const EdgeInsets.only(bottom: 4),
+            padding: EdgeInsets.only(bottom: textScale >= 1.3 ? 14 : 10),
             child: Text(
               'Строка ${index + 1}',
               style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: displayError != null
-                    ? AppTheme.orange(context)
-                    : Theme.of(context).colorScheme.onSurfaceVariant,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: displayError != null ? warningColor : secondary,
               ),
             ),
           ),
           LayoutBuilder(
             builder: (_, constraints) {
-              if (constraints.maxWidth < 380) {
+              if (constraints.maxWidth < 380 * clampedScale) {
                 return Column(
                   children: [
                     Row(
@@ -719,14 +925,17 @@ class _EntranceAssignmentScreenState
                         remove,
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    SizedBox(height: textScale >= 1.3 ? 12 : 8),
                     limits,
                   ],
                 );
               }
               return Row(
                 children: [
-                  SizedBox(width: 112, child: entrance),
+                  SizedBox(
+                    width: (112 * textScale).clamp(112.0, 168.0),
+                    child: entrance,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(child: limits),
                   remove,
@@ -736,14 +945,15 @@ class _EntranceAssignmentScreenState
           ),
           if (displayError != null)
             Padding(
-              padding: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.only(top: 5),
               child: Text(
                 displayError,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 12.5,
+                  height: 1.35,
                   color: _rowErrors[index] != null
                       ? AppTheme.red(context)
-                      : AppTheme.orange(context),
+                      : warningColor,
                 ),
               ),
             ),
@@ -761,6 +971,8 @@ class _EntranceAssignmentScreenState
     final without = result['without_entrance'] ?? 0;
     final blocked = (result['blocked_by_filled'] as num?)?.toInt() ?? 0;
     final same = (result['already_same'] as num?)?.toInt() ?? 0;
+    final secondary = _secondaryTextColor(context);
+    final warningColor = _warningTextColor(context);
 
     return IosGlassCard(
       tintColor: AppTheme.accent(context),
@@ -782,8 +994,9 @@ class _EntranceAssignmentScreenState
                 : 'Подъезд проставлен: $updated. Оставлено как есть: $kept. '
                       'Без подъезда: $without.',
             style: TextStyle(
-              fontSize: 12.5,
-              color: cs.onSurface.withAlpha(185),
+              fontSize: 13,
+              height: 1.38,
+              color: secondary,
             ),
           ),
           // ПОЧЕМУ НИЧЕГО НЕ ИЗМЕНИЛОСЬ — сразу под числами.
@@ -797,7 +1010,12 @@ class _EntranceAssignmentScreenState
             Text(
               'У $blocked помещений подъезд уже заполнен другим значением, '
               'а перезапись выключена.',
-              style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                fontWeight: FontWeight.w500,
+                color: warningColor,
+              ),
             ),
             Align(
               alignment: Alignment.centerLeft,

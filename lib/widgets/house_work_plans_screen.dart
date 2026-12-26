@@ -380,6 +380,41 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
     _load();
   }
 
+  Future<void> _pickYear() async {
+    if (_loading || _saving || _autoFilling) return;
+    final firstYear = _year < 2000 ? _year : 2000;
+    final lastYear = _year > 2100 ? _year : 2100;
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (ctx) {
+        final screenH = MediaQuery.sizeOf(ctx).height;
+        final pickerH = (screenH * 0.55).clamp(160.0, 300.0);
+        return AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          title: const Text('Выберите год'),
+          content: SizedBox(
+            width: 300,
+            height: pickerH,
+            child: YearPicker(
+              firstDate: DateTime(firstYear),
+              lastDate: DateTime(lastYear),
+              selectedDate: DateTime(_year),
+              onChanged: (dt) => Navigator.of(ctx).pop(dt.year),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Отмена'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || picked == null || picked == _year) return;
+    await _changeYear(picked - _year);
+  }
+
   void _toast(String text, Color color) {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
@@ -433,7 +468,9 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w400,
-                color: cs.onSurface.withAlpha(140),
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFFC7C7CC)
+                    : const Color(0xFF484850),
               ),
             ),
           ],
@@ -496,17 +533,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
-                    ? IosEmptyState(
-                        icon: Icons.error_outline_rounded,
-                        iconColor: AppTheme.red(context),
-                        title: 'Ошибка загрузки',
-                        subtitle: _error!,
-                        action: FilledButton.icon(
-                          onPressed: _load,
-                          icon: const Icon(Icons.refresh_rounded, size: 18),
-                          label: const Text('Повторить'),
-                        ),
-                      )
+                    ? _errorState()
                     : _items.isEmpty
                         ? _emptyState()
                         : _buildList(),
@@ -584,9 +611,132 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
     );
   }
 
+  Widget _errorState() {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cs = theme.colorScheme;
+    final secondary =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+    final red = AppTheme.red(context);
+
+    return LayoutBuilder(
+      builder: (ctx, box) {
+        final compact = box.maxHeight < 260;
+        final retryBtn = FilledButton.icon(
+          onPressed: _load,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Повторить'),
+        );
+
+        return SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 16 : 24,
+            vertical: compact ? 10 : 20,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (box.maxHeight - (compact ? 20 : 40))
+                  .clamp(0.0, double.infinity),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: compact ? 520 : 400),
+                child: compact
+                    ? IosGlassCard(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                IosSquircleIcon(
+                                  icon: Icons.error_outline_rounded,
+                                  color: red,
+                                  size: 36,
+                                  iconSize: 20,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Ошибка загрузки',
+                                    style: TextStyle(
+                                      color: cs.onSurface,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.25,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              _error!,
+                              softWrap: true,
+                              style: TextStyle(
+                                color: secondary,
+                                fontSize: 13.5,
+                                height: 1.4,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: retryBtn,
+                            ),
+                          ],
+                        ),
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.error_outline_rounded,
+                            color: red,
+                            size: 56,
+                            iconSize: 28,
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            'Ошибка загрузки',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: cs.onSurface,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _error!,
+                            textAlign: TextAlign.center,
+                            softWrap: true,
+                            style: TextStyle(
+                              color: secondary,
+                              fontSize: 14,
+                              height: 1.42,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          retryBtn,
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _yearSelector() {
     final cs = Theme.of(context).colorScheme;
     final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final tightYear = width < 360 && textScale > 1.25;
     final hPad = AppTheme.pageHorizontalPadding(width);
 
     return IosAdaptiveBody(
@@ -595,7 +745,10 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
       child: Padding(
         padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 4),
         child: IosGlassCard(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: EdgeInsets.symmetric(
+            horizontal: tightYear ? 6 : 10,
+            vertical: 8,
+          ),
           child: Row(
             children: [
               IosCircleIconButton(
@@ -604,32 +757,69 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
                 onPressed: _loading ? null : () => _changeYear(-1),
               ),
               Expanded(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      Icons.calendar_month_rounded,
-                      size: 18,
-                      color: AppTheme.systemIndigo,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '$_year год',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.2,
-                        color: cs.onSurface,
+                child: Center(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Tooltip(
+                      message: 'Выбрать год',
+                      child: InkWell(
+                        key: const ValueKey('work_plan_year_picker_btn'),
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: (_loading || _saving || _autoFilling)
+                            ? null
+                            : _pickYear,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 40),
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: tightYear ? 4 : 10,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.calendar_month_rounded,
+                                  size: tightYear ? 16 : 18,
+                                  color: AppTheme.systemIndigo,
+                                ),
+                                SizedBox(width: tightYear ? 4 : 6),
+                                Flexible(
+                                  child: Text(
+                                    '$_year год',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: tightYear ? 14.5 : 16,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.2,
+                                      color: cs.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                if (!tightYear) ...[
+                                  const SizedBox(width: 2),
+                                  Icon(
+                                    Icons.arrow_drop_down_rounded,
+                                    size: 20,
+                                    color: cs.onSurface.withAlpha(170),
+                                  ),
+                                ],
+                                if (!_loading && _error == null) ...[
+                                  SizedBox(width: tightYear ? 4 : 6),
+                                  IosStatusPill(
+                                    label: '${_items.length}',
+                                    color: AppTheme.systemIndigo,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    if (!_loading && _error == null) ...[
-                      const SizedBox(width: 10),
-                      IosStatusPill(
-                        label: '${_items.length}',
-                        color: AppTheme.systemIndigo,
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
               ),
               IosCircleIconButton(
@@ -885,6 +1075,96 @@ class _PlanCardState extends State<_PlanCard> {
     'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек',
   ];
 
+  static const _monthFullNames = [
+    'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
+    'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь',
+  ];
+
+  static final _fullDateRe = RegExp(r'^(\d{2})\.(\d{2})\.(\d{4})$');
+
+  static String _formatDay(int year, int month, int day) =>
+      '${day.toString().padLeft(2, '0')}.'
+      '${month.toString().padLeft(2, '0')}.$year';
+
+  static DateTime? _parseFullDate(String raw) {
+    final m = _fullDateRe.firstMatch(raw.trim());
+    if (m == null) return null;
+    final d = int.parse(m.group(1)!);
+    final mo = int.parse(m.group(2)!);
+    final y = int.parse(m.group(3)!);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    final dt = DateTime(y, mo, d);
+    if (dt.year != y || dt.month != mo || dt.day != d) return null;
+    return dt;
+  }
+
+  static List<String> _extractFullDateTokens(String raw) {
+    final out = <String>[];
+    for (final part in raw.split(';')) {
+      final token = part.trim();
+      if (_parseFullDate(token) != null) {
+        out.add(token);
+      }
+    }
+    return out;
+  }
+
+  void _removeDateToken(int month, String tokenToRemove) {
+    final raw = _controllers[month]!.text;
+    var removed = false;
+    final remaining = <String>[];
+    for (final part in raw.split(';')) {
+      final trimmed = part.trim();
+      if (trimmed.isEmpty) continue;
+      if (!removed && trimmed == tokenToRemove) {
+        removed = true;
+        continue;
+      }
+      remaining.add(trimmed);
+    }
+    _controllers[month]!.text = remaining.join(';');
+    _apply(month);
+  }
+
+  Future<void> _pickMonthDates(int month) async {
+    final raw = _controllers[month]!.text.trim();
+    final initialDays = <int>{};
+    final otherTokens = <String>[];
+    final isNumeric = RegExp(r'^\d{1,2}$').hasMatch(raw);
+
+    if (raw.isNotEmpty && !isNumeric) {
+      for (final part in raw.split(';')) {
+        final token = part.trim();
+        if (token.isEmpty) continue;
+        final dt = _parseFullDate(token);
+        if (dt != null && dt.year == widget.year && dt.month == month) {
+          initialDays.add(dt.day);
+        } else {
+          otherTokens.add(token);
+        }
+      }
+    }
+
+    final result = await showDialog<List<int>>(
+      context: context,
+      builder: (ctx) => _MonthMultiDateDialog(
+        year: widget.year,
+        month: month,
+        monthName: _monthFullNames[month - 1],
+        initialDays: initialDays,
+        existingNumeric: isNumeric ? raw : null,
+      ),
+    );
+    if (!mounted || result == null) return;
+
+    final formatted = [
+      ...otherTokens,
+      for (final day in result) _formatDay(widget.year, month, day),
+    ];
+    _controllers[month]!.text = formatted.join(';');
+    _apply(month);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1008,7 +1288,9 @@ class _PlanCardState extends State<_PlanCard> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
-                          color: cs.onSurface.withAlpha(130),
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFFC7C7CC)
+                              : const Color(0xFF484850),
                         ),
                       ),
                     ],
@@ -1049,16 +1331,24 @@ class _PlanCardState extends State<_PlanCard> {
             const SizedBox(height: 12),
             LayoutBuilder(
               builder: (context, constraints) {
-                final cols = constraints.maxWidth >= 680 ? 6 : 4;
+                final textScale =
+                    MediaQuery.textScalerOf(context).scale(14) / 14.0;
+                final effectiveWidth = constraints.maxWidth / textScale;
+                final cols = effectiveWidth >= 780
+                    ? 3
+                    : effectiveWidth >= 480
+                        ? 2
+                        : 1;
                 final rows = 12 ~/ cols;
                 return Column(
                   children: [
                     for (int row = 0; row < rows; row++) ...[
                       if (row > 0) const SizedBox(height: 8),
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           for (int col = 0; col < cols; col++) ...[
-                            if (col > 0) const SizedBox(width: 8),
+                            if (col > 0) const SizedBox(width: 10),
                             Expanded(
                               child: _monthField(row * cols + col + 1),
                             ),
@@ -1070,13 +1360,16 @@ class _PlanCardState extends State<_PlanCard> {
                 );
               },
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Text(
               'Число (0-99) или даты ДД.ММ.ГГГГ через ;'
               '${widget.templateMonths.isNotEmpty && widget.templateMonths.length < 12 ? '\nВыгружаемые месяцы — ${widget.templateMonths.map((m) => _monthNames[m - 1]).join(', ')}' : ''}',
               style: TextStyle(
-                fontSize: 11.5,
-                color: cs.onSurface.withAlpha(120),
+                fontSize: 12,
+                height: 1.35,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFFC7C7CC)
+                    : const Color(0xFF484850),
               ),
             ),
           ],
@@ -1086,19 +1379,345 @@ class _PlanCardState extends State<_PlanCard> {
   }
 
   Widget _monthField(int month) {
-    return TextField(
-      controller: _controllers[month],
-      onChanged: (_) => _apply(month),
-      style: const TextStyle(fontSize: 12.5),
-      decoration: InputDecoration(
-        labelText: _monthNames[month - 1],
-        labelStyle: const TextStyle(fontSize: 11),
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final secondaryText =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+    final hintColor =
+        isDark ? const Color(0xFFA8A8B0) : const Color(0xFF5A5A64);
+    final accent = AppTheme.accent(context);
+    final raw = _controllers[month]!.text;
+    final filled = raw.trim().isNotEmpty;
+    final dates = _extractFullDateTokens(raw);
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(minWidth: 38 * textScale),
+              child: Text(
+                _monthNames[month - 1],
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: filled ? accent : secondaryText,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: TextField(
+                key: ValueKey('work_plan_month_field_$month'),
+                controller: _controllers[month],
+                onChanged: (_) => _apply(month),
+                minLines: 1,
+                maxLines: null,
+                style: const TextStyle(fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: '0–99 или даты',
+                  hintStyle: TextStyle(fontSize: 12, color: hintColor),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(
+                      AppTheme.fieldCornerRadius,
+                    ),
+                  ),
+                  suffixIcon: IconButton(
+                    key: ValueKey('work_plan_month_cal_$month'),
+                    tooltip: 'Выбрать даты: ${_monthFullNames[month - 1]}',
+                    constraints: const BoxConstraints(
+                      minWidth: 38,
+                      minHeight: 38,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      Icons.calendar_today_rounded,
+                      size: 17,
+                      color: filled ? accent : secondaryText,
+                    ),
+                    onPressed: () => _pickMonthDates(month),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (dates.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final token in dates)
+                  InputChip(
+                    key: ValueKey('work_plan_date_chip_${month}_$token'),
+                    label: Text(
+                      token,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    deleteIcon: const Icon(Icons.close_rounded, size: 15),
+                    deleteButtonTooltipMessage: 'Убрать дату $token',
+                    onDeleted: () => _removeDateToken(month, token),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: accent.withAlpha(isDark ? 42 : 22),
+                    side: BorderSide(color: accent.withAlpha(isDark ? 110 : 80)),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Диалог выбора нескольких дат одного месяца для плана работ.
+class _MonthMultiDateDialog extends StatefulWidget {
+  final int year;
+  final int month;
+  final String monthName;
+  final Set<int> initialDays;
+  final String? existingNumeric;
+
+  const _MonthMultiDateDialog({
+    required this.year,
+    required this.month,
+    required this.monthName,
+    required this.initialDays,
+    this.existingNumeric,
+  });
+
+  @override
+  State<_MonthMultiDateDialog> createState() => _MonthMultiDateDialogState();
+}
+
+class _MonthMultiDateDialogState extends State<_MonthMultiDateDialog> {
+  static const _weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+  late final Set<int> _selectedDays;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedDays = Set<int>.from(widget.initialDays);
+  }
+
+  String _fmt(int day) =>
+      '${day.toString().padLeft(2, '0')}.'
+      '${widget.month.toString().padLeft(2, '0')}.${widget.year}';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final secondaryText =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+    final accent = AppTheme.accent(context);
+
+    final daysInMonth = DateUtils.getDaysInMonth(widget.year, widget.month);
+    final leadingBlanks = DateTime(widget.year, widget.month, 1).weekday - 1;
+    final totalCells = leadingBlanks + daysInMonth;
+    final rowCount = (totalCells + 6) ~/ 7;
+    final sortedDays = _selectedDays.toList()..sort();
+    final canApply = widget.existingNumeric == null || _selectedDays.isNotEmpty;
+
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+      contentPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('${widget.monthName} ${widget.year}'),
+          const SizedBox(height: 2),
+          Text(
+            'Выберите одну или несколько дат',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w400,
+              color: secondaryText,
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.existingNumeric != null) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      'Сейчас указано число: ${widget.existingNumeric}. Выбор дат заменит его.',
+                      style: TextStyle(fontSize: 12, color: secondaryText),
+                    ),
+                  ),
+                ],
+                Row(
+                  children: [
+                    for (final wd in _weekdays)
+                      Expanded(
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Text(
+                              wd,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: secondaryText,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                for (int r = 0; r < rowCount; r++)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        for (int c = 0; c < 7; c++)
+                          Expanded(
+                            child: Builder(
+                              builder: (_) {
+                                final idx = r * 7 + c;
+                                final day = idx - leadingBlanks + 1;
+                                if (day < 1 || day > daysInMonth) {
+                                  return const SizedBox(height: 36);
+                                }
+                                final selected = _selectedDays.contains(day);
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 1.5,
+                                  ),
+                                  child: Material(
+                                    color: selected
+                                        ? accent
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: InkWell(
+                                      key: ValueKey('month_cal_day_$day'),
+                                      borderRadius: BorderRadius.circular(10),
+                                      onTap: () => setState(() {
+                                        if (selected) {
+                                          _selectedDays.remove(day);
+                                        } else {
+                                          _selectedDays.add(day);
+                                        }
+                                      }),
+                                      child: Container(
+                                        constraints: const BoxConstraints(
+                                          minHeight: 36,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 4,
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: Text(
+                                          '$day',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: selected
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: selected
+                                                ? Colors.white
+                                                : cs.onSurface,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 10),
+                if (sortedDays.isEmpty)
+                  Text(
+                    'Даты не выбраны',
+                    style: TextStyle(fontSize: 12, color: secondaryText),
+                  )
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final day in sortedDays)
+                        InputChip(
+                          label: Text(
+                            _fmt(day),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          deleteIcon: const Icon(Icons.close_rounded, size: 15),
+                          onDeleted: () =>
+                              setState(() => _selectedDays.remove(day)),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          backgroundColor: accent.withAlpha(isDark ? 42 : 22),
+                          side: BorderSide(
+                            color: accent.withAlpha(isDark ? 110 : 80),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
+      actions: [
+        if (_selectedDays.isNotEmpty)
+          TextButton(
+            key: const ValueKey('month_cal_clear_btn'),
+            onPressed: () => setState(() => _selectedDays.clear()),
+            child: const Text('Очистить'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          key: const ValueKey('month_cal_apply_btn'),
+          onPressed: canApply
+              ? () => Navigator.of(context).pop(sortedDays)
+              : null,
+          child: const Text('Применить'),
+        ),
+      ],
     );
   }
 }

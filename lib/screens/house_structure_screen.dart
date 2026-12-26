@@ -10,6 +10,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/house_field_label.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/select_with_custom_input.dart';
 import 'announcement_editor_screen.dart';
@@ -141,9 +142,15 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
     return '${used.length + 1}';
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+  }
+
   @override
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).width < 480;
+    final secondary = _secondaryTextColor(context);
     final canAnnounce = ref.watch(permissionStateProvider)
         .hasPermission(PermissionKey.announcementCreate);
     void openAnnouncement() {
@@ -161,9 +168,16 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        titleSpacing: 4,
-        title: const Text('Подъезды и лифты',
-            maxLines: 2, style: TextStyle(fontSize: 17, height: 1.15)),
+        centerTitle: compact ? false : null,
+        titleSpacing: compact ? 8 : 4,
+        title: Padding(
+          padding: EdgeInsets.only(right: compact ? 10 : 0),
+          child: const Text(
+            'Подъезды и лифты',
+            maxLines: 2,
+            style: TextStyle(fontSize: 17, height: 1.15),
+          ),
+        ),
         actions: [
           if (canAnnounce && !compact) ...[
             IosCircleIconButton(
@@ -245,15 +259,24 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.orange(context),
-                  title: 'Ошибка загрузки',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
+              ? LayoutBuilder(
+                  builder: (ctx, box) => SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: box.maxHeight),
+                      child: IosEmptyState(
+                        icon: Icons.error_outline_rounded,
+                        iconColor: AppTheme.orange(context),
+                        title: 'Ошибка загрузки',
+                        subtitle: _error!,
+                        subtitleColor: secondary,
+                        action: FilledButton.icon(
+                          onPressed: _load,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Повторить'),
+                        ),
+                      ),
+                    ),
                   ),
                 )
               : RefreshIndicator(
@@ -303,6 +326,10 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
 
   Widget _entrancesSection() {
     final accent = AppTheme.accent(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
+    final pillColor = isDark ? const Color(0xFF54A8FF) : accent;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -312,21 +339,27 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
           subtitle: 'Лист «Подъезды» шаблона ГИС ЖКХ',
           icon: Icons.door_front_door_rounded,
           color: accent,
+          pillColor: pillColor,
           addTooltip: 'Добавить подъезд',
+          showAddButton: _entrances.isNotEmpty,
           onAdd: () => _editEntrance(),
         ),
         if (_entrances.isEmpty)
           IosGlassCard(
-            child: IosEmptyState(
-              icon: Icons.door_front_door_rounded,
-              iconColor: accent,
-              title: 'Подъезды не заведены',
-              subtitle: 'В выгрузку попадёт нумерация 1..N по количеству из '
-                  'карточки дома.',
-              action: FilledButton.icon(
-                onPressed: _busy ? null : () => _editEntrance(),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('Добавить подъезд'),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 248),
+              child: IosEmptyState(
+                icon: Icons.door_front_door_rounded,
+                iconColor: accent,
+                title: 'Подъезды не заведены',
+                subtitle: 'В выгрузку попадёт нумерация 1..N по количеству из '
+                    'карточки дома.',
+                subtitleColor: secondary,
+                action: FilledButton.icon(
+                  onPressed: _busy ? null : () => _editEntrance(),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Добавить подъезд'),
+                ),
               ),
             ),
           )
@@ -344,12 +377,68 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
         // их сотня, поэтому распределяем диапазонами.
         IosGroupedSection(
           children: [
-            IosNavTile(
-              icon: Icons.format_list_numbered_rounded,
-              iconColor: AppTheme.green(context),
-              title: 'Квартиры по подъездам',
-              subtitle: 'Распределить диапазоны квартир для листа «Жилые помещения»',
-              onTap: _busy ? null : _openAssignment,
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _busy ? null : _openAssignment,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: IosSquircleIcon(
+                          icon: Icons.format_list_numbered_rounded,
+                          color: AppTheme.green(context),
+                          size: 32,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Квартиры по подъездам',
+                              softWrap: true,
+                              style: TextStyle(
+                                color: cs.onSurface,
+                                fontSize: 15.5,
+                                height: 1.25,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.15,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              'Диапазоны квартир для листа «Жилые помещения»',
+                              softWrap: true,
+                              style: TextStyle(
+                                color: secondary,
+                                fontSize: 13,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: secondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ],
         ),
@@ -358,6 +447,10 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
   }
 
   Widget _liftsSection() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondary = _secondaryTextColor(context);
+    final indigoPill =
+        isDark ? const Color(0xFF9391FF) : const Color(0xFF4745C8);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -367,20 +460,26 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
           subtitle: 'Листы «Лифты» и «Информация о лифтах»',
           icon: Icons.elevator_rounded,
           color: AppTheme.systemIndigo,
+          pillColor: indigoPill,
           addTooltip: 'Добавить лифт',
+          showAddButton: _lifts.isNotEmpty,
           onAdd: () => _editLift(),
         ),
         if (_lifts.isEmpty)
           IosGlassCard(
-            child: IosEmptyState(
-              icon: Icons.elevator_rounded,
-              iconColor: AppTheme.systemIndigo,
-              title: 'Лифтов нет',
-              subtitle: 'Лист «Лифты» шаблона ГИС ЖКХ останется пустым.',
-              action: FilledButton.icon(
-                onPressed: _busy ? null : () => _editLift(),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('Добавить лифт'),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 248),
+              child: IosEmptyState(
+                icon: Icons.elevator_rounded,
+                iconColor: AppTheme.systemIndigo,
+                title: 'Лифтов нет',
+                subtitle: 'Лист «Лифты» шаблона ГИС ЖКХ останется пустым.',
+                subtitleColor: secondary,
+                action: FilledButton.icon(
+                  onPressed: _busy ? null : () => _editLift(),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Добавить лифт'),
+                ),
               ),
             ),
           )
@@ -442,15 +541,27 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
     required String subtitle,
     required IconData icon,
     required Color color,
+    required Color pillColor,
     required String addTooltip,
+    required bool showAddButton,
     required VoidCallback onAdd,
   }) {
     final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 2, 2, 10),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IosSquircleIcon(icon: icon, color: color, size: 30, iconSize: 17),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: IosSquircleIcon(
+              icon: icon,
+              color: color,
+              size: 30,
+              iconSize: 17,
+            ),
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -468,27 +579,29 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
                       ),
                     )),
                     const SizedBox(width: 8),
-                    IosStatusPill(label: '$count', color: color),
+                    IosStatusPill(label: '$count', color: pillColor),
                   ],
                 ),
                 const SizedBox(height: 2),
                 Text(
                   subtitle,
                   style: TextStyle(
-                    fontSize: 12,
-                    color: cs.onSurface.withAlpha(130),
+                    fontSize: 12.5,
+                    height: 1.35,
+                    color: secondary,
                   ),
                 ),
               ],
             ),
           ),
-          IosCircleIconButton(
-            icon: Icons.add_rounded,
-            tooltip: addTooltip,
-            size: 32,
-            iconSize: 18,
-            onPressed: _busy ? null : onAdd,
-          ),
+          if (showAddButton)
+            IosCircleIconButton(
+              icon: Icons.add_rounded,
+              tooltip: addTooltip,
+              size: 32,
+              iconSize: 18,
+              onPressed: _busy ? null : onAdd,
+            ),
         ],
       ),
     );
@@ -965,6 +1078,81 @@ class _EntranceDialog extends StatefulWidget {
   State<_EntranceDialog> createState() => _EntranceDialogState();
 }
 
+const _structureYearMin = 1600;
+const _structureYearMax = 2200;
+
+Future<({bool cleared, int? year})?> _showHouseYearPicker(
+  BuildContext context, {
+  required String title,
+  required int? currentYear,
+  int? fallbackYear,
+}) {
+  final nowYear = DateTime.now().year.clamp(
+    _structureYearMin,
+    _structureYearMax,
+  );
+  final seedYear = (currentYear != null &&
+          currentYear >= _structureYearMin &&
+          currentYear <= _structureYearMax)
+      ? currentYear
+      : ((fallbackYear != null &&
+              fallbackYear >= _structureYearMin &&
+              fallbackYear <= _structureYearMax)
+          ? fallbackYear
+          : nowYear);
+
+  return showDialog<({bool cleared, int? year})>(
+    context: context,
+    builder: (dialogCtx) {
+      final dialogTheme = Theme.of(dialogCtx);
+      final media = MediaQuery.sizeOf(dialogCtx);
+      final pickerHeight = (media.height * 0.45).clamp(140.0, 280.0);
+      final pickerWidth = (media.width - 72).clamp(220.0, 320.0);
+
+      return AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+        contentPadding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+        actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        title: Text(
+          title,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: dialogTheme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        content: SizedBox(
+          width: pickerWidth,
+          height: pickerHeight,
+          child: YearPicker(
+            firstDate: DateTime(_structureYearMin),
+            lastDate: DateTime(_structureYearMax),
+            currentDate: DateTime(nowYear),
+            selectedDate: DateTime(seedYear),
+            onChanged: (date) => Navigator.of(
+              dialogCtx,
+            ).pop((cleared: false, year: date.year)),
+          ),
+        ),
+        actions: [
+          if (currentYear != null)
+            TextButton(
+              onPressed: () => Navigator.of(
+                dialogCtx,
+              ).pop((cleared: true, year: null)),
+              child: const Text('Очистить'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Отмена'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 class _EntranceDialogState extends State<_EntranceDialog> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _number;
@@ -993,11 +1181,32 @@ class _EntranceDialogState extends State<_EntranceDialog> {
     super.dispose();
   }
 
+  Future<void> _pickYear() async {
+    final result = await _showHouseYearPicker(
+      context,
+      title: 'Год постройки',
+      currentYear: int.tryParse(_year.text.trim()),
+      fallbackYear: widget.houseYearBuilt,
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _year.text = result.cleared ? '' : '${result.year}';
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cs = theme.colorScheme;
     final orange = AppTheme.orange(context);
-    final yearValue = int.tryParse(_year.text);
+    final secondaryColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+    final placeholderColor =
+        isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
+    final warnText = isDark ? orange : const Color(0xFF994600);
+    final yearText = _year.text.trim();
+    final yearValue = int.tryParse(yearText);
     final yearBelowHouse = yearValue != null &&
         widget.houseYearBuilt != null &&
         yearValue < widget.houseYearBuilt!;
@@ -1014,7 +1223,7 @@ class _EntranceDialogState extends State<_EntranceDialog> {
           IosSheetHeader(
             showHandle: false,
             title: title,
-            subtitle: 'Лист «Подъезды» шаблона ГИС ЖКХ',
+            subtitle: 'ГИС ЖКХ · Подъезды',
             icon: Icons.door_front_door_rounded,
             iconColor: AppTheme.accent(context),
             onClose: () => Navigator.of(context).pop(),
@@ -1030,10 +1239,12 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                     TextFormField(
                       controller: _number,
                       autofocus: true,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
+                        floatingLabelStyle: houseFieldLabel(context),
                         labelText: 'Номер подъезда *',
-                        helperText: 'Обязательное поле портала. По нему к '
-                            'подъезду привязываются лифты',
+                        helperText:
+                            'По этому номеру ГИС ЖКХ связывает лифты с подъездом.',
+                        helperStyle: TextStyle(color: secondaryColor),
                         helperMaxLines: 3,
                       ),
                       validator: (v) => (v ?? '').trim().isEmpty
@@ -1048,7 +1259,8 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                         FilteringTextInputFormatter.digitsOnly,
                         LengthLimitingTextInputFormatter(3),
                       ],
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
+                        floatingLabelStyle: houseFieldLabel(context),
                         labelText: 'Этажность',
                         suffixText: 'эт.',
                       ),
@@ -1056,22 +1268,45 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _year,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.digitsOnly,
-                        LengthLimitingTextInputFormatter(4),
-                      ],
+                      readOnly: true,
+                      showCursor: false,
+                      enableInteractiveSelection: false,
+                      onTap: _pickYear,
                       decoration: InputDecoration(
+                        floatingLabelBehavior: FloatingLabelBehavior.always,
+                        floatingLabelStyle: houseFieldLabel(context),
                         labelText: 'Год постройки',
-                        suffixText: 'год',
+                        hintText: 'Выберите год',
+                        hintStyle: TextStyle(color: placeholderColor),
+                        suffixText: yearText.isNotEmpty ? 'год' : null,
+                        suffixIcon: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (yearText.isNotEmpty)
+                              IconButton(
+                                tooltip: 'Очистить',
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                onPressed: () =>
+                                    setState(() => _year.clear()),
+                              ),
+                            IconButton(
+                              tooltip: 'Выбрать год',
+                              icon: const Icon(
+                                Icons.calendar_today_rounded,
+                                size: 18,
+                              ),
+                              onPressed: _pickYear,
+                            ),
+                          ],
+                        ),
                         helperMaxLines: 3,
                         helperText: widget.houseYearBuilt == null
-                            ? 'Необязательное поле'
-                            : 'Не меньше года дома (${widget.houseYearBuilt})',
-                        helperStyle:
-                            yearBelowHouse ? TextStyle(color: orange) : null,
+                            ? 'Необязательное поле · выбор года (1600–2200)'
+                            : 'Не меньше года дома (${widget.houseYearBuilt}) · выбор года (1600–2200)',
+                        helperStyle: TextStyle(
+                          color: yearBelowHouse ? warnText : secondaryColor,
+                        ),
                       ),
-                      onChanged: (_) => setState(() {}),
                       validator: (v) {
                         final year = int.tryParse((v ?? '').trim());
                         if (year == null) return null;
@@ -1091,7 +1326,7 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Icon(Icons.warning_amber_rounded,
-                                size: 16, color: orange),
+                                size: 16, color: warnText),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
@@ -1100,8 +1335,9 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                                 'попадёт.',
                                 style: TextStyle(
                                   fontSize: 12,
-                                  height: 1.3,
-                                  color: orange,
+                                  height: 1.32,
+                                  fontWeight: FontWeight.w500,
+                                  color: warnText,
                                 ),
                               ),
                             ),
@@ -1114,21 +1350,25 @@ class _EntranceDialogState extends State<_EntranceDialog> {
                       borderRadius: AppTheme.fieldCornerRadius,
                       child: SwitchListTile.adaptive(
                         contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 2),
+                            horizontal: 14, vertical: 4),
                         title: Text(
                           'Информация подтверждена',
                           style: TextStyle(
                             fontSize: 14.5,
-                            fontWeight: FontWeight.w500,
+                            fontWeight: FontWeight.w600,
                             color: cs.onSurface,
                           ),
                         ),
-                        subtitle: Text(
-                          'Обязательное поле портала (колонка E листа '
-                          '«Подъезды»)',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: cs.onSurface.withAlpha(135),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            'Обязательное поле портала (колонка E листа '
+                            '«Подъезды»)',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.32,
+                              color: secondaryColor,
+                            ),
                           ),
                         ),
                         value: _confirmed,
@@ -1151,6 +1391,9 @@ class _EntranceDialogState extends State<_EntranceDialog> {
               children: [
                 Expanded(
                   child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                    ),
                     onPressed: () => Navigator.of(context).pop(),
                     child: const Text('Отмена'),
                   ),
@@ -1229,8 +1472,26 @@ class _LiftDialogState extends State<_LiftDialog> {
     super.dispose();
   }
 
+  Future<void> _pickLifeYear() async {
+    final result = await _showHouseYearPicker(
+      context,
+      title: 'Эксплуатация до (год)',
+      currentYear: int.tryParse(_life.text.trim()),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _life.text = result.cleared ? '' : '${result.year}';
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+    final placeholderColor =
+        isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
+    final lifeText = _life.text.trim();
     final title = widget.isCopy
         ? 'Копия лифта'
         : (widget.initial?.id == null ? 'Новый лифт' : 'Лифт');
@@ -1243,7 +1504,7 @@ class _LiftDialogState extends State<_LiftDialog> {
           IosSheetHeader(
             showHandle: false,
             title: title,
-            subtitle: 'Лист «Лифты» шаблона ГИС ЖКХ',
+            subtitle: 'ГИС ЖКХ · Лифты',
             icon: Icons.elevator_rounded,
             iconColor: AppTheme.systemIndigo,
             onClose: () => Navigator.of(context).pop(),
@@ -1262,13 +1523,13 @@ class _LiftDialogState extends State<_LiftDialog> {
                         controller: _factory,
                         autofocus: true,
                         decoration: InputDecoration(
+                          floatingLabelStyle: houseFieldLabel(context),
                           labelText: 'Заводской номер *',
                           helperMaxLines: 3,
                           helperText: widget.isCopy
-                              ? 'У копии номер пустой: он уникален в доме, и '
-                                  'выдумывать его нельзя'
-                              : 'Обязательное поле портала. По нему к лифту '
-                                  'привязываются расширенные сведения',
+                              ? 'Укажите заводской номер другого лифта в этом доме.'
+                              : 'По номеру ГИС ЖКХ находит сведения о лифте.',
+                          helperStyle: TextStyle(color: secondaryColor),
                         ),
                         validator: (v) => (v ?? '').trim().isEmpty
                             ? 'Укажите заводской номер'
@@ -1282,10 +1543,13 @@ class _LiftDialogState extends State<_LiftDialog> {
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: SelectWithCustomInput(
+                        prominentStyle: true,
                         label: 'Тип лифта',
                         value: _liftType,
                         values: _liftTypes,
-                        hint: 'Лист «Тип лифта» шаблона МКД',
+                        emptyLabel: 'Выбрать тип из справочника',
+                        helperText:
+                            'Лист «Тип лифта» шаблона МКД (3 варианта)',
                         onChanged: (v) => setState(() => _liftType = v),
                       ),
                     ),
@@ -1296,6 +1560,7 @@ class _LiftDialogState extends State<_LiftDialog> {
                         initialValue: _entranceId,
                         isExpanded: true,
                         decoration: InputDecoration(
+                          floatingLabelStyle: houseFieldLabel(context),
                           labelText: 'Подъезд',
                           isDense: true,
                           helperMaxLines: 3,
@@ -1303,12 +1568,16 @@ class _LiftDialogState extends State<_LiftDialog> {
                               ? 'Подъезды не заведены — сначала добавьте подъезд'
                               : 'Портал связывает лифт с подъездом по его номеру',
                           helperStyle: _entranceId == null
-                              ? TextStyle(color: AppTheme.orange(context))
-                              : null,
+                              ? TextStyle(
+                                  color: isDark
+                                      ? AppTheme.orange(context)
+                                      : const Color(0xFF994600),
+                                )
+                              : TextStyle(color: secondaryColor),
                         ),
                         items: [
                           const DropdownMenuItem(
-                              value: null, child: Text('не указан')),
+                              value: null, child: Text('Не указан')),
                           for (final e in widget.entrances)
                             DropdownMenuItem(
                                 value: e.id,
@@ -1322,14 +1591,44 @@ class _LiftDialogState extends State<_LiftDialog> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       child: TextFormField(
                         controller: _life,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                          LengthLimitingTextInputFormatter(4),
-                        ],
-                        decoration: const InputDecoration(
-                          labelText: 'Предельный срок эксплуатации',
-                          suffixText: 'год',
+                        readOnly: true,
+                        showCursor: false,
+                        enableInteractiveSelection: false,
+                        onTap: _pickLifeYear,
+                        decoration: InputDecoration(
+                          floatingLabelBehavior: FloatingLabelBehavior.always,
+                          floatingLabelStyle: houseFieldLabel(context),
+                          labelText: 'Эксплуатация до',
+                          hintText: 'Выберите год',
+                          hintStyle: TextStyle(color: placeholderColor),
+                          suffixText: lifeText.isNotEmpty ? 'год' : null,
+                          suffixIcon: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (lifeText.isNotEmpty)
+                                IconButton(
+                                  tooltip: 'Очистить',
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 18,
+                                  ),
+                                  onPressed: () =>
+                                      setState(() => _life.clear()),
+                                ),
+                              IconButton(
+                                tooltip: 'Выбрать год',
+                                icon: const Icon(
+                                  Icons.calendar_today_rounded,
+                                  size: 18,
+                                ),
+                                onPressed: _pickLifeYear,
+                              ),
+                            ],
+                          ),
+                          helperMaxLines: 2,
+                          helperText:
+                              'Год окончания срока эксплуатации (1600–2200)',
+                          helperStyle: TextStyle(color: secondaryColor),
                           isDense: true,
                         ),
                         validator: (v) {
@@ -1358,6 +1657,9 @@ class _LiftDialogState extends State<_LiftDialog> {
               children: [
                 Expanded(
                   child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                    ),
                     onPressed: () => Navigator.of(context).pop(),
                     child: const Text('Отмена'),
                   ),

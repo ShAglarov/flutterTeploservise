@@ -100,6 +100,7 @@ void main() {
     bool create = false,
     bool update = true,
     bool offline = false,
+    Map<String, dynamic> initial = _house,
   }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
@@ -145,7 +146,7 @@ void main() {
                     boilerHouseId: 0,
                     initialLocation: create
                         ? null
-                        : SavedLocationResponse.fromJson(_house),
+                        : SavedLocationResponse.fromJson(initial),
                   ),
                 ),
                 child: const Text('Открыть'),
@@ -180,6 +181,42 @@ void main() {
       },
     }),
   );
+
+  for (final offline in [false, true]) {
+    testWidgets('Характеристики дома на узком экране, без сети = $offline', (t) async {
+      await open(t, offline: offline, initial: const {
+        ..._house,
+        'rooms': 64,
+        'nonliving_count': 3,
+        'total_area': 4350.5,
+        'year_built': 1998,
+      });
+      t.view.physicalSize = const Size(320, 700);
+      await t.pumpAndSettle();
+      Future<void> change(String before, String after) async {
+        final field = find.byWidgetPredicate(
+          (w) => w is EditableText && w.controller.text == before,
+        );
+        await t.ensureVisible(field);
+        await t.enterText(field, after);
+        await t.pumpAndSettle();
+      }
+
+      await change('64', '65');
+      await change('3', '4');
+      await change('4350.5', '4351.25');
+      await save(t);
+      expect(repo.local?.rooms, 65);
+      expect(repo.local?.nonlivingCount, 4);
+      expect(repo.local?.totalArea, 4351.25);
+      expect(repo.local?.yearBuilt, 1998);
+      expect(repo.local?.floors, 8);
+      final payload = offline ? repo.queued! : server.requests.last.data as Map;
+      expect(payload['rooms'], 65);
+      expect(payload['nonliving_count'], 4);
+      expect(payload['total_area'], 4351.25);
+    });
+  }
 
   testWidgets('Новый дом с многострочным примечанием', (t) async {
     await open(t, create: true, update: false);

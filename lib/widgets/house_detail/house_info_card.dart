@@ -34,8 +34,33 @@ class HouseInfoCard extends StatelessWidget {
     if (value == value.roundToDouble()) {
       return value.toInt().toString();
     }
-    return value.toStringAsFixed(1);
+    final fixed = value.toStringAsFixed(2);
+    return fixed.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
   }
+
+  String _formatHeatLoad(double value) {
+    final fixed = value.toStringAsFixed(3);
+    final trimmed = fixed.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    return '$trimmed Гкал/ч';
+  }
+
+  String _formatIsoDate(String raw) {
+    final parts = raw.split('T').first.split('-');
+    if (parts.length != 3) return raw;
+    return '${parts[2]}.${parts[1]}.${parts[0]}';
+  }
+
+  String? _stoveLabel(String? code) => const {
+        'gas': 'Газовые',
+        'electric': 'Электрические',
+        'mixed': 'Смешанные',
+      }[code];
+
+  String? _housingLabel(String? code) => const {
+        'privatized': 'Приватизированное',
+        'municipal': 'Муниципальное',
+        'departmental': 'Ведомственное',
+      }[code];
 
   String? _formatNonliving(SavedLocationResponse loc) {
     final count = loc.nonlivingCount;
@@ -53,8 +78,10 @@ class HouseInfoCard extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
+    final accentText = isDark ? const Color(0xFF54A8FF) : accent;
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
+    final orangePill = isDark ? orange : const Color(0xFFC46200);
     final red = AppTheme.red(context);
     final glassBorder = AppTheme.glassBorder(context);
     final subtleFill = AppTheme.subtleFill(context);
@@ -73,19 +100,20 @@ class HouseInfoCard extends StatelessWidget {
     final fiasAO = location.fiasAOGuid?.trim() ?? '';
     final hasFiasAO = fiasAO.isNotEmpty;
     final cadastral = location.cadastralNumber?.trim() ?? '';
+    final hasCadastral = cadastral.isNotEmpty;
     final commissioning = location.commissioningDate?.trim() ?? '';
     final nonliving = _formatNonliving(location);
+    final stoveLabel = _stoveLabel(location.stoveType);
+    final housingLabel = _housingLabel(location.housingType);
+    final heatLoadHeating =
+        showThermalServices ? location.heatLoadHeatingGcalH : null;
+    final heatLoadDhw = showThermalServices ? location.heatLoadDhwGcalH : null;
 
+    // Порядок и названия характеристик совпадают с HouseFormDialog.
     final metrics = <_HouseMetric>[
       _HouseMetric(
-        icon: Icons.people_outline_rounded,
-        iconColor: accent,
-        label: 'Жильцов',
-        value: location.residentsCount?.toString(),
-      ),
-      _HouseMetric(
         icon: Icons.square_foot_rounded,
-        iconColor: AppTheme.systemTeal,
+        iconColor: accent,
         label: 'Площадь',
         value: location.totalArea != null
             ? '${_formatArea(location.totalArea!)} м²'
@@ -97,46 +125,72 @@ class HouseInfoCard extends StatelessWidget {
         label: 'Этажей',
         value: location.floors?.toString(),
       ),
-      _HouseMetric(
-        icon: Icons.door_front_door_outlined,
-        iconColor: green,
-        label: 'Помещений',
-        value: location.rooms?.toString(),
-      ),
-      _HouseMetric(
-        icon: Icons.calendar_month_rounded,
-        iconColor: orange,
-        label: 'Год постройки',
-        value: location.yearBuilt?.toString(),
-      ),
       if (location.entrancesCount != null && location.entrancesCount! > 0)
         _HouseMetric(
           icon: Icons.meeting_room_outlined,
-          iconColor: AppTheme.systemTeal,
+          iconColor: AppTheme.systemIndigo,
           label: 'Подъездов',
           value: location.entrancesCount.toString(),
         ),
+      _HouseMetric(
+        icon: Icons.door_front_door_outlined,
+        iconColor: orange,
+        label: 'Квартир',
+        value: location.rooms?.toString(),
+      ),
+      _HouseMetric(
+        icon: Icons.people_outline_rounded,
+        iconColor: accent,
+        label: 'Жильцов',
+        value: location.residentsCount?.toString(),
+      ),
       if (nonliving != null)
         _HouseMetric(
           icon: Icons.storefront_rounded,
-          iconColor: AppTheme.systemPurple,
-          label: 'Нежилых',
+          iconColor: AppTheme.systemPink,
+          label: 'Нежилых помещений',
           value: nonliving,
         ),
-      if (cadastral.isNotEmpty)
-        _HouseMetric(
-          icon: Icons.pin_rounded,
-          iconColor: AppTheme.systemIndigo,
-          label: 'Кадастр',
-          value: cadastral,
-          copyMessage: 'Кадастровый номер скопирован',
-        ),
+      _HouseMetric(
+        icon: Icons.calendar_month_rounded,
+        iconColor: AppTheme.systemMint,
+        label: 'Год постройки',
+        value: (location.yearBuilt ?? 0) > 0 ? location.yearBuilt.toString() : null,
+      ),
       if (commissioning.isNotEmpty)
         _HouseMetric(
           icon: Icons.event_available_rounded,
           iconColor: green,
-          label: 'Ввод в экспл.',
-          value: commissioning,
+          label: 'Ввод в эксплуатацию',
+          value: _formatIsoDate(commissioning),
+        ),
+      if (stoveLabel != null)
+        _HouseMetric(
+          icon: Icons.local_fire_department_rounded,
+          iconColor: orange,
+          label: 'Тип плит',
+          value: stoveLabel,
+        ),
+      if (housingLabel != null)
+        _HouseMetric(
+          icon: Icons.home_rounded,
+          iconColor: AppTheme.systemPurple,
+          label: 'Тип жилья',
+          value: housingLabel,
+        ),
+      if (heatLoadHeating != null && heatLoadHeating > 0)
+        _HouseMetric(
+          icon: Icons.whatshot_rounded,
+          iconColor: orange,
+          label: 'Нагрузка отопления',
+          value: _formatHeatLoad(heatLoadHeating),
+        ),
+      if (heatLoadDhw != null && heatLoadDhw > 0)
+        _HouseMetric(
+          icon: Icons.hot_tub_rounded,
+          iconColor: accent,
+          label: 'Нагрузка ГВС',
+          value: _formatHeatLoad(heatLoadDhw),
         ),
     ];
 
@@ -162,19 +216,19 @@ class HouseInfoCard extends StatelessWidget {
                     if (location.isOffBalance == true)
                       IosStatusPill(
                         label: 'Снят с баланса',
-                        color: orange,
+                        color: orangePill,
                         icon: Icons.domain_disabled_rounded,
                       ),
                     if (hasHotWater)
                       IosStatusPill(
                         label: 'ГВС',
-                        color: accent,
+                        color: accentText,
                         icon: Icons.water_drop_rounded,
                       ),
                     if (hasHeating)
                       IosStatusPill(
                         label: 'Отопление',
-                        color: orange,
+                        color: orangePill,
                         icon: Icons.local_fire_department_rounded,
                       ),
                     if (showThermalServices && !hasHotWater && !hasHeating)
@@ -283,47 +337,92 @@ class HouseInfoCard extends StatelessWidget {
 
                 const SizedBox(height: 14),
 
-                Text(
-                  houseRegistryLabel(location),
-                  semanticsLabel: 'Тип дома. ${houseRegistryLabel(location)}',
-                  style: TextStyle(
-                    color: cs.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14,
-                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(
+                        switch (resolveHouseBuildingKind(location)) {
+                          HouseBuildingKind.mkd => Icons.apartment_rounded,
+                          HouseBuildingKind.privateHouse =>
+                            Icons.cottage_rounded,
+                          HouseBuildingKind.block =>
+                            Icons.holiday_village_rounded,
+                          HouseBuildingKind.unknown => Icons.home_outlined,
+                        },
+                        size: 16,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        houseRegistryLabel(location),
+                        semanticsLabel:
+                            'Тип дома. ${houseRegistryLabel(location)}',
+                        style: TextStyle(
+                          color: cs.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                if (premisesSource != null)
-                  Text('Помещения · $premisesSource',
-                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                if (premisesSource != null) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    'Помещения · $premisesSource',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
                 PropertyNote(location.additionalData?['notes']),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
 
-                // Сетка характеристик (2–3 колонки адаптивно)
+                // Учитываем размер текста, чтобы подписи помещались при увеличении шрифта.
                 LayoutBuilder(
                   builder: (ctx, constraints) {
-                    final cols = constraints.maxWidth >= 440 ? 3 : 2;
+                    final scale = MediaQuery.textScalerOf(ctx).scale(12) / 12;
+                    final available = constraints.maxWidth / scale;
+                    final cols = available >= 440 ? 3 : (available >= 250 ? 2 : 1);
                     const gap = 8.0;
-                    final tileWidth =
-                        (constraints.maxWidth - gap * (cols - 1)) / cols;
+                    final rows = <List<_HouseMetric>>[
+                      for (var i = 0; i < metrics.length; i += cols)
+                        metrics.sublist(
+                          i,
+                          i + cols > metrics.length ? metrics.length : i + cols,
+                        ),
+                    ];
 
-                    return Wrap(
-                      spacing: gap,
-                      runSpacing: gap,
-                      children: metrics.map((m) {
-                        final hasVal = m.value != null && m.value!.isNotEmpty;
-                        return SizedBox(
-                          width: tileWidth,
-                          child: _MetricTile(
-                            metric: m,
-                            hasValue: hasVal,
-                            fill: subtleFill,
-                            borderColor: glassBorder,
-                            onTap: hasVal && m.copyMessage != null
-                                ? () => _copy(context, m.value!, m.copyMessage!)
-                                : null,
+                    return Column(
+                      children: [
+                        for (var r = 0; r < rows.length; r++) ...[
+                          if (r > 0) const SizedBox(height: gap),
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (var c = 0; c < rows[r].length; c++) ...[
+                                  if (c > 0) const SizedBox(width: gap),
+                                  Expanded(
+                                    child: _MetricTile(
+                                      metric: rows[r][c],
+                                      hasValue: rows[r][c].value != null &&
+                                          rows[r][c].value!.isNotEmpty,
+                                      fill: subtleFill,
+                                      borderColor: glassBorder,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
-                        );
-                      }).toList(),
+                        ],
+                      ],
                     );
                   },
                 ),
@@ -380,11 +479,14 @@ class HouseInfoCard extends StatelessWidget {
                                     style: TextStyle(
                                       color: hasUk
                                           ? cs.onSurface
-                                          : cs.onSurfaceVariant.withAlpha(170),
+                                          : cs.onSurfaceVariant,
                                       fontSize: 14.5,
                                       fontWeight: hasUk
                                           ? FontWeight.w600
-                                          : FontWeight.w500,
+                                          : FontWeight.w400,
+                                      fontStyle: hasUk
+                                          ? FontStyle.normal
+                                          : FontStyle.italic,
                                     ),
                                   ),
                                 ],
@@ -395,7 +497,7 @@ class HouseInfoCard extends StatelessWidget {
                               Icon(
                                 Icons.copy_rounded,
                                 size: 16,
-                                color: cs.onSurfaceVariant.withAlpha(160),
+                                color: cs.onSurfaceVariant,
                               ),
                             ],
                           ],
@@ -407,7 +509,7 @@ class HouseInfoCard extends StatelessWidget {
 
                 const SizedBox(height: 12),
 
-                // Технический блок: Координаты, ФИАС Дом, ФИАС АО
+                // Технический блок: Координаты, кадастр и ФИАС
                 Container(
                   decoration: BoxDecoration(
                     color: subtleFill,
@@ -430,6 +532,28 @@ class HouseInfoCard extends StatelessWidget {
                         onTap: () =>
                             _copy(context, coordsCopy, 'Скопировано'),
                       ),
+                      if (hasCadastral) ...[
+                        Divider(
+                          height: 0.75,
+                          thickness: 0.75,
+                          indent: 38,
+                          endIndent: 12,
+                          color: glassBorder,
+                        ),
+                        _TechCopyRow(
+                          icon: Icons.pin_rounded,
+                          iconColor: AppTheme.systemMint,
+                          label: 'Кадастровый номер',
+                          value: cadastral,
+                          isFilled: true,
+                          monospace: true,
+                          onTap: () => _copy(
+                            context,
+                            cadastral,
+                            'Кадастровый номер скопирован',
+                          ),
+                        ),
+                      ],
                       Divider(
                         height: 0.75,
                         thickness: 0.75,
@@ -440,7 +564,7 @@ class HouseInfoCard extends StatelessWidget {
                       _TechCopyRow(
                         icon: Icons.fingerprint_rounded,
                         iconColor: AppTheme.systemPurple,
-                        label: 'ФИАС Дом',
+                        label: 'ФИАС дом',
                         value: hasFiasHouse ? fiasHouse : 'Не указан',
                         isFilled: hasFiasHouse,
                         monospace: hasFiasHouse,
@@ -458,7 +582,7 @@ class HouseInfoCard extends StatelessWidget {
                       _TechCopyRow(
                         icon: Icons.map_outlined,
                         iconColor: accent,
-                        label: 'ФИАС АО',
+                        label: 'ФИАС адр. объект',
                         value: hasFiasAO ? fiasAO : 'Не указан',
                         isFilled: hasFiasAO,
                         monospace: hasFiasAO,
@@ -480,16 +604,17 @@ class HouseInfoCard extends StatelessWidget {
                       label: const Text('Редактировать дом'),
                       style: FilledButton.styleFrom(
                         backgroundColor:
-                            accent.withAlpha(isDark ? 44 : 24),
-                        foregroundColor: accent,
+                            accent.withAlpha(isDark ? 46 : 24),
+                        foregroundColor: accentText,
+                        minimumSize: const Size(0, 46),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 16,
-                          vertical: 13,
+                          vertical: 12,
                         ),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
                           side: BorderSide(
-                            color: accent.withAlpha(isDark ? 75 : 55),
+                            color: accent.withAlpha(isDark ? 82 : 55),
                             width: 0.75,
                           ),
                         ),
@@ -516,14 +641,12 @@ class _HouseMetric {
   final Color iconColor;
   final String label;
   final String? value;
-  final String? copyMessage;
 
   const _HouseMetric({
     required this.icon,
     required this.iconColor,
     required this.label,
     required this.value,
-    this.copyMessage,
   });
 }
 
@@ -532,72 +655,17 @@ class _MetricTile extends StatelessWidget {
   final bool hasValue;
   final Color fill;
   final Color borderColor;
-  final VoidCallback? onTap;
 
   const _MetricTile({
     required this.metric,
     required this.hasValue,
     required this.fill,
     required this.borderColor,
-    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-
-    final inner = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                metric.icon,
-                size: 14,
-                color: hasValue
-                    ? metric.iconColor
-                    : cs.onSurfaceVariant.withAlpha(140),
-              ),
-              const SizedBox(width: 5),
-              Expanded(
-                child: Text(
-                  metric.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: cs.onSurfaceVariant,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              if (onTap != null)
-                Icon(
-                  Icons.copy_rounded,
-                  size: 12,
-                  color: cs.onSurfaceVariant.withAlpha(140),
-                ),
-            ],
-          ),
-          const SizedBox(height: 5),
-          Text(
-            hasValue ? metric.value! : '—',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: hasValue
-                  ? cs.onSurface
-                  : cs.onSurfaceVariant.withAlpha(130),
-              fontSize: 15,
-              fontWeight: hasValue ? FontWeight.w700 : FontWeight.w500,
-              letterSpacing: -0.2,
-            ),
-          ),
-        ],
-      ),
-    );
 
     return Container(
       decoration: BoxDecoration(
@@ -609,12 +677,56 @@ class _MetricTile extends StatelessWidget {
         ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: onTap != null
-          ? Material(
-              color: Colors.transparent,
-              child: InkWell(onTap: onTap, child: inner),
-            )
-          : inner,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1.5),
+                  child: Icon(
+                    metric.icon,
+                    size: 14,
+                    color: hasValue
+                        ? metric.iconColor
+                        : cs.onSurfaceVariant.withAlpha(185),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    metric.label,
+                    style: TextStyle(
+                      color: cs.onSurfaceVariant,
+                      fontSize: 12,
+                      height: 1.2,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              hasValue ? metric.value! : '—',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: hasValue ? cs.onSurface : cs.onSurfaceVariant,
+                fontSize: 15,
+                fontWeight: hasValue ? FontWeight.w700 : FontWeight.w500,
+                letterSpacing: -0.2,
+                height: 1.2,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -650,7 +762,7 @@ class _TechCopyRow extends StatelessWidget {
           Icon(
             icon,
             size: 16,
-            color: isFilled ? iconColor : cs.onSurfaceVariant.withAlpha(135),
+            color: isFilled ? iconColor : cs.onSurfaceVariant,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -661,22 +773,24 @@ class _TechCopyRow extends StatelessWidget {
                   label,
                   style: TextStyle(
                     color: cs.onSurfaceVariant,
-                    fontSize: 11,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w500,
                   ),
                 ),
-                const SizedBox(height: 1),
+                const SizedBox(height: 2),
                 Text(
                   value,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: isFilled
-                        ? cs.onSurface
-                        : cs.onSurfaceVariant.withAlpha(140),
-                    fontSize: monospace ? 12.5 : 13,
+                    color: isFilled ? cs.onSurface : cs.onSurfaceVariant,
+                    fontSize: monospace ? 12.5 : 13.5,
                     fontFamily: monospace ? 'monospace' : null,
                     fontWeight: isFilled ? FontWeight.w500 : FontWeight.w400,
+                    fontStyle: isFilled ? FontStyle.normal : FontStyle.italic,
+                    fontFeatures: monospace
+                        ? const [FontFeature.tabularFigures()]
+                        : null,
                   ),
                 ),
               ],
@@ -687,7 +801,7 @@ class _TechCopyRow extends StatelessWidget {
             Icon(
               Icons.copy_rounded,
               size: 15,
-              color: cs.onSurfaceVariant.withAlpha(160),
+              color: cs.onSurfaceVariant,
             ),
           ],
         ],

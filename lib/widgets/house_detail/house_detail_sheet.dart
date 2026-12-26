@@ -155,56 +155,98 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
 
     final confirmed = await showDialog<bool>(
       context: sheetCtx,
-      builder: (dlgCtx) => AlertDialog(
-        title: Text(targetOff ? 'Снять дом с баланса?' : 'Вернуть дом на баланс?'),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                targetOff
-                    ? 'Дом «${loc.name}» будет перенесён в раздел «Снятые с баланса» и исключён из:\n'
-                        '• главного экрана и карты;\n'
-                        '• обычных платёжных документов, ЛС и автоначислений;\n'
-                        '• всех отчётов, реестров, аналитики и конструктора отчётов;\n'
-                        '• интеграции и выгрузок ГИС ЖКХ.\n\n'
-                        'Просмотр и приём оплаты по старым долгам останутся доступны в разделе «Снятые с баланса».'
-                    : 'Дом «${loc.name}» снова появится на главном экране, в обычных платёжных документах, лицевых счетах, начислениях, отчётах и выгрузках ГИС ЖКХ.',
-              ),
-              if (targetOff) ...[
-                const SizedBox(height: 14),
-                TextField(
-                  controller: reasonCtrl,
-                  maxLength: 60,
-                  decoration: const InputDecoration(
-                    labelText: 'Причина (необязательно)',
-                    hintText: 'Например: дом снесён или передан в другую УК',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
+      builder: (dlgCtx) {
+        final narrowDlg = MediaQuery.sizeOf(dlgCtx).width < 380;
+        final isDarkDlg = Theme.of(dlgCtx).brightness == Brightness.dark;
+        final confirmBg = targetOff
+            ? (isDarkDlg ? AppTheme.orange(dlgCtx) : const Color(0xFFD96B00))
+            : AppTheme.green(dlgCtx);
+        return AlertDialog(
+          scrollable: true,
+          insetPadding: EdgeInsets.symmetric(
+            horizontal: narrowDlg ? 14 : 24,
+            vertical: 16,
+          ),
+          titlePadding: EdgeInsets.fromLTRB(
+            narrowDlg ? 18 : 24,
+            20,
+            narrowDlg ? 18 : 24,
+            0,
+          ),
+          contentPadding: EdgeInsets.fromLTRB(
+            narrowDlg ? 18 : 24,
+            12,
+            narrowDlg ? 18 : 24,
+            8,
+          ),
+          actionsPadding: EdgeInsets.fromLTRB(
+            narrowDlg ? 14 : 20,
+            6,
+            narrowDlg ? 14 : 20,
+            14,
+          ),
+          title: Text(
+            targetOff ? 'Снять дом с баланса?' : 'Вернуть дом на баланс?',
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  targetOff
+                      ? 'Дом «${loc.name}» будет перенесён в раздел «Снятые с баланса» и исключён из:\n'
+                          '• главного экрана и карты;\n'
+                          '• обычных платёжных документов, ЛС и автоначислений;\n'
+                          '• всех отчётов, реестров, аналитики и конструктора отчётов;\n'
+                          '• интеграции и выгрузок ГИС ЖКХ.\n\n'
+                          'Просмотр и приём оплаты по старым долгам останутся доступны в разделе «Снятые с баланса».'
+                      : 'Дом «${loc.name}» снова появится на главном экране, в обычных платёжных документах, лицевых счетах, начислениях, отчётах и выгрузках ГИС ЖКХ.',
                 ),
+                if (targetOff) ...[
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: reasonCtrl,
+                    maxLength: 60,
+                    decoration: const InputDecoration(
+                      labelText: 'Причина (необязательно)',
+                      hintText: 'Например: дом снесён или передан в другую УК',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dlgCtx, false),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: targetOff
-                  ? AppTheme.orange(dlgCtx)
-                  : AppTheme.green(dlgCtx),
             ),
-            onPressed: () => Navigator.pop(dlgCtx, true),
-            child: Text(targetOff ? 'Снять с баланса' : 'Вернуть на баланс'),
           ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dlgCtx, false),
+              style: narrowDlg
+                  ? TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                    )
+                  : null,
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: confirmBg,
+                padding: EdgeInsets.symmetric(
+                  horizontal: narrowDlg ? 14 : 18,
+                  vertical: 11,
+                ),
+              ),
+              onPressed: () => Navigator.pop(dlgCtx, true),
+              child: Text(targetOff ? 'Снять с баланса' : 'Вернуть на баланс'),
+            ),
+          ],
+        );
+      },
     );
 
     final reason = reasonCtrl.text.trim();
@@ -562,29 +604,37 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                       if (canUpdateLocation)
                         PopupMenuItem(
                           value: 'toggle_off_balance',
-                          child: Row(
-                            children: [
-                              Icon(
-                                isOffBalance
-                                    ? Icons.unarchive_outlined
-                                    : Icons.domain_disabled_rounded,
-                                size: 19,
-                                color: isOffBalance
-                                    ? AppTheme.green(menuCtx)
-                                    : AppTheme.orange(menuCtx),
-                              ),
-                              const SizedBox(width: 10),
-                              Text(
-                                isOffBalance
-                                    ? 'Вернуть на баланс'
-                                    : 'Снять с баланса',
-                                style: TextStyle(
-                                  color: isOffBalance
-                                      ? AppTheme.green(menuCtx)
-                                      : AppTheme.orange(menuCtx),
-                                ),
-                              ),
-                            ],
+                          child: Builder(
+                            builder: (itemCtx) {
+                              final isDarkMenu =
+                                  Theme.of(itemCtx).brightness ==
+                                      Brightness.dark;
+                              final itemColor = isOffBalance
+                                  ? (isDarkMenu
+                                      ? AppTheme.green(itemCtx)
+                                      : const Color(0xFF1B7F3A))
+                                  : (isDarkMenu
+                                      ? AppTheme.orange(itemCtx)
+                                      : const Color(0xFFB25900));
+                              return Row(
+                                children: [
+                                  Icon(
+                                    isOffBalance
+                                        ? Icons.unarchive_outlined
+                                        : Icons.domain_disabled_rounded,
+                                    size: 19,
+                                    color: itemColor,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    isOffBalance
+                                        ? 'Вернуть на баланс'
+                                        : 'Снять с баланса',
+                                    style: TextStyle(color: itemColor),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                         ),
                       PopupMenuItem(
@@ -611,11 +661,19 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
               Expanded(
                 child: LayoutBuilder(
                   builder: (ctx, constraints) {
-                    final isWide = constraints.maxWidth >= 860;
+                    final bottomSafe = MediaQuery.paddingOf(ctx).bottom;
+                    final isWide = constraints.maxWidth >= 780;
                     if (isWide) {
                       return ListView(
                         controller: scrollController,
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        padding: EdgeInsets.fromLTRB(
+                          20,
+                          16,
+                          20,
+                          32 + bottomSafe,
+                        ),
                         children: [
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -651,9 +709,19 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                       );
                     }
 
+                    final hPad = constraints.maxWidth >= 600
+                        ? 24.0
+                        : (constraints.maxWidth < 360 ? 12.0 : 16.0);
                     return ListView(
                       controller: scrollController,
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: EdgeInsets.fromLTRB(
+                        hPad,
+                        14,
+                        hPad,
+                        32 + bottomSafe,
+                      ),
                       children: [
                         infoCard,
                         const SizedBox(height: 14),

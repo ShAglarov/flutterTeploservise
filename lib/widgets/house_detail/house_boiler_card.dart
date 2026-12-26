@@ -45,12 +45,13 @@ class HouseBoilerCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final onSurface = theme.colorScheme.onSurface;
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final orange = AppTheme.orange(context);
     final green = AppTheme.green(context);
     final red = AppTheme.red(context);
     final borderColor = AppTheme.glassBorder(context);
-    final mutedColor = onSurface.withAlpha(115);
+    final mutedColor = cs.onSurfaceVariant;
 
     final boilersCount = boilerHouse.totalBoilersCount ?? 0;
     final siteNumber = boilerHouse.siteNumber?.trim() ?? '';
@@ -192,37 +193,52 @@ class HouseBoilerCard extends StatelessWidget {
                   Text(
                     'РЕСУРСЫ СЕЙЧАС',
                     style: TextStyle(
-                      color: onSurface.withAlpha(135),
+                      color: cs.onSurfaceVariant,
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
                       letterSpacing: 0.55,
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _ResourceStatusChip(
+                  LayoutBuilder(
+                    builder: (ctx, constraints) {
+                      final chips = [
+                        _ResourceStatusChip(
                           title: 'ГВС',
                           resourceIcon: Icons.water_drop_rounded,
                           isConnected: hotWaterConnected,
                           isStopped: hotWaterStopped,
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _ResourceStatusChip(
+                        _ResourceStatusChip(
                           title: 'Отопление',
                           resourceIcon: Icons.thermostat_rounded,
                           isConnected: heatingConnected,
                           isStopped: heatingStopped,
                         ),
-                      ),
-                    ],
+                      ];
+                      if (constraints.maxWidth < 310) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            chips[0],
+                            const SizedBox(height: 8),
+                            chips[1],
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: chips[0]),
+                          const SizedBox(width: 10),
+                          Expanded(child: chips[1]),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
                   _buildIncidentsBanner(
                     context,
+                    isDark: isDark,
                     green: green,
                     orange: orange,
                     red: red,
@@ -238,11 +254,15 @@ class HouseBoilerCard extends StatelessWidget {
 
   Widget _buildIncidentsBanner(
     BuildContext context, {
+    required bool isDark,
     required Color green,
     required Color orange,
     required Color red,
   }) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final cs = Theme.of(context).colorScheme;
+    final greenText = isDark ? green : const Color(0xFF1B7F3A);
+    final orangeText = isDark ? orange : const Color(0xFFB25900);
+    final redText = isDark ? red : const Color(0xFFC62828);
     final boilerIds = {for (final inc in activeIncidents) inc.id};
     final houseOnlyIncidents = houseActiveIncidents
         .where((inc) => !boilerIds.contains(inc.id))
@@ -255,14 +275,14 @@ class HouseBoilerCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Row(
           children: [
-            Icon(Icons.check_circle_rounded, color: green, size: 19),
+            Icon(Icons.check_circle_rounded, color: greenText, size: 19),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
                 'Нет активных инцидентов',
                 softWrap: true,
                 style: TextStyle(
-                  color: green,
+                  color: greenText,
                   fontSize: 13.5,
                   fontWeight: FontWeight.w600,
                 ),
@@ -281,6 +301,7 @@ class HouseBoilerCard extends StatelessWidget {
             inc.severity?.trim() == '1',
       );
       final bannerColor = hasSevereUk ? red : orange;
+      final bannerText = hasSevereUk ? redText : orangeText;
       return IosGlassCard(
         tintColor: bannerColor,
         borderRadius: 14,
@@ -302,7 +323,7 @@ class HouseBoilerCard extends StatelessWidget {
                     'Активных инцидентов по дому (УК): ${houseOnlyIncidents.length}',
                     softWrap: true,
                     style: TextStyle(
-                      color: bannerColor,
+                      color: bannerText,
                       fontSize: 13.2,
                       height: 1.2,
                       fontWeight: FontWeight.w700,
@@ -314,9 +335,9 @@ class HouseBoilerCard extends StatelessWidget {
                     'Котельная работает штатно · нажмите, чтобы открыть журнал',
                     softWrap: true,
                     style: TextStyle(
-                      color: onSurface.withAlpha(155),
-                      fontSize: 11.8,
-                      height: 1.2,
+                      color: cs.onSurfaceVariant,
+                      fontSize: 12,
+                      height: 1.25,
                     ),
                   ),
                 ],
@@ -325,7 +346,7 @@ class HouseBoilerCard extends StatelessWidget {
             const SizedBox(width: 6),
             Icon(
               Icons.chevron_right_rounded,
-              color: bannerColor.withAlpha(190),
+              color: bannerText,
               size: 20,
             ),
           ],
@@ -340,6 +361,7 @@ class HouseBoilerCard extends StatelessWidget {
           inc.severity?.trim() == '1',
     );
     final bannerColor = hasCriticalBoiler ? red : orange;
+    final bannerText = hasCriticalBoiler ? redText : orangeText;
     final subtitleText = houseOnlyIncidents.isNotEmpty
         ? 'Также по дому (УК): ${houseOnlyIncidents.length} · нажмите для журнала'
         : 'Нажмите, чтобы открыть журнал';
@@ -365,7 +387,7 @@ class HouseBoilerCard extends StatelessWidget {
                   'Инцидентов по котельной: ${activeIncidents.length}',
                   softWrap: true,
                   style: TextStyle(
-                    color: bannerColor,
+                    color: bannerText,
                     fontSize: 13.5,
                     height: 1.2,
                     fontWeight: FontWeight.w700,
@@ -377,9 +399,9 @@ class HouseBoilerCard extends StatelessWidget {
                   subtitleText,
                   softWrap: true,
                   style: TextStyle(
-                    color: onSurface.withAlpha(155),
-                    fontSize: 11.8,
-                    height: 1.2,
+                    color: cs.onSurfaceVariant,
+                    fontSize: 12,
+                    height: 1.25,
                   ),
                 ),
               ],
@@ -388,7 +410,7 @@ class HouseBoilerCard extends StatelessWidget {
           const SizedBox(width: 6),
           Icon(
             Icons.chevron_right_rounded,
-            color: bannerColor.withAlpha(190),
+            color: bannerText,
             size: 20,
           ),
         ],
@@ -412,13 +434,16 @@ class _ResourceStatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = cs.onSurface;
     final green = AppTheme.green(context);
     final red = AppTheme.red(context);
 
     if (!isConnected) {
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
         decoration: BoxDecoration(
           color: AppTheme.subtleFill(context),
           borderRadius: BorderRadius.circular(14),
@@ -429,7 +454,7 @@ class _ResourceStatusChip extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Icon(resourceIcon, color: onSurface.withAlpha(110), size: 18),
+            Icon(resourceIcon, color: cs.onSurfaceVariant, size: 18),
             const SizedBox(width: 8),
             Expanded(
               child: Column(
@@ -440,7 +465,7 @@ class _ResourceStatusChip extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: onSurface.withAlpha(165),
+                      color: onSurface,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                     ),
@@ -451,7 +476,7 @@ class _ResourceStatusChip extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: onSurface.withAlpha(115),
+                      color: cs.onSurfaceVariant,
                       fontSize: 11.5,
                       fontWeight: FontWeight.w500,
                     ),
@@ -462,7 +487,7 @@ class _ResourceStatusChip extends StatelessWidget {
             const SizedBox(width: 4),
             Icon(
               Icons.remove_circle_outline_rounded,
-              color: onSurface.withAlpha(105),
+              color: cs.onSurfaceVariant,
               size: 16,
             ),
           ],
@@ -471,6 +496,9 @@ class _ResourceStatusChip extends StatelessWidget {
     }
 
     final statusColor = isStopped ? red : green;
+    final statusTextColor = isStopped
+        ? (isDark ? red : const Color(0xFFC62828))
+        : (isDark ? green : const Color(0xFF1B7F3A));
     final statusIcon =
         isStopped ? Icons.error_rounded : Icons.check_circle_rounded;
     final statusText = isStopped ? 'Остановлено' : 'Подаётся';
@@ -478,10 +506,10 @@ class _ResourceStatusChip extends StatelessWidget {
     return IosGlassCard(
       tintColor: statusColor,
       borderRadius: 14,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
       child: Row(
         children: [
-          Icon(resourceIcon, color: statusColor, size: 18),
+          Icon(resourceIcon, color: statusTextColor, size: 18),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -503,7 +531,7 @@ class _ResourceStatusChip extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: statusColor,
+                    color: statusTextColor,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                   ),
@@ -512,7 +540,7 @@ class _ResourceStatusChip extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
-          Icon(statusIcon, color: statusColor, size: 17),
+          Icon(statusIcon, color: statusTextColor, size: 17),
         ],
       ),
     );

@@ -106,6 +106,7 @@ class _HouseIncidentsCardState extends ConsumerState<HouseIncidentsCard> {
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
+    final accentText = isDark ? const Color(0xFF54A8FF) : accent;
     final red = AppTheme.red(context);
     final orange = AppTheme.orange(context);
     final green = AppTheme.green(context);
@@ -216,26 +217,25 @@ class _HouseIncidentsCardState extends ConsumerState<HouseIncidentsCard> {
                           label: const Text('PDF'),
                           style: FilledButton.styleFrom(
                             backgroundColor: totalCount > 0
-                                ? accent.withAlpha(isDark ? 42 : 24)
+                                ? accent.withAlpha(isDark ? 46 : 24)
                                 : AppTheme.subtleFill(context),
                             foregroundColor: totalCount > 0
-                                ? accent
-                                : cs.onSurfaceVariant.withAlpha(130),
+                                ? accentText
+                                : cs.onSurfaceVariant,
                             disabledBackgroundColor:
                                 AppTheme.subtleFill(context),
-                            disabledForegroundColor:
-                                cs.onSurfaceVariant.withAlpha(120),
+                            disabledForegroundColor: cs.onSurfaceVariant,
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
                               vertical: 0,
                             ),
-                            minimumSize: const Size(0, 32),
+                            minimumSize: const Size(0, 34),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16),
                               side: BorderSide(
                                 color: totalCount > 0
-                                    ? accent.withAlpha(isDark ? 72 : 52)
+                                    ? accent.withAlpha(isDark ? 82 : 52)
                                     : glassBorder,
                                 width: 0.75,
                               ),
@@ -367,35 +367,41 @@ class _HouseIncidentsCardState extends ConsumerState<HouseIncidentsCard> {
                     InkWell(
                       borderRadius: BorderRadius.circular(10),
                       onTap: widget.onOpenJournal,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.list_alt_rounded,
-                              size: 16,
-                              color: accent,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Открыть в журнале инцидентов',
-                              style: TextStyle(
-                                color: accent,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 40),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 8,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.list_alt_rounded,
+                                size: 16,
+                                color: accentText,
                               ),
-                            ),
-                            const SizedBox(width: 2),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 17,
-                              color: accent,
-                            ),
-                          ],
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Открыть в журнале инцидентов',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: accentText,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 17,
+                                color: accentText,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -488,8 +494,9 @@ class _HouseIncidentsCardState extends ConsumerState<HouseIncidentsCard> {
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text('Создать инцидент'),
               style: FilledButton.styleFrom(
-                backgroundColor: accent.withAlpha(isDark ? 42 : 24),
-                foregroundColor: accent,
+                backgroundColor: accent.withAlpha(isDark ? 46 : 24),
+                foregroundColor: isDark ? const Color(0xFF54A8FF) : accent,
+                minimumSize: const Size(0, 42),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
                   vertical: 10,
@@ -497,7 +504,7 @@ class _HouseIncidentsCardState extends ConsumerState<HouseIncidentsCard> {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
                   side: BorderSide(
-                    color: accent.withAlpha(isDark ? 72 : 52),
+                    color: accent.withAlpha(isDark ? 82 : 52),
                     width: 0.75,
                   ),
                 ),
@@ -734,7 +741,7 @@ class _IncidentListItem extends ConsumerWidget {
                       Text(
                         'Без описания',
                         style: TextStyle(
-                          color: cs.onSurfaceVariant.withAlpha(155),
+                          color: cs.onSurfaceVariant,
                           fontSize: 12.5,
                           fontStyle: FontStyle.italic,
                         ),

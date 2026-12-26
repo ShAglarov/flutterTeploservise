@@ -245,6 +245,8 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
         !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
     final canDelete =
         !perms.isLoaded || perms.hasPermission(PermissionKey.photoDelete);
+    final pinkText =
+        isDark ? const Color(0xFFFF6B8A) : const Color(0xFFD11F47);
 
     return BaseCard(
       padding: const EdgeInsets.all(16),
@@ -276,7 +278,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
                       const SizedBox(width: 8),
                       IosStatusPill(
                         label: '${photos.length}',
-                        color: AppTheme.systemPink,
+                        color: pinkText,
                       ),
                     ],
                   ],
@@ -302,7 +304,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
                 else
                   IosCircleIconButton(
                     icon: Icons.add_a_photo_rounded,
-                    iconColor: AppTheme.systemPink,
+                    iconColor: pinkText,
                     tooltip: 'Добавить фото',
                     size: 34,
                     iconSize: 18,
@@ -327,9 +329,12 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
     Color onSurface,
     bool canUpload,
   ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final pinkText = isDark ? const Color(0xFFFF6B8A) : const Color(0xFFD11F47);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
       decoration: BoxDecoration(
         color: AppTheme.subtleFill(context),
         borderRadius: BorderRadius.circular(16),
@@ -365,9 +370,9 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
                     : 'Сделайте снимок или выберите из галереи',
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 12.5,
               height: 1.35,
-              color: onSurface.withAlpha(135),
+              color: cs.onSurfaceVariant,
             ),
           ),
           if (canUpload) ...[
@@ -376,22 +381,26 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
               onPressed: _uploading ? null : _pickAndUpload,
               style: FilledButton.styleFrom(
                 backgroundColor:
-                    AppTheme.systemPink.withAlpha(isDark ? 42 : 26),
-                foregroundColor: AppTheme.systemPink,
+                    AppTheme.systemPink.withAlpha(isDark ? 48 : 24),
+                foregroundColor: pinkText,
                 elevation: 0,
+                minimumSize: const Size(0, 42),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                visualDensity: VisualDensity.compact,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: AppTheme.systemPink.withAlpha(isDark ? 88 : 56),
+                    width: 0.75,
+                  ),
                 ),
-                textStyle: const TextStyle(
-                  fontSize: 13.5,
+                textStyle: theme.textTheme.labelLarge?.copyWith(
+                  fontSize: 14,
                   fontWeight: FontWeight.w600,
                 ),
               ),
               icon: const Icon(Icons.add_a_photo_rounded, size: 17),
-              label: const Text('Добавить фото'),
+              label: const Text('Добавить фото', textAlign: TextAlign.center),
             ),
           ],
         ],
@@ -576,7 +585,9 @@ Future<void> showHouseDocumentsSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: Colors.transparent,
+    constraints: const BoxConstraints(maxWidth: 760),
     builder: (_) => _HouseDocumentsSheet(
       locationId: locationId,
       houseName: houseName,
@@ -898,6 +909,8 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final indigoText =
+        isDark ? const Color(0xFF9391FF) : const Color(0xFF4745C8);
 
     return DraggableScrollableSheet(
       initialChildSize: 0.72,
@@ -943,7 +956,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                     else
                       IosCircleIconButton(
                         icon: Icons.upload_file_rounded,
-                        iconColor: AppTheme.systemIndigo,
+                        iconColor: indigoText,
                         tooltip: 'Загрузить документ',
                         size: 32,
                         iconSize: 18,
@@ -969,9 +982,27 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                                 onPressed: _uploading ? null : _uploadDocument,
                                 style: FilledButton.styleFrom(
                                   backgroundColor: AppTheme.systemIndigo
-                                      .withAlpha(isDark ? 46 : 26),
-                                  foregroundColor: AppTheme.systemIndigo,
+                                      .withAlpha(isDark ? 48 : 24),
+                                  foregroundColor: indigoText,
                                   elevation: 0,
+                                  minimumSize: const Size(0, 44),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 10,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                    side: BorderSide(
+                                      color: AppTheme.systemIndigo
+                                          .withAlpha(isDark ? 88 : 56),
+                                      width: 0.75,
+                                    ),
+                                  ),
+                                  textStyle:
+                                      theme.textTheme.labelLarge?.copyWith(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                                 icon: const Icon(
                                   Icons.upload_file_rounded,
@@ -1023,7 +1054,8 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
   }
 
   Widget _buildDocumentRow(BuildContext context, Map<String, dynamic> doc) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final cs = Theme.of(context).colorScheme;
+    final onSurface = cs.onSurface;
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
 
@@ -1073,7 +1105,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                   child: Text(
                     metaLine,
                     style: TextStyle(
-                      color: onSurface.withAlpha(155),
+                      color: cs.onSurfaceVariant,
                       fontSize: 12,
                     ),
                   ),
@@ -1146,14 +1178,14 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
               const SizedBox(height: 3),
               Text(
                 filename,
-                style: TextStyle(color: onSurface.withAlpha(165), fontSize: 12),
+                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5),
               ),
             ],
             if (description.isNotEmpty) ...[
               const SizedBox(height: 4),
               Text(
                 description,
-                style: TextStyle(color: onSurface.withAlpha(145), fontSize: 12),
+                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5),
               ),
             ],
           ],
