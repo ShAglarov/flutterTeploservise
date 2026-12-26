@@ -11,6 +11,7 @@ import '../base_card.dart';
 import '../gis_appeal_deadline.dart';
 import '../ios_ui.dart';
 import '../user_profile_sheet.dart';
+import 'incident_dark_action_theme.dart';
 
 class _TimelineEntry {
   final String label;
@@ -73,6 +74,7 @@ class IncidentHeaderCard extends ConsumerWidget {
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final accent = AppTheme.accent(context);
+    final actionBlue = IncidentDarkActions.actionBlue(context);
     final indigo = AppTheme.systemIndigo;
 
     String getUsername(int? id) {
@@ -140,8 +142,8 @@ class IncidentHeaderCard extends ConsumerWidget {
     final (String, Color)? sevBadge = switch (incidentSeverityCode(incident.severity)) {
       1 => ('Критическая', red),
       2 => ('Высокая', orange),
-      3 => ('Обычная', accent),
-      4 => ('Низкая', accent),
+      3 => ('Обычная', actionBlue),
+      4 => ('Низкая', actionBlue),
       _ => null,
     };
 
@@ -561,9 +563,13 @@ class IncidentHeaderCard extends ConsumerWidget {
                         if (onEdit != null)
                           OutlinedButton.icon(
                             onPressed: onEdit,
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(216, 44),
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                            style: IncidentDarkActions.outlinedStyle(
+                              context,
+                              base: OutlinedButton.styleFrom(
+                                minimumSize: const Size(216, 44),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                              ),
                             ),
                             icon: const Icon(Icons.edit_rounded, size: 17),
                             label: const Text('Редактировать'),

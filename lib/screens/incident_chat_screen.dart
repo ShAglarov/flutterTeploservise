@@ -319,17 +319,202 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     final chatState = ref.watch(incidentChatProvider(widget.incidentId));
     final isOffline = ref.watch(isOfflineProvider);
     final cachedAt = ref.watch(chatFreshnessProvider(widget.incidentId)).value;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final myId = _currentUserId;
     final permissions = ref.watch(permissionStateProvider);
     final canCreate = permissions.hasPermission(PermissionKey.incidentCommentCreate);
     final canDeleteAny = permissions.hasPermission(PermissionKey.incidentCommentDelete);
     final loadedCount = chatState.value?.length;
+    final screenSize = MediaQuery.sizeOf(context);
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final availableHeight = screenSize.height - viewInsetsBottom;
+    final isShortWindow = screenSize.height < 460;
+    final isCramped = availableHeight < 420;
+    final secondaryTextColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+
+    void onRefreshChat() => ref
+        .read(incidentChatProvider(widget.incidentId).notifier)
+        .catchUp(fullIfEmpty: true);
+
+    Widget buildOfflineBanner({required bool compact, bool inScroll = false}) {
+      if (!compact) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: IosAdaptiveBody(
+            maxWidth: 860,
+            addDesktopPadding: false,
+            child: OfflineFreshnessBadge(
+              cachedAt: cachedAt,
+              onRefresh: onRefreshChat,
+            ),
+          ),
+        );
+      }
+      final orange = AppTheme.orange(context);
+      final cs = theme.colorScheme;
+      final label = cachedAt != null
+          ? 'Локальная копия от ${OfflineFreshnessBadge.formatTime(cachedAt)}'
+          : 'Данные из локального кэша';
+      final card = IosGlassCard(
+        tintColor: orange,
+        margin: EdgeInsets.zero,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+        child: Row(
+          children: [
+            Icon(Icons.history_rounded, size: 15, color: orange),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurface.withAlpha(230),
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: onRefreshChat,
+              style: TextButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
+                minimumSize: const Size(0, 30),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3,
+                ),
+              ),
+              child: const Text('Обновить'),
+            ),
+          ],
+        ),
+      );
+      if (inScroll) {
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: card,
+        );
+      }
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        child: IosAdaptiveBody(
+          maxWidth: 860,
+          addDesktopPadding: false,
+          child: card,
+        ),
+      );
+    }
+
+    Widget buildEmptyChatState(BoxConstraints box) {
+      final subtitle = isOffline
+          ? 'Нет сети · сообщения появятся после загрузки или отправки'
+          : (canCreate
+              ? 'Напишите первое сообщение по инциденту'
+              : 'Сообщений по инциденту пока нет');
+      final compactEmpty = box.maxHeight < 220;
+      final content = compactEmpty
+          ? Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: box.maxWidth >= 340
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.chat_bubble_outline_rounded,
+                            color: accent,
+                            size: 38,
+                            iconSize: 20,
+                          ),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Нет сообщений',
+                                  style: TextStyle(
+                                    color: theme.colorScheme.onSurface,
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.2,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  subtitle,
+                                  style: TextStyle(
+                                    color: secondaryTextColor,
+                                    fontSize: 13,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.chat_bubble_outline_rounded,
+                            color: accent,
+                            size: 36,
+                            iconSize: 19,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Нет сообщений',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: theme.colorScheme.onSurface,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: secondaryTextColor,
+                              fontSize: 13,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            )
+          : IosEmptyState(
+              icon: Icons.chat_bubble_outline_rounded,
+              iconColor: accent,
+              title: 'Нет сообщений',
+              subtitle: subtitle,
+              subtitleColor: secondaryTextColor,
+            );
+      return SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: box.maxHeight),
+          child: Center(child: content),
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
+        toolbarHeight: isShortWindow ? 40 : null,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -353,9 +538,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           IconButton(
             tooltip: 'Догрузить сообщения',
             icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => ref
-                .read(incidentChatProvider(widget.incidentId).notifier)
-                .catchUp(fullIfEmpty: true),
+            onPressed: onRefreshChat,
           ),
         ],
         centerTitle: true,
@@ -364,126 +547,204 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           child: Divider(height: 0.8, color: AppTheme.glassBorder(context)),
         ),
       ),
-      body: Column(
-        children: [
-          if (isOffline)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: IosAdaptiveBody(
-                maxWidth: 860,
-                addDesktopPadding: false,
-                child: OfflineFreshnessBadge(
-                  cachedAt: cachedAt,
-                  onRefresh: () => ref
-                      .read(incidentChatProvider(widget.incidentId).notifier)
-                      .catchUp(fullIfEmpty: true),
+      body: LayoutBuilder(
+        builder: (context, bodyBox) {
+          final ultraCompact = bodyBox.maxHeight < 150;
+          final pinOfflineBanner = isOffline && !ultraCompact;
+          final inlineOfflineBanner = isOffline && ultraCompact;
+          return Column(
+            children: [
+              if (pinOfflineBanner)
+                KeyedSubtree(
+                  key: const ValueKey('chat_offline_banner'),
+                  child: buildOfflineBanner(compact: isCramped),
                 ),
-              ),
-            ),
-          Expanded(
-            child: IosAdaptiveBody(
-              maxWidth: 860,
-              addDesktopPadding: false,
-              child: chatState.when(
-                data: (comments) {
-                  if (comments.isEmpty) {
-                    return IosEmptyState(
-                      icon: Icons.chat_bubble_outline_rounded,
-                      iconColor: accent,
-                      title: 'Нет сообщений',
-                      subtitle: isOffline
-                          ? 'Нет сети · сообщения появятся после загрузки или отправки'
-                          : (canCreate
-                              ? 'Напишите первое сообщение по инциденту'
-                              : 'Сообщений по инциденту пока нет'),
-                    );
-                  }
-                  return IncidentChatHistory(
-                    key: ValueKey(widget.incidentId),
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-                    itemCount: comments.length,
-                    itemBuilder: (context, index) {
-                      final comment = comments[index];
-                      final showDate = index == 0 ||
-                          _shouldShowDateSeparator(
-                            comments[index - 1].createdAt,
-                            comment.createdAt,
-                          );
-
-                      if (comment.isSystemMessage) {
-                        return Column(
-                          children: [
-                            if (showDate) _buildDateSeparator(comment.createdAt),
-                            _buildSystemMessage(comment),
-                          ],
+              Expanded(
+                key: const ValueKey('chat_body_expanded'),
+                child: IosAdaptiveBody(
+                  maxWidth: 860,
+                  addDesktopPadding: false,
+                  child: chatState.when(
+                    data: (comments) {
+                      if (comments.isEmpty) {
+                        return LayoutBuilder(
+                          builder: (context, emptyBox) {
+                            if (inlineOfflineBanner) {
+                              return SingleChildScrollView(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 4,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    buildOfflineBanner(
+                                      compact: true,
+                                      inScroll: true,
+                                    ),
+                                    buildEmptyChatState(
+                                      BoxConstraints(
+                                        maxWidth: emptyBox.maxWidth,
+                                        maxHeight: 0,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }
+                            return buildEmptyChatState(emptyBox);
+                          },
                         );
                       }
+                      final history = IncidentChatHistory(
+                        key: ValueKey(widget.incidentId),
+                        padding: ultraCompact
+                            ? const EdgeInsets.fromLTRB(12, 2, 12, 2)
+                            : const EdgeInsets.fromLTRB(12, 12, 12, 10),
+                        header: inlineOfflineBanner
+                            ? buildOfflineBanner(compact: true, inScroll: true)
+                            : null,
+                        itemCount: comments.length,
+                        itemBuilder: (context, index) {
+                          final comment = comments[index];
+                          final showDate = index == 0 ||
+                              _shouldShowDateSeparator(
+                                comments[index - 1].createdAt,
+                                comment.createdAt,
+                              );
 
-                      final isMine = (myId != null &&
-                              comment.userId != null &&
-                              comment.userId == myId) ||
-                          comment.localOutboxId != null;
+                          if (comment.isSystemMessage) {
+                            return Column(
+                              children: [
+                                if (showDate)
+                                  _buildDateSeparator(
+                                    comment.createdAt,
+                                    compact: isCramped,
+                                  ),
+                                _buildSystemMessage(comment),
+                              ],
+                            );
+                          }
 
-                      final prev = index > 0 ? comments[index - 1] : null;
-                      final showAvatar = !isMine &&
-                          (prev == null ||
-                              showDate ||
-                              prev.isSystemMessage ||
-                              prev.userId != comment.userId ||
-                              prev.residentId != comment.residentId);
+                          final isMine = (myId != null &&
+                                  comment.userId != null &&
+                                  comment.userId == myId) ||
+                              comment.localOutboxId != null;
 
-                      final canDelete = isMine || canDeleteAny;
-                      final canEdit = isMine &&
-                          canCreate &&
-                          !comment.isPendingLocal &&
-                          !comment.isFailedLocal &&
-                          comment.id > 0;
+                          final prev = index > 0 ? comments[index - 1] : null;
+                          final showAvatar = !isMine &&
+                              (prev == null ||
+                                  showDate ||
+                                  prev.isSystemMessage ||
+                                  prev.userId != comment.userId ||
+                                  prev.residentId != comment.residentId);
 
-                      return Column(
-                        children: [
-                          if (showDate) _buildDateSeparator(comment.createdAt),
-                          _buildBubble(
-                            comment,
-                            isMine: isMine,
-                            showAvatar: showAvatar,
-                            canEdit: canEdit,
-                            canDelete: canDelete,
-                          ),
-                        ],
+                          final canDelete = isMine || canDeleteAny;
+                          final canEdit = isMine &&
+                              canCreate &&
+                              !comment.isPendingLocal &&
+                              !comment.isFailedLocal &&
+                              comment.id > 0;
+
+                          return Column(
+                            children: [
+                              if (showDate)
+                                _buildDateSeparator(
+                                  comment.createdAt,
+                                  compact: isCramped,
+                                ),
+                              _buildBubble(
+                                comment,
+                                isMine: isMine,
+                                showAvatar: showAvatar,
+                                canEdit: canEdit,
+                                canDelete: canDelete,
+                                compact: ultraCompact,
+                              ),
+                            ],
+                          );
+                        },
                       );
+                      return history;
                     },
-                  );
-                },
-                loading: () => const Center(child: CircularProgressIndicator()),
-                error: (err, _) => OfflineEmptyStateCard(
-                  message: ErrorMessageMapper.map(err),
-                  onRetry: () =>
-                      ref.invalidate(incidentChatProvider(widget.incidentId)),
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (err, _) => LayoutBuilder(
+                      builder: (context, errBox) => SingleChildScrollView(
+                        padding: inlineOfflineBanner
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 4,
+                              )
+                            : EdgeInsets.zero,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: errBox.maxHeight),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              if (inlineOfflineBanner)
+                                buildOfflineBanner(
+                                  compact: true,
+                                  inScroll: true,
+                                ),
+                              OfflineEmptyStateCard(
+                                message: ErrorMessageMapper.map(err),
+                                onRetry: () => ref.invalidate(
+                                  incidentChatProvider(widget.incidentId),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
-          if (canCreate)
-            _buildInputBar(isDark)
-          else
-            _buildReadOnlyBar(),
-        ],
+              KeyedSubtree(
+                key: const ValueKey('chat_input_bar'),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: bodyBox.maxHeight),
+                  child: SingleChildScrollView(
+                    child: canCreate
+                        ? _buildInputBar(
+                            isDark,
+                            compact: isCramped,
+                            ultraCompact: ultraCompact,
+                          )
+                        : _buildReadOnlyBar(compact: isCramped),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
-  Widget _buildInputBar(bool isDark) {
+  Widget _buildInputBar(
+    bool isDark, {
+    bool compact = false,
+    bool ultraCompact = false,
+  }) {
     final accent = AppTheme.accent(context);
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final onSurface = colorScheme.onSurface;
+    final availableHeight = MediaQuery.sizeOf(context).height -
+        MediaQuery.viewInsetsOf(context).bottom;
+    final actionBtnSize = ultraCompact ? 30.0 : 38.0;
 
     return Container(
       width: double.infinity,
       padding: EdgeInsets.only(
         left: 10,
         right: 10,
-        top: 8,
-        bottom: MediaQuery.of(context).padding.bottom + 8,
+        top: ultraCompact ? 2 : (compact ? 4 : 8),
+        bottom: MediaQuery.of(context).padding.bottom +
+            (ultraCompact ? 2 : (compact ? 4 : 8)),
       ),
       decoration: BoxDecoration(
         color: colorScheme.surface,
@@ -500,14 +761,59 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           children: [
             if (_editingComment != null)
               _buildEditingBanner(accent, onSurface),
-            IncidentComposerBar(
-              key: ValueKey(widget.incidentId),
-              controller: _controller,
-              enabled: !_sending,
-              child: IncidentAiReplyButton(
-                incidentId: widget.incidentId,
+            Theme(
+              data: ultraCompact
+                  ? theme.copyWith(
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                      textButtonTheme: TextButtonThemeData(
+                        style: (theme.textButtonTheme.style ??
+                                const ButtonStyle())
+                            .copyWith(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              visualDensity: VisualDensity.compact,
+                              minimumSize: const WidgetStatePropertyAll(
+                                Size(0, 24),
+                              ),
+                              padding: const WidgetStatePropertyAll(
+                                EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1,
+                                ),
+                              ),
+                            ),
+                      ),
+                      iconButtonTheme: IconButtonThemeData(
+                        style: (theme.iconButtonTheme.style ??
+                                const ButtonStyle())
+                            .copyWith(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              visualDensity: VisualDensity.compact,
+                              minimumSize: const WidgetStatePropertyAll(
+                                Size(28, 24),
+                              ),
+                              padding: const WidgetStatePropertyAll(
+                                EdgeInsets.zero,
+                              ),
+                            ),
+                      ),
+                    )
+                  : (compact
+                      ? theme.copyWith(
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          visualDensity: VisualDensity.compact,
+                        )
+                      : theme),
+              child: IncidentComposerBar(
+                key: ValueKey(widget.incidentId),
                 controller: _controller,
                 enabled: !_sending,
+                child: IncidentAiReplyButton(
+                  incidentId: widget.incidentId,
+                  controller: _controller,
+                  enabled: !_sending,
+                ),
               ),
             ),
             if (_hasPendingAttachment && _editingComment == null) ...[
@@ -563,16 +869,18 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                           ? accent
                           : onSurface.withAlpha(150),
                     ),
-                    constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+                    constraints: BoxConstraints.tightFor(
+                      width: actionBtnSize,
+                      height: actionBtnSize,
+                    ),
                     padding: EdgeInsets.zero,
                   ),
                 const SizedBox(width: 4),
                 Expanded(
                   child: Container(
                     constraints: BoxConstraints(
-                      maxHeight: ((MediaQuery.sizeOf(context).height -
-                          MediaQuery.viewInsetsOf(context).bottom) * 0.30)
-                          .clamp(54.0, 236.0),
+                      maxHeight: (availableHeight * (compact ? 0.25 : 0.30))
+                          .clamp(ultraCompact ? 34.0 : (compact ? 40.0 : 54.0), 236.0),
                     ),
                     decoration: BoxDecoration(
                       color: AppTheme.subtleFill(context),
@@ -597,6 +905,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                       ),
                       decoration: InputDecoration(
                         filled: false,
+                        isDense: compact || ultraCompact,
                         hintText: _editingComment != null
                             ? 'Изменить сообщение...'
                             : 'Сообщение...',
@@ -608,9 +917,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                         disabledBorder: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: ultraCompact ? 12 : 14,
+                          vertical: ultraCompact ? 3 : (compact ? 7 : 10),
                         ),
                       ),
                       textInputAction: TextInputAction.newline,
@@ -629,8 +938,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                     return AnimatedContainer(
                       duration: const Duration(milliseconds: 180),
                       curve: Curves.easeOutCubic,
-                      width: 38,
-                      height: 38,
+                      width: actionBtnSize,
+                      height: actionBtnSize,
                       margin: const EdgeInsets.only(bottom: 1),
                       decoration: BoxDecoration(
                         color: active
@@ -680,7 +989,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     );
   }
 
-  Widget _buildReadOnlyBar() {
+  Widget _buildReadOnlyBar({bool compact = false}) {
     final colorScheme = Theme.of(context).colorScheme;
     final onSurface = colorScheme.onSurface;
 
@@ -689,8 +998,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       padding: EdgeInsets.only(
         left: 16,
         right: 16,
-        top: 12,
-        bottom: MediaQuery.of(context).padding.bottom + 12,
+        top: compact ? 8 : 12,
+        bottom: MediaQuery.of(context).padding.bottom + (compact ? 8 : 12),
       ),
       decoration: BoxDecoration(
         color: colorScheme.surface,
@@ -725,7 +1034,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     );
   }
 
-  Widget _buildDateSeparator(String dateStr) {
+  Widget _buildDateSeparator(String dateStr, {bool compact = false}) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     String label;
     try {
@@ -747,7 +1056,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     }
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: EdgeInsets.symmetric(vertical: compact ? 5 : 12),
       child: Center(
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -917,6 +1226,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     required bool showAvatar,
     required bool canEdit,
     required bool canDelete,
+    bool compact = false,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
@@ -1089,7 +1399,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 key: comment.localOutboxId != null
                     ? Key('chat_outbox_bubble_${comment.localOutboxId}')
                     : null,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: compact ? 5 : 8,
+                ),
                 decoration: BoxDecoration(
                   color: bubbleColor,
                   borderRadius: BorderRadius.only(
@@ -1175,7 +1488,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                             height: 1.32,
                           ),
                         ),
-                      const SizedBox(height: 3),
+                      SizedBox(height: compact ? 1 : 3),
                       Align(
                         alignment: Alignment.centerRight,
                         child: Wrap(
@@ -1761,12 +2074,14 @@ class IncidentChatHistory extends StatefulWidget {
     required this.itemCount,
     required this.itemBuilder,
     required this.padding,
+    this.header,
     this.shrinkWrap = false,
   });
 
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
   final EdgeInsets padding;
+  final Widget? header;
   final bool shrinkWrap;
 
   @override
@@ -1778,6 +2093,7 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
   var _nearEnd = true;
   var _pending = 0;
   int _scrollRequest = 0;
+  double? _lastViewportExtent;
 
   @override
   void initState() {
@@ -1805,11 +2121,15 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
   void didUpdateWidget(IncidentChatHistory oldWidget) {
     super.didUpdateWidget(oldWidget);
     final added = widget.itemCount - oldWidget.itemCount;
-    if (added <= 0) return;
-    if (_nearEnd) {
-      _toEnd();
-    } else {
-      _pending += added;
+    if (added > 0) {
+      if (_nearEnd) {
+        _toEnd();
+      } else {
+        _pending += added;
+      }
+    } else if ((widget.header != null) != (oldWidget.header != null) &&
+        _nearEnd) {
+      _toEnd(animated: false);
     }
   }
 
@@ -1840,35 +2160,78 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        NotificationListener<UserScrollNotification>(
-          onNotification: (event) {
-            if (event.depth == 0 && event.direction != ScrollDirection.idle) {
-              ++_scrollRequest;
-            }
-            return false;
-          },
-          child: ListView.builder(
-            controller: _scroll,
-            shrinkWrap: widget.shrinkWrap,
-            padding: widget.padding,
-            itemCount: widget.itemCount,
-            itemBuilder: widget.itemBuilder,
-          ),
-        ),
-        if (!_nearEnd)
-          Positioned(
-            right: 12,
-            bottom: 12,
-            child: FilledButton.tonalIcon(
-              key: const Key('chat_jump_to_latest_btn'),
-              onPressed: _toEnd,
-              icon: const Icon(Icons.arrow_downward_rounded, size: 16),
-              label: Text(_pending > 0 ? 'Новые ($_pending)' : 'В конец'),
+    final hasHeader = widget.header != null;
+    final totalCount = widget.itemCount + (hasHeader ? 1 : 0);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.hasBoundedHeight) {
+          final viewportHeight = constraints.maxHeight;
+          final prevViewport = _lastViewportExtent;
+          _lastViewportExtent = viewportHeight;
+          if (prevViewport != null &&
+              viewportHeight < prevViewport - 1 &&
+              _nearEnd) {
+            _toEnd(animated: false);
+          }
+        }
+        final compactJump =
+            constraints.hasBoundedHeight && constraints.maxHeight < 90;
+        return Stack(
+          children: [
+            NotificationListener<UserScrollNotification>(
+              onNotification: (event) {
+                if (event.depth == 0 &&
+                    event.direction != ScrollDirection.idle) {
+                  ++_scrollRequest;
+                }
+                return false;
+              },
+              child: ListView.builder(
+                controller: _scroll,
+                shrinkWrap: widget.shrinkWrap,
+                padding: widget.padding,
+                itemCount: totalCount,
+                itemBuilder: (context, index) {
+                  if (hasHeader) {
+                    if (index == 0) return widget.header!;
+                    return widget.itemBuilder(context, index - 1);
+                  }
+                  return widget.itemBuilder(context, index);
+                },
+              ),
             ),
-          ),
-      ],
+            if (!_nearEnd)
+              Positioned(
+                right: compactJump ? 8 : 12,
+                bottom: compactJump ? 2 : 12,
+                child: FilledButton.tonalIcon(
+                  key: const Key('chat_jump_to_latest_btn'),
+                  style: compactJump
+                      ? FilledButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          visualDensity: VisualDensity.compact,
+                          minimumSize: const Size(0, 24),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        )
+                      : null,
+                  onPressed: _toEnd,
+                  icon: Icon(
+                    Icons.arrow_downward_rounded,
+                    size: compactJump ? 14 : 16,
+                  ),
+                  label: Text(_pending > 0 ? 'Новые ($_pending)' : 'В конец'),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

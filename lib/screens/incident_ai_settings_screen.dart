@@ -182,26 +182,70 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final config = settings;
+    final statusWidget = initialStatus;
+
     return Scaffold(
       appBar: AppBar(title: const Text(IncidentAiSettingsScreen.title)),
       body: SafeArea(
         child: IosAdaptiveBody(
           maxWidth: 660,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 48),
-            child: Form(
-              key: _form,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (initialStatus case final status?)
-                    status
-                  else if (config == null || !config.canConfigure)
-                    const Text(
-                      'Настройки может менять только администратор организации.',
-                    )
-                  else ...[
-                    Text(
+          child: statusWidget != null || config == null || !config.canConfigure
+              ? LayoutBuilder(
+                  builder: (context, constraints) => SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: (constraints.maxHeight - 40).clamp(
+                          0.0,
+                          double.infinity,
+                        ),
+                      ),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 420),
+                          child: statusWidget ??
+                              IosGlassCard(
+                                padding: const EdgeInsets.all(18),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: IosSquircleIcon(
+                                        icon: Icons
+                                            .admin_panel_settings_outlined,
+                                        color: AppTheme.orange(context),
+                                        size: 40,
+                                        iconSize: 21,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'Настройки может менять только администратор организации.',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w500,
+                                        height: 1.4,
+                                        color: theme.colorScheme.onSurface,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 48),
+                  child: Form(
+                    key: _form,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
                       'Для инцидентов и WhatsApp действуют общие настройки ИИ. '
                       'Для ответов в WhatsApp действует отдельная инструкция. '
                       'Если смена сервиса разрешена, по умолчанию выбран Pulse AI. '
@@ -381,7 +425,6 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                       onPressed: busy || _order.isEmpty ? null : _save,
                       child: const Text('Сохранить настройки'),
                     ),
-                  ],
                 ],
               ),
             ),

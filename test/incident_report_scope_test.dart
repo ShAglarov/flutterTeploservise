@@ -81,6 +81,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Текущее дежурство'), findsOneWidget);
+    expect(find.text('Текущая смена'), findsOneWidget);
+    expect(find.text('Отчёт за дежурство'), findsOneWidget);
     Future<void> tapText(String label) async {
       final item = find.text(label);
       // Прошлые смены ниже выбора месяца и периода. На небольшом экране

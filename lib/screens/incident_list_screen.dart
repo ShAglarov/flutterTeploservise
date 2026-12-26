@@ -202,6 +202,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWideScreen = screenWidth >= 880;
+    final isNarrowAppBar = screenWidth < 380;
+    final actionGap = isNarrowAppBar ? 4.0 : 6.0;
     final shortWindow = MediaQuery.sizeOf(context).height < 440;
     final createBySearch = canCreate && !isWideScreen && !shortWindow;
     final scopeSubtitle = _scopeLocationName != null
@@ -212,12 +214,12 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       screenWidth < 460 ? 'Инциденты' : 'Журнал инцидентов',
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: screenWidth < 380 ? const TextStyle(fontSize: 15) : null,
+      style: isNarrowAppBar ? const TextStyle(fontSize: 16) : null,
     );
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: screenWidth < 380 ? 2 : null,
-        title: scopeSubtitle != null
+        titleSpacing: isNarrowAppBar ? 4 : null,
+        title: (scopeSubtitle != null && screenWidth >= 460)
             ? Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -229,7 +231,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w500,
-                      color: Theme.of(context).colorScheme.onSurface.withAlpha(145),
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -255,7 +257,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               size: 34,
               iconSize: 18,
             ),
-            const SizedBox(width: 6),
+            SizedBox(width: actionGap),
           ],
           if (canCreate && isWideScreen) ...[
             SizedBox(
@@ -299,7 +301,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                       scope: scopeSubtitle,
                     ),
             ),
-            const SizedBox(width: 6),
+            SizedBox(width: actionGap),
           ],
           Badge(
             isLabelVisible: hiddenFieldsCount > 0,
@@ -320,7 +322,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               },
             ),
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: actionGap),
           Badge(
             isLabelVisible: activeFiltersCount > 0,
             offset: const Offset(2, -2),
@@ -344,7 +346,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               },
             ),
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: actionGap),
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
@@ -352,7 +354,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             iconSize: 18,
             onPressed: _isRefreshing ? null : _refresh,
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: isNarrowAppBar ? 8 : 12),
         ],
       ),
       body: IosAmbientBackdrop(
@@ -672,7 +674,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
                   fontFeatures: const [FontFeature.tabularFigures()],
-                  color: cs.onSurface.withAlpha(145),
+                  color: cs.onSurfaceVariant,
                 ),
               ),
               if (showMobileGisBar) ...[
@@ -718,14 +720,26 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     required VoidCallback onRemove,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textColor = isDark
+        ? color
+        : (color == AppTheme.green(context)
+            ? const Color(0xFF1B7F3A)
+            : color == AppTheme.orange(context)
+                ? const Color(0xFFB25900)
+                : color == AppTheme.red(context)
+                    ? const Color(0xFFC62828)
+                    : color);
     return GestureDetector(
       onTap: onRemove,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
-          color: color.withAlpha(isDark ? 40 : 24),
+          color: color.withAlpha(isDark ? 42 : 22),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withAlpha(isDark ? 95 : 70), width: 0.8),
+          border: Border.all(
+            color: textColor.withAlpha(isDark ? 105 : 75),
+            width: 0.8,
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -733,13 +747,18 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             Flexible(
               child: Text(
                 label,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  color: textColor,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.2,
+                ),
               ),
             ),
-            const SizedBox(width: 4),
-            Icon(Icons.close_rounded, size: 13, color: color),
+            const SizedBox(width: 5),
+            Icon(Icons.close_rounded, size: 14, color: textColor),
           ],
         ),
       ),
@@ -759,6 +778,10 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           filterState.telemetryFilter != IncidentTelemetryFilter.all ||
           _scopeLocationId != null ||
           _scopeBoilerHouseId != null;
+      final emptySubtitle = _scopeLocationName != null &&
+              filterState.quickFilter == IncidentQuickFilter.active
+          ? 'По дому «$_scopeLocationName» по текущим фильтрам ничего не найдено. Измените условия поиска.'
+          : 'Попробуйте изменить фильтры, вкладку или строку поиска';
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.only(bottom: 32),
@@ -768,7 +791,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             icon: Icons.search_off_rounded,
             iconColor: AppTheme.accent(context),
             title: 'Инцидентов не найдено',
-            subtitle: 'Попробуйте изменить фильтры, вкладку или строку поиска',
+            subtitle: emptySubtitle,
+            subtitleColor: Theme.of(context).colorScheme.onSurfaceVariant,
             action: hasAnyFilter
                 ? FilledButton.tonalIcon(
                     onPressed: () {

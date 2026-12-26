@@ -28,6 +28,7 @@ import '../widgets/incident_detail/gis_appeal_card.dart';
 import '../widgets/incident_detail/incident_activity_card.dart';
 import '../widgets/incident_detail/incident_attachments_card.dart';
 import '../widgets/incident_detail/incident_chat_card.dart';
+import '../widgets/incident_detail/incident_dark_action_theme.dart';
 import '../widgets/incident_detail/incident_description_card.dart';
 import '../widgets/incident_detail/incident_header_card.dart';
 import '../widgets/incident_detail/incident_photos_card.dart';
@@ -494,6 +495,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     IncidentResponse incident,
   ) {
     final accent = AppTheme.accent(context);
+    final actionBlue = IncidentDarkActions.actionBlue(context);
     final cs = Theme.of(context).colorScheme;
     return IosGlassCard(
       onTap: () => _openEdit(incident),
@@ -531,7 +533,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          Icon(Icons.add_circle_outline_rounded, size: 20, color: accent),
+          Icon(Icons.add_circle_outline_rounded, size: 20, color: actionBlue),
         ],
       ),
     );
@@ -742,7 +744,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
               key: const Key('incident_detail_print'),
               icon: Icons.print_rounded,
               tooltip: 'Печать и PDF',
-              iconColor: AppTheme.accent(context),
+              iconColor: IncidentDarkActions.actionBlue(context),
               onPressed: () => showIncidentPrintSheet(
                 context,
                 ref,
@@ -755,7 +757,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
             IosCircleIconButton(
               icon: Icons.edit_rounded,
               tooltip: 'Редактировать инцидент',
-              iconColor: AppTheme.accent(context),
+              iconColor: IncidentDarkActions.actionBlue(context),
               onPressed: () => _openEdit(currentIncident),
             ),
             const SizedBox(width: 6),
@@ -797,7 +799,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                         Icon(
                           Icons.view_in_ar_rounded,
                           size: 18,
-                          color: AppTheme.accent(ctx),
+                          color: IncidentDarkActions.actionBlue(ctx),
                         ),
                         const SizedBox(width: 10),
                         const Flexible(
@@ -831,7 +833,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       Icon(
                         Icons.forum_outlined,
                         size: 18,
-                        color: AppTheme.accent(ctx),
+                        color: IncidentDarkActions.actionBlue(ctx),
                       ),
                       const SizedBox(width: 10),
                       const Flexible(
@@ -865,16 +867,86 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
           const SizedBox(width: 12),
         ],
       ),
-      body: IosAmbientBackdrop(
+      body: IncidentDarkActions.wrapTheme(
+        context: context,
+        child: IosAmbientBackdrop(
         child: incidentAsync.when(
         data: (incident) => RefreshIndicator(
           onRefresh: _refresh,
           child: incident == null
-              ? IosEmptyState(
-                  icon: Icons.warning_amber_rounded,
-                  iconColor: AppTheme.orange(context),
-                  title: 'Инцидент не найден',
-                  subtitle: 'Возможно, он был удалён или ещё не синхронизирован.',
+              ? LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isDark =
+                        Theme.of(context).brightness == Brightness.dark;
+                    final secondaryColor = isDark
+                        ? const Color(0xFFD1D1D6)
+                        : const Color(0xFF3D3D45);
+                    final compact = constraints.maxHeight < 260;
+                    return SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight,
+                        ),
+                        child: Center(
+                          child: compact
+                              ? Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 20,
+                                    vertical: 14,
+                                  ),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 400,
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IosSquircleIcon(
+                                          icon: Icons.warning_amber_rounded,
+                                          color: AppTheme.orange(context),
+                                          size: 44,
+                                          iconSize: 22,
+                                        ),
+                                        const SizedBox(height: 10),
+                                        Text(
+                                          'Инцидент не найден',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurface,
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: -0.25,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          'Возможно, он был удалён или ещё не синхронизирован.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: secondaryColor,
+                                            fontSize: 13.5,
+                                            height: 1.4,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              : IosEmptyState(
+                                  icon: Icons.warning_amber_rounded,
+                                  iconColor: AppTheme.orange(context),
+                                  title: 'Инцидент не найден',
+                                  subtitle:
+                                      'Возможно, он был удалён или ещё не синхронизирован.',
+                                  subtitleColor: secondaryColor,
+                                ),
+                        ),
+                      ),
+                    );
+                  },
                 )
               : LayoutBuilder(
                   builder: (context, constraints) {
@@ -1174,19 +1246,36 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                 ),
         ),
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (err, stack) => IosEmptyState(
-          icon: Icons.error_outline_rounded,
-          iconColor: AppTheme.red(context),
-          title: 'Ошибка загрузки',
-          subtitle: '$err',
-          action: FilledButton.icon(
-            onPressed: () =>
-                ref.refresh(singleIncidentProvider(widget.incidentId)),
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-            label: const Text('Повторить'),
-          ),
+        error: (err, stack) => LayoutBuilder(
+          builder: (context, constraints) {
+            final isDark = Theme.of(context).brightness == Brightness.dark;
+            final secondaryColor = isDark
+                ? const Color(0xFFD1D1D6)
+                : const Color(0xFF3D3D45);
+            return SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: Center(
+                  child: IosEmptyState(
+                    icon: Icons.error_outline_rounded,
+                    iconColor: AppTheme.red(context),
+                    title: 'Ошибка загрузки',
+                    subtitle: '$err',
+                    subtitleColor: secondaryColor,
+                    action: FilledButton.icon(
+                      onPressed: () =>
+                          ref.refresh(singleIncidentProvider(widget.incidentId)),
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Повторить'),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
         ),
         ),
+      ),
       ),
     );
   }

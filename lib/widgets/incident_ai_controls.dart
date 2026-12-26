@@ -10,6 +10,7 @@ import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import 'ios_ui.dart';
 
 String incidentAiPulseNotice(bool maskPii) => maskPii
     ? 'Поиск Pulse AI передаёт запрос внешнему сервису.'
@@ -252,29 +253,91 @@ abstract class IncidentAiState<T extends ConsumerStatefulWidget>
   }
 
   Widget? get initialStatus {
+    final cs = Theme.of(context).colorScheme;
+    final orange = AppTheme.orange(context);
     if (_expired) {
-      return Text(
-        _expiredMessage ?? 'Доступ изменился. Откройте экран заново.',
+      return IosGlassCard(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: IosSquircleIcon(
+                icon: Icons.lock_clock_outlined,
+                color: orange,
+                size: 40,
+                iconSize: 21,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              _expiredMessage ?? 'Доступ изменился. Откройте экран заново.',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                height: 1.4,
+                color: cs.onSurface,
+              ),
+            ),
+          ],
+        ),
       );
     }
     if (settings != null) return null;
-    if (busy) return const Center(child: CircularProgressIndicator());
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          error ??
-              'Не удалось загрузить настройки ИИ. Генерация ещё не запускалась.',
+    if (busy) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: 24),
+          child: CircularProgressIndicator(),
         ),
-        const SizedBox(height: 8),
-        TextButton.icon(
-          key: const ValueKey('incident_ai_retry_settings'),
-          onPressed: _load,
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Повторить загрузку настроек'),
-        ),
-      ],
+      );
+    }
+    final message =
+        error ??
+        'Не удалось загрузить настройки ИИ. Генерация ещё не запускалась.';
+    final isOfflineMessage = message.contains('подключение');
+    return IosGlassCard(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: IosSquircleIcon(
+              icon: isOfflineMessage
+                  ? Icons.cloud_off_rounded
+                  : Icons.error_outline_rounded,
+              color: orange,
+              size: 42,
+              iconSize: 22,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            message,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+              height: 1.4,
+              color: cs.onSurface,
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            key: const ValueKey('incident_ai_retry_settings'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 46),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            ),
+            onPressed: _load,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Повторить загрузку настроек'),
+          ),
+        ],
+      ),
     );
   }
 }

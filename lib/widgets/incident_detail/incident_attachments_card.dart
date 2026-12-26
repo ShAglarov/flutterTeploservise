@@ -26,6 +26,7 @@ import '../../utils/platform_info.dart';
 import '../../utils/realtime_list_patcher.dart';
 import '../../utils/safe_filename.dart';
 import '../ios_ui.dart';
+import 'incident_dark_action_theme.dart';
 
 /// Документы инцидента: PDF и прочие файлы к ответу на обращение.
 ///
@@ -433,6 +434,7 @@ class _IncidentAttachmentsCardState
     final isDark = theme.brightness == Brightness.dark;
     final onSurface = theme.colorScheme.onSurface;
     final accent = AppTheme.accent(context);
+    final actionBlue = IncidentDarkActions.actionBlue(context);
     final perms = ref.watch(permissionStateProvider);
     final canUpload =
         !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
@@ -473,7 +475,7 @@ class _IncidentAttachmentsCardState
                           const SizedBox(width: 8),
                           IosStatusPill(
                             label: '${items.length}',
-                            color: accent,
+                            color: actionBlue,
                           ),
                         ],
                       ],
@@ -509,7 +511,7 @@ class _IncidentAttachmentsCardState
                 else
                   IosCircleIconButton(
                     icon: Icons.add_rounded,
-                    iconColor: accent,
+                    iconColor: actionBlue,
                     tooltip: 'Прикрепить файл',
                     size: 34,
                     iconSize: 20,
@@ -546,6 +548,7 @@ class _IncidentAttachmentsCardState
                   setState(() => _loading = true);
                   _load();
                 },
+                style: IncidentDarkActions.textStyle(context),
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text('Повторить'),
               ),
@@ -612,8 +615,14 @@ class _IncidentAttachmentsCardState
             FilledButton.tonalIcon(
               onPressed: _busy ? null : _add,
               style: FilledButton.styleFrom(
-                backgroundColor: accent.withAlpha(isDark ? 42 : 26),
-                foregroundColor: accent,
+                backgroundColor: isDark
+                    ? IncidentDarkActions.darkBlue.withAlpha(34)
+                    : accent.withAlpha(26),
+                foregroundColor: IncidentDarkActions.actionBlue(context),
+                disabledBackgroundColor:
+                    isDark ? onSurface.withAlpha(18) : null,
+                disabledForegroundColor:
+                    isDark ? onSurface.withAlpha(97) : null,
                 elevation: 0,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -625,6 +634,17 @@ class _IncidentAttachmentsCardState
                   fontSize: 13.5,
                   fontWeight: FontWeight.w600,
                 ),
+              ).copyWith(
+                side: isDark
+                    ? WidgetStateProperty.resolveWith(
+                        (states) => BorderSide(
+                          color: states.contains(WidgetState.disabled)
+                              ? Colors.white.withAlpha(28)
+                              : IncidentDarkActions.darkBlue.withAlpha(115),
+                          width: 0.9,
+                        ),
+                      )
+                    : null,
               ),
               icon: const Icon(Icons.attach_file_rounded, size: 17),
               label: const Text('Прикрепить файл'),
@@ -679,6 +699,7 @@ class _IncidentAttachmentsCardState
     final loading = _openingId != null && _openingId == item['id'];
     final locked = _openingId != null;
     final accent = AppTheme.accent(context);
+    final actionBlue = IncidentDarkActions.actionBlue(context);
     final fileVisual = _fileVisual(context, name);
     final sizeText = _size(item['file_size']);
     final dateText = _formatDate(item['created_at'] ?? item['uploaded_at']);
@@ -711,7 +732,7 @@ class _IncidentAttachmentsCardState
         else
           IosCircleIconButton(
             icon: Icons.open_in_new_rounded,
-            iconColor: accent,
+            iconColor: actionBlue,
             tooltip: _isDesktop ? 'Открыть' : 'Открыть / Поделиться',
             size: 32,
             iconSize: 16,
@@ -721,7 +742,7 @@ class _IncidentAttachmentsCardState
           icon: _isDesktop
               ? Icons.download_rounded
               : Icons.ios_share_rounded,
-          iconColor: accent,
+          iconColor: actionBlue,
           tooltip: _isDesktop ? 'Сохранить' : 'Сохранить / Поделиться',
           size: 32,
           iconSize: 16,

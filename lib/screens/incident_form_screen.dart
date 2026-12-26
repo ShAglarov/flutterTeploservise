@@ -420,17 +420,27 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     }
   }
 
-  Widget _saveButton(IncidentFormController controller) => FilledButton(
-        onPressed: _conflictCtrl?.canSave == false ? null : () => _save(controller),
-        style: FilledButton.styleFrom(
-          padding: EdgeInsets.symmetric(
-            horizontal: MediaQuery.sizeOf(context).width < 440 ? 6 : 16,
-            vertical: 8,
-          ),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+  Widget _saveButton(IncidentFormController controller) {
+    final compact = MediaQuery.sizeOf(context).width < 440;
+    return FilledButton(
+      onPressed: _conflictCtrl?.canSave == false ? null : () => _save(controller),
+      style: FilledButton.styleFrom(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 8 : 16,
+          vertical: 8,
         ),
-        child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
-      );
+        minimumSize: const Size(0, 38),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      ),
+      child: Text(
+        'Сохранить',
+        style: TextStyle(
+          fontSize: compact ? 13.5 : null,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
 
   Widget _buildForm(
     BuildContext context,
@@ -443,12 +453,17 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     AsyncValue usersAsync,
   ) {
     final compact = MediaQuery.sizeOf(context).width < 440;
+    final hasLeading = ModalRoute.of(context)?.impliesAppBarDismissal == true;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
     final gis = widget.initialIncident?.isGisAppeal == true ? widget.initialIncident : null;
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        leadingWidth: compact ? 48 : null,
-        titleSpacing: compact ? 0 : null,
+        centerTitle: compact ? false : null,
+        leadingWidth: compact ? 44 : null,
+        titleSpacing: compact ? (hasLeading ? 0 : 16) : null,
         toolbarHeight: compact ? 64 : null,
         title: Text(
           widget.initialIncident == null ? 'Новый инцидент' : 'Редактирование',
@@ -470,7 +485,10 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             )
           else
             Padding(
-              padding: EdgeInsets.only(right: compact ? 6 : 12),
+              padding: EdgeInsets.only(
+                left: compact ? 4 : 0,
+                right: compact ? 6 : 12,
+              ),
               child: _conflictCtrl == null
                   ? _saveButton(controller)
                   : ListenableBuilder(
@@ -741,11 +759,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                       Text(
                         'Для жалоб по УК (уборка, кровля, свет, лифт) котельную можно не выбирать.',
                         style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .onSurface
-                              .withAlpha(145),
+                          fontSize: 12.5,
+                          height: 1.38,
+                          color: secondaryColor,
                         ),
                       ),
                     ],
@@ -757,7 +773,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
+                    color: secondaryColor,
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -766,89 +782,194 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     label: 'Отозвано',
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   )
-                else Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: IncidentStatus.values.map((s) {
-                    final selected = state.status == s;
-                    final tone = switch (s) {
-                      IncidentStatus.open => AppTheme.red(context),
-                      IncidentStatus.inProgress => AppTheme.orange(context),
-                      IncidentStatus.resolved => AppTheme.green(context),
-                      IncidentStatus.closed => Colors.blueGrey,
-                    };
-                    return GestureDetector(
-                      onTap: () => controller.updateStatus(s),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? tone
-                              : tone.withAlpha(Theme.of(context).brightness == Brightness.dark ? 28 : 18),
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(
-                            color: selected ? tone : tone.withAlpha(90),
-                            width: 1,
+                else
+                  LayoutBuilder(
+                    builder: (context, chipBox) {
+                      final scale =
+                          MediaQuery.textScalerOf(context).scale(14) / 14;
+                      final statuses = IncidentStatus.values;
+                      final singleRow = chipBox.maxWidth >= 360 * scale;
+                      Widget buildStatusChip(IncidentStatus s) {
+                        final selected = state.status == s;
+                        final tone = switch (s) {
+                          IncidentStatus.open => AppTheme.red(context),
+                          IncidentStatus.inProgress => AppTheme.orange(context),
+                          IncidentStatus.resolved => AppTheme.green(context),
+                          IncidentStatus.closed => Colors.blueGrey,
+                        };
+                        final readableTone = Color.lerp(
+                          tone,
+                          dark ? Colors.white : Colors.black,
+                          dark ? 0.35 : 0.38,
+                        )!;
+                        return GestureDetector(
+                          onTap: () => controller.updateStatus(s),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            alignment: Alignment.center,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? tone
+                                  : tone.withAlpha(dark ? 28 : 18),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: selected ? tone : tone.withAlpha(110),
+                                width: 1,
+                              ),
+                            ),
+                            child: Text(
+                              s.title,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: selected ? Colors.white : readableTone,
+                              ),
+                            ),
                           ),
-                        ),
-                        child: Text(
-                          s.title,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: selected ? Colors.white : tone,
+                        );
+                      }
+
+                      if (singleRow) {
+                        return IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (int i = 0; i < statuses.length; i++) ...[
+                                if (i > 0) const SizedBox(width: 8),
+                                Expanded(child: buildStatusChip(statuses[i])),
+                              ],
+                            ],
                           ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
+                        );
+                      }
+                      return Column(
+                        children: [
+                          for (int i = 0; i < statuses.length; i += 2) ...[
+                            if (i > 0) const SizedBox(height: 8),
+                            IntrinsicHeight(
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(child: buildStatusChip(statuses[i])),
+                                  if (i + 1 < statuses.length) ...[
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: buildStatusChip(statuses[i + 1]),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
                 const SizedBox(height: 16),
                 Text(
                   'Серьёзность',
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
-                    color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
+                    color: secondaryColor,
                   ),
                 ),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final item in [
+                LayoutBuilder(
+                  builder: (context, chipBox) {
+                    final scale =
+                        MediaQuery.textScalerOf(context).scale(14) / 14;
+                    final items = [
                       ('1', '1 · Критическая', AppTheme.red(context)),
                       ('2', '2 · Высокая', AppTheme.orange(context)),
                       ('3', '3 · Обычная', AppTheme.accent(context)),
-                    ])
-                      GestureDetector(
+                    ];
+                    Widget buildChip((String, String, Color) item) {
+                      final selected = state.severity == item.$1;
+                      final readableTone = Color.lerp(
+                        item.$3,
+                        dark ? Colors.white : Colors.black,
+                        dark ? 0.35 : 0.38,
+                      )!;
+                      return GestureDetector(
                         onTap: () => controller.updateSeverity(item.$1),
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 160),
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 9,
+                          ),
                           decoration: BoxDecoration(
-                            color: state.severity == item.$1
+                            color: selected
                                 ? item.$3
-                                : item.$3.withAlpha(Theme.of(context).brightness == Brightness.dark ? 28 : 18),
+                                : item.$3.withAlpha(dark ? 28 : 18),
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: state.severity == item.$1 ? item.$3 : item.$3.withAlpha(95),
+                              color: selected ? item.$3 : item.$3.withAlpha(110),
                               width: 1,
                             ),
                           ),
                           child: Text(
                             item.$2,
+                            textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
-                              color: state.severity == item.$1 ? Colors.white : item.$3,
+                              color: selected ? Colors.white : readableTone,
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                      );
+                    }
+
+                    if (chipBox.maxWidth >= 390 * scale) {
+                      return IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (int i = 0; i < items.length; i++) ...[
+                              if (i > 0) const SizedBox(width: 8),
+                              Expanded(child: buildChip(items[i])),
+                            ],
+                          ],
+                        ),
+                      );
+                    }
+                    if (scale <= 1.15 && chipBox.maxWidth >= 240) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(flex: 54, child: buildChip(items[0])),
+                                const SizedBox(width: 8),
+                                Expanded(flex: 46, child: buildChip(items[1])),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          buildChip(items[2]),
+                        ],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (int i = 0; i < items.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 8),
+                          buildChip(items[i]),
+                        ],
+                      ],
+                    );
+                  },
                 ),
               ],
             ),
@@ -898,7 +1019,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
                     tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                     leading: IosSquircleIcon(icon: Icons.calendar_today_rounded, color: AppTheme.accent(context), size: 32),
-                    title: Text('Время создания', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
+                    title: Text('Время создания', style: TextStyle(color: secondaryColor, fontSize: 12.5)),
                     subtitle: Text(DateFormat('dd.MM.yyyy HH:mm').format(state.createdAt), style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
                     trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
                     onTap: () async {
@@ -924,7 +1045,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
                     tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                     leading: IosSquircleIcon(icon: Icons.play_arrow_rounded, color: AppTheme.orange(context), size: 32),
-                    title: Text('Время начала', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
+                    title: Text('Время начала', style: TextStyle(color: secondaryColor, fontSize: 12.5)),
                     subtitle: Text(
                       state.startedAt != null ? DateFormat('dd.MM.yyyy HH:mm').format(state.startedAt!) : 'Сейчас',
                       style: TextStyle(
@@ -961,7 +1082,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
                     tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                     leading: const IosSquircleIcon(icon: Icons.timer_off_outlined, color: AppTheme.systemIndigo, size: 32),
-                    title: Text('Время завершения', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
+                    title: Text('Время завершения', style: TextStyle(color: secondaryColor, fontSize: 12.5)),
                     subtitle: Text(
                       state.finishedAt != null ? DateFormat('dd.MM.yyyy HH:mm').format(state.finishedAt!) : 'Не указано (бессрочный)',
                       style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500),

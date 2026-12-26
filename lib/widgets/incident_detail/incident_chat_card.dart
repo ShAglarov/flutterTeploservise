@@ -23,6 +23,7 @@ import '../ios_ui.dart';
 import '../resilient_ui.dart';
 import '../user_avatar_widget.dart';
 import '../user_profile_sheet.dart';
+import 'incident_dark_action_theme.dart';
 
 class IncidentChatCard extends ConsumerStatefulWidget {
   final int incidentId;
@@ -115,9 +116,10 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     final accent = AppTheme.accent(context);
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final actionBlue = IncidentDarkActions.actionBlue(context);
     final count = chatState.value?.length ?? 0;
 
-    return BaseCard(
+    final card = BaseCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -150,7 +152,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                       const SizedBox(width: 8),
                       IosStatusPill(
                         label: '$count',
-                        color: accent,
+                        color: actionBlue,
                       ),
                     ],
                   ],
@@ -158,7 +160,9 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
               ),
               const SizedBox(width: 8),
               Material(
-                color: accent.withAlpha(isDark ? 30 : 18),
+                color: isDark
+                    ? actionBlue.withAlpha(32)
+                    : accent.withAlpha(18),
                 borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
                 child: InkWell(
                   onTap: _openFullScreenChat,
@@ -168,8 +172,10 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
                       border: Border.all(
-                        color: accent.withAlpha(isDark ? 68 : 48),
-                        width: 0.7,
+                        color: isDark
+                            ? actionBlue.withAlpha(115)
+                            : accent.withAlpha(48),
+                        width: isDark ? 0.85 : 0.7,
                       ),
                     ),
                     child: Row(
@@ -180,14 +186,14 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
-                            color: accent,
+                            color: actionBlue,
                           ),
                         ),
                         const SizedBox(width: 2),
                         Icon(
                           Icons.chevron_right_rounded,
                           size: 17,
-                          color: accent,
+                          color: actionBlue,
                         ),
                       ],
                     ),
@@ -269,7 +275,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
           // ── Поле ввода или read-only плашка ──
           if (canCreate) ...[
             if (_editingComment != null)
-              _buildEditingBanner(context, accent, onSurface),
+              _buildEditingBanner(context, actionBlue, onSurface),
             IncidentComposerBar(
               key: ValueKey(widget.incidentId),
               controller: _controller,
@@ -286,6 +292,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
         ],
       ),
     );
+    return IncidentDarkActions.wrapTheme(context: context, child: card);
   }
 
   Widget _buildStatusShell(BuildContext context, {required Widget child}) {
@@ -545,7 +552,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: accent,
+                    color: IncidentDarkActions.actionBlue(context),
                   ),
                 ),
               ),
@@ -848,7 +855,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
-                                  color: AppTheme.accent(context),
+                                  color: IncidentDarkActions.actionBlue(context),
                                 ),
                               ),
                             ),

@@ -23,6 +23,7 @@ import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/heating_network_styles.dart';
 import '../widgets/ai_report_sheet.dart';
+import '../widgets/incident_detail/incident_dark_action_theme.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 
@@ -476,11 +477,22 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
   @override
   Widget build(BuildContext context) {
     final shifts = ref.watch(shiftsProvider);
+    final offline = ref.watch(isOfflineProvider);
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
 
-    return Scaffold(
+    return IncidentDarkActions.wrapTheme(
+      context: context,
+      includeFloatingLabel: true,
+      child: Scaffold(
       appBar: AppBar(
-        title: const Text('Отчёты по инцидентам'),
+        title: const Text(
+          'Отчёты по инцидентам',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
@@ -498,16 +510,51 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
           const SizedBox(width: 12),
         ],
       ),
-      body: shifts.when(
+      body: offline && !shifts.hasValue && !shifts.hasError
+          ? LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: constraints.hasBoundedHeight
+                        ? constraints.maxHeight
+                        : 0,
+                  ),
+                  child: IosEmptyState(
+                    icon: Icons.assignment_outlined,
+                    iconColor: AppTheme.accent(context),
+                    title: 'Отчёты по сменам',
+                    subtitle:
+                        'Сводки дежурств появятся после синхронизации с сервером.',
+                    subtitleColor: secondaryColor,
+                    action: OutlinedButton(
+                      onPressed: () => ref.invalidate(shiftsProvider),
+                      child: const Text('Обновить'),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : shifts.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => IosEmptyState(
-          icon: Icons.error_outline_rounded,
-          iconColor: AppTheme.red(context),
-          title: 'Ошибка загрузки',
-          subtitle: _errorText(e),
-          action: OutlinedButton(
-            onPressed: () => ref.invalidate(shiftsProvider),
-            child: const Text('Повторить'),
+        error: (e, _) => LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight:
+                    constraints.hasBoundedHeight ? constraints.maxHeight : 0,
+              ),
+              child: IosEmptyState(
+                icon: Icons.error_outline_rounded,
+                iconColor: AppTheme.red(context),
+                title: 'Ошибка загрузки',
+                subtitle: _errorText(e),
+                subtitleColor: secondaryColor,
+                action: OutlinedButton(
+                  onPressed: () => ref.invalidate(shiftsProvider),
+                  child: const Text('Повторить'),
+                ),
+              ),
+            ),
           ),
         ),
         data: (list) {
@@ -520,10 +567,10 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                 padding: const EdgeInsets.all(16),
                 children: [
                   if (current != null) _currentShiftCard(current, cs),
-                  const SizedBox(height: 22),
-                  const IosSectionHeader('Отчёт за период', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
+                  const SizedBox(height: 14),
+                  const IosSectionHeader('Отчёт за период', padding: EdgeInsets.fromLTRB(4, 0, 4, 6)),
                   _periodCard(cs),
-                  const SizedBox(height: 22),
+                  const SizedBox(height: 14),
                   const IosSectionHeader('Прошлые смены', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
                   if (current != null)
                     TextButton.icon(
@@ -534,8 +581,10 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                   if (past.isEmpty)
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Text('Пока нет данных',
-                          style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(150))),
+                      child: Text(
+                        'Пока нет данных',
+                        style: TextStyle(fontSize: 12.5, color: secondaryColor),
+                      ),
                     )
                   else
                     ...past.map((s) => _shiftTile(s, cs)),
@@ -550,21 +599,45 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                     ),
                     _emergencyNetworkAnalyticsCard(cs),
                   ],
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 16),
                 ],
               ),
             ),
           );
         },
       ),
+    ),
     );
   }
 
   Widget _currentShiftCard(ShiftInfo s, ColorScheme cs) {
     final accent = AppTheme.accent(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final chips = <Widget>[
+      _chip(
+        s.total,
+        'инцидент',
+        'инцидента',
+        'инцидентов',
+        IncidentDarkActions.actionBlue(context),
+      ),
+      if (hasRso)
+        _chip(s.boilerFailures, 'авария', 'аварии', 'аварий', AppTheme.red(context)),
+      _chip(s.housesAffected, 'дом', 'дома', 'домов', AppTheme.orange(context)),
+      _chip(
+        s.stillActive,
+        'не закрыт',
+        'не закрыты',
+        'не закрыто',
+        s.stillActive > 0 ? AppTheme.red(context) : AppTheme.green(context),
+      ),
+    ];
     return IosGlassCard(
       tintColor: accent,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -580,65 +653,94 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Текущее дежурство',
-                        style: TextStyle(
-                            fontSize: 15.5, fontWeight: FontWeight.w700, color: cs.onSurface)),
+                    Text(
+                      'Текущее дежурство',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
                     const SizedBox(height: 2),
-                    Text(s.label,
-                        style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(165))),
+                    Text(
+                      s.label,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: secondaryColor,
+                      ),
+                    ),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 14,
-            runSpacing: 6,
-            children: [
-              _chip(s.total, 'инцидент', 'инцидента', 'инцидентов', accent),
-              if (ref.watch(currentOrganizationFunctionProvider).hasRso)
-                _chip(s.boilerFailures, 'авария', 'аварии', 'аварий', AppTheme.red(context)),
-              _chip(s.housesAffected, 'дом', 'дома', 'домов', AppTheme.orange(context)),
-              _chip(s.stillActive, 'не закрыт', 'не закрыты', 'не закрыто',
-                  s.stillActive > 0 ? AppTheme.red(context) : AppTheme.green(context)),
-            ],
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final singleRow = constraints.maxWidth >= 380 * scale;
+              final cols = singleRow ? chips.length : 2;
+              final halfWidth = (constraints.maxWidth - 8 * (cols - 1)) / cols;
+              return Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (int i = 0; i < chips.length; i++)
+                    SizedBox(
+                      width: !singleRow &&
+                              chips.length.isOdd &&
+                              i == chips.length - 1
+                          ? constraints.maxWidth
+                          : halfWidth,
+                      child: chips[i],
+                    ),
+                ],
+              );
+            },
           ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: SizedBox(
-                  height: 44,
-                  child: FilledButton.icon(
-                    onPressed: _busy ? null : () => _preview(),
-                    icon: _busy
-                        ? const SizedBox(
-                            width: 14, height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.description_outlined, size: 18),
-                    label: const Text('Отчёт за дежурство'),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                height: 44,
-                child: OutlinedButton(
-                  onPressed: _busy
-                      ? null
-                      : () => _exportShift(label: 'Отчёт о дежурстве'),
-                  child: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-                ),
-              ),
-            ],
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final preview = FilledButton.icon(
+                onPressed: _busy ? null : () => _preview(),
+                icon: _busy
+                    ? const SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.description_outlined, size: 18),
+                label: const Text('Отчёт за дежурство', textAlign: TextAlign.center),
+              );
+              final stacked = constraints.maxWidth <
+                  320 * MediaQuery.textScalerOf(context).scale(14) / 14;
+              final export = OutlinedButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _exportShift(label: 'Отчёт о дежурстве'),
+                icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                label: Text(stacked ? 'PDF за дежурство' : 'PDF'),
+              );
+              if (stacked) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [preview, const SizedBox(height: 8), export],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: preview),
+                  const SizedBox(width: 8),
+                  export,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           // Краткая форма: один лист, по котельным. Отдельной кнопкой —
           // полный отчёт остаётся как был.
-          SizedBox(
-            height: 40,
-            width: double.infinity,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 40),
             child: OutlinedButton.icon(
               onPressed: _busy
                   ? null
@@ -678,17 +780,32 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
               child: CircularProgressIndicator(strokeWidth: 2)),
         ),
       ),
-      error: (e, _) => Text('Не удалось загрузить сотрудников',
-          style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140))),
+      error: (e, _) => Text(
+        'Не удалось загрузить сотрудников',
+        style: TextStyle(
+          fontSize: 12.5,
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFFD1D1D6)
+              : const Color(0xFF44444C),
+        ),
+      ),
       data: (users) {
         final sorted = [...users]..sort(
             (a, b) => a.formattedDisplayName.compareTo(b.formattedDisplayName));
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        final secondaryColor =
+            dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Подписи в отчёте',
-                style: TextStyle(
-                    fontSize: 11, color: cs.onSurface.withAlpha(150))),
+            Text(
+              'Подписи в отчёте',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: secondaryColor,
+              ),
+            ),
             const SizedBox(height: 6),
             _staffDropdown(
               label: 'Диспетчер смены',
@@ -727,7 +844,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       ),
-      style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurface),
+      style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 12.5),
       items: [
         const DropdownMenuItem<int?>(
             value: null,
@@ -746,19 +863,48 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     );
   }
 
-  Widget _chip(int value, String one, String few, String many, Color color) => Row(
+  Widget _chip(int value, String one, String few, String many, Color color) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+    final readableCount =
+        dark ? color : Color.lerp(color, Colors.black, 0.28)!;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: cs.surface.withValues(alpha: dark ? 0.55 : 0.86),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppTheme.glassBorder(context), width: 0.75),
+      ),
+      child: Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
-          Text('$value',
+          Text(
+            '$value',
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: readableCount,
+            ),
+          ),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              Intl.plural(value, locale: 'ru', one: one, few: few, other: many),
               style: TextStyle(
-                  fontSize: 15, fontWeight: FontWeight.w700, color: color)),
-          const SizedBox(width: 4),
-          Text(Intl.plural(value, locale: 'ru', one: one, few: few, other: many),
-              style: TextStyle(
-                  fontSize: 11,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(150))),
+                fontSize: 12.5,
+                height: 1.25,
+                color: secondaryColor,
+              ),
+            ),
+          ),
         ],
-      );
+      ),
+    );
+  }
 
   Future<void> _aiShift(String date) {
     return showAiReport(
@@ -858,8 +1004,11 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                         : 'инцидентов ${s.total} · домов ${s.housesAffected}'
                               '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}'),
               style: TextStyle(
-                fontSize: 11.5,
-                color: cs.onSurface.withAlpha(150),
+                fontSize: 12.5,
+                height: 1.35,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFFD1D1D6)
+                    : const Color(0xFF44444C),
               ),
             ),
             trailing: compact ? null : actions,
@@ -873,16 +1022,30 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
   Widget _periodCard(ColorScheme cs) {
     final range = _range;
     final month = range != null && _isFullMonth(range);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final accent = IncidentDarkActions.actionBlue(context);
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+    final linkColor =
+        dark ? const Color(0xFF64B5FF) : const Color(0xFF0057B8);
     return IosGlassCard(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           InkWell(
             onTap: _busy ? null : _pickRange,
             borderRadius: BorderRadius.circular(12),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppTheme.subtleFill(context),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppTheme.glassBorder(context),
+                  width: 0.75,
+                ),
+              ),
               child: Row(
                 children: [
                   IosSquircleIcon(
@@ -896,25 +1059,47 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                       range == null
                           ? 'Выбрать период'
                           : '${_fmt(range.start)} — ${_fmt(range.end)}',
-                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
-                  Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90)),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: secondaryColor,
+                  ),
                 ],
               ),
             ),
           ),
+          const SizedBox(height: 8),
           TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: linkColor,
+              backgroundColor: accent.withValues(alpha: dark ? 0.16 : 0.09),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: const Size(0, 36),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
             onPressed: _busy ? null : _pickMonth,
             icon: const Icon(Icons.calendar_month_rounded, size: 18),
             label: Text(
               month ? formatMonthYearRu(range.start) : 'Выбрать месяц',
             ),
           ),
-          const Divider(height: 18),
-          Text('Какие инциденты включить',
-              style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(150))),
-          const SizedBox(height: 10),
+          const Divider(height: 16),
+          Text(
+            'Какие инциденты включить',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: secondaryColor,
+            ),
+          ),
+          const SizedBox(height: 8),
           IosSegmentedControl<String?>(
             segments: const {
               null: 'Все',
@@ -926,26 +1111,41 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
               if (!_busy) setState(() => _statusFilter = v);
             },
           ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: (_busy || range == null) ? null : () => _preview(range: range),
-                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6)),
-                  icon: const Icon(Icons.visibility_outlined, size: 18),
-                  label: const Text('Посмотреть'),
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final stackButtons =
+                  MediaQuery.textScalerOf(context).scale(14) > 16.5 &&
+                      constraints.maxWidth < 340;
+              final viewBtn = OutlinedButton.icon(
+                onPressed:
+                    (_busy || range == null) ? null : () => _preview(range: range),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: (_busy || range == null) ? null : () => _exportPeriod(range),
-                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-                  label: const Text('PDF'),
-                ),
-              ),
-            ],
+                icon: const Icon(Icons.visibility_outlined, size: 18),
+                label: const Text('Посмотреть'),
+              );
+              final pdfBtn = FilledButton.icon(
+                onPressed:
+                    (_busy || range == null) ? null : () => _exportPeriod(range),
+                icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                label: const Text('PDF'),
+              );
+              if (stackButtons) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [viewBtn, const SizedBox(height: 8), pdfBtn],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: viewBtn),
+                  const SizedBox(width: 10),
+                  Expanded(child: pdfBtn),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           SizedBox(
