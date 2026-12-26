@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -8,6 +10,7 @@ import '../services/permission_service.dart';
 import '../services/gis_details_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
+import '../utils/gis_validators.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -303,12 +306,101 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     return leave == true;
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _placeholderTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
+  }
+
+  Color _readableAccent(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
+  }
+
+  Color _inkColor(BuildContext context, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Color.alphaBlend(
+      isDark ? Colors.white.withAlpha(64) : Colors.black.withAlpha(112),
+      color.withAlpha(255),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
+    final screenSize = MediaQuery.sizeOf(context);
+    final screenW = screenSize.width;
+    final isShortWindow = screenSize.height < 460;
+    final dockSaveButton = isShortWindow || screenW < 600;
+    final hPad = screenW < 360 ? 12.0 : 16.0;
     final writable = ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationUpdate) &&
         ref.watch(writeAccessProvider);
     final catalog = ref.watch(gisCatalogProvider);
+    final showSaveButton = catalog.maybeWhen(
+      data: (_) => writable && !_loading && _error == null,
+      orElse: () => false,
+    );
+
+    Widget buildSaveFab({required bool docked, required bool compact}) {
+      final fab = FloatingActionButton.extended(
+        onPressed: _saving || !_dirty ? null : _save,
+        elevation: 0,
+        hoverElevation: 0,
+        highlightElevation: 0,
+        disabledElevation: 0,
+        focusElevation: 2,
+        focusColor: Colors.white.withAlpha(64),
+        extendedPadding: docked
+            ? const EdgeInsets.symmetric(horizontal: 16)
+            : null,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(docked ? 14 : 18),
+          side: _dirty
+              ? BorderSide.none
+              : BorderSide(
+                  color: cs.outlineVariant.withAlpha(isDark ? 120 : 170),
+                  width: 1,
+                ),
+        ),
+        backgroundColor: _dirty
+            ? AppTheme.accent(context)
+            : (isDark ? const Color(0xFF2C3440) : const Color(0xFFE4EAF2)),
+        foregroundColor: _dirty ? Colors.white : secondaryColor,
+        icon: _saving
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              )
+            : const Icon(Icons.check_rounded, size: 20),
+        label: Text(
+          _saving ? 'Сохранение…' : (_dirty ? 'Сохранить' : 'Сохранено'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      );
+      if (!docked) return fab;
+      return Theme(
+        data: theme.copyWith(
+          floatingActionButtonTheme: theme.floatingActionButtonTheme.copyWith(
+            extendedSizeConstraints: BoxConstraints(
+              minHeight: compact ? 38 : 44,
+            ),
+          ),
+        ),
+        child: fab,
+      );
+    }
 
     return PopScope(
       canPop: !_dirty,
@@ -340,16 +432,18 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w400,
-                  color: cs.onSurface.withAlpha(140),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  height: 1.25,
+                  color: secondaryColor,
                 ),
               ),
             ],
           ),
         ),
-        body: Center(
+        body: SizedBox.expand(
           child: IosAdaptiveBody(
+            maxWidth: 780,
             child: catalog.when(
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (e, _) => _buildError(ErrorMessageMapper.map(e)),
@@ -364,56 +458,64 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
                   return const Center(child: CircularProgressIndicator());
                 }
                 if (_error != null) return _buildError(_error!);
-                return Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                      child: LiveConflictBanner(
-                        controller: _conflictCtrl,
-                        entityLabel: 'Параметры ГИС',
-                      ),
-                    ),
-                    Expanded(child: _buildForm(group)),
-                  ],
+                return _buildForm(
+                  group,
+                  compact: isShortWindow,
+                  dockedSave: dockSaveButton,
                 );
               },
             ),
           ),
         ),
-        floatingActionButton: catalog.maybeWhen(
-          data: (_) => !writable || _loading || _error != null
-              ? null
-              : FloatingActionButton.extended(
-                  onPressed: _saving || !_dirty ? null : _save,
-                  backgroundColor:
-                      _dirty ? AppTheme.accent(context) : Colors.blueGrey,
-                  icon: _saving
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.check_rounded),
-                  label: Text(_saving
-                      ? 'Сохранение…'
-                      : (_dirty ? 'Сохранить' : 'Сохранено')),
+        floatingActionButton: showSaveButton && !dockSaveButton
+            ? buildSaveFab(docked: false, compact: false)
+            : null,
+        bottomNavigationBar: showSaveButton && dockSaveButton
+            ? DecoratedBox(
+                key: const ValueKey('gis_params_docked_save_bar'),
+                decoration: BoxDecoration(
+                  color: cs.surface.withAlpha(isDark ? 245 : 242),
+                  border: Border(
+                    top: BorderSide(color: AppTheme.glassBorder(context)),
+                  ),
                 ),
-          orElse: () => null,
-        ),
+                child: SafeArea(
+                  top: false,
+                  minimum: EdgeInsets.fromLTRB(
+                    hPad,
+                    isShortWindow ? 4 : 8,
+                    hPad,
+                    isShortWindow ? 4 : 8,
+                  ),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    heightFactor: 1,
+                    child: buildSaveFab(docked: true, compact: isShortWindow),
+                  ),
+                ),
+              )
+            : null,
       ),
     );
   }
 
-  Widget _buildError(String message) => IosEmptyState(
-        icon: Icons.error_outline_rounded,
-        iconColor: AppTheme.orange(context),
-        title: 'Ошибка загрузки',
-        subtitle: message,
-        action: FilledButton.icon(
-          onPressed: _load,
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Повторить'),
+  Widget _buildError(String message) => LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: IosEmptyState(
+              icon: Icons.error_outline_rounded,
+              iconColor: AppTheme.orange(context),
+              title: 'Ошибка загрузки',
+              subtitle: message,
+              subtitleColor: _secondaryTextColor(context),
+              action: FilledButton.icon(
+                onPressed: _load,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Повторить'),
+              ),
+            ),
+          ),
         ),
       );
 
@@ -435,7 +537,11 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     return head[0].toUpperCase() + head.substring(1);
   }
 
-  Widget _buildForm(GisParamGroup group) {
+  Widget _buildForm(
+    GisParamGroup group, {
+    required bool compact,
+    required bool dockedSave,
+  }) {
     final query = _search.trim().toLowerCase();
     var params = group.params;
     if (query.isNotEmpty) {
@@ -457,89 +563,128 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
       sections.putIfAbsent(_sectionOf(param), () => []).add(param);
     }
 
-    return Column(
+    final hPad = MediaQuery.sizeOf(context).width < 360 ? 12.0 : 16.0;
+    final emptyState = IosEmptyState(
+      icon: Icons.search_off_rounded,
+      iconColor: AppTheme.accent(context),
+      title: _onlyFilled ? 'Заполненных параметров нет' : 'Ничего не найдено',
+      subtitle: _onlyFilled
+          ? 'Снимите фильтр «Заполненные», чтобы увидеть все поля'
+          : 'Попробуйте другой поисковый запрос',
+      subtitleColor: _secondaryTextColor(context),
+    );
+
+    return ListView(
+      controller: _scroll,
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        compact ? 6 : 10,
+        hPad,
+        dockedSave ? (compact ? 10 : 16) : 96,
+      ),
       children: [
-        _buildToolbar(group, filled),
-        Expanded(
-          child: params.isEmpty
-              ? IosEmptyState(
-                  icon: Icons.search_off_rounded,
-                  iconColor: AppTheme.accent(context),
-                  title: _onlyFilled
-                      ? 'Заполненных параметров нет'
-                      : 'Ничего не найдено',
-                  subtitle: _onlyFilled
-                      ? 'Снимите фильтр «Заполненные», чтобы увидеть все поля'
-                      : 'Попробуйте другой поисковый запрос',
-                )
-              : ListView(
-                  controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-                  children: [
-                    for (final entry in sections.entries)
-                      _buildSection(
-                        entry.key,
-                        entry.value,
-                        forceOpen: query.isNotEmpty || _onlyFilled,
-                      ),
-                  ],
-                ),
+        LiveConflictBanner(
+          controller: _conflictCtrl,
+          entityLabel: 'Параметры ГИС',
         ),
+        _buildToolbar(group, filled, compact: compact),
+        if (params.isEmpty)
+          emptyState
+        else
+          for (final entry in sections.entries)
+            _buildSection(
+              group,
+              entry.key,
+              entry.value,
+              forceOpen: query.isNotEmpty || _onlyFilled,
+              compact: compact,
+            ),
       ],
     );
   }
 
-  Widget _buildToolbar(GisParamGroup group, int filled) {
-    final cs = Theme.of(context).colorScheme;
+  Widget _buildToolbar(
+    GisParamGroup group,
+    int filled, {
+    required bool compact,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final green = AppTheme.green(context);
+    final accent = AppTheme.accent(context);
+    final readableAccent = _readableAccent(context);
+    final placeholderColor = _placeholderTextColor(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final total = group.params.length;
     final progress = total == 0 ? 0.0 : filled / total;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+      padding: EdgeInsets.only(bottom: compact ? 6 : 10),
       child: Column(
         children: [
           IosGlassCard(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            padding: compact
+                ? const EdgeInsets.fromLTRB(12, 8, 12, 10)
+                : const EdgeInsets.fromLTRB(14, 10, 14, 12),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 10,
+                  runSpacing: compact ? 6 : 8,
                   children: [
-                    Expanded(
-                      child: Text(
-                        'Заполнено $filled из $total',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 13.5,
-                          color: cs.onSurface,
-                        ),
+                    Text(
+                      'Заполнено $filled из $total',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13.5,
+                        color: cs.onSurface,
                       ),
                     ),
                     FilterChip(
-                      label: const Text('Заполненные',
-                          style: TextStyle(fontSize: 12)),
+                      label: Text(
+                        'Заполненные',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: _onlyFilled ? readableAccent : cs.onSurface,
+                        ),
+                      ),
                       selected: _onlyFilled,
+                      checkmarkColor: readableAccent,
+                      side: BorderSide(
+                        color: _onlyFilled
+                            ? accent.withAlpha(isDark ? 180 : 150)
+                            : cs.outlineVariant.withAlpha(isDark ? 120 : 180),
+                        width: 0.9,
+                      ),
                       visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       onSelected: (v) => setState(() => _onlyFilled = v),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: compact ? 6 : 10),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(4),
                   child: LinearProgressIndicator(
                     value: progress,
                     minHeight: 5,
-                    backgroundColor: cs.onSurface.withAlpha(22),
+                    backgroundColor: cs.onSurface.withAlpha(isDark ? 36 : 28),
                     color: filled == total && total > 0 ? green : null,
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: compact ? 6 : 10),
           IosSearchBar(
             controller: _searchCtrl,
             hintText: 'Поиск параметра...',
+            hintColor: placeholderColor,
+            height: compact ? 40 : (textScale >= 1.35 ? 50 : 44),
             onChanged: (v) => setState(() => _search = v),
             onClear: () => setState(() => _search = ''),
           ),
@@ -549,17 +694,20 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
   }
 
   Widget _buildSection(
+    GisParamGroup group,
     String title,
     List<GisParamDef> params, {
     bool forceOpen = false,
+    bool compact = false,
   }) {
     final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     final filled =
         params.where((p) => (_values[p.name] ?? '').isNotEmpty).length;
     final open = forceOpen || _expanded.contains(title);
 
     return IosGlassCard(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: EdgeInsets.only(bottom: compact ? 8 : 10),
       child: Column(
         children: [
           InkWell(
@@ -569,7 +717,9 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
                       if (!_expanded.remove(title)) _expanded.add(title);
                     }),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
+              padding: compact
+                  ? const EdgeInsets.fromLTRB(14, 10, 12, 10)
+                  : const EdgeInsets.fromLTRB(14, 13, 12, 13),
               child: Row(
                 children: [
                   Expanded(
@@ -589,7 +739,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
                           ? Icons.expand_less_rounded
                           : Icons.expand_more_rounded,
                       size: 22,
-                      color: cs.onSurface.withAlpha(135),
+                      color: secondaryColor,
                     ),
                 ],
               ),
@@ -598,7 +748,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
           if (open) ...[
             const Divider(height: 1),
             const SizedBox(height: 4),
-            for (final param in params) _buildParamField(param),
+            for (final param in params) _buildParamField(group, param),
             const SizedBox(height: 8),
           ],
         ],
@@ -607,15 +757,57 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
   }
 
   Widget _countBadge(int filled, int total) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     final complete = filled == total && total > 0;
-    final color = complete
-        ? AppTheme.green(context)
-        : (filled > 0
-            ? AppTheme.accent(context)
-            : Theme.of(context).colorScheme.onSurface.withAlpha(135));
+    if (filled == 0) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+          decoration: BoxDecoration(
+            color: AppTheme.subtleFill(context),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: cs.outlineVariant.withAlpha(isDark ? 110 : 150),
+              width: 0.75,
+            ),
+          ),
+          child: Text(
+            '$filled/$total',
+            style: TextStyle(
+              color: secondaryColor,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      );
+    }
+    final accentColor = complete ? AppTheme.green(context) : AppTheme.accent(context);
+    final ink = _inkColor(context, accentColor);
     return Padding(
       padding: const EdgeInsets.only(right: 6),
-      child: IosStatusPill(label: '$filled/$total', color: color),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+        decoration: BoxDecoration(
+          color: accentColor.withAlpha(isDark ? 36 : 24),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: accentColor.withAlpha(isDark ? 105 : 85),
+            width: 0.75,
+          ),
+        ),
+        child: Text(
+          '$filled/$total',
+          style: TextStyle(
+            color: ink,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
     );
   }
 
@@ -637,24 +829,347 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     });
   }
 
-  Widget _buildParamField(GisParamDef param) {
+  static final _techParenRe = RegExp(
+    r'^(?:год|дата|целое|количество|вещественное|строка|логическое|перечислимый|множественный)(?=$|[\s,;.)])',
+    caseSensitive: false,
+  );
+
+  /// Извлекает человекочитаемое пояснение в скобках из названия параметра
+  /// (например, «при наличии информации в технической документации»),
+  /// отбрасывая технические пометки типа «(год, множественный)», «(целое)».
+  String? _humanNoteFromName(GisParamDef param) {
+    final notes = <String>[];
+    for (final match in RegExp(r'\(([^()]+)\)').allMatches(param.name)) {
+      final inner = match.group(1)?.trim() ?? '';
+      if (inner.isEmpty || _techParenRe.hasMatch(inner)) continue;
+      final capitalized =
+          inner[0].toUpperCase() + (inner.length > 1 ? inner.substring(1) : '');
+      if (!notes.contains(capitalized)) notes.add(capitalized);
+    }
+    return notes.isEmpty ? null : notes.join('. ');
+  }
+
+  List<int> _validYears(String? raw) {
+    final result = <int>[];
+    for (final part in splitMulti(raw)) {
+      if (!RegExp(r'^\d{4}$').hasMatch(part)) continue;
+      final y = int.tryParse(part);
+      if (y != null && y >= gisYearMin && y <= gisYearMax) {
+        result.add(y);
+      }
+    }
+    return result;
+  }
+
+  bool _isBuildYearParam(GisParamDef p) =>
+      p.code == '11527' ||
+      (p.valueType == 'year' &&
+          p.name.toLowerCase().startsWith('год постройки'));
+
+  bool _isReconstructionYearParam(GisParamDef p) =>
+      p.code == '13027' ||
+      (p.valueType == 'year' && p.name.toLowerCase().contains('реконструкц'));
+
+  bool _isCommissionYearParam(GisParamDef p) =>
+      p.code == '20164' ||
+      (p.valueType == 'year' &&
+          p.name.toLowerCase().startsWith('год ввода в эксплуатацию'));
+
+  bool _isCapitalRepairYearParam(GisParamDef p) =>
+      p.valueType == 'year' &&
+      p.name.toLowerCase().contains('капитального ремонта');
+
+  bool _isPrivatizationDateParam(GisParamDef p) =>
+      p.code == '11019' ||
+      (p.valueType == 'date' && p.name.toLowerCase().contains('приватизац'));
+
+  static const _networkPresenceCodes = <String, String>{
+    '11789': 'sewage',
+    '11801': 'gas',
+    '11745': 'hot_water',
+    '11767': 'cold_water',
+    '11665': 'electric',
+    '11707': 'heating',
+  };
+
+  String? _networkSystemStem(GisParamDef param) {
+    final byCode = _networkPresenceCodes[param.code];
+    if (byCode != null) return byCode;
+    final low = param.name.toLowerCase();
+    if (low.contains('водоотведен')) return 'sewage';
+    if (low.contains('газоснабжен')) return 'gas';
+    if (low.contains('горяч') && low.contains('водоснабжен')) {
+      return 'hot_water';
+    }
+    if (low.contains('холодн') && low.contains('водоснабжен')) {
+      return 'cold_water';
+    }
+    if (low.contains('электроснабжен')) return 'electric';
+    if (low.contains('отоплен') || low.contains('отопительн')) {
+      return 'heating';
+    }
+    return null;
+  }
+
+  bool _isNetworkPresenceParam(GisParamDef param) =>
+      _networkPresenceCodes.containsKey(param.code) ||
+      (param.valueType == 'bool' &&
+          param.name.toLowerCase().startsWith('наличие '));
+
+  bool _isNegativeChoice(String? raw) {
+    final parts = splitMulti(raw);
+    if (parts.isEmpty) return true;
+    return parts.every((p) {
+      final low = p.trim().toLowerCase();
+      return low == 'нет' || low.startsWith('отсутствие');
+    });
+  }
+
+  /// Неблокирующие подсказки при противоречиях введённых значений.
+  ///
+  /// В «Описании полей шаблона импорта сведений о МКД-16.8.0.0» нет правил
+  /// портала, проверяющих логику износа > 100%, сочетание «Нет» с другими
+  /// значениями, отсутствие сети при заполненных параметрах или порядок лет
+  /// внутри одного листа, поэтому все проверки неблокирующие и формулируются
+  /// как «стоит перепроверить данные», не выдавая за требование портала.
+  String? _crossFieldNoticeFor(GisParamGroup group, GisParamDef param) {
+    final notices = <String>[];
+    final rawValue = _values[param.name];
+
+    // 1. Проценты износа > 100%
+    if (param.valueType == 'number' && param.unit?.trim() == '%') {
+      for (final part in splitMulti(rawValue)) {
+        final parsed = parseGisDecimal(part);
+        if (parsed != null && parsed > 100) {
+          notices.add(
+            'Указано значение больше 100% ($part%) — стоит перепроверить данные.',
+          );
+          break;
+        }
+      }
+    }
+
+    // 2. Множественный справочник: «Нет» выбрано вместе с другими вариантами
+    // или взаимоисключающие «оборудован / не оборудован» (код 20056).
+    if (param.values.isNotEmpty && param.multiple) {
+      final selected = splitMulti(rawValue);
+      if (selected.length > 1) {
+        final hasNo = selected.any((s) => s.trim().toLowerCase() == 'нет');
+        if (hasNo) {
+          notices.add(
+            'Выбрано «Нет» вместе с другими вариантами — стоит перепроверить данные.',
+          );
+        }
+        if (param.code == '20056' ||
+            param.name.toLowerCase().contains('наличие электрооборудования')) {
+          bool hasPair(String keyword) {
+            final eq = selected.any((s) {
+              final l = s.toLowerCase();
+              return l.contains(keyword) &&
+                  l.startsWith('оборудован');
+            });
+            final noEq = selected.any((s) {
+              final l = s.toLowerCase();
+              return l.contains(keyword) &&
+                  l.startsWith('не оборудован');
+            });
+            return eq && noEq;
+          }
+
+          if (hasPair('электроплит') ||
+              hasPair('электроотопительн') ||
+              hasPair('электронагревательн')) {
+            notices.add(
+              'Одновременно выбраны «оборудован» и «не оборудован» для одного вида оборудования — стоит перепроверить данные.',
+            );
+          }
+        }
+      }
+    }
+
+    // 3. Внутридомовые сети: «Наличие системы = Нет», но заполнены характеристики этой же системы.
+    if (group.key == 'house_networks') {
+      final stem = _networkSystemStem(param);
+      if (stem != null) {
+        if (_isNetworkPresenceParam(param)) {
+          if ((rawValue ?? '').trim().toLowerCase() == 'нет') {
+            final hasDetails = group.params.any((other) {
+              if (other.name == param.name || _isNetworkPresenceParam(other)) {
+                return false;
+              }
+              if (_networkSystemStem(other) != stem) return false;
+              return !_isNegativeChoice(_values[other.name]);
+            });
+            if (hasDetails) {
+              notices.add(
+                'Указано отсутствие системы, но заполнены её характеристики — стоит перепроверить данные.',
+              );
+            }
+          }
+        } else if (!_isNegativeChoice(rawValue)) {
+          final presenceParam = group.params
+              .where((p) =>
+                  _isNetworkPresenceParam(p) && _networkSystemStem(p) == stem)
+              .firstOrNull;
+          if (presenceParam != null &&
+              (_values[presenceParam.name] ?? '').trim().toLowerCase() ==
+                  'нет') {
+            notices.add(
+              'Для этой системы указано «Наличие: Нет», но заполнена характеристика — стоит перепроверить данные.',
+            );
+          }
+        }
+      }
+    }
+
+    // 4. Хронологические проверки для годов и дат
+    if (param.valueType == 'year' || param.valueType == 'date') {
+      final currentYear = DateTime.now().year;
+      final buildParam = group.params.where(_isBuildYearParam).firstOrNull;
+      final reconParam =
+          group.params.where(_isReconstructionYearParam).firstOrNull;
+      final privParam =
+          group.params.where(_isPrivatizationDateParam).firstOrNull;
+      final commissionParam =
+          group.params.where(_isCommissionYearParam).firstOrNull;
+
+      final buildYears = buildParam == null
+          ? const <int>[]
+          : _validYears(_values[buildParam.name]);
+      final reconYears = reconParam == null
+          ? const <int>[]
+          : _validYears(_values[reconParam.name]);
+      final minBuild = buildYears.isEmpty ? null : buildYears.reduce(math.min);
+      final minRecon = reconYears.isEmpty ? null : reconYears.reduce(math.min);
+      final privYear = privParam == null
+          ? null
+          : parseGisDate(_values[privParam.name])?.year;
+
+      if (_isReconstructionYearParam(param)) {
+        if (minBuild != null) {
+          final earlier = reconYears.where((y) => y < minBuild).toList();
+          if (earlier.isNotEmpty) {
+            notices.add(
+              'Год реконструкции (${earlier.reduce(math.min)}) раньше года '
+              'постройки ($minBuild) — стоит перепроверить данные.',
+            );
+          }
+        }
+        final future = reconYears.where((y) => y > currentYear).toList();
+        if (future.isNotEmpty) {
+          notices.add(
+            'Указан год позже текущего (${future.reduce(math.max)}) — стоит перепроверить данные.',
+          );
+        }
+      } else if (_isBuildYearParam(param)) {
+        if (minBuild != null && minRecon != null && minRecon < minBuild) {
+          notices.add(
+            'Год постройки ($minBuild) позже года реконструкции ($minRecon) — стоит перепроверить данные.',
+          );
+        }
+        if (minBuild != null && privYear != null && privYear < minBuild) {
+          notices.add(
+            'Год постройки ($minBuild) позже даты приватизации ($privYear) — стоит перепроверить данные.',
+          );
+        }
+        final future = buildYears.where((y) => y > currentYear).toList();
+        if (future.isNotEmpty) {
+          notices.add(
+            'Указан год позже текущего (${future.reduce(math.max)}) — стоит перепроверить данные.',
+          );
+        }
+      } else if (param.valueType == 'date') {
+        final dateYear = parseGisDate(rawValue)?.year;
+        if (dateYear != null) {
+          if (minBuild != null && dateYear < minBuild) {
+            final kindLabel = _isPrivatizationDateParam(param)
+                ? 'Год приватизации'
+                : 'Год указанной даты';
+            notices.add(
+              '$kindLabel ($dateYear) раньше года постройки ($minBuild) — стоит перепроверить данные.',
+            );
+          }
+          if (dateYear > currentYear) {
+            notices.add(
+              'Указана дата позже текущего года ($dateYear) — стоит перепроверить данные.',
+            );
+          }
+        }
+      } else if (_isCapitalRepairYearParam(param)) {
+        final repairYears = _validYears(rawValue);
+        final commissionYears = commissionParam == null
+            ? const <int>[]
+            : _validYears(_values[commissionParam.name]);
+        final refMin = commissionYears.isNotEmpty
+            ? commissionYears.reduce(math.min)
+            : minBuild;
+        if (refMin != null) {
+          final earlier = repairYears.where((y) => y < refMin).toList();
+          if (earlier.isNotEmpty) {
+            final refLabel = commissionYears.isNotEmpty
+                ? 'года ввода в эксплуатацию'
+                : 'года постройки';
+            notices.add(
+              'Год капитального ремонта (${earlier.reduce(math.min)}) раньше '
+              '$refLabel ($refMin) — стоит перепроверить данные.',
+            );
+          }
+        }
+        final future = repairYears.where((y) => y > currentYear).toList();
+        if (future.isNotEmpty) {
+          notices.add(
+            'Указан год позже текущего (${future.reduce(math.max)}) — стоит перепроверить данные.',
+          );
+        }
+      } else if (param.valueType == 'year') {
+        final years = _validYears(rawValue);
+        final future = years.where((y) => y > currentYear).toList();
+        if (future.isNotEmpty) {
+          notices.add(
+            'Указан год позже текущего (${future.reduce(math.max)}) — стоит перепроверить данные.',
+          );
+        }
+      }
+    }
+
+    return notices.isEmpty ? null : notices.join('\n');
+  }
+
+  Widget _buildParamField(GisParamGroup group, GisParamDef param) {
     final value = _values[param.name];
-    if (!ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationUpdate) ||
+    if (!ref
+            .watch(permissionStateProvider)
+            .hasPermission(PermissionKey.savedLocationUpdate) ||
         !ref.watch(writeAccessProvider)) {
+      final secondaryColor = _secondaryTextColor(context);
       return ListTile(
         title: Text(_fieldLabel(param)),
-        subtitle: Text(value == null || value.isEmpty ? 'Не заполнено' : value),
+        subtitle: Text(
+          value == null || value.isEmpty ? 'Не заполнено' : value,
+          style: TextStyle(
+            color: value == null || value.isEmpty
+                ? secondaryColor
+                : Theme.of(context).colorScheme.onSurface,
+          ),
+        ),
       );
     }
+
+    final notice = _crossFieldNoticeFor(group, param);
 
     if (param.values.isNotEmpty) {
       return SelectWithCustomInput(
         allowCustom: false,
+        prominentStyle: true,
         label: _fieldLabel(param),
         value: value,
         values: param.values,
         multiple: param.multiple,
-        hint: _hintFor(param),
+        emptyLabel: param.multiple
+            ? 'Выбрать один или несколько вариантов'
+            : 'Выбрать из справочника',
+        helperText: _hintFor(param),
+        notice: notice,
         unit: param.unit,
         onChanged: (v) => _setValue(param.name, v),
       );
@@ -663,11 +1178,13 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     if (param.valueType == 'bool') {
       return SelectWithCustomInput(
         allowCustom: false,
+        prominentStyle: true,
         label: _fieldLabel(param),
         value: value,
         values: const ['Да', 'Нет'],
-        emptyLabel: 'не заполнено',
-        hint: _hintFor(param),
+        emptyLabel: 'Не заполнено',
+        helperText: _hintFor(param),
+        notice: notice,
         onChanged: (v) => _setValue(param.name, v),
       );
     }
@@ -677,31 +1194,65 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
       value: value,
       valueType: param.valueType,
       unit: param.unit,
+      multiple: param.multiple,
+      useYearPicker: param.valueType == 'year',
       hint: _hintFor(param),
+      notice: notice,
       onChanged: (v) => _setValue(param.name, v),
     );
   }
 
   String? _hintFor(GisParamDef param) {
-    final parts = <String>[param.name];
-    switch (param.valueType) {
-      case 'year':
-        parts.add('Год в формате ГГГГ (1600–2215)');
-        break;
-      case 'date':
-        parts.add('Дата в формате ДД.ММ.ГГГГ');
-        break;
-      case 'integer':
-        parts.add('Целое число, до 9 цифр');
-        break;
-      case 'number':
-        parts.add('Число, разделитель — точка или запятая');
-        break;
+    final parts = <String>[];
+    final note = _humanNoteFromName(param);
+    if (note != null) parts.add(note);
+
+    if (param.values.isNotEmpty) {
+      final count = param.values.length;
+      final countWord = _plural(count, 'вариант', 'варианта', 'вариантов');
+      parts.add(
+        param.multiple
+            ? 'Можно выбрать несколько вариантов из справочника ($count $countWord) — в шаблон ГИС ЖКХ уйдут отдельными строками без повторов.'
+            : 'Выбор из справочника каталога ($count $countWord).',
+      );
+    } else {
+      switch (param.valueType) {
+        case 'year':
+          parts.add(
+            param.multiple
+                ? 'Выбор года в календаре (1600–2215). Можно выбрать несколько лет — в шаблон ГИС ЖКХ уйдут отдельными строками без повторов.'
+                : 'Выбор года в календаре (1600–2215)',
+          );
+          break;
+        case 'date':
+          parts.add('Дата в формате ДД.ММ.ГГГГ');
+          break;
+        case 'integer':
+          parts.add('Целое число, до 9 цифр');
+          break;
+        case 'number':
+          if (param.unit?.trim() == '%') {
+            parts.add('Проценты от 0 до 100, разделитель — точка или запятая');
+          } else {
+            parts.add(
+              param.multiple
+                  ? 'Число (разделитель — точка или запятая). Можно добавить несколько значений — в файл уйдут отдельными строками.'
+                  : 'Число, разделитель — точка или запятая',
+            );
+          }
+          break;
+        case 'enum':
+          parts.add('Список значений справочника отсутствует в каталоге.');
+          break;
+        default:
+          if (param.multiple) {
+            parts.add(
+              'Можно добавить несколько значений — в шаблон ГИС ЖКХ уйдут отдельными строками без повторов.',
+            );
+          }
+          break;
+      }
     }
-    if (param.multiple) {
-      parts.add('Можно указать несколько значений — в файл уйдут '
-          'отдельными строками');
-    }
-    return parts.join('\n');
+    return parts.isEmpty ? null : parts.join('\n');
   }
 }

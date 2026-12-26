@@ -11,50 +11,154 @@ import '../widgets/ios_ui.dart';
 class GisExecutorsScreen extends ConsumerWidget {
   const GisExecutorsScreen({super.key});
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(gisExecutorsProvider);
+    final hasItems = async.asData?.value.isNotEmpty == true;
+    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final accent = AppTheme.accent(context);
+    final isNarrow = MediaQuery.sizeOf(context).width < 360;
     return Scaffold(
       appBar: AppBar(title: const Text('Исполнители ГИС ЖКХ')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _edit(context, null),
-        icon: const Icon(Icons.person_add_rounded),
-        label: const Text('Добавить'),
-      ),
-      body: Center(
+      floatingActionButton: hasItems
+          ? FloatingActionButton.extended(
+              onPressed: () => _edit(context, null),
+              elevation: 0,
+              hoverElevation: 0,
+              highlightElevation: 0,
+              disabledElevation: 0,
+              focusElevation: 2,
+              focusColor: Colors.white.withAlpha(64),
+              icon: const Icon(Icons.person_add_rounded),
+              label: const Text('Добавить'),
+            )
+          : null,
+      body: SizedBox.expand(
         child: IosAdaptiveBody(
+          maxWidth: 780,
           child: async.when(
             loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => IosEmptyState(
-              icon: Icons.error_outline_rounded,
-              iconColor: AppTheme.red(context),
-              title: 'Не удалось загрузить',
-              subtitle: ErrorMessageMapper.map(e),
-              action: FilledButton.icon(
-                onPressed: () => ref.invalidate(gisExecutorsProvider),
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Повторить'),
+            error: (e, _) => LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: IosEmptyState(
+                    icon: Icons.error_outline_rounded,
+                    iconColor: AppTheme.red(context),
+                    title: 'Не удалось загрузить',
+                    subtitle: ErrorMessageMapper.map(e),
+                    subtitleColor: secondaryColor,
+                    action: FilledButton.icon(
+                      onPressed: () => ref.invalidate(gisExecutorsProvider),
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Повторить'),
+                    ),
+                  ),
+                ),
               ),
             ),
             data: (list) => RefreshIndicator(
               onRefresh: () async => ref.refresh(gisExecutorsProvider.future),
               child: list.isEmpty
-                  ? ListView(
-                      padding: const EdgeInsets.only(top: 40),
-                      children: [
-                        IosEmptyState(
-                          icon: Icons.people_outline_rounded,
-                          iconColor: AppTheme.accent(context),
-                          title: 'Справочник пуст',
-                          subtitle:
-                              'Добавьте исполнителей — их идентификаторы (GUID) берутся в личном кабинете ГИС ЖКХ в разделе с пользователями организации.',
-                          action: FilledButton.icon(
-                            onPressed: () => _edit(context, null),
-                            icon: const Icon(Icons.person_add_rounded, size: 18),
-                            label: const Text('Добавить исполнителя'),
+                  ? LayoutBuilder(
+                      builder: (context, constraints) {
+                        final short = constraints.maxHeight < 340;
+                        final vPad = short ? 12.0 : 20.0;
+                        const guidHint =
+                            'Добавьте исполнителей — их идентификаторы (GUID) берутся в личном кабинете ГИС ЖКХ в разделе с пользователями организации.';
+                        return SingleChildScrollView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isNarrow ? 12 : 16,
+                            vertical: vPad,
                           ),
-                        ),
-                      ],
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: (constraints.maxHeight - vPad * 2)
+                                  .clamp(0.0, double.infinity),
+                            ),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 420,
+                                ),
+                                child: IosGlassCard(
+                                  padding: EdgeInsets.all(short ? 16 : 20),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.center,
+                                        children: [
+                                          IosSquircleIcon(
+                                            icon: Icons.people_outline_rounded,
+                                            color: accent,
+                                            size: 44,
+                                            iconSize: 22,
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Text(
+                                              'Справочник пуст',
+                                              style: TextStyle(
+                                                color: cs.onSurface,
+                                                fontSize: 18,
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: -0.3,
+                                                height: 1.24,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      SizedBox(height: short ? 10 : 12),
+                                      Text(
+                                        guidHint.replaceAll(' — ', '\u00A0— '),
+                                        semanticsLabel: guidHint,
+                                        textAlign: TextAlign.start,
+                                        style: TextStyle(
+                                          color: secondaryColor,
+                                          fontSize: 14,
+                                          height: 1.46,
+                                        ),
+                                      ),
+                                      SizedBox(height: short ? 14 : 18),
+                                      FilledButton.icon(
+                                        onPressed: () => _edit(context, null),
+                                        style: FilledButton.styleFrom(
+                                          minimumSize: const Size(
+                                            double.infinity,
+                                            46,
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 18,
+                                            vertical: 12,
+                                          ),
+                                        ),
+                                        icon: const Icon(
+                                          Icons.person_add_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Добавить'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     )
                   : ListView.separated(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
@@ -95,23 +199,23 @@ class GisExecutorsScreen extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(children: [
-                    Expanded(
-                      child: Text(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
                         ex.fullName,
                         style: TextStyle(
                           fontWeight: FontWeight.w700,
                           fontSize: 15,
                           color: cs.onSurface,
                         ),
-                        overflow: TextOverflow.ellipsis,
                       ),
-                    ),
-                    if (ex.isDefault) ...[
-                      const SizedBox(width: 8),
-                      IosStatusPill(label: 'По умолчанию', color: green),
+                      if (ex.isDefault)
+                        IosStatusPill(label: 'По умолчанию', color: green),
                     ],
-                  ]),
+                  ),
                   if ((ex.position ?? '').isNotEmpty) ...[
                     const SizedBox(height: 3),
                     Text(ex.position!,

@@ -1273,10 +1273,34 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Widget _offlineOverview(PermissionSnapshot perms) {
     final summary = ref.watch(_gisOfflineSummary(_activeTab));
+    final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final accent = AppTheme.accent(context);
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+    final linkColor =
+        dark ? const Color(0xFF64B5FF) : const Color(0xFF0057B8);
+    final summaryLines = (summary.asData?.value ?? '')
+        .split('\n')
+        .where((line) => line.trim().isNotEmpty)
+        .toList();
     final buttons = <Widget>[];
     void link(String permission, String label, Widget screen) {
       if (!perms.hasPermission(permission)) return;
       buttons.add(TextButton(
+        style: TextButton.styleFrom(
+          foregroundColor: linkColor,
+          backgroundColor: accent.withValues(alpha: dark ? 0.16 : 0.09),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          minimumSize: const Size(0, 40),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+          textStyle: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         child: Text(label),
         onPressed: () async {
           await Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
@@ -1304,12 +1328,92 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       key: ValueKey('gis_offline_${_activeTab.name}'),
       padding: const EdgeInsets.all(14),
       margin: const EdgeInsets.only(bottom: 14),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('Сохранено на устройстве', style: TextStyle(fontWeight: FontWeight.w600)),
-        if (summary.asData?.value.isNotEmpty == true) Text(summary.requireValue),
-        const Text('Проверка и выгрузка на портал доступны после подключения.'),
-        if (buttons.isNotEmpty) Wrap(spacing: 8, children: buttons),
-      ]),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(Icons.storage_rounded, size: 17, color: accent),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Сохранено на устройстве',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (summaryLines.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.subtleFill(context),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: AppTheme.glassBorder(context),
+                  width: 0.75,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (int i = 0; i < summaryLines.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 5),
+                    Text(
+                      summaryLines[i],
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.38,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(
+                  Icons.wifi_off_rounded,
+                  size: 15,
+                  color: secondaryColor,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Проверка и выгрузка на портал доступны после подключения.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.38,
+                    color: secondaryColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (buttons.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, runSpacing: 8, children: buttons),
+          ],
+        ],
+      ),
     );
   }
 
@@ -1333,9 +1437,17 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         : null;
     final blocked = check?.asData?.value.valid == false;
 
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('ГИС ЖКХ'),
+        title: const Text(
+          'ГИС ЖКХ',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         titleSpacing: MediaQuery.sizeOf(context).width < 400 ? 4 : null,
         actions: [
           if (_activeTab == _GisSectionTab.billingPd || financialTab)
@@ -1366,15 +1478,26 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       ),
       body: templates.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => IosEmptyState(
-          icon: Icons.cloud_off_rounded,
-          iconColor: AppTheme.red(context),
-          title: 'Не удалось загрузить шаблоны',
-          subtitle: _errorText(e),
-          action: FilledButton.icon(
-            onPressed: () => ref.invalidate(gisTemplatesProvider),
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-            label: const Text('Повторить'),
+        error: (e, _) => LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight:
+                    constraints.hasBoundedHeight ? constraints.maxHeight : 0,
+              ),
+              child: IosEmptyState(
+                icon: Icons.cloud_off_rounded,
+                iconColor: AppTheme.red(context),
+                title: 'Не удалось загрузить шаблоны',
+                subtitle: _errorText(e),
+                subtitleColor: secondaryColor,
+                action: FilledButton.icon(
+                  onPressed: () => ref.invalidate(gisTemplatesProvider),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Повторить'),
+                ),
+              ),
+            ),
           ),
         ),
         data: (list) {
@@ -3184,6 +3307,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       builder: (context, constraints) {
         if (constraints.maxWidth >= 600) return _sectionTabs();
         final accent = AppTheme.accent(context);
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        final secondaryColor =
+            dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
         return PopupMenuButton<_GisSectionTab>(
           tooltip: 'Выбрать раздел ГИС ЖКХ',
           initialValue: _activeTab,
@@ -3208,8 +3334,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                     children: [
                       Text(
                         'Раздел ${_activeTab.index + 1} из ${_GisSectionTab.values.length}',
-                        style: Theme.of(context).textTheme.bodySmall,
+                        style: Theme.of(context)
+                            .textTheme
+                            .bodySmall
+                            ?.copyWith(color: secondaryColor),
                       ),
+                      const SizedBox(height: 2),
                       Text(
                         _activeTab.shortLabel,
                         style: Theme.of(context).textTheme.titleSmall,
@@ -3300,6 +3430,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     required List<({String badge, String title, String detail})> steps,
   }) {
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+    final badgeTextColor = Color.lerp(
+      color,
+      dark ? Colors.white : Colors.black,
+      dark ? 0.42 : 0.38,
+    )!;
     return IosGlassCard(
       tintColor: color,
       padding: const EdgeInsets.all(14),
@@ -3307,6 +3445,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               IosSquircleIcon(
                 icon: icon,
@@ -3324,15 +3463,17 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
+                        height: 1.25,
                         color: cs.onSurface,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
                       subtitle,
                       style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurface.withAlpha(155),
+                        fontSize: 12.5,
+                        height: 1.38,
+                        color: secondaryColor,
                       ),
                     ),
                   ],
@@ -3342,55 +3483,56 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           ),
           const SizedBox(height: 12),
           for (int i = 0; i < steps.length; i++) ...[
-            if (i > 0) const SizedBox(height: 8),
+            if (i > 0) const SizedBox(height: 10),
             Container(
-              padding: const EdgeInsets.all(10),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: cs.surface.withValues(alpha: 0.72),
+                color: cs.surface.withValues(alpha: dark ? 0.82 : 0.88),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.glassBorder(context), width: 0.75),
+                border: Border.all(
+                  color: AppTheme.glassBorder(context),
+                  width: 0.75,
+                ),
               ),
-              child: Row(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.16),
+                      color: color.withValues(alpha: dark ? 0.22 : 0.14),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       steps[i].badge,
                       style: TextStyle(
-                        color: color,
-                        fontSize: 11,
+                        color: badgeTextColor,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          steps[i].title,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: cs.onSurface,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          steps[i].detail,
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.35,
-                            color: cs.onSurface.withAlpha(175),
-                          ),
-                        ),
-                      ],
+                  const SizedBox(height: 6),
+                  Text(
+                    steps[i].title,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.32,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    steps[i].detail,
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.4,
+                      color: secondaryColor,
                     ),
                   ),
                 ],
@@ -3792,7 +3934,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   Widget _intro() {
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
     return IosGlassCard(
       tintColor: accent,
       padding: const EdgeInsets.all(14),
@@ -3824,7 +3969,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           const SizedBox(height: 6),
           Text(
             'Выберите раздел ниже. В нём есть пошаговая инструкция для работы здесь и на сайте my.dom.gosuslugi.ru.',
-            style: TextStyle(fontSize: 12.5, height: 1.38, color: cs.onSurface.withAlpha(175)),
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.4,
+              color: secondaryColor,
+            ),
           ),
         ],
       ),

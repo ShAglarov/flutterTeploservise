@@ -238,6 +238,21 @@ class _GisContactTransferScreenState
     }
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _disabledLabelColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFA8A8B3) : const Color(0xFF52525B);
+  }
+
+  Color _offlineInkColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFFFB340) : const Color(0xFF9A4400);
+  }
+
   @override
   Widget build(BuildContext context) {
     // Уже выбранный файл и предпросмотр не переходят в другую сессию.
@@ -265,6 +280,11 @@ class _GisContactTransferScreenState
     final enabled = _busy == null && !offline;
     final report = _report;
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
+    final offlineInk = _offlineInkColor(context);
+    final orange = AppTheme.orange(context);
+    final isNarrow = MediaQuery.sizeOf(context).width < 360;
     return PopScope(
       canPop: _busy == null || report == null,
       child: Scaffold(
@@ -290,66 +310,132 @@ class _GisContactTransferScreenState
                 subtitle:
                     'Проверьте организацию и права доступа, затем откройте экран заново.',
               )
-            : IosAdaptiveBody(
-                maxWidth: 640,
-                child: ListView(
-                  key: ValueKey((_mode, report?.applied, _error, _saved)),
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    if (rights.canImportGisContacts &&
-                        rights.canExportGisContacts) ...[
-                      SegmentedButton<_Mode>(
-                        segments: const [
-                          ButtonSegment(
-                            value: _Mode.download,
-                            label: Text('Выгрузка'),
-                            icon: Icon(Icons.download_rounded),
-                          ),
-                          ButtonSegment(
-                            value: _Mode.upload,
-                            label: Text('Загрузка'),
-                            icon: Icon(Icons.upload_rounded),
-                          ),
-                        ],
-                        showSelectedIcon: false,
-                        selected: {_mode},
-                        onSelectionChanged: _busy != null
-                            ? null
-                            : (selection) => setState(() {
-                                _mode = selection.single;
-                                _reset();
-                              }),
-                      ),
-                      const SizedBox(height: 20),
-                    ],
-                    Text(
-                      download ? 'Откуда выгружаем' : 'Куда добавим номера',
-                      style: theme.textTheme.bodySmall,
+            : SizedBox.expand(
+                child: IosAdaptiveBody(
+                  maxWidth: 640,
+                  child: ListView(
+                    key: ValueKey((_mode, report?.applied, _error, _saved)),
+                    padding: EdgeInsets.fromLTRB(
+                      isNarrow ? 12 : 16,
+                      16,
+                      isNarrow ? 12 : 16,
+                      28,
                     ),
-                    Text(
-                      '${orgName?.isNotEmpty == true ? orgName : 'Организация'} №$org',
-                      style: theme.textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 16),
-                    if (offline)
-                      const Text('Для обмена нужно подключение к серверу.'),
-                    if (_error != null || _saved != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 16),
-                        child: Text(
-                          _error ?? _saved!,
-                          style: TextStyle(
-                            color: _error != null
-                                ? theme.colorScheme.error
-                                : AppTheme.green(context),
+                    children: [
+                      if (rights.canImportGisContacts &&
+                          rights.canExportGisContacts) ...[
+                        SegmentedButton<_Mode>(
+                          style: SegmentedButton.styleFrom(
+                            selectedBackgroundColor: AppTheme.accent(context),
+                            selectedForegroundColor: Colors.white,
+                            foregroundColor: theme.colorScheme.onSurface,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 10,
+                            ),
                           ),
+                          segments: const [
+                            ButtonSegment(
+                              value: _Mode.download,
+                              label: Text('Выгрузка'),
+                              icon: Icon(Icons.download_rounded),
+                            ),
+                            ButtonSegment(
+                              value: _Mode.upload,
+                              label: Text('Загрузка'),
+                              icon: Icon(Icons.upload_rounded),
+                            ),
+                          ],
+                          showSelectedIcon: false,
+                          selected: {_mode},
+                          onSelectionChanged: _busy != null
+                              ? null
+                              : (selection) => setState(() {
+                                  _mode = selection.single;
+                                  _reset();
+                                }),
+                        ),
+                        const SizedBox(height: 18),
+                      ],
+                      Text(
+                        download ? 'Откуда выгружаем' : 'Куда добавим номера',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.3,
+                          color: secondaryColor,
                         ),
                       ),
-                    if (report == null)
-                      _startCard(download, enabled)
-                    else
-                      _summary(report, enabled),
-                  ],
+                      const SizedBox(height: 2),
+                      Text(
+                        '${orgName?.isNotEmpty == true ? orgName : 'Организация'} №$org',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      if (offline)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: orange.withAlpha(isDark ? 34 : 22),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: orange.withAlpha(isDark ? 95 : 80),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 1),
+                                  child: Icon(
+                                    Icons.wifi_off_rounded,
+                                    size: 18,
+                                    color: offlineInk,
+                                  ),
+                                ),
+                                const SizedBox(width: 9),
+                                Expanded(
+                                  child: Text(
+                                    'Для обмена нужно подключение к серверу.',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      height: 1.38,
+                                      fontWeight: FontWeight.w600,
+                                      color: offlineInk,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (_error != null || _saved != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 14),
+                          child: Text(
+                            _error ?? _saved!,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              height: 1.4,
+                              fontWeight: FontWeight.w600,
+                              color: _error != null
+                                  ? theme.colorScheme.error
+                                  : AppTheme.green(context),
+                            ),
+                          ),
+                        ),
+                      if (report == null)
+                        _startCard(download, enabled)
+                      else
+                        _summary(report, enabled),
+                    ],
+                  ),
                 ),
               ),
       ),
@@ -358,6 +444,31 @@ class _GisContactTransferScreenState
 
   Widget _startCard(bool download, bool enabled) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final disabledColor = _disabledLabelColor(context);
+    final bodyStyle = theme.textTheme.bodyMedium?.copyWith(
+      fontSize: 14,
+      height: 1.46,
+      color: cs.onSurface,
+    );
+    final helperStyle = theme.textTheme.bodyMedium?.copyWith(
+      fontSize: 13,
+      height: 1.44,
+      color: secondaryColor,
+    );
+    final controlTitleStyle = theme.textTheme.bodyLarge?.copyWith(
+      fontSize: 14.5,
+      height: 1.34,
+      fontWeight: FontWeight.w600,
+      color: enabled ? cs.onSurface : disabledColor,
+    );
+    final consentStyle = theme.textTheme.bodyMedium?.copyWith(
+      fontSize: 13.5,
+      height: 1.4,
+      color: enabled ? cs.onSurface : disabledColor,
+    );
+
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -365,7 +476,9 @@ class _GisContactTransferScreenState
         children: [
           Text(
             download ? 'Какие телефоны выгрузить' : 'Проверка адресов',
-            style: theme.textTheme.titleMedium,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
           ),
           const SizedBox(height: 8),
           Text(
@@ -374,12 +487,17 @@ class _GisContactTransferScreenState
                 : _includeAccounts
                 ? 'В CSV v3 войдут телефоны из обращений ГИС ЖКХ и лицевых счетов. В столбце «Источник» указано, откуда взят номер.'
                 : 'Только телефоны из обращений ГИС ЖКХ. В CSV v2 рядом с телефоном указано ФИО заявителя, если оно есть в обращении.',
+            style: bodyStyle,
           ),
           if (download) ...[
+            const SizedBox(height: 6),
             SwitchListTile(
               key: const ValueKey('gis_contacts_include_accounts'),
               contentPadding: EdgeInsets.zero,
-              title: const Text('Добавить телефоны лицевых счетов'),
+              title: Text(
+                'Добавить телефоны лицевых счетов',
+                style: controlTitleStyle,
+              ),
               value: _includeAccounts,
               onChanged: enabled
                   ? (on) => setState(() {
@@ -388,13 +506,17 @@ class _GisContactTransferScreenState
                     })
                   : null,
             ),
-            Text(
-              'Добавим основные и дополнительные номера действующих счетов за жилые помещения. Повторы в одной квартире и ФИО владельцев не переносим. Получателю нужно проверить эти номера вручную.',
-              style: theme.textTheme.bodySmall,
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                'Добавим основные и дополнительные номера действующих счетов за жилые помещения. Повторы в одной квартире и ФИО владельцев не переносим. Получателю нужно проверить эти номера вручную.',
+                style: helperStyle,
+              ),
             ),
             const Divider(height: 24),
-            const Text(
+            Text(
               'В файле есть адрес, код ФИАС и квартира. Для обращений указываем дату, если она известна. Большие файлы сохраняются в ZIP.',
+              style: bodyStyle,
             ),
           ],
           const SizedBox(height: 10),
@@ -402,13 +524,17 @@ class _GisContactTransferScreenState
             download
                 ? 'Храните файл в защищённом месте. Для переноса войдите в другую организацию на этом сервере и откройте «Загрузку».'
                 : 'При точном совпадении дома и квартиры с одним лицевым счётом добавим номер с ФИО заявителя или дополним ФИО у ранее перенесённого номера. Основной номер и ФИО владельца сохранятся.',
+            style: bodyStyle,
           ),
           if (!download) ...[
             const Divider(height: 24),
             SwitchListTile(
               key: const ValueKey('gis_contacts_auto_confirm'),
               contentPadding: EdgeInsets.zero,
-              title: const Text('Автоподтверждение по адресу и ФИО'),
+              title: Text(
+                'Автоподтверждение по адресу и ФИО',
+                style: controlTitleStyle,
+              ),
               value: _autoConfirm,
               onChanged: enabled
                   ? (on) => setState(() {
@@ -417,37 +543,53 @@ class _GisContactTransferScreenState
                     })
                   : null,
             ),
-            Text(
-              'Исключим номер из очереди ручной проверки, только если квартира определена однозначно и полное ФИО заявителя совпадает с ФИО собственника в лицевом счёте.',
-              style: theme.textTheme.bodySmall,
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                'Исключим номер из очереди ручной проверки, только если квартира определена однозначно и полное ФИО заявителя совпадает с ФИО собственника в лицевом счёте.',
+                style: helperStyle,
+              ),
             ),
             if (_autoConfirm) ...[
               const SizedBox(height: 6),
-              Text(gisOwnerMatchHint, style: theme.textTheme.bodySmall),
+              Text(gisOwnerMatchHint, style: helperStyle),
             ],
             const Divider(height: 24),
           ],
-          const SizedBox(height: 8),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            controlAffinity: ListTileControlAffinity.leading,
-            title: Text(
-              download
-                  ? 'У меня есть право выгружать и передавать эти персональные данные'
-                  : 'У меня есть право получать и обрабатывать эти персональные данные',
+          const SizedBox(height: 10),
+          ListTileTheme.merge(
+            horizontalTitleGap: 6,
+            minLeadingWidth: 28,
+            child: CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              visualDensity: const VisualDensity(horizontal: -2, vertical: -1),
+              controlAffinity: ListTileControlAffinity.leading,
+              title: Text(
+                download
+                    ? 'У меня есть право выгружать и передавать эти персональные данные'
+                    : 'У меня есть право получать и обрабатывать эти персональные данные',
+                style: consentStyle,
+              ),
+              value: _authorized,
+              onChanged: !enabled
+                  ? null
+                  : (v) => setState(() => _authorized = v == true),
             ),
-            value: _authorized,
-            onChanged: !enabled
-                ? null
-                : (v) => setState(() => _authorized = v == true),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           FilledButton.icon(
             onPressed: enabled && _authorized ? _run : null,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            ),
             icon: Icon(
               download ? Icons.download_rounded : Icons.file_open_outlined,
             ),
-            label: Text(download ? 'Скачать файл' : 'Выбрать и проверить файл'),
+            label: Text(
+              download ? 'Скачать файл' : 'Выбрать и проверить файл',
+              textAlign: TextAlign.center,
+            ),
           ),
         ],
       ),
