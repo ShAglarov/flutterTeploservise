@@ -489,12 +489,26 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
+    final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final leftAlignTitle =
+        size.width < 460 || (hasBack && size.width < 520) || textScale > 1.15;
+
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: size.width < 420 ? 4 : null,
-        title: const FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text('Монитор активности'),
+        centerTitle: leftAlignTitle ? false : null,
+        titleSpacing: leftAlignTitle ? (hasBack ? 0 : 16) : null,
+        title: Padding(
+          padding: EdgeInsets.only(right: leftAlignTitle ? 10 : 0),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment:
+                leftAlignTitle ? Alignment.centerLeft : Alignment.center,
+            child: const Text('Монитор активности', maxLines: 1),
+          ),
         ),
         actions: [
           IosCircleIconButton(
@@ -552,10 +566,9 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                           Text(
                             'Всего ЛС',
                             style: TextStyle(
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
+                              color: cs.onSurface.withAlpha(isDark ? 198 : 178),
                               fontSize: 12,
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
                         ],
@@ -593,7 +606,6 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                       _buildList(
                         _getList(category.id),
                         category.color(context),
-                        category.icon,
                         isWide,
                         pad,
                       ),
@@ -656,6 +668,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
 
   Widget _buildCategoryTile(_ActivityCategory category) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final selected = _tabController.index == category.index;
     final color = category.color(context);
     final count =
@@ -674,7 +687,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
       selected: selected,
       child: Material(
         color: selected
-            ? Color.alphaBlend(color.withAlpha(30), cs.surface)
+            ? Color.alphaBlend(color.withAlpha(isDark ? 42 : 28), cs.surface)
             : cs.surface,
         shape: shape,
         child: InkWell(
@@ -695,10 +708,13 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                         fit: BoxFit.scaleDown,
                         child: Text(
                           '$count',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 17,
                             height: 1.15,
                             fontWeight: FontWeight.w700,
+                            color: selected || count > 0
+                                ? cs.onSurface
+                                : cs.onSurface.withAlpha(isDark ? 190 : 175),
                           ),
                         ),
                       ),
@@ -715,7 +731,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                       height: 1.2,
                       color: selected
                           ? cs.onSurface
-                          : cs.onSurface.withAlpha(200),
+                          : cs.onSurface.withAlpha(isDark ? 218 : 205),
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     ),
                   ),
@@ -750,18 +766,20 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   Widget _buildList(
     List<Map<String, dynamic>> items,
     Color color,
-    IconData icon,
     bool isWide,
     double pad,
   ) {
     if (items.isEmpty) {
+      final cs = Theme.of(context).colorScheme;
+      final isDark = Theme.of(context).brightness == Brightness.dark;
       return SingleChildScrollView(
         primary: true,
         child: IosEmptyState(
-          icon: icon,
-          iconColor: color,
+          icon: Icons.inbox_outlined,
+          iconColor: const Color(0xFF64748B),
           title: 'Нет записей',
           subtitle: 'В этой категории пока нет лицевых счетов',
+          subtitleColor: cs.onSurface.withAlpha(isDark ? 195 : 178),
         ),
       );
     }
@@ -867,8 +885,12 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                   address,
                   maxLines: 2,
                   style: TextStyle(
-                    fontSize: isWide ? 12 : 11,
-                    color: cs.onSurface.withAlpha(140),
+                    fontSize: isWide ? 12 : 11.5,
+                    color: cs.onSurface.withAlpha(
+                      Theme.of(context).brightness == Brightness.dark
+                          ? 195
+                          : 175,
+                    ),
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),

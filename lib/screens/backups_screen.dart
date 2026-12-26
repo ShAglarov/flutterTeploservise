@@ -361,17 +361,25 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
     return e.toString();
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final data = ref.watch(backupsProvider(_orgId));
     final offline = ref.watch(isOfflineProvider);
+    final compact = MediaQuery.sizeOf(context).width < 430;
 
     return Scaffold(
       appBar: AppBar(
-        title: const FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text('Резервные копии'),
+        title: const Text(
+          'Резервные копии',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
           IosCircleIconButton(
@@ -389,24 +397,37 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _anyBusy ? null : _create,
+        elevation: 0,
+        focusElevation: 0,
+        hoverElevation: 0,
+        highlightElevation: 0,
+        disabledElevation: 0,
+        backgroundColor: _anyBusy
+            ? cs.onSurface.withAlpha(dark ? 32 : 24)
+            : AppTheme.accent(context),
+        foregroundColor: _anyBusy
+            ? (dark ? const Color(0xFF98989F) : const Color(0xFF5A5A64))
+            : Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
         icon: _busy
             ? const SizedBox(
                 width: 16, height: 16,
                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
             : const Icon(Icons.backup_outlined),
-        label: Text(offline ? 'Заказать копию при подключении' : 'Создать копию'),
+        label: Text(
+          offline
+              ? (compact ? 'Заказать копию' : 'Заказать копию при подключении')
+              : 'Создать копию',
+        ),
       ),
-      body: data.when(
+      body: offline && !data.hasValue
+          ? _buildOfflineBody(cs)
+          : data.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => offline ? ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _fullDumpCard(cs),
-            const SizedBox(height:16),
-            const Text('Список копий сервера ещё не загружен. Можно сохранить локальные данные устройства.'),
-          ],
-        ) : Center(
-          child: Padding(
+        error: (e, _) => offline ? _buildOfflineBody(cs) : Center(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -429,7 +450,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
               children: [
-                _fullDumpCard(cs),
+                _fullDumpCard(cs, offline: offline),
                 const SizedBox(height: 16),
                 _intro(list, cs),
                 const SizedBox(height: 20),
@@ -438,8 +459,8 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
                   IosGlassCard(
                     padding: const EdgeInsets.all(20),
                     child: Text(
-                      'Копий пока нет. Нажмите «Создать копию».',
-                      style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(150)),
+                      offline ? 'Сохранённых копий нет.' : 'Копий пока нет. Нажмите «Создать копию».',
+                      style: TextStyle(fontSize: 13, color: _secondaryTextColor(context)),
                     ),
                   )
                 else
@@ -453,7 +474,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
                     child: Text(
                       'Снимаются автоматически перед каждым откатом. '
                       'Выберите, чтобы отменить откат.',
-                      style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(145)),
+                      style: TextStyle(fontSize: 12.5, color: _secondaryTextColor(context)),
                     ),
                   ),
                   ...list.preRestore.map((b) => _tile(b, cs)),
@@ -466,10 +487,55 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
     );
   }
 
-  Widget _fullDumpCard(ColorScheme cs) {
-    final previewAsync = ref.watch(fullDumpManifestPreviewProvider);
+  Widget _buildOfflineBody(ColorScheme cs) {
+    final secondary = _secondaryTextColor(context);
+    return Align(
+      alignment: Alignment.topCenter,
+      child: IosAdaptiveBody(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+          children: [
+            _fullDumpCard(cs, offline: true),
+            const SizedBox(height: 16),
+            IosGlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 18,
+                      color: AppTheme.accent(context),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Список копий сервера не загружен. Заказ новой копии будет отправлен после подключения.',
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.4,
+                        color: secondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _fullDumpCard(ColorScheme cs, {required bool offline}) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
+    final secondary = _secondaryTextColor(context);
+    final localFg = dark ? const Color(0xFF5CAEFF) : const Color(0xFF005EC4);
 
     return IosGlassCard(
       tintColor: accent,
@@ -478,6 +544,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               IosSquircleIcon(
                 icon: Icons.archive_rounded,
@@ -490,18 +557,22 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Полный дамп всей БД (100%)',
+                      offline ? 'Копия данных устройства' : 'Полный дамп всей БД (100%)',
                       style: TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w700,
                         color: cs.onSurface,
                       ),
                     ),
+                    const SizedBox(height: 4),
                     Text(
-                      'Нативный pg_dump + все медиафайлы + manifest.json + автопроверка',
+                      offline
+                          ? 'Без сети можно выгрузить только локальную базу. Для полной копии сервера потребуется подключение.'
+                          : 'Нативный pg_dump + все медиафайлы + manifest.json + автопроверка',
                       style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurface.withAlpha(155),
+                        fontSize: 13,
+                        height: 1.38,
+                        color: secondary,
                       ),
                     ),
                   ],
@@ -509,43 +580,51 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          previewAsync.when(
-            loading: () => Text(
-              'Подсчёт таблиц и вложений на сервере…',
-              style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(140)),
+          if (!offline) ...[
+            const SizedBox(height: 12),
+            ref.watch(fullDumpManifestPreviewProvider).when(
+              loading: () => Text(
+                'Подсчёт таблиц и вложений на сервере…',
+                style: TextStyle(fontSize: 12.5, color: secondary),
+              ),
+              error: (_, _) => const SizedBox.shrink(),
+              data: (preview) => Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  IosStatusPill(
+                    label: 'Таблиц: ${preview.tablesCount}',
+                    color: accent,
+                  ),
+                  IosStatusPill(
+                    label: 'Строк: ${preview.totalRows}',
+                    color: green,
+                  ),
+                  IosStatusPill(
+                    label: 'Медиа: ${preview.mediaFilesCount} (${preview.mediaSizeLabel})',
+                    color: AppTheme.orange(context),
+                  ),
+                ],
+              ),
             ),
-            error: (_, _) => const SizedBox.shrink(),
-            data: (preview) => Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                IosStatusPill(
-                  label: 'Таблиц: ${preview.tablesCount}',
-                  color: accent,
-                ),
-                IosStatusPill(
-                  label: 'Строк: ${preview.totalRows}',
-                  color: green,
-                ),
-                IosStatusPill(
-                  label: 'Медиа: ${preview.mediaFilesCount} (${preview.mediaSizeLabel})',
-                  color: AppTheme.orange(context),
-                ),
-              ],
-            ),
-          ),
+          ],
           if (_dumpingServer) ...[
             const SizedBox(height: 12),
             LinearProgressIndicator(value: _downloadProgress),
           ],
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              FilledButton.icon(
-                onPressed: _anyBusy ? null : _downloadFullServerDump,
+          const SizedBox(height: 16),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final stackFullWidth = constraints.maxWidth < 520;
+              final minSize = Size(stackFullWidth ? double.infinity : 0, 48);
+              final serverBtn = FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: minSize,
+                  disabledBackgroundColor: cs.onSurface.withAlpha(dark ? 28 : 22),
+                  disabledForegroundColor:
+                      dark ? const Color(0xFF98989F) : const Color(0xFF5A5A64),
+                ),
+                onPressed: offline || _anyBusy ? null : _downloadFullServerDump,
                 icon: _dumpingServer
                     ? const SizedBox(
                         width: 16,
@@ -561,8 +640,21 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
                       ? 'Выгрузка дампа сервера…'
                       : 'Скачать полный дамп сервера (.zip)',
                 ),
-              ),
-              OutlinedButton.icon(
+              );
+              final localBtn = OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: minSize,
+                  backgroundColor: cs.surface,
+                  foregroundColor: localFg,
+                  disabledForegroundColor:
+                      dark ? const Color(0xFF98989F) : const Color(0xFF5A5A64),
+                  side: BorderSide(
+                    color: _anyBusy
+                        ? cs.outlineVariant
+                        : accent.withAlpha(dark ? 155 : 145),
+                    width: 1.2,
+                  ),
+                ),
                 onPressed: _anyBusy ? null : _exportLocalDump,
                 icon: _dumpingLocal
                     ? const SizedBox(
@@ -576,8 +668,23 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
                       ? 'Сборка локальной БД…'
                       : 'Локальная БД (.zip)',
                 ),
-              ),
-            ],
+              );
+              if (stackFullWidth) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    serverBtn,
+                    const SizedBox(height: 10),
+                    localBtn,
+                  ],
+                );
+              }
+              return Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [serverBtn, localBtn],
+              );
+            },
           ),
         ],
       ),
@@ -615,7 +722,11 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
               'лицевые счета, начисления, оплаты, инциденты.\n\n'
               'Хранится до ${list.limitPerKind} копий — старые удаляются сами. '
               'Перед откатом текущее состояние сохраняется автоматически.',
-              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(160), height: 1.38),
+              style: TextStyle(
+                fontSize: 13,
+                color: _secondaryTextColor(context),
+                height: 1.38,
+              ),
             ),
           ],
         ),
@@ -697,15 +808,18 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
                       b.sizeLabel,
                       if (b.author != null) b.author!,
                     ].join(' · '),
-                    style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(145)),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: _secondaryTextColor(context),
+                    ),
                   ),
                   if (b.note != null && b.note!.isNotEmpty)
                     Text(
                       b.note!,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12,
                         fontStyle: FontStyle.italic,
-                        color: cs.onSurface.withAlpha(130),
+                        color: _secondaryTextColor(context),
                       ),
                     ),
                   if (b.backupId == _lastSafetyId)

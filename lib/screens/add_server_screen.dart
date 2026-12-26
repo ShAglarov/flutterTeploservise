@@ -97,9 +97,31 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final isNarrow = screenW < 360;
+    final stackIntroSubtitle = isNarrow && textScale >= 1.3;
     final accent = AppTheme.accent(context);
+    final readableAccent = isDark
+        ? const Color(0xFF5AC8FA)
+        : const Color(0xFF005EC4);
+    final secondaryColor = isDark
+        ? const Color(0xFFC7C7CC)
+        : const Color(0xFF484850);
+    final placeholderColor = isDark
+        ? const Color(0xFFB4B4BC)
+        : const Color(0xFF52525B);
     final green = AppTheme.green(context);
     final red = AppTheme.red(context);
+    final introSubtitle = Text(
+      'Укажите название и адрес сервера теплоснабжающей организации',
+      style: TextStyle(
+        color: secondaryColor,
+        fontSize: 13.5,
+        height: 1.38,
+      ),
+    );
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -112,96 +134,221 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
             onPressed: () => Navigator.pop(context),
           ),
         ),
-        title: Text(_isEditing ? 'Редактирование' : 'Новый сервер'),
+        title: Text(
+          _isEditing ? 'Редактирование' : 'Новый сервер',
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
       body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
         onTap: () => FocusScope.of(context).unfocus(),
-        child: Align(
-          alignment: Alignment.topCenter,
+        child: SizedBox.expand(
           child: IosAdaptiveBody(
+            maxWidth: 640,
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                _isEditing ? 10 : 12,
+                16,
+                _isEditing ? 28 : 40,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Intro header
-                  IosGlassCard(
-                    padding: const EdgeInsets.all(20),
-                    child: Row(
-                      children: [
-                        IosSquircleIcon(
-                          icon: _isEditing ? Icons.edit_rounded : Icons.dns_rounded,
-                          color: accent,
-                          size: 48,
-                          iconSize: 24,
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                  if (_isEditing) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 2, 4, 14),
+                      child: introSubtitle,
+                    ),
+                  ] else ...[
+                    // Intro header
+                    IosGlassCard(
+                      padding: EdgeInsets.all(isNarrow ? 16 : 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: stackIntroSubtitle
+                                ? CrossAxisAlignment.center
+                                : CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                _isEditing ? 'Редактирование сервера' : 'Подключение сервера',
-                                style: TextStyle(
-                                  color: colorScheme.onSurface,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: -0.3,
-                                ),
+                              IosSquircleIcon(
+                                icon: Icons.dns_rounded,
+                                color: accent,
+                                size: 48,
+                                iconSize: 24,
                               ),
-                              const SizedBox(height: 3),
-                              Text(
-                                'Укажите название и адрес сервера теплоснабжающей организации',
-                                style: TextStyle(
-                                  color: colorScheme.onSurface.withAlpha(145),
-                                  fontSize: 13,
-                                  height: 1.3,
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Подключение сервера',
+                                      style: TextStyle(
+                                        color: colorScheme.onSurface,
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: -0.3,
+                                        height: 1.22,
+                                      ),
+                                    ),
+                                    if (!stackIntroSubtitle) ...[
+                                      const SizedBox(height: 4),
+                                      introSubtitle,
+                                    ],
+                                  ],
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                      ],
+                          if (stackIntroSubtitle) ...[
+                            const SizedBox(height: 10),
+                            introSubtitle,
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                  ],
+
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                    child: Text(
+                      'ПАРАМЕТРЫ ПОДКЛЮЧЕНИЯ',
+                      style: TextStyle(
+                        color: secondaryColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.6,
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 22),
-
-                  const IosSectionHeader('Параметры подключения'),
                   IosGlassCard(
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.all(isNarrow ? 14 : 16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        TextField(
-                          controller: _nameController,
-                          style: TextStyle(color: colorScheme.onSurface, fontSize: 15.5),
-                          textCapitalization: TextCapitalization.words,
-                          decoration: const InputDecoration(
-                            labelText: 'Название организации',
-                            hintText: 'МУП Теплосеть Казань',
-                            prefixIcon: Icon(Icons.business_rounded, size: 20),
+                        MergeSemantics(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 2,
+                                  bottom: 6,
+                                ),
+                                child: Text(
+                                  'Название организации',
+                                  style: TextStyle(
+                                    color: secondaryColor,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.28,
+                                  ),
+                                ),
+                              ),
+                              TextField(
+                                controller: _nameController,
+                                maxLines: 1,
+                                textAlignVertical: TextAlignVertical.center,
+                                style: TextStyle(
+                                  color: colorScheme.onSurface,
+                                  fontSize: 15.5,
+                                ),
+                                textCapitalization: TextCapitalization.words,
+                                decoration: InputDecoration(
+                                  hintText: _nameController.text.isEmpty
+                                      ? 'МУП Теплосеть Казань'
+                                      : null,
+                                  hintStyle: TextStyle(
+                                    color: placeholderColor,
+                                    fontSize: 15,
+                                  ),
+                                  hintMaxLines: 2,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 12,
+                                  ),
+                                  prefixIcon: Icon(
+                                    Icons.business_rounded,
+                                    size: 20,
+                                    color: secondaryColor,
+                                  ),
+                                  prefixIconConstraints: const BoxConstraints(
+                                    minWidth: 40,
+                                    minHeight: 40,
+                                  ),
+                                ),
+                                textInputAction: TextInputAction.next,
+                                onChanged: (_) => setState(() {}),
+                              ),
+                            ],
                           ),
-                          textInputAction: TextInputAction.next,
-                          onChanged: (_) => setState(() {}),
                         ),
                         const SizedBox(height: 14),
-                        TextField(
-                          controller: _urlController,
-                          style: TextStyle(color: colorScheme.onSurface, fontSize: 15.5),
-                          keyboardType: TextInputType.url,
-                          autocorrect: false,
-                          decoration: const InputDecoration(
-                            labelText: 'Адрес сервера (URL)',
-                            hintText: 'https://api.company.ru',
-                            prefixIcon: Icon(Icons.link_rounded, size: 20),
+                        MergeSemantics(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 2,
+                                  bottom: 6,
+                                ),
+                                child: Text(
+                                  'Адрес сервера (URL)',
+                                  style: TextStyle(
+                                    color: secondaryColor,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.28,
+                                  ),
+                                ),
+                              ),
+                              TextField(
+                                controller: _urlController,
+                                maxLines: 1,
+                                textAlignVertical: TextAlignVertical.center,
+                                style: TextStyle(
+                                  color: colorScheme.onSurface,
+                                  fontSize: 15.5,
+                                ),
+                                keyboardType: TextInputType.url,
+                                autocorrect: false,
+                                decoration: InputDecoration(
+                                  hintText: _urlController.text.isEmpty
+                                      ? 'https://api.company.ru'
+                                      : null,
+                                  hintStyle: TextStyle(
+                                    color: placeholderColor,
+                                    fontSize: 15,
+                                  ),
+                                  hintMaxLines: 2,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 12,
+                                  ),
+                                  prefixIcon: Icon(
+                                    Icons.link_rounded,
+                                    size: 20,
+                                    color: secondaryColor,
+                                  ),
+                                  prefixIconConstraints: const BoxConstraints(
+                                    minWidth: 40,
+                                    minHeight: 40,
+                                  ),
+                                ),
+                                textInputAction: TextInputAction.done,
+                                onChanged: (_) {
+                                  setState(() {
+                                    _checkResult = null;
+                                    _checkMessage = '';
+                                  });
+                                },
+                              ),
+                            ],
                           ),
-                          textInputAction: TextInputAction.done,
-                          onChanged: (_) {
-                            setState(() {
-                              _checkResult = null;
-                              _checkMessage = '';
-                            });
-                          },
                         ),
                       ],
                     ),
@@ -211,31 +358,44 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
                   // Check connection button
                   SizedBox(
                     width: double.infinity,
-                    height: 48,
-                    child: FilledButton.tonalIcon(
-                      onPressed: _isChecking ? null : _handleCheckConnection,
-                      icon: _isChecking
-                          ? SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: accent,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: FilledButton.tonalIcon(
+                        onPressed: _isChecking ? null : _handleCheckConnection,
+                        icon: _isChecking
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: readableAccent,
+                                ),
+                              )
+                            : Icon(
+                                Icons.cell_tower_rounded,
+                                size: 20,
+                                color: readableAccent,
                               ),
-                            )
-                          : Icon(Icons.cell_tower_rounded, size: 20, color: accent),
-                      label: Text(
-                        _isChecking ? 'Проверка соединения...' : 'Проверить соединение',
-                        style: TextStyle(
-                          color: accent,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
+                        label: Text(
+                          _isChecking
+                              ? 'Проверка соединения...'
+                              : 'Проверить соединение',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: readableAccent,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: accent.withAlpha(28),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: accent.withAlpha(isDark ? 42 : 28),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 12,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                         ),
                       ),
                     ),
@@ -265,7 +425,7 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
                               _checkMessage,
                               style: TextStyle(
                                 color: _checkResult == null
-                                    ? colorScheme.onSurface.withAlpha(155)
+                                    ? secondaryColor
                                     : (_checkResult! ? green : red),
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w600,
@@ -277,17 +437,34 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
                     ),
                   ],
 
-                  const SizedBox(height: 26),
+                  SizedBox(height: _isEditing ? 16 : 24),
 
                   // Save button
                   SizedBox(
                     width: double.infinity,
-                    height: 52,
-                    child: FilledButton(
-                      onPressed: _canSave ? _handleSave : null,
-                      child: Text(
-                        _isEditing ? 'Сохранить изменения' : 'Сохранить и подключиться',
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 52),
+                      child: FilledButton(
+                        onPressed: _canSave ? _handleSave : null,
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 13,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: Text(
+                          _isEditing
+                              ? 'Сохранить изменения'
+                              : 'Сохранить и подключиться',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ),
                   ),

@@ -4062,135 +4062,175 @@ class MapScreenState extends ConsumerState<MapScreen>
 
           // 3. Top-Left Control Buttons (Journal & Incidents & Profile) — скрываем в режиме конструктора
           if (!editorState.isActive)
-            SafeArea(
-            child: RepaintBoundary(
-              child: Padding(
-                padding: const EdgeInsets.only(left: 12.0, top: 12.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.actionLogRead))
-                      _buildTopButton(
-                        label: 'Журнал действий',
-                        icon: Icons.assignment_outlined,
+            Builder(
+              builder: (context) {
+                final screenSize = MediaQuery.sizeOf(context);
+                final isShortWide =
+                    screenSize.height < 460 && screenSize.width >= 420;
+                final topButtons = <Widget>[
+                  if (ref
+                      .watch(permissionStateProvider)
+                      .hasPermission(PermissionKey.actionLogRead))
+                    _buildTopButton(
+                      label: 'Журнал действий',
+                      icon: Icons.assignment_outlined,
+                      compact: isShortWide,
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const ActionLogListScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                  Consumer(
+                    builder: (context, ref, _) {
+                      // M11 & M12: разделяем текущие активные и будущие запланированные,
+                      // а при загрузке/ошибке показываем нейтральную индикацию вместо зелёной.
+                      final incidentsAsync = ref.watch(allIncidentsProvider);
+                      final unresolved = incidentsAsync.whenOrNull(
+                        data: (incidents) => incidents
+                            .where((i) => !i.isDoneInJournal)
+                            .toList(),
+                      );
+                      final scheduledCount = unresolved
+                              ?.where((i) => i.isScheduledLocal)
+                              .length ??
+                          0;
+                      final activeCount =
+                          (unresolved?.length ?? 0) - scheduledCount;
+
+                      final unreadCounts = ref.watch(unreadCountsProvider);
+                      final int totalUnread;
+                      if (unresolved != null) {
+                        final openIds = unresolved.map((i) => i.id).toSet();
+                        totalUnread = unreadCounts.entries
+                            .where(
+                              (e) => e.value > 0 && openIds.contains(e.key),
+                            )
+                            .fold(0, (a, e) => a + e.value);
+                      } else {
+                        totalUnread =
+                            unreadCounts.values.fold(0, (a, b) => a + b);
+                      }
+
+                      final hasActive = activeCount > 0;
+                      final red = AppTheme.red(context);
+                      final Color? dotColor;
+                      if (hasActive) {
+                        dotColor = null;
+                      } else if (unresolved == null) {
+                        dotColor = incidentsAsync.hasError
+                            ? AppTheme.orange(context)
+                            : Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withAlpha(110);
+                      } else if (scheduledCount > 0) {
+                        dotColor = null;
+                      } else {
+                        dotColor = AppTheme.green(context);
+                      }
+
+                      Widget button = _buildTopButton(
+                        label: 'Инциденты',
+                        icon: hasActive
+                            ? Icons.mark_chat_unread_rounded
+                            : Icons.chat_outlined,
+                        iconColor: hasActive ? red : null,
+                        statusDotColor: dotColor,
+                        glassTint: hasActive ? red : null,
+                        badgeCount: activeCount,
+                        scheduledCount: scheduledCount,
+                        unreadChatCount: totalUnread,
+                        compact: isShortWide,
                         onTap: () {
                           Navigator.push(
                             context,
-                            MaterialPageRoute(builder: (context) => const ActionLogListScreen()),
-                          );
+                            MaterialPageRoute(
+                              builder: (context) => const IncidentListScreen(),
+                            ),
+                          ).then((_) {
+                            if (mounted) {
+                              ref.read(unreadCountsProvider.notifier).fetchAll();
+                            }
+                          });
                         },
-                      ),
-                    const SizedBox(height: 8),
-                    Consumer(
-                      builder: (context, ref, _) {
-                        // M11 & M12: разделяем текущие активные и будущие запланированные,
-                        // а при загрузке/ошибке показываем нейтральную индикацию вместо зелёной.
-                        final incidentsAsync = ref.watch(allIncidentsProvider);
-                        final unresolved = incidentsAsync.whenOrNull(
-                          data: (incidents) =>
-                              incidents.where((i) => !i.isDoneInJournal).toList(),
+                      );
+
+                      final shakeEnabled =
+                          ref.watch(mapUnreadShakeEnabledProvider) &&
+                              !MediaQuery.disableAnimationsOf(context);
+                      if (totalUnread > 0 && shakeEnabled) {
+                        button = _UnreadShakeWrapper(
+                          unreadCount: totalUnread,
+                          child: button,
                         );
-                        final scheduledCount = unresolved
-                                ?.where((i) => i.isScheduledLocal)
-                                .length ??
-                            0;
-                        final activeCount = (unresolved?.length ?? 0) - scheduledCount;
+                      }
 
-                        final unreadCounts = ref.watch(unreadCountsProvider);
-                        final int totalUnread;
-                        if (unresolved != null) {
-                          final openIds = unresolved.map((i) => i.id).toSet();
-                          totalUnread = unreadCounts.entries
-                              .where((e) => e.value > 0 && openIds.contains(e.key))
-                              .fold(0, (a, e) => a + e.value);
-                        } else {
-                          totalUnread = unreadCounts.values.fold(0, (a, b) => a + b);
-                        }
-
-                        final hasActive = activeCount > 0;
-                        final red = AppTheme.red(context);
-                        final Color? dotColor;
-                        if (hasActive) {
-                          dotColor = null;
-                        } else if (unresolved == null) {
-                          dotColor = incidentsAsync.hasError
-                              ? AppTheme.orange(context)
-                              : Theme.of(context)
-                                  .colorScheme
-                                  .onSurface
-                                  .withAlpha(110);
-                        } else if (scheduledCount > 0) {
-                          dotColor = null;
-                        } else {
-                          dotColor = AppTheme.green(context);
-                        }
-
-                        Widget button = _buildTopButton(
-                          label: 'Инциденты',
-                          icon: hasActive
-                              ? Icons.mark_chat_unread_rounded
-                              : Icons.chat_outlined,
-                          iconColor: hasActive ? red : null,
-                          statusDotColor: dotColor,
-                          glassTint: hasActive ? red : null,
-                          badgeCount: activeCount,
-                          scheduledCount: scheduledCount,
-                          unreadChatCount: totalUnread,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(builder: (context) => const IncidentListScreen()),
-                            ).then((_) {
-                              if (mounted) {
-                                ref.read(unreadCountsProvider.notifier).fetchAll();
-                              }
-                            });
-                          },
-                        );
-
-                        final shakeEnabled =
-                            ref.watch(mapUnreadShakeEnabledProvider) &&
-                                !MediaQuery.disableAnimationsOf(context);
-                        if (totalUnread > 0 && shakeEnabled) {
-                          button = _UnreadShakeWrapper(
-                            unreadCount: totalUnread,
-                            child: button,
-                          );
-                        }
-
-                        return button;
-                      },
+                      return button;
+                    },
+                  ),
+                  if (_showTileRetryPill && !ref.watch(isOfflineProvider))
+                    _buildTopButton(
+                      label: 'Обновить карту',
+                      icon: Icons.refresh_rounded,
+                      iconColor: AppTheme.orange(context),
+                      glassTint: AppTheme.orange(context),
+                      compact: isShortWide,
+                      onTap: _refreshMapTiles,
                     ),
-                    if (_showTileRetryPill && !ref.watch(isOfflineProvider)) ...[
-                      const SizedBox(height: 8),
-                      _buildTopButton(
-                        label: 'Обновить карту',
-                        icon: Icons.refresh_rounded,
-                        iconColor: AppTheme.orange(context),
-                        glassTint: AppTheme.orange(context),
-                        onTap: _refreshMapTiles,
-                      ),
-                    ],
-                    if (canReadTwin) ...[
-                      const SizedBox(height: 8),
-                      _buildTopButton(
-                        label: 'Двойник',
-                        icon: Icons.hub_outlined,
-                        iconColor: _liveNetworkTelemetryOverlay ? AppTheme.orange(context) : null,
-                        glassTint: _liveNetworkTelemetryOverlay ? AppTheme.orange(context) : null,
-                        onTap: () => _openDigitalTwinHubMenu(context),
-                      ),
-                    ],
-                    // OFFLINE: очередь неотправленных изменений (скрыт, если пуста).
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: SyncStatusBadge(),
+                  if (canReadTwin)
+                    _buildTopButton(
+                      label: 'Двойник',
+                      icon: Icons.hub_outlined,
+                      iconColor: _liveNetworkTelemetryOverlay
+                          ? AppTheme.orange(context)
+                          : null,
+                      glassTint: _liveNetworkTelemetryOverlay
+                          ? AppTheme.orange(context)
+                          : null,
+                      compact: isShortWide,
+                      onTap: () => _openDigitalTwinHubMenu(context),
                     ),
-                  ],
-                ),
-              ),
+                  // OFFLINE: очередь неотправленных изменений (скрыт, если пуста).
+                  const SyncStatusBadge(),
+                ];
+
+                return SafeArea(
+                  child: RepaintBoundary(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        left: 12.0,
+                        top: isShortWide ? 6.0 : 12.0,
+                      ),
+                      child: isShortWide
+                          ? ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: (screenSize.width - 78)
+                                    .clamp(180.0, double.infinity),
+                              ),
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: topButtons,
+                              ),
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (var i = 0; i < topButtons.length; i++) ...[
+                                  if (i > 0) const SizedBox(height: 8),
+                                  topButtons[i],
+                                ],
+                              ],
+                            ),
+                    ),
+                  ),
+                );
+              },
             ),
-          ),
 
           // 3b. Переключатель режимов раскраски и легенда теплосети (только когда есть трассы)
           if (!editorState.isActive &&
@@ -4301,42 +4341,73 @@ class MapScreenState extends ConsumerState<MapScreen>
               hasRso && permState.hasPermission(PermissionKey.boilerHouseCreate) &&
               !rawMapData.isLoading &&
               rawMapData.boilerHouses.isEmpty)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: MediaQuery.of(context).padding.bottom + 92,
-              child: Center(
-                child: IosMapLiquidGlass(
-                  borderRadius: BorderRadius.circular(22),
-                  inkWellKey: const ValueKey('map_empty_draw_3d_boiler_btn'),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    _startDraw3DBoilerBuilding();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.view_in_ar_rounded,
-                          size: 19,
-                          color: HeatingNetworkPalette.boiler3dNormal,
+            Builder(
+              builder: (context) {
+                final screenSize = MediaQuery.sizeOf(context);
+                final isShortWindow = screenSize.height < 460;
+                return Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: MediaQuery.of(context).padding.bottom +
+                      (isShortWindow ? 64 : 92),
+                  child: AnimatedBuilder(
+                    animation: _sheetController,
+                    builder: (context, child) {
+                      final sheetSize = _sheetController.isAttached
+                          ? _sheetController.size
+                          : 0.5;
+                      final covered =
+                          sheetSize > (isShortWindow ? 0.08 : 0.16);
+                      return IgnorePointer(
+                        ignoring: covered,
+                        child: Opacity(
+                          opacity: covered ? 0.0 : 1.0,
+                          child: child,
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Нарисовать 3D-котельную на карте',
-                          style: TextStyle(
-                            fontSize: 13.2,
-                            fontWeight: FontWeight.w700,
-                            color: Theme.of(context).colorScheme.onSurface,
+                      );
+                    },
+                    child: Center(
+                      child: IosMapLiquidGlass(
+                        borderRadius: BorderRadius.circular(22),
+                        inkWellKey:
+                            const ValueKey('map_empty_draw_3d_boiler_btn'),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          _startDraw3DBoilerBuilding();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 11,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.view_in_ar_rounded,
+                                size: 19,
+                                color: HeatingNetworkPalette.boiler3dNormal,
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  'Нарисовать 3D-котельную на карте',
+                                  style: TextStyle(
+                                    fontSize: 13.2,
+                                    fontWeight: FontWeight.w700,
+                                    color:
+                                        Theme.of(context).colorScheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
 
           // 3e. Нижний правый угол: «Моё местоположение» + единая кнопка «Редактор сетей» (компактно на Mobile).
@@ -4344,16 +4415,67 @@ class MapScreenState extends ConsumerState<MapScreen>
           if (!editorState.isActive)
             Builder(
               builder: (context) {
-                final isCompact = MediaQuery.sizeOf(context).width < 600;
-                final bottomPad =
-                    MediaQuery.of(context).padding.bottom + (isCompact ? 76.0 : 78.0);
+                final screenSize = MediaQuery.sizeOf(context);
+                final isCompact = screenSize.width < 600;
+                final isShortWindow = screenSize.height < 460;
+                final showEditor =
+                    canWriteNetwork || canEditBoilers || canEditHouses;
+                if (isShortWindow) {
+                  final topPad = MediaQuery.of(context).padding.top;
+                  return Positioned.fill(
+                    child: LayoutBuilder(
+                      builder: (context, mapBox) {
+                        final mapH = mapBox.maxHeight;
+                        return AnimatedBuilder(
+                          animation: _sheetController,
+                          builder: (context, _) {
+                            final sheetSize = _sheetController.isAttached
+                                ? _sheetController.size
+                                : 0.5;
+                            final sheetTop = mapH * (1.0 - sheetSize);
+                            final fitsUnderMenu = sheetTop >= topPad + 100;
+                            final fitsBesideMenu =
+                                !fitsUnderMenu && sheetTop >= topPad + 80;
+                            final hidden = !fitsUnderMenu && !fitsBesideMenu;
+                            final controls = IgnorePointer(
+                              ignoring: hidden,
+                              child: Opacity(
+                                opacity: hidden ? 0.0 : 1.0,
+                                child: RepaintBoundary(
+                                  child: _buildBottomRightMapControls(
+                                    isCompact: true,
+                                    horizontal: true,
+                                    compactButtonSize:
+                                        fitsBesideMenu ? 34.0 : 38.0,
+                                    showNetworkEditor: showEditor,
+                                  ),
+                                ),
+                              ),
+                            );
+                            return Stack(
+                              children: [
+                                Positioned(
+                                  top: topPad + (fitsBesideMenu ? 44 : 56),
+                                  right: fitsBesideMenu ? 62 : 12,
+                                  child: controls,
+                                ),
+                              ],
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  );
+                }
+                final bottomPad = MediaQuery.of(context).padding.bottom +
+                    (isCompact ? 76.0 : 78.0);
                 return Positioned(
                   right: isCompact ? 12 : 16,
                   bottom: bottomPad,
                   child: RepaintBoundary(
                     child: _buildBottomRightMapControls(
                       isCompact: isCompact,
-                      showNetworkEditor: canWriteNetwork || canEditBoilers || canEditHouses,
+                      showNetworkEditor: showEditor,
                     ),
                   ),
                 );
@@ -4427,7 +4549,8 @@ class MapScreenState extends ConsumerState<MapScreen>
           // 6. Top-Right Floating Menu Button (скрываем в режиме конструктора, чтобы не закрывать «Выйти»)
           if (!editorState.isActive)
             Positioned(
-              top: MediaQuery.of(context).padding.top + 12,
+              top: MediaQuery.of(context).padding.top +
+                  (MediaQuery.sizeOf(context).height < 460 ? 6 : 12),
               right: 12,
               child: Consumer(
                 builder: (_, menuRef, _) => _buildFloatingMenu(
@@ -4467,6 +4590,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     int badgeCount = 0,
     int scheduledCount = 0,
     int unreadChatCount = 0,
+    bool compact = false,
   }) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final radius = BorderRadius.circular(AppTheme.pillCornerRadius);
@@ -4478,21 +4602,28 @@ class MapScreenState extends ConsumerState<MapScreen>
         HapticFeedback.selectionClick();
         onTap();
       },
-      child: SizedBox(
-        height: 38,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: compact ? 32 : 38),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 10 : 13,
+            vertical: compact ? 4 : 7,
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, color: iconColor ?? onSurface, size: 16.5),
+              Icon(
+                icon,
+                color: iconColor ?? onSurface,
+                size: compact ? 15.5 : 16.5,
+              ),
               if (label.isNotEmpty) ...[
-                const SizedBox(width: 6.5),
+                SizedBox(width: compact ? 5 : 6.5),
                 Text(
                   label,
                   style: TextStyle(
                     color: onSurface,
-                    fontSize: 14,
+                    fontSize: compact ? 13 : 14,
                     fontWeight: FontWeight.w600,
                     letterSpacing: -0.15,
                   ),
@@ -4594,51 +4725,52 @@ class MapScreenState extends ConsumerState<MapScreen>
   Widget _buildBottomRightMapControls({
     required bool isCompact,
     required bool showNetworkEditor,
+    bool horizontal = false,
+    double? compactButtonSize,
   }) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
-    final btnSize = isCompact ? 42.0 : 44.0;
+    final btnSize = compactButtonSize ??
+        (horizontal ? 38.0 : (isCompact ? 42.0 : 44.0));
+    final iconSize = btnSize <= 34.0 ? 17.0 : 19.0;
     final editorLabel = ref.watch(currentOrganizationFunctionProvider).hasRso
         ? 'Редактор сетей' : 'Редактор 3D-домов';
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        IosMapLiquidGlass(
+    final locateBtn = IosMapLiquidGlass(
+      borderRadius: BorderRadius.circular(btnSize / 2),
+      child: Tooltip(
+        message: 'Моё местоположение',
+        child: InkWell(
+          key: const ValueKey('map_my_location_btn'),
           borderRadius: BorderRadius.circular(btnSize / 2),
-          child: Tooltip(
-            message: 'Моё местоположение',
-            child: InkWell(
-              key: const ValueKey('map_my_location_btn'),
-              borderRadius: BorderRadius.circular(btnSize / 2),
-              onTap: _isLocatingMe ? null : _locateMe,
-              child: SizedBox(
-                width: btnSize,
-                height: btnSize,
-                child: Center(
-                  child: _isLocatingMe
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: accent,
-                          ),
-                        )
-                      : Icon(
-                          Icons.near_me_rounded,
-                          size: 19,
-                          color: _myLocation != null ? accent : onSurface,
-                        ),
-                ),
-              ),
+          onTap: _isLocatingMe ? null : _locateMe,
+          child: SizedBox(
+            width: btnSize,
+            height: btnSize,
+            child: Center(
+              child: _isLocatingMe
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: accent,
+                      ),
+                    )
+                  : Icon(
+                      Icons.near_me_rounded,
+                      size: iconSize,
+                      color: _myLocation != null ? accent : onSurface,
+                    ),
             ),
           ),
         ),
-        if (showNetworkEditor) ...[
-          SizedBox(height: isCompact ? 8 : 10),
-          IosMapLiquidGlass(
+      ),
+    );
+
+    final editorBtn = !showNetworkEditor
+        ? null
+        : IosMapLiquidGlass(
             borderRadius: BorderRadius.circular(isCompact ? btnSize / 2 : 21),
             child: Tooltip(
               message: editorLabel,
@@ -4653,10 +4785,10 @@ class MapScreenState extends ConsumerState<MapScreen>
                     ? SizedBox(
                         width: btnSize,
                         height: btnSize,
-                        child: const Center(
+                        child: Center(
                           child: Icon(
                             Icons.polyline_rounded,
-                            size: 19,
+                            size: iconSize,
                             color: HeatingNetworkPalette.steelPpuPe,
                           ),
                         ),
@@ -4688,7 +4820,29 @@ class MapScreenState extends ConsumerState<MapScreen>
                       ),
               ),
             ),
-          ),
+          );
+
+    if (horizontal) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (editorBtn != null) ...[
+            editorBtn,
+            const SizedBox(width: 8),
+          ],
+          locateBtn,
+        ],
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        locateBtn,
+        if (editorBtn != null) ...[
+          SizedBox(height: isCompact ? 8 : 10),
+          editorBtn,
         ],
       ],
     );
@@ -4980,6 +5134,9 @@ class MapScreenState extends ConsumerState<MapScreen>
           child: LayoutBuilder(
             builder: (context, constraints) {
               final sheetWidth = constraints.maxWidth;
+              final ultraCompactSheet = constraints.maxHeight < 110;
+              final compactSheet =
+                  constraints.maxHeight < 220 || viewportHeight < 460;
               final hPad = AppTheme.pageHorizontalPadding(sheetWidth);
               final columns = sheetWidth >= 1360
                   ? 3
@@ -5036,7 +5193,9 @@ class MapScreenState extends ConsumerState<MapScreen>
                           },
                           child: SizedBox(
                             width: double.infinity,
-                            height: 28,
+                            height: ultraCompactSheet
+                                ? 11
+                                : (compactSheet ? 16 : 28),
                             child: Center(
                               child: Container(
                                 width: 40,
@@ -5055,7 +5214,12 @@ class MapScreenState extends ConsumerState<MapScreen>
 
                         // 2. Search Bar & Filter Capsules
                         Padding(
-                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
+                          padding: EdgeInsets.fromLTRB(
+                            hPad,
+                            0,
+                            hPad,
+                            ultraCompactSheet ? 2 : (compactSheet ? 6 : 10),
+                          ),
                           child: _buildSearchBar(sections, sheetWidth),
                         ),
 
@@ -5084,6 +5248,8 @@ class MapScreenState extends ConsumerState<MapScreen>
                       hPad: hPad,
                       columns: columns,
                       isWide: isWide,
+                      compactEmpty: compactSheet,
+                      ultraCompactEmpty: ultraCompactSheet,
                     ),
                 ],
               );
@@ -5130,7 +5296,7 @@ class MapScreenState extends ConsumerState<MapScreen>
             .length
         : 0;
 
-    final shortHint = sheetWidth < 360 || MediaQuery.textScalerOf(context).scale(14) > 17;
+    final shortHint = sheetWidth < 430 || MediaQuery.textScalerOf(context).scale(14) > 17;
     final searchField = AddressHouseSearchField(
       controller: _searchController,
       wide: sheetWidth >= 560,
@@ -6508,11 +6674,144 @@ class MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
+  Widget _buildSheetEmptyState({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    required double hPad,
+    required bool compact,
+    bool ultraCompact = false,
+    Widget? action,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+    if (!compact) {
+      return IosEmptyState(
+        icon: icon,
+        iconColor: iconColor,
+        title: title,
+        subtitle: subtitle,
+        subtitleColor: secondaryColor,
+        action: action,
+      );
+    }
+    if (ultraCompact) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(hPad, 1, hPad, 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 15, color: iconColor),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurface,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      height: 1.15,
+                    ),
+                  ),
+                ),
+                Text(
+                  ' · ',
+                  style: TextStyle(
+                    color: secondaryColor,
+                    fontSize: 12,
+                    height: 1.15,
+                  ),
+                ),
+                Flexible(
+                  flex: 2,
+                  child: Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: secondaryColor,
+                      fontSize: 12,
+                      height: 1.15,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (action != null) ...[
+              const SizedBox(height: 6),
+              action,
+            ],
+          ],
+        ),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              IosSquircleIcon(
+                icon: icon,
+                color: iconColor,
+                size: 32,
+                iconSize: 17,
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurface,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        color: secondaryColor,
+                        fontSize: 12.5,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (action != null) ...[
+            const SizedBox(height: 8),
+            action,
+          ],
+        ],
+      ),
+    );
+  }
+
   List<Widget> _buildListSlivers(
     MapDataState data, {
     required double hPad,
     required int columns,
     required bool isWide,
+    bool compactEmpty = false,
+    bool ultraCompactEmpty = false,
   }) {
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     if (!hasRso || _selectedBoilerHouse != null) {
@@ -6643,7 +6942,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       if (displayedLocations.isEmpty) {
         final Widget emptyWidget;
         if (onlyIncidents) {
-          emptyWidget = IosEmptyState(
+          emptyWidget = _buildSheetEmptyState(
             icon: Icons.check_circle_outline_rounded,
             iconColor: AppTheme.green(context),
             title: 'Нет домов с инцидентами',
@@ -6652,6 +6951,9 @@ class MapScreenState extends ConsumerState<MapScreen>
                     ? 'По выбранной котельной нет домов с активными инцидентами'
                     : 'Нет домов с активными инцидентами')
                 : 'По запросу «$query» нет домов с активными инцидентами',
+            hPad: hPad,
+            compact: compactEmpty,
+            ultraCompact: ultraCompactEmpty,
             action: FilledButton.tonal(
               onPressed: () {
                 if (!hasRso && mapFilter.showOnlyIncidents) {
@@ -6666,22 +6968,28 @@ class MapScreenState extends ConsumerState<MapScreen>
             ),
           );
         } else if (query.isNotEmpty) {
-          emptyWidget = IosEmptyState(
+          emptyWidget = _buildSheetEmptyState(
             icon: Icons.search_off_rounded,
             iconColor: AppTheme.accent(context),
             title: 'Дома не найдены',
             subtitle: hasRso
                 ? 'По запросу «$query» нет совпадений в этой котельной'
                 : 'По запросу «$query» дома не найдены',
+            hPad: hPad,
+            compact: compactEmpty,
+            ultraCompact: ultraCompactEmpty,
           );
         } else {
-          emptyWidget = IosEmptyState(
+          emptyWidget = _buildSheetEmptyState(
             icon: Icons.home_work_outlined,
             iconColor: AppTheme.accent(context),
             title: hasRso ? 'Нет привязанных домов' : 'Список домов пока пуст',
             subtitle: hasRso
                 ? 'Удерживайте точку на карте, чтобы добавить дом к котельной'
                 : 'Удерживайте точку на карте, чтобы добавить дом',
+            hPad: hPad,
+            compact: compactEmpty,
+            ultraCompact: ultraCompactEmpty,
           );
         }
         slivers.add(SliverToBoxAdapter(child: emptyWidget));
@@ -6719,7 +7027,7 @@ class MapScreenState extends ConsumerState<MapScreen>
 
       return [
         SliverToBoxAdapter(
-          child: IosEmptyState(
+          child: _buildSheetEmptyState(
             icon: filter.showOnlyIncidents
                 ? Icons.check_circle_outline_rounded
                 : Icons.search_off_rounded,
@@ -6732,6 +7040,9 @@ class MapScreenState extends ConsumerState<MapScreen>
             subtitle: hasFilters
                 ? 'Попробуйте изменить поисковый запрос или сбросить фильтры'
                 : 'Список котельных пока пуст',
+            hPad: hPad,
+            compact: compactEmpty,
+            ultraCompact: ultraCompactEmpty,
             action: hasFilters
                 ? FilledButton.tonal(
                     onPressed: () {

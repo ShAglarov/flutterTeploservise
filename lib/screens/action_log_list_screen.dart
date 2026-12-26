@@ -481,10 +481,27 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       );
     }
     final usersAsync = ref.watch(actionLogUsersProvider);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
+    final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final leftAlignTitle =
+        screenW < 420 || (hasBack && screenW < 480) || textScale > 1.15;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Журнал действий'),
+        centerTitle: leftAlignTitle ? false : null,
+        titleSpacing: leftAlignTitle ? (hasBack ? 0 : 16) : null,
+        title: leftAlignTitle
+            ? const Padding(
+                padding: EdgeInsets.only(right: 8),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text('Журнал действий', maxLines: 1),
+                ),
+              )
+            : const Text('Журнал действий'),
         actions: [
           IosCircleIconButton(
             icon: Icons.pending_actions_outlined,
@@ -493,6 +510,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
               MaterialPageRoute(builder: (_) => const OperationJobsScreen()),
             ),
           ),
+          const SizedBox(width: 6),
           if (_flushing)
             const Padding(
               padding: EdgeInsets.only(right: 8),
@@ -550,31 +568,41 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.error_outline,
-                                  size: 48, color: AppTheme.red(context)),
-                              const SizedBox(height: 12),
-                              Text(
-                                'Ошибка загрузки журнала:\n$_error',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface
-                                      .withAlpha(180),
+                    ? LayoutBuilder(
+                        builder: (context, constraints) =>
+                            SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.error_outline,
+                                        size: 48, color: AppTheme.red(context)),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      'Ошибка загрузки журнала:\n$_error',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurface
+                                            .withAlpha(180),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    ElevatedButton(
+                                      onPressed: _resetAndLoad,
+                                      child: const Text('Повторить'),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              const SizedBox(height: 16),
-                              ElevatedButton(
-                                onPressed: _resetAndLoad,
-                                child: const Text('Повторить'),
-                              ),
-                            ],
+                            ),
                           ),
                         ),
                       )
@@ -607,12 +635,19 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
 
   Widget _buildFilterBar(AsyncValue<List<ActionLogUser>> usersAsync) {
     final activeCount = _activeFilterCount;
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final narrow = constraints.maxWidth < 520;
-          final itemWidth = narrow ? (constraints.maxWidth - 8) / 2 : 196.0;
+          final singleColumn =
+              narrow && textScale > 1.15 && constraints.maxWidth < 380;
+          final halfWidth = (constraints.maxWidth - 8) / 2;
+          final itemWidth = !narrow
+              ? 196.0
+              : (singleColumn ? constraints.maxWidth : halfWidth);
           final userDropdown = usersAsync.whenOrNull(
             data: (users) {
               final items = <DropdownMenuItem<int?>>[
@@ -646,12 +681,17 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
               );
             },
           );
+          final periodWidth =
+              narrow && !singleColumn && userDropdown == null
+                  ? constraints.maxWidth
+                  : itemWidth;
+
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Wrap(
                 spacing: 8,
-                runSpacing: 6,
+                runSpacing: 8,
                 children: [
                   _buildDropdown<String?>(
                     width: itemWidth,
@@ -687,7 +727,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                   ),
                   ?userDropdown,
                   _buildDropdown<String>(
-                    width: itemWidth,
+                    width: periodWidth,
                     value: _selectedPeriod,
                     items: _periodOptions.map((o) {
                       return DropdownMenuItem<String>(
@@ -708,7 +748,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                 ],
               ),
               if (activeCount > 0) ...[
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
                 Row(
                   children: [
                     IosStatusPill(
@@ -720,8 +760,8 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                       key: const Key('action_log_reset_filters_btn'),
                       onPressed: _resetAllFilters,
                       style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 40),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
                       ),
                       child: const Text('Сбросить'),
                     ),
@@ -746,22 +786,25 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   }) {
     final isActive = isActiveOverride ?? (value != null);
     final accent = AppTheme.accent(context);
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       width: width,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      constraints: const BoxConstraints(minHeight: 44),
       decoration: BoxDecoration(
-        color: isActive
-            ? accent.withAlpha(26)
-            : Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(18),
+        color: isActive ? accent.withAlpha(26) : cs.surface,
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: isActive ? accent.withAlpha(110) : AppTheme.glassBorder(context),
-          width: 0.8,
+          width: 0.85,
         ),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
           isExpanded: true,
+          iconSize: 20,
+          padding: const EdgeInsets.only(left: 10, right: 6),
+          borderRadius: BorderRadius.circular(14),
           selectedItemBuilder: (context) => [
             for (final item in items)
               Align(
@@ -786,19 +829,19 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
           value: value,
           items: items,
           onChanged: onChanged,
-          dropdownColor: Theme.of(context).colorScheme.surface,
-          isDense: true,
+          dropdownColor: cs.surface,
+          isDense: false,
           hint: Text(
             hint,
-            style: TextStyle(
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
               fontSize: 13,
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
+              color: cs.onSurface.withAlpha(isDark ? 190 : 170),
             ),
           ),
-          style: TextStyle(
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
             fontSize: 13,
             fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
-            color: isActive ? accent : Theme.of(context).colorScheme.onSurface,
+            color: isActive ? accent : cs.onSurface,
           ),
         ),
       ),
@@ -811,16 +854,26 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
         ? _allLogs
         : [...(_liveLogs.values.toList()..sort(_newestFirst)), ..._allLogs];
     if (logs.isEmpty) {
-      return IosEmptyState(
-        icon: Icons.history_rounded,
-        title: 'Журнал действий пуст',
-        subtitle: 'По выбранным фильтрам записей не найдено',
-        action: _activeFilterCount > 0
-            ? TextButton(
-                onPressed: _resetAllFilters,
-                child: const Text('Сбросить фильтры'),
-              )
-            : null,
+      final cs = Theme.of(context).colorScheme;
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      return LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: IosEmptyState(
+              icon: Icons.history_rounded,
+              title: 'Журнал действий пуст',
+              subtitle: 'По выбранным фильтрам записей не найдено',
+              subtitleColor: cs.onSurface.withAlpha(isDark ? 195 : 178),
+              action: _activeFilterCount > 0
+                  ? TextButton(
+                      onPressed: _resetAllFilters,
+                      child: const Text('Сбросить фильтры'),
+                    )
+                  : null,
+            ),
+          ),
+        ),
       );
     }
 

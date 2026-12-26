@@ -72,6 +72,18 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
       ),
     );
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final selectedNavColor =
+        isDark ? const Color(0xFF4DA3FF) : const Color(0xFF005EC4);
+    final unselectedNavColor =
+        isDark ? const Color(0xFFBDC3CC) : const Color(0xFF4A4E57);
+    final textScale = MediaQuery.textScalerOf(context).scale(12) / 12;
+    final extraScale = (textScale - 1.0).clamp(0.0, 0.8);
+    final isShortWindow = MediaQuery.sizeOf(context).height < 460;
+    final navHeight =
+        (isShortWindow ? 56.0 : 64.0) + extraScale * (isShortWindow ? 18.0 : 20.0);
+
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,
@@ -86,37 +98,63 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
             top: BorderSide(color: AppTheme.glassBorder(context), width: 0.75),
           ),
         ),
-        child: NavigationBar(
-          selectedIndex: _currentIndex,
-          onDestinationSelected: (index) => setState(() => _currentIndex = index),
-          height: 64,
-          destinations: [
-            const NavigationDestination(
-              icon: Icon(Icons.map_outlined),
-              selectedIcon: Icon(Icons.map_rounded),
-              label: 'Карта',
-            ),
-            NavigationDestination(
-              icon: Badge(
-                isLabelVisible: hasUnread,
-                backgroundColor: accent,
-                smallSize: 8,
-                child: const Icon(Icons.article_outlined),
+        child: NavigationBarTheme(
+          data: theme.navigationBarTheme.copyWith(
+            indicatorColor: selectedNavColor.withAlpha(isDark ? 48 : 30),
+            iconTheme: WidgetStateProperty.resolveWith(
+              (states) => IconThemeData(
+                size: 24,
+                color: states.contains(WidgetState.selected)
+                    ? selectedNavColor
+                    : unselectedNavColor,
               ),
-              selectedIcon: Badge(
-                isLabelVisible: hasUnread,
-                backgroundColor: accent,
-                smallSize: 8,
-                child: const Icon(Icons.article_rounded),
+            ),
+            labelTextStyle: WidgetStateProperty.resolveWith(
+              (states) => TextStyle(
+                fontSize: 12,
+                height: 1.15,
+                fontWeight: states.contains(WidgetState.selected)
+                    ? FontWeight.w600
+                    : FontWeight.w500,
+                color: states.contains(WidgetState.selected)
+                    ? selectedNavColor
+                    : unselectedNavColor,
               ),
-              label: 'Журнал',
             ),
-            NavigationDestination(
-              icon: settingsIcon(Icons.settings_outlined),
-              selectedIcon: settingsIcon(Icons.settings_rounded),
-              label: 'Настройки',
-            ),
-          ],
+          ),
+          child: NavigationBar(
+            selectedIndex: _currentIndex,
+            onDestinationSelected: (index) =>
+                setState(() => _currentIndex = index),
+            height: navHeight,
+            destinations: [
+              const NavigationDestination(
+                icon: Icon(Icons.map_outlined),
+                selectedIcon: Icon(Icons.map_rounded),
+                label: 'Карта',
+              ),
+              NavigationDestination(
+                icon: Badge(
+                  isLabelVisible: hasUnread,
+                  backgroundColor: accent,
+                  smallSize: 8,
+                  child: const Icon(Icons.article_outlined),
+                ),
+                selectedIcon: Badge(
+                  isLabelVisible: hasUnread,
+                  backgroundColor: accent,
+                  smallSize: 8,
+                  child: const Icon(Icons.article_rounded),
+                ),
+                label: 'Журнал',
+              ),
+              NavigationDestination(
+                icon: settingsIcon(Icons.settings_outlined),
+                selectedIcon: settingsIcon(Icons.settings_rounded),
+                label: 'Настройки',
+              ),
+            ],
+          ),
         ),
       ),
     );

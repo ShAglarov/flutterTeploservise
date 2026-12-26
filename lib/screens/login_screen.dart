@@ -136,11 +136,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final screenSize = MediaQuery.of(context).size;
+    final screenSize = MediaQuery.sizeOf(context);
+    final isShortScreen = screenSize.height < 480;
+    final isMediumHeight = !isShortScreen && screenSize.height < 640;
+    final horizontalPadding = screenSize.width < 360 ? 18.0 : 28.0;
 
     // Цвета в стилистике Pulse (в светлой теме — контрастный тёмный бирюзовый ≥ 4.5:1)
     const accentCyan = Color(0xFF00BCD4);
     final linkAccent = isDark ? accentCyan : const Color(0xFF005F6B);
+    final subtitleColor =
+        isDark ? const Color(0xFFC8D6E0) : const Color(0xFF3A4E59);
+    final mutedTextColor =
+        isDark ? const Color(0xFFBDCBD6) : const Color(0xFF45545E);
     const deepNavy = Color(0xFF0D2137);
 
     return Scaffold(
@@ -224,7 +231,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           SafeArea(
             child: Center(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 28.0),
+                padding: EdgeInsets.symmetric(
+                  horizontal: horizontalPadding,
+                  vertical: isShortScreen ? 8.0 : 0.0,
+                ),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 420),
                   child: Form(
@@ -233,41 +243,90 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const SizedBox(height: 40),
-
-                        // ── Logo: пульс + дом ──
-                        _buildLogo(isDark, accentCyan),
-                        const SizedBox(height: 20),
-
-                        // ── Title ──
-                        Text(
-                          'Pulse',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: colorScheme.onSurface,
-                            fontSize: 32,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.5,
+                        if (isShortScreen) ...[
+                          const SizedBox(height: 2),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              _buildLogo(isDark, accentCyan, size: 46),
+                              const SizedBox(width: 12),
+                              Flexible(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      'Pulse',
+                                      style: TextStyle(
+                                        color: colorScheme.onSurface,
+                                        fontSize: 22,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 1.0,
+                                        height: 1.15,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Управление ЖКХ',
+                                      style: TextStyle(
+                                        color: subtitleColor,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        letterSpacing: 0.3,
+                                        height: 1.2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Управление ЖКХ',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: colorScheme.onSurface.withValues(alpha: 0.5),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w400,
-                            letterSpacing: 0.5,
+                          const SizedBox(height: 12),
+                        ] else ...[
+                          SizedBox(height: isMediumHeight ? 20 : 40),
+
+                          // ── Logo: пульс + дом ──
+                          _buildLogo(
+                            isDark,
+                            accentCyan,
+                            size: isMediumHeight ? 74 : 90,
                           ),
-                        ),
-                        const SizedBox(height: 40),
+                          SizedBox(height: isMediumHeight ? 14 : 20),
+
+                          // ── Title ──
+                          Text(
+                            'Pulse',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: colorScheme.onSurface,
+                              fontSize: isMediumHeight ? 28 : 32,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.5,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Управление ЖКХ',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: subtitleColor,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                          SizedBox(height: isMediumHeight ? 22 : 40),
+                        ],
 
                         // ── Server indicator ──
                         _buildServerIndicator(
-                          activeServer, colorScheme, accentCyan,
+                          activeServer,
+                          colorScheme,
+                          accentCyan,
+                          mutedTextColor: mutedTextColor,
+                          compact: isShortScreen,
                         ),
-                        const SizedBox(height: 24),
+                        SizedBox(height: isShortScreen ? 10 : 24),
 
                         // ── Login field ──
                         _buildTextField(
@@ -277,11 +336,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                           colorScheme: colorScheme,
                           isDark: isDark,
                           accentCyan: accentCyan,
+                          compact: isShortScreen,
                           validator: (v) =>
                               v == null || v.isEmpty ? 'Введите логин' : null,
                           textInputAction: TextInputAction.next,
                         ),
-                        const SizedBox(height: 16),
+                        SizedBox(height: isShortScreen ? 10 : 16),
 
                         // ── Password field ──
                         _buildTextField(
@@ -291,13 +351,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                           colorScheme: colorScheme,
                           isDark: isDark,
                           accentCyan: accentCyan,
+                          compact: isShortScreen,
                           obscureText: _obscurePassword,
                           suffixIcon: IconButton(
                             icon: Icon(
                               _obscurePassword
                                   ? Icons.visibility_off_outlined
                                   : Icons.visibility_outlined,
-                              color: colorScheme.onSurface.withValues(alpha: 0.4),
+                              color: mutedTextColor,
                               size: 20,
                             ),
                             onPressed: () =>
@@ -308,11 +369,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                           textInputAction: TextInputAction.done,
                           onFieldSubmitted: (_) => _handleLogin(),
                         ),
-                        const SizedBox(height: 32),
+                        SizedBox(height: isShortScreen ? 14 : 32),
 
                         // ── Запомнить меня ──
                         _buildRememberMe(colorScheme, accentCyan),
-                        const SizedBox(height: 24),
+                        SizedBox(height: isShortScreen ? 14 : 24),
 
                         // ── Login button ──
                         _buildLoginButton(authState, isDark, accentCyan),
@@ -333,9 +394,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                           key: const ValueKey('login_b2b_access_note'),
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            color: colorScheme.onSurface.withValues(alpha: 0.55),
-                            fontSize: 12,
-                            height: 1.35,
+                            color: mutedTextColor,
+                            fontSize: 12.5,
+                            height: 1.38,
                           ),
                         ),
                         const SizedBox(height: 6),
@@ -447,7 +508,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                         // ── Сохранённые аккаунты ──
                         if (_savedCredentials.isNotEmpty)
                           _buildSavedAccountsList(accentCyan, colorScheme),
-                        const SizedBox(height: 40),
+                        SizedBox(height: isShortScreen ? 12 : 40),
                       ],
                     ),
                   ),
@@ -485,15 +546,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     }
   }
 
-  Widget _buildLogo(bool isDark, Color accentCyan) {
+  Widget _buildLogo(bool isDark, Color accentCyan, {double size = 90}) {
+    final scale = size / 90.0;
     return AnimatedBuilder(
       animation: _pulseAnimation,
       builder: (context, _) {
         final glowOpacity = 0.15 + _pulseAnimation.value * 0.15;
         return Center(
           child: Container(
-            width: 90,
-            height: 90,
+            width: size,
+            height: size,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: (isDark ? const Color(0xFF0D2137) : Colors.white)
@@ -501,8 +563,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
               boxShadow: [
                 BoxShadow(
                   color: accentCyan.withValues(alpha: glowOpacity),
-                  blurRadius: 30 + _pulseAnimation.value * 10,
-                  spreadRadius: 2,
+                  blurRadius: (30 + _pulseAnimation.value * 10) * scale,
+                  spreadRadius: 2 * scale,
                 ),
               ],
             ),
@@ -512,17 +574,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                 // Дом
                 Icon(
                   Icons.home_rounded,
-                  size: 40,
+                  size: 40 * scale,
                   color: isDark
                       ? Colors.white.withValues(alpha: 0.85)
                       : const Color(0xFF0D2137).withValues(alpha: 0.85),
                 ),
                 // Пульс поверх
                 Positioned(
-                  bottom: 24,
+                  bottom: 24 * scale,
                   child: Icon(
                     Icons.monitor_heart_outlined,
-                    size: 28,
+                    size: 28 * scale,
                     color: accentCyan,
                   ),
                 ),
@@ -537,18 +599,23 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   Widget _buildServerIndicator(
     ServerEntry? activeServer,
     ColorScheme colorScheme,
-    Color accentCyan,
-  ) {
+    Color accentCyan, {
+    required Color mutedTextColor,
+    bool compact = false,
+  }) {
     return IosGlassCard(
       onTap: _openServerList,
-      borderRadius: 18,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      borderRadius: compact ? 14 : 18,
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 14,
+        vertical: compact ? 8 : 12,
+      ),
       child: Row(
         children: [
           IosSquircleIcon(
             icon: Icons.dns_rounded,
             color: accentCyan,
-            size: 36,
+            size: compact ? 32 : 36,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -572,8 +639,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: colorScheme.onSurface.withValues(alpha: 0.5),
-                    fontSize: 12,
+                    color: mutedTextColor,
+                    fontSize: 12.5,
                   ),
                 ),
               ],
@@ -581,7 +648,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           ),
           Icon(
             Icons.chevron_right_rounded,
-            color: colorScheme.onSurface.withValues(alpha: 0.35),
+            color: mutedTextColor,
             size: 20,
           ),
         ],
@@ -596,6 +663,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     required ColorScheme colorScheme,
     required bool isDark,
     required Color accentCyan,
+    bool compact = false,
     bool obscureText = false,
     Widget? suffixIcon,
     String? Function(String?)? validator,
@@ -612,6 +680,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
       ),
       decoration: InputDecoration(
         labelText: label,
+        isDense: compact,
         prefixIcon: Icon(icon, color: accentCyan.withValues(alpha: 0.8), size: 21),
         suffixIcon: suffixIcon,
         filled: true,
@@ -638,7 +707,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(color: red, width: 1.5),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: compact ? 11 : 15,
+        ),
       ),
       validator: validator,
       textInputAction: textInputAction,

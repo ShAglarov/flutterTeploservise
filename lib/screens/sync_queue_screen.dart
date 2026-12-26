@@ -105,6 +105,31 @@ Future<void> discardConfirmedOutboxItem(
   }
 }
 
+Color _syncSecondaryTextColor(BuildContext context) {
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+}
+
+Color _syncOfflineAccentColor(BuildContext context) {
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  return isDark ? const Color(0xFFFFD08A) : const Color(0xFF7A3B00);
+}
+
+Widget _syncSectionHeader(BuildContext context, String text) {
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+    child: Text(
+      text.toUpperCase(),
+      style: TextStyle(
+        color: _syncSecondaryTextColor(context),
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.6,
+      ),
+    ),
+  );
+}
+
 /// OFFLINE (фаза 4.2): очередь синхронизации и данные для работы без сети.
 class SyncQueueScreen extends ConsumerWidget {
   const SyncQueueScreen({super.key});
@@ -218,11 +243,11 @@ class SyncQueueScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 18),
               if (ref.watch(canReadOfflineProvider)) ...[
-                const IosSectionHeader('Данные для работы без сети'),
+                _syncSectionHeader(context, 'Данные для работы без сети'),
                 const _OfflineDataCard(),
                 const SizedBox(height: 22),
               ],
-              const IosSectionHeader('Очередь отправки'),
+              _syncSectionHeader(context, 'Очередь отправки'),
               if (outboxItems.isNotEmpty) ...[
                 for (final item in outboxItems)
                   Padding(
@@ -274,11 +299,8 @@ class SyncQueueScreen extends ConsumerWidget {
                                         ? 'Нужна проверка · попыток: ${item.retryCount}'
                                         : 'Ждёт отправки · попыток: ${item.retryCount}',
                                     style: TextStyle(
-                                      fontSize: 12,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurface
-                                          .withAlpha(150),
+                                      fontSize: 12.5,
+                                      color: _syncSecondaryTextColor(context),
                                     ),
                                   ),
                               ],
@@ -339,13 +361,14 @@ class SyncQueueScreen extends ConsumerWidget {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 6),
                             Text(
                               'Загрузка данных для работы без сети проверяется отдельно',
                               textAlign: TextAlign.center,
                               style: TextStyle(
-                                color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
-                                fontSize: 13,
+                                color: _syncSecondaryTextColor(context),
+                                fontSize: 13.5,
+                                height: 1.35,
                               ),
                             ),
                           ],
@@ -471,59 +494,119 @@ class _StatusCard extends ConsumerWidget {
       color = AppTheme.green(context);
     }
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = _syncSecondaryTextColor(context);
+    final offlineAccent = _syncOfflineAccentColor(context);
+    final orange = AppTheme.orange(context);
+    final isOfflineEmpty = !hasError && !loading && counts.isEmpty && isOffline;
+    final subtitleText = hasError
+        ? 'Данные об отправке могут быть неполными'
+        : loading
+        ? 'Проверяем правки, платежи и сообщения'
+        : isOffline
+        ? 'Нет связи с сервером — правки сохранены на устройстве'
+        : (counts.isEmpty
+            ? 'Нет ожидающих отправки правок, платежей и сообщений'
+            : 'Нажмите синхронизацию для немедленной отправки');
+
+    final syncButton = syncing
+        ? const SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(strokeWidth: 2.2),
+          )
+        : IosCircleIconButton(
+            tooltip: 'Отправить сейчас',
+            icon: Icons.sync_rounded,
+            iconColor: isOffline || counts.unsynced == 0
+                ? onSurface.withAlpha(isDark ? 95 : 80)
+                : color,
+            onPressed: isOffline || counts.unsynced == 0 ? null : onSyncNow,
+          );
+
     return IosGlassCard(
-      tintColor: color,
+      tintColor: isOfflineEmpty ? null : color,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IosSquircleIcon(icon: icon, color: color, size: 42, iconSize: 22),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  text,
-                  style: TextStyle(
-                    color: onSurface,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.2,
-                  ),
+          Row(
+            children: [
+              IosSquircleIcon(icon: icon, color: color, size: 42, iconSize: 22),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      text,
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    if (!isOfflineEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitleText,
+                        style: TextStyle(
+                          color: isOffline && !hasError && !loading
+                              ? offlineAccent
+                              : secondaryColor,
+                          fontSize: 13,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  hasError
-                      ? 'Данные об отправке могут быть неполными'
-                      : loading
-                      ? 'Проверяем правки, платежи и сообщения'
-                      : isOffline
-                      ? 'Нет связи с сервером — правки сохранены на устройстве'
-                      : (counts.isEmpty
-                          ? 'Нет ожидающих отправки правок, платежей и сообщений'
-                          : 'Нажмите синхронизацию для немедленной отправки'),
-                  style: TextStyle(color: onSurface.withAlpha(145), fontSize: 12.5),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 8),
+              syncButton,
+            ],
           ),
-          const SizedBox(width: 8),
-          syncing
-              ? const SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2.2),
-                )
-              : IosCircleIconButton(
-                  tooltip: 'Отправить сейчас',
-                  icon: Icons.sync_rounded,
-                  iconColor: isOffline || counts.unsynced == 0
-                      ? onSurface.withAlpha(70)
-                      : color,
-                  onPressed: isOffline || counts.unsynced == 0
-                      ? null
-                      : onSyncNow,
+          if (isOfflineEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: orange.withAlpha(isDark ? 34 : 24),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: orange.withAlpha(isDark ? 85 : 70),
+                  width: 0.8,
                 ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.cloud_off_rounded,
+                      size: 16,
+                      color: offlineAccent,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      subtitleText,
+                      style: TextStyle(
+                        color: offlineAccent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -540,6 +623,8 @@ class _OfflineDataCard extends ConsumerWidget {
     final cacheService = ref.watch(offlineCacheServiceProvider);
     final warmer = ref.watch(offlineTileWarmerProvider);
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = _syncSecondaryTextColor(context);
+    final staleTextColor = _syncOfflineAccentColor(context);
     final orange = AppTheme.orange(context);
 
     String fmt(DateTime d) {
@@ -588,7 +673,7 @@ class _OfflineDataCard extends ConsumerWidget {
                                   ? 'Кэш ещё не загружался'
                                   : 'Обновлены ${fmt(warmedAt)}'),
                           style: TextStyle(
-                            color: stale && !busy ? orange : onSurface,
+                            color: stale && !busy ? staleTextColor : onSurface,
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
                           ),
@@ -606,7 +691,11 @@ class _OfflineDataCard extends ConsumerWidget {
                         else if (!busy && stale)
                           Text(
                             'Данные могли устареть — рекомендуется обновить',
-                            style: TextStyle(color: orange, fontSize: 12),
+                            style: TextStyle(
+                              color: staleTextColor,
+                              fontSize: 12.5,
+                              height: 1.3,
+                            ),
                           ),
                       ],
                     ),
@@ -622,15 +711,30 @@ class _OfflineDataCard extends ConsumerWidget {
                     : warmedAt == null
                     ? 'Перед работой без сети загрузите данные на устройство.'
                     : 'Доступные вам разделы сохранены на устройстве.',
-                style: TextStyle(fontSize: 12.5, color: onSurface.withAlpha(145), height: 1.35),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: secondaryColor,
+                  height: 1.35,
+                ),
               ),
               const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: isOffline || busy ? null : () => cacheService.warmCache(force: true),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final textScale =
+                      MediaQuery.textScalerOf(context).scale(14) / 14.0;
+                  final stackButtons =
+                      constraints.maxWidth < 360 || textScale >= 1.25;
+                  final buttonStyle = ButtonStyle(
+                    minimumSize: WidgetStateProperty.all(const Size(0, 44)),
+                    padding: WidgetStateProperty.all(
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    ),
+                  );
+                  final refreshButton = FilledButton.tonalIcon(
+                    style: buttonStyle,
+                    onPressed: isOffline || busy
+                        ? null
+                        : () => cacheService.warmCache(force: true),
                     icon: busy
                         ? const SizedBox(
                             width: 16,
@@ -644,30 +748,60 @@ class _OfflineDataCard extends ConsumerWidget {
                           : hasSteps
                           ? 'Загрузка ${warmProgress.doneSections}/${warmProgress.totalSections}'
                           : 'Проверка…',
+                      textAlign: TextAlign.center,
                     ),
-                  ),
-                  ValueListenableBuilder<TileWarmProgress>(
+                  );
+                  final mapButton = ValueListenableBuilder<TileWarmProgress>(
                     valueListenable: warmer.progress,
                     builder: (context, p, _) => p.running
                         ? OutlinedButton.icon(
+                            style: buttonStyle,
                             onPressed: warmer.cancel,
                             icon: const Icon(Icons.stop_rounded, size: 18),
-                            label: Text('Карта: ${p.done}/${p.total}'),
+                            label: Text(
+                              'Карта: ${p.done}/${p.total}',
+                              textAlign: TextAlign.center,
+                            ),
                           )
                         : OutlinedButton.icon(
+                            style: buttonStyle,
                             onPressed: isOffline
                                 ? null
                                 : () => warmer.warmAroundObjects(force: true),
                             icon: const Icon(Icons.map_outlined, size: 18),
-                            label: const Text('Загрузить карту'),
+                            label: const Text(
+                              'Загрузить карту',
+                              textAlign: TextAlign.center,
+                            ),
                           ),
-                  ),
-                ],
+                  );
+                  if (stackButtons) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        refreshButton,
+                        const SizedBox(height: 8),
+                        mapButton,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: refreshButton),
+                      const SizedBox(width: 10),
+                      Expanded(child: mapButton),
+                    ],
+                  );
+                },
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Text(
                 'Карта: окрестности котельных и домов, до ~60 МБ.',
-                style: TextStyle(fontSize: 11.5, color: onSurface.withAlpha(115)),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: secondaryColor,
+                  height: 1.35,
+                ),
               ),
             ],
           ),
@@ -744,7 +878,10 @@ class _ChangeTile extends ConsumerWidget {
                     detail,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: onSurface.withAlpha(165), fontSize: 13),
+                    style: TextStyle(
+                      color: _syncSecondaryTextColor(context),
+                      fontSize: 13,
+                    ),
                   ),
                 ],
                 const SizedBox(height: 6),
@@ -757,7 +894,10 @@ class _ChangeTile extends ConsumerWidget {
                     Text(
                       '${_time(change.createdAt)}'
                       '${(change.retryCount ?? 0) > 0 ? ' · попыток: ${change.retryCount}' : ''}',
-                      style: TextStyle(fontSize: 11.5, color: onSurface.withAlpha(125)),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _syncSecondaryTextColor(context),
+                      ),
                     ),
                   ],
                 ),

@@ -200,6 +200,26 @@ String _replayStatus(ReplayDiagnostics replay) => switch (replay.phase) {
   }}',
 };
 
+Color _wsSecondaryTextColor(BuildContext context) {
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+}
+
+Color _wsReadableStatusColor(
+  BuildContext context, {
+  required bool isWarning,
+  required bool isSuccess,
+}) {
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  if (isSuccess) {
+    return isDark ? const Color(0xFF4CD964) : const Color(0xFF1B7A34);
+  }
+  if (isWarning) {
+    return isDark ? const Color(0xFFFFB85C) : const Color(0xFF9A4E00);
+  }
+  return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
+}
+
 /// Информативная панель диагностики WebSocket-соединений организации.
 class WebSocketDiagnosticsSheet extends ConsumerStatefulWidget {
   /// Опциональный загрузчик для unit/widget-тестов.
@@ -332,61 +352,62 @@ class _WebSocketDiagnosticsSheetState
     final sheetBg = Theme.of(context).scaffoldBackgroundColor;
     final cardBg = theme.colorScheme.surface;
     final borderColor = AppTheme.glassBorder(context);
-    final subtleText = theme.colorScheme.onSurface.withAlpha(145);
+    final subtleText = _wsSecondaryTextColor(context);
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.84,
-      decoration: BoxDecoration(
-        color: sheetBg,
-        borderRadius: const BorderRadius.vertical(
-          top: Radius.circular(AppTheme.sheetCornerRadius),
-        ),
+    return Material(
+      color: sheetBg,
+      borderRadius: const BorderRadius.vertical(
+        top: Radius.circular(AppTheme.sheetCornerRadius),
       ),
-      child: Column(
-        children: [
-          const SizedBox(height: 10),
-          Container(
-            width: 38,
-            height: 4,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.onSurface.withAlpha(55),
-              borderRadius: BorderRadius.circular(2),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.84,
+        child: Column(
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.onSurface.withAlpha(55),
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
-          ),
-          Expanded(
-            child: FutureBuilder<Map<String, dynamic>>(
-              future: _future,
-              builder: (ctx, snap) {
-                final data = snap.hasData ? snap.data! : null;
-                final summary = (data?['summary'] as Map?)
-                    ?.cast<String, dynamic>();
-                final redisConnected = summary?['redis_connected'] as bool?;
-                final workerId = summary?['worker_id']?.toString();
+            Expanded(
+              child: FutureBuilder<Map<String, dynamic>>(
+                future: _future,
+                builder: (ctx, snap) {
+                  final data = snap.hasData ? snap.data! : null;
+                  final summary = (data?['summary'] as Map?)
+                      ?.cast<String, dynamic>();
+                  final redisConnected = summary?['redis_connected'] as bool?;
+                  final workerId = summary?['worker_id']?.toString();
 
-                return Column(
-                  children: [
-                    _buildHeader(
-                      context,
-                      redisConnected: redisConnected,
-                      workerId: workerId,
-                      subtleText: subtleText,
-                    ),
-                    Divider(height: 0.75, thickness: 0.75, color: borderColor),
-                    Expanded(
-                      child: _buildBody(
+                  return Column(
+                    children: [
+                      _buildHeader(
                         context,
-                        snap: snap,
-                        cardBg: cardBg,
-                        borderColor: borderColor,
+                        redisConnected: redisConnected,
+                        workerId: workerId,
                         subtleText: subtleText,
                       ),
-                    ),
-                  ],
-                );
-              },
+                      Divider(height: 0.75, thickness: 0.75, color: borderColor),
+                      Expanded(
+                        child: _buildBody(
+                          context,
+                          snap: snap,
+                          cardBg: cardBg,
+                          borderColor: borderColor,
+                          subtleText: subtleText,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -417,10 +438,11 @@ class _WebSocketDiagnosticsSheetState
               Expanded(
                 child: Text(
                   compact ? 'Связь с сервером' : 'Диагностика WebSocket',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.25,
+                    color: Theme.of(context).colorScheme.onSurface,
                   ),
                 ),
               ),
@@ -483,7 +505,7 @@ class _WebSocketDiagnosticsSheetState
                             ? 'Redis активен${fullWorker != null ? ' · узел $fullWorker' : ''}'
                             : 'Локальный режим (без Redis)${fullWorker != null ? ' · узел $fullWorker' : ''}',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           color: subtleText,
                           height: 1.35,
                         ),
@@ -500,7 +522,11 @@ class _WebSocketDiagnosticsSheetState
           else
             Text(
               'Состояние соединений вашей организации',
-              style: TextStyle(fontSize: 12, color: subtleText),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: subtleText,
+                height: 1.35,
+              ),
             ),
         ],
       ),
@@ -516,15 +542,25 @@ class _WebSocketDiagnosticsSheetState
     final ws = ref.read(realtimeServiceProvider);
     final connected = ws.isConnected;
     final replay = ref.read(realtimeTransportProvider).diagnostics;
-    final statusColor = !connected
-        ? AppTheme.orange(context)
-        : switch (replay.phase) {
-            ReplayPhase.subscribed when replay.applied > 0 => AppTheme.green(context),
-            ReplayPhase.subscribed || ReplayPhase.applying || ReplayPhase.catchingUp =>
-              AppTheme.accent(context),
-            _ => AppTheme.orange(context),
-          };
+    final isSuccess =
+        connected && replay.phase == ReplayPhase.subscribed && replay.applied > 0;
+    final isWarning = !connected ||
+        (replay.phase != ReplayPhase.subscribed &&
+            replay.phase != ReplayPhase.applying &&
+            replay.phase != ReplayPhase.catchingUp);
+    final statusColor = _wsReadableStatusColor(
+      context,
+      isWarning: isWarning,
+      isSuccess: isSuccess,
+    );
     final cursorText = _syncCursor != null ? '#$_syncCursor' : '—';
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final stackHeader =
+        MediaQuery.sizeOf(context).width < 380 && textScale >= 1.35;
+    final statusPill = IosStatusPill(
+      label: connected ? 'Подключён' : 'Отключён',
+      color: statusColor,
+    );
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -536,29 +572,58 @@ class _WebSocketDiagnosticsSheetState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: statusColor,
-                  shape: BoxShape.circle,
+          if (stackHeader) ...[
+            Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: statusColor,
+                    shape: BoxShape.circle,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'Локальный клиент WebSocket',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Локальный клиент WebSocket',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
                 ),
-              ),
-              IosStatusPill(
-                label: connected ? 'Подключён' : 'Отключён',
-                color: statusColor,
-              ),
-            ],
-          ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            statusPill,
+          ] else
+            Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: statusColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Локальный клиент WebSocket',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                statusPill,
+              ],
+            ),
           if (connected) ...[
             const SizedBox(height: 10),
             Text(_replayStatus(replay), style: TextStyle(color: statusColor)),
@@ -566,20 +631,20 @@ class _WebSocketDiagnosticsSheetState
               Text(
                 'Пакеты v3 за это соединение · получено ${replay.received} · '
                 'применено ${replay.applied} · повторных запросов ${replay.retries}',
-                style: TextStyle(color: subtleText, fontSize: 12),
+                style: TextStyle(color: subtleText, fontSize: 12.5, height: 1.3),
               ),
             if (replay.lastReceived != null)
               Text(
                 'Получен пакет ${formatWsTimestamp(replay.lastReceived?.toIso8601String())}'
                 '\nПоследнее применение ${formatWsTimestamp(replay.lastApplied?.toIso8601String())}'
                 '${replay.lastApplyTime == null ? '' : ' · ${replay.lastApplyTime!.inMilliseconds} мс'}',
-                style: TextStyle(color: subtleText, fontSize: 12),
+                style: TextStyle(color: subtleText, fontSize: 12.5, height: 1.3),
               ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Wrap(
-            spacing: 16,
-            runSpacing: 8,
+            spacing: 20,
+            runSpacing: 10,
             children: [
               _LocalMetricItem(
                 label: 'Входящих событий',
@@ -599,21 +664,25 @@ class _WebSocketDiagnosticsSheetState
             ],
           ),
           if (!connected) ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.tonalIcon(
-                    key: const Key('ws_reconnect_now_btn'),
-                    onPressed: () {
-                      ws.reconnectNow();
-                      _refresh();
-                    },
-                    icon: const Icon(Icons.sync_rounded, size: 17),
-                    label: const Text('Переподключиться'),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: const Key('ws_reconnect_now_btn'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
                   ),
                 ),
-              ],
+                onPressed: () {
+                  ws.reconnectNow();
+                  _refresh();
+                },
+                icon: const Icon(Icons.sync_rounded, size: 18),
+                label: const Text('Переподключиться'),
+              ),
             ),
           ],
         ],
@@ -634,23 +703,74 @@ class _WebSocketDiagnosticsSheetState
 
     if (snap.data?['local_only'] == true ||
         (snap.hasError && widget.statsLoader == null && isNetworkError(snap.error!))) {
-      return ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _buildLocalClientCard(context, cardBg: cardBg, borderColor: borderColor, subtleText: subtleText),
-          const SizedBox(height: 12),
-          const Text('Без сети показано состояние этого устройства. Проверьте подключение и обновите диагностику.'),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(
-              key: const Key('ws_offline_retry_btn'),
-              onPressed: _refresh,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Повторить проверку'),
-            ),
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final secondaryActionColor =
+          isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
+      return Align(
+        alignment: Alignment.topCenter,
+        child: IosAdaptiveBody(
+          addDesktopPadding: false,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+            children: [
+              _buildLocalClientCard(context, cardBg: cardBg, borderColor: borderColor, subtleText: subtleText),
+              const SizedBox(height: 12),
+              IosGlassCard(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.info_outline_rounded,
+                            size: 18,
+                            color: AppTheme.accent(context),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Без сети показано состояние этого устройства. Проверьте подключение и обновите диагностику.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.4,
+                              color: subtleText,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        key: const Key('ws_offline_retry_btn'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: secondaryActionColor,
+                          side: BorderSide(
+                            color: secondaryActionColor.withAlpha(isDark ? 140 : 120),
+                          ),
+                          minimumSize: const Size(0, 44),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
+                        ),
+                        onPressed: _refresh,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить проверку'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       );
     }
     if (snap.hasError) {
@@ -658,15 +778,20 @@ class _WebSocketDiagnosticsSheetState
       final msg = err is DioException && err.response?.data is Map
           ? (err.response?.data['detail'] ?? err.message)
           : '$err';
-      return IosEmptyState(
-        icon: Icons.cloud_off_rounded,
-        iconColor: AppTheme.red(context),
-        title: 'Не удалось загрузить диагностику',
-        subtitle: '$msg',
-        action: FilledButton.icon(
-          onPressed: _refresh,
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Повторить'),
+      return Center(
+        child: SingleChildScrollView(
+          child: IosEmptyState(
+            icon: Icons.cloud_off_rounded,
+            iconColor: AppTheme.red(context),
+            title: 'Не удалось загрузить диагностику',
+            subtitle: '$msg',
+            subtitleColor: subtleText,
+            action: FilledButton.icon(
+              onPressed: _refresh,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Повторить'),
+            ),
+          ),
         ),
       );
     }
@@ -1190,7 +1315,7 @@ class _KpiCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final subtle = Theme.of(context).colorScheme.onSurface.withAlpha(155);
+    final subtle = _wsSecondaryTextColor(context);
     return IosGlassCard(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Column(
@@ -1239,7 +1364,7 @@ class _SectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final subtle = Theme.of(context).colorScheme.onSurface.withAlpha(140);
+    final subtle = _wsSecondaryTextColor(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(
@@ -1277,7 +1402,7 @@ class _EmptyBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final subtle = Theme.of(context).colorScheme.onSurface.withAlpha(140);
+    final subtle = _wsSecondaryTextColor(context);
     return IosGlassCard(
       padding: const EdgeInsets.all(14),
       child: Row(
@@ -1697,11 +1822,14 @@ class _LocalMetricItem extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: TextStyle(fontSize: 11, color: subtleText)),
-        const SizedBox(height: 2),
+        Text(
+          label,
+          style: TextStyle(fontSize: 12.5, height: 1.25, color: subtleText),
+        ),
+        const SizedBox(height: 3),
         Text(
           value,
-          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
         ),
       ],
     );
