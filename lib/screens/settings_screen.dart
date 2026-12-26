@@ -2164,15 +2164,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           .where((c) => c.id == widget.standaloneCategoryId)
           .firstOrNull;
       if (standalone != null) {
+        final scaledTitle = MediaQuery.textScalerOf(context).scale(16.5);
         return Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           appBar: AppBar(
-            title: Text(standalone.title),
+            toolbarHeight: scaledTitle > 19.5 ? 68 : null,
+            title: Text(
+              standalone.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w600,
+                height: 1.15,
+              ),
+            ),
             centerTitle: true,
           ),
           body: SettingsCategoryBody(
             category: standalone,
             highlightedEntryId: widget.highlightedEntryId,
+            showIntroTitle: false,
           ),
         );
       }
@@ -2278,6 +2291,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             key: ValueKey('narrow_${category.id}'),
             category: category,
             highlightedEntryId: _highlightedEntryId,
+            showIntroTitle: false,
           ),
         ),
       ],
@@ -2291,15 +2305,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     required Color onSurface,
   }) {
     final isSearching = _isSearchFocused || _searchQuery.isNotEmpty;
+    final shortScreen = MediaQuery.sizeOf(context).height < 500;
 
     return Align(
       alignment: Alignment.topCenter,
       child: IosAdaptiveBody(
         child: Column(
           children: [
-            _buildTopHeader(context, isDark: isDark, onSurface: onSurface),
+            _buildTopHeader(
+              context,
+              isDark: isDark,
+              onSurface: onSurface,
+              compact: shortScreen,
+            ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              padding: shortScreen
+                  ? const EdgeInsets.fromLTRB(16, 2, 16, 6)
+                  : const EdgeInsets.fromLTRB(16, 4, 16, 10),
               child: SettingsSearchBar(
                 controller: _searchController,
                 focusNode: _searchFocusNode,
@@ -2456,9 +2478,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context, {
     required bool isDark,
     required Color onSurface,
+    bool compact = false,
   }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 16, 6),
+      padding: compact
+          ? const EdgeInsets.fromLTRB(20, 6, 16, 4)
+          : const EdgeInsets.fromLTRB(20, 10, 16, 6),
       child: Row(
         children: [
           Expanded(
@@ -2466,26 +2491,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               'Настройки',
               style: TextStyle(
                 color: onSurface,
-                fontSize: 30,
+                fontSize: compact ? 24 : 30,
                 fontWeight: FontWeight.w800,
                 letterSpacing: -0.7,
               ),
             ),
           ),
-          Material(
-            color: isDark
-                ? Colors.white.withAlpha(18)
-                : Colors.black.withAlpha(12),
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: () => Navigator.pop(context),
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Icon(
-                  Icons.close_rounded,
-                  color: onSurface.withAlpha(200),
-                  size: 20,
+          Tooltip(
+            message: 'Закрыть',
+            child: Material(
+              color: isDark
+                  ? Colors.white.withAlpha(18)
+                  : Colors.black.withAlpha(12),
+              shape: const CircleBorder(),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => Navigator.pop(context),
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Icon(
+                    Icons.close_rounded,
+                    color: onSurface.withAlpha(215),
+                    size: 20,
+                  ),
                 ),
               ),
             ),
@@ -2658,9 +2686,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
+  Color _readableStatusColor(BuildContext context, OrganizationFunction fn) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return switch (fn) {
+      OrganizationFunction.uk =>
+        isDark ? const Color(0xFF6CB8FF) : const Color(0xFF0052AD),
+      OrganizationFunction.rso =>
+        isDark ? const Color(0xFFFFB85C) : const Color(0xFF9E5200),
+      OrganizationFunction.both =>
+        isDark ? const Color(0xFF6EE794) : const Color(0xFF156E31),
+    };
+  }
+
   /// Карточка профиля в стиле Apple Account вверху настроек.
   Widget _buildProfileHeroCard(BuildContext context, APIUserResponse user) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(context);
     final fullName = _fullUserName(user);
     final orgFunction = ref.watch(currentOrganizationFunctionProvider);
     final orgName = user.organizationName?.trim();
@@ -2687,7 +2729,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     children: [
                       Text(
                         fullName,
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: onSurface,
@@ -2699,19 +2741,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       const SizedBox(height: 2),
                       Text(
                         '${user.username} · ${user.role.title}',
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: onSurface.withAlpha(155),
+                          color: secondaryColor,
                           fontSize: 13,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         'Профиль, фото и безопасность',
                         style: TextStyle(
-                          color: onSurface.withAlpha(115),
-                          fontSize: 12,
+                          color: secondaryColor,
+                          fontSize: 12.5,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -2722,20 +2765,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         children: [
                           IosStatusPill(
                             label: orgFunction.shortLabel,
-                            color: organizationFunctionColor(
-                              context,
-                              orgFunction,
-                            ),
+                            color: _readableStatusColor(context, orgFunction),
                             icon: organizationFunctionIcon(orgFunction),
                           ),
                           if (orgName != null && orgName.isNotEmpty)
                             Text(
                               orgName,
-                              maxLines: 1,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: onSurface.withAlpha(135),
-                                fontSize: 11.5,
+                                color: secondaryColor,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
@@ -2746,7 +2786,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
                 Icon(
                   Icons.chevron_right_rounded,
-                  color: onSurface.withAlpha(90),
+                  color: onSurface.withAlpha(isDark ? 150 : 135),
                   size: 22,
                 ),
               ],
@@ -2836,7 +2876,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 'Попробуйте другое слово: «тарифы», «квитанции», «долги», «тема» или «ГИС»',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: onSurface.withAlpha(130),
+                  color: settingsSecondaryTextColor(context),
                   fontSize: 13.5,
                   height: 1.35,
                 ),
@@ -2853,7 +2893,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       );
     }
 
-    final onSurface = Theme.of(context).colorScheme.onSurface;
     final rows = <Widget>[];
 
     if (matchesProfile) {
@@ -2908,10 +2947,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           child: Text(
             'НАЙДЕНО: $totalFound',
             style: TextStyle(
-              color: onSurface.withAlpha(135),
+              color: settingsSecondaryTextColor(context),
               fontSize: 12,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.6,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
             ),
           ),
         ),
@@ -3009,8 +3048,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     required ValueChanged<bool> onChanged,
   }) {
     final onSurface = Theme.of(ctx).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(ctx);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Row(
         children: [
           SettingsSquircleIcon(icon: icon, color: iconColor, size: 32),
@@ -3025,16 +3065,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     color: onSurface,
                     fontSize: 15.5,
                     fontWeight: FontWeight.w500,
+                    height: 1.22,
                   ),
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 3),
                 Text(
                   subtitle,
-                  style: TextStyle(color: onSurface.withAlpha(135), fontSize: 12.5),
+                  style: TextStyle(
+                    color: secondaryColor,
+                    fontSize: 12.5,
+                    height: 1.32,
+                  ),
                 ),
               ],
             ),
           ),
+          const SizedBox(width: 10),
           Switch.adaptive(
             value: value,
             onChanged: onChanged,
@@ -3049,6 +3095,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final currentTheme = r.watch(themeControllerProvider);
     final isDark = Theme.of(ctx).brightness == Brightness.dark;
     final onSurface = Theme.of(ctx).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(ctx);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -3060,7 +3107,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               const SettingsSquircleIcon(
                 icon: Icons.dark_mode_rounded,
                 color: Color(0xFFAF52DE),
-                size: 30,
+                size: 32,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -3073,13 +3120,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         color: onSurface,
                         fontSize: 15.5,
                         fontWeight: FontWeight.w600,
+                        height: 1.22,
                       ),
                     ),
+                    const SizedBox(height: 3),
                     Text(
                       'Системная, светлая или тёмная тема',
                       style: TextStyle(
-                        color: onSurface.withAlpha(135),
-                        fontSize: 12,
+                        color: secondaryColor,
+                        fontSize: 12.5,
+                        height: 1.3,
                       ),
                     ),
                   ],
@@ -3098,8 +3148,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 color: isDark
-                    ? Colors.white.withAlpha(14)
-                    : Colors.black.withAlpha(14),
+                    ? Colors.white.withAlpha(18)
+                    : Colors.black.withAlpha(16),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Row(
@@ -3127,6 +3177,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   ) {
     final isDark = Theme.of(ctx).brightness == Brightness.dark;
     final onSurface = Theme.of(ctx).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(ctx);
     final accent = AppTheme.accent(ctx);
 
     return Expanded(
@@ -3139,7 +3190,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         onTap: onSelect,
         builder: (hasFocus) => AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
           decoration: BoxDecoration(
             color: isSelected
                 ? (isDark ? const Color(0xFF3A3A3C) : Colors.white)
@@ -3147,11 +3198,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             borderRadius: BorderRadius.circular(9),
             border: hasFocus
                 ? Border.all(color: accent, width: 2)
-                : null,
+                : (isSelected
+                    ? Border.all(
+                        color: onSurface.withAlpha(isDark ? 36 : 20),
+                        width: 0.75,
+                      )
+                    : null),
             boxShadow: isSelected && !isDark
                 ? [
                     BoxShadow(
-                      color: Colors.black.withAlpha(18),
+                      color: Colors.black.withAlpha(20),
                       blurRadius: 4,
                       offset: const Offset(0, 1),
                     ),
@@ -3159,12 +3215,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 : null,
           ),
           alignment: Alignment.center,
-          child: Text(
-            label,
-            style: TextStyle(
-              color: isSelected ? onSurface : onSurface.withAlpha(140),
-              fontSize: 13.5,
-              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                color: isSelected ? onSurface : secondaryColor,
+                fontSize: 13.5,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -3175,43 +3235,63 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget _buildMapTileSelector(BuildContext ctx, WidgetRef r) {
     final currentSource = r.watch(mapTileSourceProvider);
     final onSurface = Theme.of(ctx).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(ctx);
+    final selectedIdx = mapTileDisplayOptions
+        .indexWhere((o) => o.source == currentSource);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: const EdgeInsets.only(top: 14, bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              SettingsSquircleIcon(
-                icon: Icons.map_rounded,
-                color: AppTheme.accent(ctx),
-                size: 30,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Подложка карты',
-                      style: TextStyle(
-                        color: onSurface,
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      'Выберите стиль отображения карты',
-                      style: TextStyle(
-                        color: onSurface.withAlpha(135),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                SettingsSquircleIcon(
+                  icon: Icons.map_rounded,
+                  color: AppTheme.accent(ctx),
+                  size: 32,
                 ),
-              ),
-            ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Подложка карты',
+                        style: TextStyle(
+                          color: onSurface,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                          height: 1.22,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Выберите стиль отображения карты',
+                        style: TextStyle(
+                          color: secondaryColor,
+                          fontSize: 12.5,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (selectedIdx >= 0) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '${selectedIdx + 1}/${mapTileDisplayOptions.length}',
+                    style: TextStyle(
+                      color: secondaryColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           _SettingsChoiceGroup(
@@ -3219,21 +3299,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onSelect: (i) => r
                 .read(mapTileSourceProvider.notifier)
                 .setSource(mapTileDisplayOptions[i].source),
-            builder: (nodes, select) => SizedBox(
-              height: 92,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  spacing: 8,
-                  children: [
-                    for (int i = 0; i < mapTileDisplayOptions.length; i++)
-                      _buildTileOption(
-                        ctx, mapTileDisplayOptions[i], currentSource,
-                        nodes[i], () => select(i),
-                      ),
-                  ],
-                ),
-              ),
+            builder: (nodes, select) => _MapTileStrip(
+              itemCount: mapTileDisplayOptions.length,
+              itemBuilder: (tileWidth) => [
+                for (int i = 0; i < mapTileDisplayOptions.length; i++)
+                  _buildTileOption(
+                    ctx,
+                    mapTileDisplayOptions[i],
+                    currentSource,
+                    nodes[i],
+                    () => select(i),
+                    tileWidth: tileWidth,
+                  ),
+              ],
             ),
           ),
         ],
@@ -3246,11 +3324,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     MapTileDisplayInfo option,
     MapTileSource currentSource,
     FocusNode focusNode,
-    VoidCallback onSelect,
-  ) {
+    VoidCallback onSelect, {
+    required double tileWidth,
+  }) {
     final isSelected = currentSource == option.source;
     final isDark = Theme.of(ctx).brightness == Brightness.dark;
     final onSurface = Theme.of(ctx).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(ctx);
     final accent = AppTheme.accent(ctx);
 
     return _FocusableSettingsChoice(
@@ -3262,31 +3342,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       onTap: onSelect,
       builder: (hasFocus) => AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        width: 102,
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+        constraints: const BoxConstraints(minHeight: 92),
+        width: tileWidth,
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
         decoration: BoxDecoration(
           color: isSelected
               ? accent.withAlpha(isDark ? 36 : 22)
-              : (isDark ? Colors.white.withAlpha(10) : Colors.black.withAlpha(8)),
+              : (isDark ? Colors.white.withAlpha(14) : Colors.black.withAlpha(10)),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: hasFocus || isSelected
                 ? accent
-                : (isDark ? Colors.white.withAlpha(18) : Colors.black.withAlpha(14)),
-            width: hasFocus ? 2.2 : (isSelected ? 1.8 : 0.8),
+                : (isDark ? Colors.white.withAlpha(36) : Colors.black.withAlpha(34)),
+            width: hasFocus ? 2.2 : (isSelected ? 1.8 : 1.0),
           ),
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(option.icon, style: const TextStyle(fontSize: 22)),
-            const SizedBox(height: 5),
+            const SizedBox(height: 6),
             Text(
               option.displayName,
               style: TextStyle(
-                color: isSelected ? onSurface : onSurface.withAlpha(155),
-                fontSize: 11,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color: isSelected ? onSurface : secondaryColor,
+                fontSize: 12,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                height: 1.2,
               ),
               textAlign: TextAlign.center,
               maxLines: 2,
@@ -3379,10 +3461,26 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   }
 
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _readableGreen(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? AppTheme.green(context) : const Color(0xFF1B7A34);
+  }
+
+  Color _readableOrange(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? AppTheme.orange(context) : const Color(0xFF9A4E00);
+  }
+
   @override
   Widget build(BuildContext context) {
     // Watch the provider — rebuilds on any presence/user change
     final usersState = ref.watch(usersWithPresenceProvider);
+    final secondaryColor = _secondaryTextColor(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -3405,17 +3503,22 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
       body: usersState.isLoading
           ? const Center(child: CircularProgressIndicator())
           : usersState.error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Ошибка загрузки',
-                  subtitle: usersState.error!,
-                  action: FilledButton.icon(
-                    onPressed: () {
-                      ref.read(usersWithPresenceProvider.notifier).refresh();
-                    },
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
+              ? Center(
+                  child: SingleChildScrollView(
+                    child: IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(context),
+                      title: 'Ошибка загрузки',
+                      subtitle: usersState.error!,
+                      subtitleColor: secondaryColor,
+                      action: FilledButton.icon(
+                        onPressed: () {
+                          ref.read(usersWithPresenceProvider.notifier).refresh();
+                        },
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                      ),
+                    ),
                   ),
                 )
               : _buildUserList(usersState),
@@ -3423,6 +3526,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   }
 
   Widget _buildUserList(UsersState usersState) {
+    final secondaryColor = _secondaryTextColor(context);
     final filtered = _applySearch(usersState.users);
     final activeUsers = filtered.where((u) => u.isActive && u.isBlocked != true).toList();
     final deactivatedUsers = filtered.where((u) => !u.isActive && u.isBlocked != true).toList();
@@ -3451,23 +3555,40 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
               IosSearchBar(
                 controller: _searchController,
                 hintText: 'Поиск пользователей...',
+                hintColor: secondaryColor,
               ),
               const SizedBox(height: 14),
 
               // Show on map toggle
               IosGlassCard(
-                child: SwitchListTile.adaptive(
-                  value: ref.watch(mapShowUsersOnMapProvider),
-                  onChanged: (v) =>
-                      ref.read(mapShowUsersOnMapProvider.notifier).setValue(v),
-                  secondary: IosSquircleIcon(
-                    icon: Icons.location_on_rounded,
-                    color: AppTheme.green(context),
-                    size: 32,
+                child: ListTileTheme(
+                  data: const ListTileThemeData(
+                    minLeadingWidth: 0,
+                    horizontalTitleGap: 8,
                   ),
-                  title: const Text(
-                    'Показывать пользователей на карте',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                  child: SwitchListTile.adaptive(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 2,
+                    ),
+                    value: ref.watch(mapShowUsersOnMapProvider),
+                    onChanged: (v) =>
+                        ref.read(mapShowUsersOnMapProvider.notifier).setValue(v),
+                    secondary: IosSquircleIcon(
+                      icon: Icons.location_on_rounded,
+                      color: AppTheme.green(context),
+                      size: 30,
+                      iconSize: 17,
+                    ),
+                    title: const Text(
+                      'Показывать пользователей на карте',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: -0.15,
+                        height: 1.25,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -3480,6 +3601,7 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                   iconColor: AppTheme.accent(context),
                   title: 'Пользователи не найдены',
                   subtitle: _searchQuery.isNotEmpty ? 'Попробуйте изменить запрос' : null,
+                  subtitleColor: secondaryColor,
                 ),
 
               // Active users
@@ -3527,6 +3649,9 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   }
 
   Widget _buildUserTile(APIUserResponse user, UsersState usersState, {bool isBlocked = false, bool isDeactivated = false}) {
+    final secondaryColor = _secondaryTextColor(context);
+    final readableGreen = _readableGreen(context);
+    final readableOrange = _readableOrange(context);
     final fullName = _getFullName(user);
     final position = user.position?.trim() ?? '';
     final role = user.role.title;
@@ -3541,6 +3666,140 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
     if (email.isNotEmpty) subtitleParts.add(email);
     if (phone.isNotEmpty) subtitleParts.add(phone);
 
+    final narrow = MediaQuery.sizeOf(context).width < 420;
+    final avatar = Stack(
+      children: [
+        UserAvatarWidget(
+          avatarUrl: user.avatarUrl,
+          displayName: _getFullName(user),
+          userId: user.id,
+          radius: 22,
+        ),
+        // Online indicator dot
+        if (isOnline)
+          Positioned(
+            bottom: 0,
+            right: 0,
+            child: Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                color: AppTheme.green(context),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.surface,
+                  width: 2,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+
+    final statusPill = IosStatusPill(
+      label: isBlocked
+          ? 'Заблокирован'
+          : isDeactivated
+              ? 'Деактивирован'
+              : 'Активен',
+      color: isBlocked
+          ? AppTheme.red(context)
+          : isDeactivated
+              ? readableOrange
+              : readableGreen,
+    );
+
+    final metaWidgets = <Widget>[
+      Text(
+        '$role • ${user.username}',
+        style: TextStyle(
+          color: secondaryColor,
+          fontSize: 12.5,
+          height: 1.3,
+        ),
+      ),
+      if (subtitleParts.isNotEmpty) ...[
+        const SizedBox(height: 2),
+        Text(
+          subtitleParts.join(' • '),
+          style: TextStyle(
+            color: secondaryColor,
+            fontSize: 12.5,
+            height: 1.3,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
+      if (lastSeen.isNotEmpty) ...[
+        const SizedBox(height: 2),
+        Text(
+          lastSeen,
+          style: TextStyle(
+            color: isOnline ? readableGreen : secondaryColor,
+            fontSize: 12.5,
+            height: 1.3,
+          ),
+        ),
+      ],
+    ];
+
+    // Активация/деактивация — право user.update. Без него тумблер
+    // показывался, но сервер отвечал 403, и единственным признаком
+    // отказа была строчка «Проверьте права доступа» уже ПОСЛЕ
+    // подтверждения деактивации.
+    final activeSwitch = Switch.adaptive(
+      value: user.isActive && !isBlocked,
+      onChanged: (isBlocked ||
+              !ref.watch(permissionStateProvider)
+                  .hasPermission(PermissionKey.userUpdate))
+          ? null
+          : (newValue) async {
+        final me = ref.read(currentUserProvider).asData?.value;
+        if (me == null || me.id == user.id) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(me == null
+                  ? 'Дождитесь загрузки своего профиля'
+                  : 'Невозможно деактивировать самого себя'),
+            ),
+          );
+          return;
+        }
+
+        if (!newValue) {
+          // Confirm deactivation
+          final confirmed = await showIosConfirmDialog(
+            context,
+            title: 'Деактивация',
+            message:
+                'Деактивировать пользователя ${_getFullName(user)}?\n\nПользователь будет отключён от системы и не сможет войти.',
+            confirmLabel: 'Деактивировать',
+            isDestructive: true,
+            icon: Icons.person_off_rounded,
+          );
+          if (!confirmed || !mounted) return;
+        }
+
+        final success = await ref
+            .read(usersWithPresenceProvider.notifier)
+            .toggleUserActive(user.id, newValue);
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                success
+                    ? (newValue ? '${_getFullName(user)} активирован' : '${_getFullName(user)} деактивирован')
+                    : 'Ошибка. Проверьте права доступа.',
+              ),
+              backgroundColor: success ? AppTheme.green(context) : AppTheme.red(context),
+            ),
+          );
+        }
+      },
+    );
+
     return InkWell(
       onTap: () {
         Navigator.push(
@@ -3550,176 +3809,80 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
       },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Avatar with online indicator
-            Stack(
-              children: [
-                UserAvatarWidget(
-                  avatarUrl: user.avatarUrl,
-                  displayName: _getFullName(user),
-                  userId: user.id,
-                  radius: 22,
-                ),
-                // Online indicator dot
-                if (isOnline)
-                  Positioned(
-                    bottom: 0,
-                    right: 0,
-                    child: Container(
-                      width: 14,
-                      height: 14,
-                      decoration: BoxDecoration(
-                        color: AppTheme.green(context),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Theme.of(context).colorScheme.surface, width: 2),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(width: 12),
-            // Info
-            Expanded(
-              child: Column(
+        child: narrow
+            ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (MediaQuery.sizeOf(context).width < 420) ...[
-                    Text(
-                      fullName,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurface,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    IosStatusPill(
-                      label: isBlocked
-                          ? 'Заблокирован'
-                          : isDeactivated
-                              ? 'Деактивирован'
-                              : 'Активен',
-                      color: isBlocked
-                          ? AppTheme.red(context)
-                          : isDeactivated
-                              ? AppTheme.orange(context)
-                              : AppTheme.green(context),
-                    ),
-                  ] else
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            fullName,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.onSurface,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      avatar,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              fullName,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.onSurface,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
+                            const SizedBox(height: 4),
+                            statusPill,
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                        IosStatusPill(
-                          label: isBlocked
-                              ? 'Заблокирован'
-                              : isDeactivated
-                                  ? 'Деактивирован'
-                                  : 'Активен',
-                          color: isBlocked
-                              ? AppTheme.red(context)
-                              : isDeactivated
-                                  ? AppTheme.orange(context)
-                                  : AppTheme.green(context),
+                      ),
+                      const SizedBox(width: 8),
+                      activeSwitch,
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 56),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: metaWidgets,
+                    ),
+                  ),
+                ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  avatar,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                fullName,
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.onSurface,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            statusPill,
+                          ],
                         ),
+                        const SizedBox(height: 4),
+                        ...metaWidgets,
                       ],
                     ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '$role • ${user.username}',
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12),
                   ),
-                  if (subtitleParts.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitleParts.join(' • '),
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                  if (lastSeen.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      lastSeen,
-                      style: TextStyle(
-                        color: isOnline ? AppTheme.green(context) : Theme.of(context).colorScheme.onSurface.withAlpha(97),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
+                  const SizedBox(width: 8),
+                  activeSwitch,
                 ],
               ),
-            ),
-            // Активация/деактивация — право user.update. Без него тумблер
-            // показывался, но сервер отвечал 403, и единственным признаком
-            // отказа была строчка «Проверьте права доступа» уже ПОСЛЕ
-            // подтверждения деактивации.
-            Switch.adaptive(
-              value: user.isActive && !isBlocked,
-              onChanged: (isBlocked ||
-                      !ref.watch(permissionStateProvider)
-                          .hasPermission(PermissionKey.userUpdate))
-                  ? null
-                  : (newValue) async {
-                final me = ref.read(currentUserProvider).asData?.value;
-                if (me == null || me.id == user.id) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(me == null
-                          ? 'Дождитесь загрузки своего профиля'
-                          : 'Невозможно деактивировать самого себя'),
-                    ),
-                  );
-                  return;
-                }
-
-                if (!newValue) {
-                  // Confirm deactivation
-                  final confirmed = await showIosConfirmDialog(
-                    context,
-                    title: 'Деактивация',
-                    message:
-                        'Деактивировать пользователя ${_getFullName(user)}?\n\nПользователь будет отключён от системы и не сможет войти.',
-                    confirmLabel: 'Деактивировать',
-                    isDestructive: true,
-                    icon: Icons.person_off_rounded,
-                  );
-                  if (!confirmed || !mounted) return;
-                }
-
-                final success = await ref
-                    .read(usersWithPresenceProvider.notifier)
-                    .toggleUserActive(user.id, newValue);
-
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        success
-                            ? (newValue ? '${_getFullName(user)} активирован' : '${_getFullName(user)} деактивирован')
-                            : 'Ошибка. Проверьте права доступа.',
-                      ),
-                      backgroundColor: success ? AppTheme.green(context) : AppTheme.red(context),
-                    ),
-                  );
-                }
-              },
-              activeThumbColor: AppTheme.accent(context),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -3999,6 +4162,7 @@ class UserProfileScreen extends ConsumerWidget {
                 if (currentUser.position?.isNotEmpty == true)
                   Text(
                     currentUser.position!,
+                    textAlign: TextAlign.center,
                     style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 15),
                   ),
                 const SizedBox(height: 10),
@@ -4042,70 +4206,123 @@ class UserProfileScreen extends ConsumerWidget {
                 const SizedBox(height: 24),
 
                 // Действия над пользователем — каждое по своему праву.
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    if (perms.hasPermission(PermissionKey.userUpdate))
-                      _buildActionButton(context, Icons.edit_rounded, 'Редакт.', AppTheme.green(context), () {
-                        _showEditUserDialog(context, currentUser);
-                      }),
-                    _buildActionButton(
-                      context,
-                      Icons.map_rounded,
-                      'На карте',
-                      hasLocation ? AppTheme.accent(context) : Theme.of(context).colorScheme.onSurface.withAlpha(90),
-                      hasLocation
-                          ? () => _open2GIS(context, lat, lng)
-                          : () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('Местоположение пока неизвестно')),
-                              );
-                            },
-                    ),
-                    if (perms.hasPermission(PermissionKey.userUpdate))
-                      _buildActionButton(context, Icons.vpn_key_rounded, 'Пароль', AppTheme.orange(context), () {
-                        _showChangePasswordDialog(context, ref, currentUser);
-                      }),
-                    if (perms.hasPermission(PermissionKey.actionLogRead))
-                      _buildActionButton(context, Icons.article_rounded, 'Журнал', Colors.purpleAccent, () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ActionLogListScreen(initialUserId: currentUser.id),
-                          ),
-                        );
-                      }),
-                  ],
-                ),
-
-                if (perms.hasPermission(PermissionKey.userUpdate) ||
-                    perms.hasPermission(PermissionKey.userManagePermissions)) ...[
-                  const SizedBox(height: 14),
-
-                  // Reassign sites button (second row)
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
+                LayoutBuilder(
+                  builder: (ctx, constraints) {
+                    final actions = <Widget>[
                       if (perms.hasPermission(PermissionKey.userUpdate))
-                        _buildActionButton(context, Icons.swap_horiz_rounded, 'Передать\nучастки', Colors.deepOrangeAccent, () {
-                          _showReassignDialog(context, ref);
-                        }),
+                        _buildActionButton(
+                          ctx,
+                          Icons.edit_rounded,
+                          'Изменить',
+                          AppTheme.green(ctx),
+                          () => _showEditUserDialog(ctx, currentUser),
+                          tooltip: 'Редактировать профиль',
+                        ),
+                      _buildActionButton(
+                        ctx,
+                        Icons.map_rounded,
+                        'На карте',
+                        hasLocation
+                            ? AppTheme.accent(ctx)
+                            : Theme.of(ctx).colorScheme.onSurface.withAlpha(90),
+                        hasLocation
+                            ? () => _open2GIS(ctx, lat, lng)
+                            : () {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Местоположение пока неизвестно'),
+                                  ),
+                                );
+                              },
+                        tooltip: 'Показать на карте',
+                      ),
+                      if (perms.hasPermission(PermissionKey.userUpdate))
+                        _buildActionButton(
+                          ctx,
+                          Icons.vpn_key_rounded,
+                          'Пароль',
+                          AppTheme.orange(ctx),
+                          () => _showChangePasswordDialog(ctx, ref, currentUser),
+                          tooltip: 'Сменить пароль',
+                        ),
+                      if (perms.hasPermission(PermissionKey.actionLogRead))
+                        _buildActionButton(
+                          ctx,
+                          Icons.article_rounded,
+                          'Журнал',
+                          Colors.purpleAccent,
+                          () {
+                            Navigator.push(
+                              ctx,
+                              MaterialPageRoute(
+                                builder: (_) => ActionLogListScreen(
+                                  initialUserId: currentUser.id,
+                                ),
+                              ),
+                            );
+                          },
+                          tooltip: 'Журнал действий',
+                        ),
+                      if (perms.hasPermission(PermissionKey.userUpdate))
+                        _buildActionButton(
+                          ctx,
+                          Icons.swap_horiz_rounded,
+                          'Передать\nучастки',
+                          Colors.deepOrangeAccent,
+                          () => _showReassignDialog(ctx, ref),
+                          tooltip: 'Передать участки',
+                        ),
                       // Матрицу прав меняет только тот, кому это разрешено.
                       if (perms.hasPermission(PermissionKey.userManagePermissions))
-                        _buildActionButton(context, Icons.tune_rounded, 'Права\nдоступа', AppTheme.accent(context), () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => PermissionEditorScreen(
-                                userId: currentUser.id,
-                                userName: _getFullName(currentUser),
+                        _buildActionButton(
+                          ctx,
+                          Icons.tune_rounded,
+                          'Права\nдоступа',
+                          AppTheme.accent(ctx),
+                          () {
+                            Navigator.push(
+                              ctx,
+                              MaterialPageRoute(
+                                builder: (_) => PermissionEditorScreen(
+                                  userId: currentUser.id,
+                                  userName: _getFullName(currentUser),
+                                ),
                               ),
-                            ),
-                          );
-                        }),
-                    ],
-                  ),
-                ],
+                            );
+                          },
+                          tooltip: 'Права доступа',
+                        ),
+                    ];
+                    final count = actions.length;
+                    if (count == 0) return const SizedBox.shrink();
+
+                    const spacing = 8.0;
+                    final textScale =
+                        (MediaQuery.textScalerOf(ctx).scale(14) / 14)
+                            .clamp(1.0, 2.0);
+                    final minTileW =
+                        (84.0 * textScale.clamp(1.0, 1.45)).ceilToDouble();
+                    final availW = constraints.maxWidth;
+                    final maxCols = ((availW + spacing) / (minTileW + spacing))
+                        .floor()
+                        .clamp(1, 6);
+                    final cols = count <= maxCols
+                        ? count
+                        : (count / (count / maxCols).ceil()).ceil();
+                    final rawTileW = (availW - spacing * (cols - 1)) / cols;
+                    final tileW = rawTileW.clamp(0.0, 132.0);
+
+                    return Wrap(
+                      spacing: spacing,
+                      runSpacing: 12,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (final action in actions)
+                          SizedBox(width: tileW, child: action),
+                      ],
+                    );
+                  },
+                ),
 
                 const SizedBox(height: 24),
 
@@ -4496,49 +4713,173 @@ class UserProfileScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildActionButton(BuildContext context, IconData icon, String label, Color color, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        children: [
-          IosSquircleIcon(
-            icon: icon,
-            color: color,
-            size: 50,
-            iconSize: 24,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
+  Widget _buildActionButton(
+    BuildContext context,
+    IconData icon,
+    String label,
+    Color color,
+    VoidCallback onTap, {
+    String? tooltip,
+  }) {
+    final semanticLabel = tooltip ?? label.replaceAll('\n', ' ');
+    return Tooltip(
+      message: semanticLabel,
+      child: Semantics(
+        button: true,
+        label: semanticLabel,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(14),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IosSquircleIcon(
+                    icon: icon,
+                    color: color,
+                    size: 50,
+                    iconSize: 24,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    softWrap: true,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(190),
+                      fontSize: 12,
+                      height: 1.2,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }
 
+  static double _measureSingleLine(
+    String text,
+    TextStyle style,
+    TextDirection textDirection,
+    TextScaler textScaler,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    );
+    try {
+      painter.layout();
+      return painter.width;
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  static double _longestWordWidth(
+    String text,
+    TextStyle style,
+    TextDirection textDirection,
+    TextScaler textScaler,
+  ) {
+    var maxW = 0.0;
+    for (final word in text.split(RegExp(r'\s+'))) {
+      if (word.isEmpty) continue;
+      final w = _measureSingleLine(word, style, textDirection, textScaler);
+      if (w > maxW) maxW = w;
+    }
+    return maxW;
+  }
+
   Widget _buildDataRow(BuildContext context, String label, String value, {Color? valueColor}) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final labelStyle = TextStyle(
+      color: onSurface.withAlpha(155),
+      fontSize: 15,
+    );
+    final valueStyle = TextStyle(
+      color: valueColor ?? onSurface,
+      fontSize: 15,
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      child: Row(
-        children: [
-          Flexible(
-            child: Text(label, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 15)),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.right,
-              style: TextStyle(color: valueColor ?? Theme.of(context).colorScheme.onSurface, fontSize: 15),
+      child: LayoutBuilder(
+        builder: (ctx, constraints) {
+          final avail = constraints.maxWidth;
+          final dir = Directionality.of(ctx);
+          final scaler = MediaQuery.textScalerOf(ctx);
+          const gap = 12.0;
+
+          final labelW = _measureSingleLine(label, labelStyle, dir, scaler);
+          final valueW = _measureSingleLine(value, valueStyle, dir, scaler);
+
+          // Оба значения помещаются в одну строку целиком
+          if (labelW + gap + valueW <= avail) {
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: labelStyle),
+                const SizedBox(width: gap),
+                Text(value, textAlign: TextAlign.right, style: valueStyle),
+              ],
+            );
+          }
+
+          // Короткое значение справа, перенос длинной подписи строго по словам
+          final labelWordW = _longestWordWidth(label, labelStyle, dir, scaler);
+          if (valueW <= avail * 0.48 && labelWordW + gap + valueW <= avail) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: Text(label, style: labelStyle)),
+                const SizedBox(width: gap),
+                Text(value, textAlign: TextAlign.right, style: valueStyle),
+              ],
+            );
+          }
+
+          // Короткая подпись слева, перенос длинного значения справа
+          final valueWordW = _longestWordWidth(value, valueStyle, dir, scaler);
+          if (labelW <= avail * 0.45 && labelW + gap + valueWordW <= avail) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: labelStyle),
+                const SizedBox(width: gap),
+                Expanded(
+                  child: Text(
+                    value,
+                    textAlign: TextAlign.right,
+                    style: valueStyle,
+                  ),
+                ),
+              ],
+            );
+          }
+
+          // Узкий экран / крупный шрифт: вертикальная пара без разрыва слов
+          return SizedBox(
+            width: double.infinity,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: labelStyle.copyWith(fontSize: 13)),
+                const SizedBox(height: 4),
+                Text(value, style: valueStyle),
+              ],
             ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -4950,6 +5291,82 @@ class _UserAccountActivityListState
   }
 }
 
+class _MapTileStrip extends StatefulWidget {
+  final int itemCount;
+  final List<Widget> Function(double tileWidth) itemBuilder;
+
+  const _MapTileStrip({
+    required this.itemCount,
+    required this.itemBuilder,
+  });
+
+  @override
+  State<_MapTileStrip> createState() => _MapTileStripState();
+}
+
+class _MapTileStripState extends State<_MapTileStrip> {
+  final ScrollController _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scaleFactor =
+        (MediaQuery.textScalerOf(context).scale(12) / 12).clamp(1.0, 1.8);
+    final minTile = 112.0 * scaleFactor;
+    const gap = 8.0;
+    const sidePad = 16.0;
+    const edgePeek = 18.0;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final totalAllFit =
+            sidePad * 2 + widget.itemCount * minTile + (widget.itemCount - 1) * gap;
+        final double tileWidth;
+        if (totalAllFit <= w) {
+          tileWidth = minTile;
+        } else {
+          final visibleFull =
+              ((w - sidePad - edgePeek) / (minTile + gap)).floor().clamp(1, 4);
+          final computed =
+              (w - sidePad - edgePeek - visibleFull * gap) / visibleFull;
+          tileWidth = computed < minTile ? minTile : computed;
+        }
+
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        return RawScrollbar(
+          controller: _controller,
+          thumbVisibility: true,
+          thickness: 3,
+          radius: const Radius.circular(3),
+          padding: const EdgeInsets.symmetric(horizontal: sidePad),
+          thumbColor: Theme.of(context)
+              .colorScheme
+              .onSurface
+              .withAlpha(isDark ? 120 : 85),
+          child: SingleChildScrollView(
+            controller: _controller,
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(sidePad, 0, sidePad, 12),
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: gap,
+                children: widget.itemBuilder(tileWidth),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 // У темы и подложки фиксированные наборы вариантов. Держим все кнопки
 // смонтированными, чтобы с первой можно было перейти сразу к последней.
 class _SettingsChoiceGroup extends StatefulWidget {
@@ -5246,20 +5663,47 @@ class _OrganizationFunctionScreenState
     }
   }
 
+  Color _readableFunctionColor(
+    BuildContext context,
+    OrganizationFunction fn,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) return organizationFunctionColor(context, fn);
+    return switch (fn) {
+      OrganizationFunction.uk => AppTheme.accent(context),
+      OrganizationFunction.rso => const Color(0xFFB25000),
+      OrganizationFunction.both => const Color(0xFF146C2E),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final orgFunction = ref.watch(currentOrganizationFunctionProvider);
     final currentUser = ref.watch(currentUserProvider).asData?.value;
     final orgName =
         widget.organizationName ?? currentUser?.organizationName?.trim();
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    final warnColor = AppTheme.orange(context);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final secondaryColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF42424A);
+    final warnColor = isDark ? AppTheme.orange(context) : const Color(0xFFB25000);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final isCompactHeader = screenWidth < 380 || textScale > 1.15;
 
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
-        title: const Text('Функция организации'),
-        centerTitle: true,
+        title: const Text(
+          'Функция организации',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        centerTitle: !isCompactHeader,
+        toolbarHeight: isCompactHeader && textScale > 1.15
+            ? kToolbarHeight + 12
+            : null,
       ),
       body: Align(
         alignment: Alignment.topCenter,
@@ -5272,21 +5716,29 @@ class _OrganizationFunctionScreenState
                 key: const ValueKey('org_function_warning_banner'),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: warnColor.withAlpha(22),
+                  color: warnColor.withAlpha(isDark ? 28 : 18),
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: warnColor.withAlpha(110)),
+                  border: Border.all(
+                    color: warnColor.withAlpha(isDark ? 110 : 95),
+                  ),
                 ),
-                child: Row(
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.warning_amber_rounded,
-                        color: warnColor, size: 22),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.warning_amber_rounded,
+                            color: warnColor,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
                             widget.canChange
                                 ? 'Изменение применяется мгновенно для всех сотрудников организации.'
                                 : 'Режим организации задаётся администратором или суперадмином.',
@@ -5294,18 +5746,19 @@ class _OrganizationFunctionScreenState
                               color: onSurface,
                               fontSize: 13.5,
                               fontWeight: FontWeight.w700,
+                              height: 1.3,
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Режим определяет набор доступных разделов (котельные, теплотрассы, УК/РСО) и состав домов на балансе. Перед применением будет показан список затронутых домов для подтверждения.',
-                            style: TextStyle(
-                              color: onSurface.withAlpha(175),
-                              fontSize: 12.5,
-                              height: 1.35,
-                            ),
-                          ),
-                        ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Режим определяет набор доступных разделов (котельные, теплотрассы, УК/РСО) и состав домов на балансе. Перед применением будет показан список затронутых домов для подтверждения.',
+                      style: TextStyle(
+                        color: secondaryColor,
+                        fontSize: 13,
+                        height: 1.38,
                       ),
                     ),
                   ],
@@ -5318,22 +5771,22 @@ class _OrganizationFunctionScreenState
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (orgName != null && orgName.isNotEmpty) ...[
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Expanded(
-                            child: Text(
-                              orgName,
-                              style: TextStyle(
-                                color: onSurface,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                              ),
+                          Text(
+                            orgName,
+                            style: TextStyle(
+                              color: onSurface,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
-                          const SizedBox(width: 8),
                           IosStatusPill(
                             label: orgFunction.shortLabel,
-                            color: organizationFunctionColor(
+                            color: _readableFunctionColor(
                               context,
                               orgFunction,
                             ),
@@ -5346,6 +5799,10 @@ class _OrganizationFunctionScreenState
                     OrganizationFunctionSelector(
                       value: orgFunction,
                       isSaving: _isUpdating,
+                      introColor: secondaryColor,
+                      descriptionColor: secondaryColor,
+                      descriptionFontSize: 13.0,
+                      colorResolver: _readableFunctionColor,
                       onChanged: widget.canChange
                           ? _updateCurrentOrgFunction
                           : null,

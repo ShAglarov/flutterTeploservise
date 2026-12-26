@@ -14,23 +14,44 @@ class HiddenUsersScreen extends ConsumerWidget {
     final hiddenMap = ref.watch(chatHiddenUsersProvider);
     final entries = hiddenMap.entries.toList()
       ..sort((a, b) => a.value.toLowerCase().compareTo(b.value.toLowerCase()));
-    final accent = AppTheme.accent(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+    final actionColor =
+        dark ? const Color(0xFF64B5FF) : const Color(0xFF0057B8);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Скрытые пользователи'),
+        title: const Text(
+          'Скрытые пользователи',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+        ),
         centerTitle: true,
       ),
       body: Align(
         alignment: Alignment.topCenter,
         child: IosAdaptiveBody(
           child: entries.isEmpty
-              ? const IosEmptyState(
-                  icon: Icons.visibility_outlined,
-                  title: 'Нет скрытых пользователей',
-                  subtitle:
-                      'Если скрыть собеседника в чате инцидента, его сообщения перестанут отображаться, а вернуть их можно здесь в 1 клик.',
+              ? LayoutBuilder(
+                  builder: (context, constraints) => SingleChildScrollView(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: constraints.hasBoundedHeight
+                            ? constraints.maxHeight
+                            : 0,
+                      ),
+                      child: IosEmptyState(
+                        icon: Icons.visibility_outlined,
+                        title: 'Нет скрытых пользователей',
+                        subtitle:
+                            'Если скрыть собеседника в чате инцидента, его сообщения перестанут отображаться, а вернуть их можно здесь в 1 клик.',
+                        subtitleColor: secondaryColor,
+                      ),
+                    ),
+                  ),
                 )
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
@@ -40,9 +61,9 @@ class HiddenUsersScreen extends ConsumerWidget {
                       child: Text(
                         'Сообщения скрытых пользователей сворачиваются только на вашем устройстве и не влияют на работу других сотрудников организации.',
                         style: TextStyle(
-                          fontSize: 13,
-                          color: onSurface.withAlpha(170),
-                          height: 1.35,
+                          fontSize: 13.5,
+                          color: secondaryColor,
+                          height: 1.4,
                         ),
                       ),
                     ),
@@ -68,7 +89,7 @@ class HiddenUsersScreen extends ConsumerWidget {
                                 Expanded(
                                   child: Text(
                                     item.value,
-                                    maxLines: 1,
+                                    maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       color: onSurface,
@@ -96,7 +117,12 @@ class HiddenUsersScreen extends ConsumerWidget {
                                     }
                                   },
                                   style: TextButton.styleFrom(
-                                    foregroundColor: accent,
+                                    foregroundColor: actionColor,
+                                    minimumSize: const Size(0, 44),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
                                   ),
                                   child: const Text('Показать'),
                                 ),

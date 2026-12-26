@@ -125,11 +125,19 @@ class _AccountDeletionScreenState extends ConsumerState<AccountDeletionScreen> {
     }
   }
 
+  static const List<String> _consequences = [
+    'Доступ к учётной записи и вход в приложение будут заблокированы.',
+    'Локальные токены авторизации и активная сессия на устройстве будут удалены.',
+    'Служебные записи управляющей компании (журнал кассы, заявки ЖКХ и аудит) сохраняются на сервере УК согласно требованиям учёта.',
+    'Единственный активный администратор организации не может удалить свой аккаунт до назначения нового администратора.',
+  ];
+
   @override
   Widget build(BuildContext context) {
     final red = AppTheme.red(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final muted = onSurface.withAlpha(165);
+    final muted = onSurface.withAlpha(isDark ? 205 : 185);
 
     return Scaffold(
       appBar: AppBar(
@@ -200,18 +208,39 @@ class _AccountDeletionScreenState extends ConsumerState<AccountDeletionScreen> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '• Доступ к учётной записи и вход в приложение будут заблокированы.\n'
-                          '• Локальные токены авторизации и активная сессия на устройстве будут удалены.\n'
-                          '• Служебные записи управляющей компании (журнал кассы, заявки ЖКХ и аудит) сохраняются на сервере УК согласно требованиям учёта.\n'
-                          '• Единственный активный администратор организации не может удалить свой аккаунт до назначения нового администратора.',
-                          style: TextStyle(
-                            color: onSurface.withAlpha(185),
-                            fontSize: 13,
-                            height: 1.45,
+                        const SizedBox(height: 12),
+                        for (var i = 0; i < _consequences.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 10),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
+                                width: 16,
+                                child: Text(
+                                  '•',
+                                  style: TextStyle(
+                                    color: onSurface
+                                        .withAlpha(isDark ? 190 : 165),
+                                    fontSize: 14,
+                                    height: 1.38,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  _consequences[i],
+                                  style: TextStyle(
+                                    color: onSurface
+                                        .withAlpha(isDark ? 215 : 200),
+                                    fontSize: 13,
+                                    height: 1.45,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -230,6 +259,9 @@ class _AccountDeletionScreenState extends ConsumerState<AccountDeletionScreen> {
                             labelText: 'Текущий пароль',
                             prefixIcon: const Icon(Icons.lock_outline_rounded),
                             suffixIcon: IconButton(
+                              tooltip: _obscurePassword
+                                  ? 'Показать пароль'
+                                  : 'Скрыть пароль',
                               icon: Icon(
                                 _obscurePassword
                                     ? Icons.visibility_off_outlined
@@ -300,8 +332,8 @@ class _AccountDeletionScreenState extends ConsumerState<AccountDeletionScreen> {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  SizedBox(
-                    height: 50,
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 50),
                     child: FilledButton.icon(
                       key: const ValueKey('delete_account_submit_btn'),
                       onPressed: _submitting ? null : _submitDeletion,

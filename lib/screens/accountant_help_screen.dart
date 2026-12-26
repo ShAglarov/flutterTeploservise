@@ -165,9 +165,15 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 960;
+    final mq = MediaQuery.of(context);
+    final wide = mq.size.width >= 960;
+    final textScale = mq.textScaler.scale(14) / 14;
+    final availableHeight =
+        mq.size.height - mq.viewInsets.bottom - mq.viewPadding.top;
+    final compactBar = !wide && availableHeight < 198;
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: compactBar ? (textScale > 1.2 ? 44 : 40) : null,
         title: Text(
           wide ? 'Инструкция бухгалтера УК и РСО' : 'Инструкция бухгалтера',
           overflow: TextOverflow.ellipsis,
@@ -178,6 +184,10 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
               key: const ValueKey('accountant_contents'),
               onPressed: _contents,
               icon: const Icon(Icons.menu_book_rounded),
+              padding: compactBar ? const EdgeInsets.all(8) : null,
+              constraints: compactBar
+                  ? const BoxConstraints(minWidth: 40, minHeight: 40)
+                  : null,
               tooltip: 'Разделы и быстрые переходы',
             ),
         ],
@@ -204,8 +214,12 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 820),
                     child: LayoutBuilder(
-                      builder: (context, box) =>
-                          _readingPane(context, wide, box.maxHeight),
+                      builder: (context, box) => _readingPane(
+                        context,
+                        wide,
+                        box.maxWidth,
+                        box.maxHeight,
+                      ),
                     ),
                   ),
                 ),
@@ -217,15 +231,103 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
     );
   }
 
-  Widget _readingPane(BuildContext context, bool wide, double height) {
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _placeholderTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
+  }
+
+  Color _readableAccent(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
+  }
+
+  Widget _articleTitle(
+    BuildContext context,
+    String title, {
+    required bool problem,
+    bool compact = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final style = Theme.of(context).textTheme;
+    final baseStyle = style.titleMedium?.copyWith(
+      fontSize: compact ? 15 : 16,
+      fontWeight: FontWeight.w700,
+      height: compact ? 1.24 : 1.32,
+      color: problem ? cs.error : cs.onSurface,
+    );
+    if (!problem) {
+      final match =
+          RegExp(r'^(\d+\s+минут[аы]?)(\s*·\s*)(.+)$').firstMatch(title);
+      if (match != null) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final accent = _readableAccent(context);
+        final secondary = _secondaryTextColor(context);
+        return Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: match.group(1),
+                style: baseStyle?.copyWith(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: accent,
+                  backgroundColor: accent.withAlpha(isDark ? 36 : 22),
+                ),
+              ),
+              TextSpan(
+                text: match.group(2),
+                style: baseStyle?.copyWith(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: secondary,
+                ),
+              ),
+              TextSpan(
+                text: match.group(3),
+                style: baseStyle,
+              ),
+            ],
+          ),
+        );
+      }
+    }
+    return Text(title, style: baseStyle);
+  }
+
+  Widget _readingPane(
+    BuildContext context,
+    bool wide,
+    double maxWidth,
+    double height,
+  ) {
     final colors = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final placeholderColor = _placeholderTextColor(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
     final searching = _search.isNotEmpty;
     final matches = searching
         ? findAccountantHelp(_search)
         : const <GuideMatch>[];
+    final pinSearch = height >= 158;
+    final compact = !pinSearch;
+    final horizontalPad = wide ? 18.0 : 12.0;
+    final innerWidth = maxWidth - horizontalPad * 2;
+    final inlineSearchCount =
+        compact &&
+        searching &&
+        matches.isNotEmpty &&
+        innerWidth >= 380 * textScale.clamp(1.0, 1.5);
     final search = Padding(
       key: _searchAnchor,
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: EdgeInsets.only(
+        top: compact ? 2 : 8,
+        bottom: compact ? 4 : 8,
+      ),
       child: TextField(
         key: const ValueKey('accountant_search'),
         controller: _query,
@@ -233,24 +335,62 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
         textInputAction: TextInputAction.search,
         decoration: InputDecoration(
           hintText: 'Тема или текст ошибки',
+          hintStyle: TextStyle(color: placeholderColor),
           hintMaxLines: 1,
-          prefixIcon: const Icon(Icons.search_rounded),
+          isDense: compact,
+          contentPadding: compact
+              ? const EdgeInsets.symmetric(horizontal: 10, vertical: 6)
+              : null,
+          prefixIcon: Icon(
+            Icons.search_rounded,
+            color: secondaryColor,
+            size: compact ? 20 : null,
+          ),
+          prefixIconConstraints: compact
+              ? const BoxConstraints(minWidth: 34, minHeight: 32)
+              : null,
           suffixIcon: _query.text.isEmpty
               ? null
               : IconButton(
                   tooltip: 'Очистить поиск',
-                  icon: const Icon(Icons.cancel_outlined),
+                  icon: Icon(
+                    Icons.cancel_outlined,
+                    color: secondaryColor,
+                    size: compact ? 20 : null,
+                  ),
+                  style: compact
+                      ? IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        )
+                      : null,
+                  padding: compact ? const EdgeInsets.all(6) : null,
+                  constraints: compact
+                      ? const BoxConstraints(minWidth: 34, minHeight: 34)
+                      : null,
                   onPressed: () => _select(_topic),
                 ),
+          suffixIconConstraints: compact
+              ? const BoxConstraints(minWidth: 34, minHeight: 34)
+              : null,
           filled: true,
           fillColor: colors.surface,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(compact ? 12 : 16),
+          ),
         ),
       ),
     );
-    final pinSearch = height >= 158;
+    final foundCountText = Text(
+      'НАЙДЕНО МАТЕРИАЛОВ · ${matches.length}',
+      style: TextStyle(
+        color: secondaryColor,
+        fontSize: compact ? 11.5 : 12,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.5,
+      ),
+    );
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: wide ? 18 : 12),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPad),
       child: Column(
         children: [
           if (pinSearch) search,
@@ -259,11 +399,25 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
               controller: _scroll,
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               slivers: [
-                if (!pinSearch) SliverToBoxAdapter(child: search),
+                if (!pinSearch)
+                  SliverToBoxAdapter(
+                    child: inlineSearchCount
+                        ? Row(
+                            children: [
+                              Expanded(child: search),
+                              const SizedBox(width: 10),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 2),
+                                child: foundCountText,
+                              ),
+                            ],
+                          )
+                        : search,
+                  ),
                 if (searching && matches.isEmpty)
                   SliverToBoxAdapter(
                     child: IosGlassCard(
-                      padding: const EdgeInsets.all(18),
+                      padding: EdgeInsets.all(compact ? 12 : 18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -271,7 +425,7 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
                             'Совпадений нет',
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
-                          const SizedBox(height: 8),
+                          SizedBox(height: compact ? 4 : 8),
                           const Text(
                             'Сократите запрос или введите код ошибки, например PD_COMPONENT_MAPPING.',
                           ),
@@ -284,11 +438,18 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
                     ),
                   )
                 else if (searching) ...[
-                  SliverToBoxAdapter(
-                    child: IosSectionHeader(
-                      'Найдено материалов · ${matches.length}',
+                  if (!inlineSearchCount)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          4,
+                          0,
+                          4,
+                          compact ? 4 : 8,
+                        ),
+                        child: foundCountText,
+                      ),
                     ),
-                  ),
                   // Короткий запрос может совпасть почти со всей инструкцией.
                   SliverList.builder(
                     itemCount: matches.length,
@@ -298,6 +459,7 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
                         context,
                         match.article,
                         result: match.topic,
+                        compact: compact,
                       );
                     },
                   ),
@@ -308,7 +470,7 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
                       children: [
                         _header(context, wide),
                         for (final article in accountantGuide[_topic]!)
-                          _article(context, article),
+                          _article(context, article, compact: compact),
                         if (!wide)
                           TextButton.icon(
                             onPressed: _contents,
@@ -337,11 +499,13 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
   }
 
   Widget _header(BuildContext context, bool wide) {
-    final accent = AppTheme.accent(context);
+    final accent = _readableAccent(context);
+    final secondaryColor = _secondaryTextColor(context);
+    final textTheme = Theme.of(context).textTheme;
     final chapter =
         'Раздел ${_topic.index + 1} из ${AccountantTopic.values.length}';
     return Padding(
-      padding: const EdgeInsets.only(top: 4, bottom: 14),
+      padding: const EdgeInsets.only(top: 4, bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -352,32 +516,49 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
             )
           else
             TextButton.icon(
+              style: TextButton.styleFrom(
+                foregroundColor: accent,
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                visualDensity: VisualDensity.compact,
+                alignment: Alignment.centerLeft,
+              ),
               onPressed: _contents,
-              icon: const Icon(Icons.toc_rounded),
+              icon: const Icon(Icons.toc_rounded, size: 19),
               label: Text('$chapter · Содержание'),
             ),
+          const SizedBox(height: 2),
           Semantics(
             header: true,
             child: Text(
               _topic.title,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              style: textTheme.titleLarge?.copyWith(
                 fontWeight: FontWeight.w700,
-                height: 1.22,
+                height: 1.24,
               ),
             ),
           ),
           if (_topic == AccountantTopic.start)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
               child: Text(
                 'Для УК и РСО. Инструкция и учебные примеры работают без интернета. '
                 'Все суммы условные. Для начисления сверяйтесь с действующими ставками и основаниями.',
+                style: textTheme.bodyMedium?.copyWith(
+                  fontSize: 13.5,
+                  height: 1.44,
+                  color: secondaryColor,
+                ),
               ),
             ),
           if (_topic == AccountantTopic.billing) ...[
             const SizedBox(height: 10),
-            const Text(
+            Text(
               'Отмечайте выполненные шаги. Отметки действуют до выхода из инструкции и не меняют начисления.',
+              style: textTheme.bodyMedium?.copyWith(
+                fontSize: 13.5,
+                height: 1.44,
+                color: secondaryColor,
+              ),
             ),
             Wrap(
               crossAxisAlignment: WrapCrossAlignment.center,
@@ -401,89 +582,171 @@ class _AccountantHelpScreenState extends State<AccountantHelpScreen> {
     BuildContext context,
     GuideArticle article, {
     AccountantTopic? result,
+    bool compact = false,
   }) {
-    final cs = Theme.of(context).colorScheme;
     final style = Theme.of(context).textTheme;
-    final accent = AppTheme.accent(context);
+    final accent = _readableAccent(context);
+    final secondaryColor = _secondaryTextColor(context);
     final step = article.step;
     final problem = article.fix != null;
+    final paragraphs = article.text.split('\n\n');
+    final bodyStyle = style.bodyMedium?.copyWith(
+      fontSize: compact ? 13.5 : 14.5,
+      height: compact ? 1.34 : 1.48,
+    );
+    final sectionButton = result == null
+        ? null
+        : TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: accent,
+              padding: EdgeInsets.symmetric(
+                horizontal: 4,
+                vertical: compact ? 2 : 4,
+              ),
+              minimumSize: compact ? const Size(0, 24) : null,
+              tapTargetSize: compact
+                  ? MaterialTapTargetSize.shrinkWrap
+                  : null,
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: () => _select(result, article),
+            icon: Icon(
+              Icons.arrow_forward_rounded,
+              size: compact ? 16 : 18,
+            ),
+            label: Text(
+              'В раздел «${result.label}»',
+              style: compact ? const TextStyle(fontSize: 13) : null,
+            ),
+          );
+
     return IosGlassCard(
       key: result == null && identical(_jumpTo, article)
           ? _target
           : ObjectKey(article),
-      padding: const EdgeInsets.all(16),
-      margin: const EdgeInsets.only(bottom: 12),
+      padding: compact
+          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+          : const EdgeInsets.all(16),
+      margin: EdgeInsets.only(bottom: compact ? 8 : 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (result != null)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: () => _select(result, article),
-                icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-                label: Text('В раздел «${result.label}»'),
-              ),
-            ),
-          if (step != null)
-            CheckboxListTile(
-              key: ValueKey('accountant_step_$step'),
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              value: _done.contains(step),
-              onChanged: (v) => setState(() {
-                if (v == true) {
-                  _done.add(step);
-                } else {
-                  _done.remove(step);
-                }
-              }),
-              title: Text(
-                '$step. ${article.title}',
-                style: style.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-              ),
+          if (step == null && compact && sectionButton != null)
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 2,
+              children: [
+                _articleTitle(
+                  context,
+                  article.title,
+                  problem: problem,
+                  compact: true,
+                ),
+                sectionButton,
+              ],
             )
-          else
-            Text(
-              article.title,
-              style: style.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: problem ? cs.error : cs.onSurface,
+          else ...[
+            if (sectionButton != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: sectionButton,
+              ),
+            if (step != null)
+              CheckboxListTile(
+                key: ValueKey('accountant_step_$step'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _done.contains(step),
+                onChanged: (v) => setState(() {
+                  if (v == true) {
+                    _done.add(step);
+                  } else {
+                    _done.remove(step);
+                  }
+                }),
+                title: Text(
+                  '$step. ${article.title}',
+                  style: style.titleMedium?.copyWith(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    height: 1.32,
+                  ),
+                ),
+              )
+            else
+              _articleTitle(
+                context,
+                article.title,
+                problem: problem,
+                compact: compact,
+              ),
+          ],
+          SizedBox(height: compact ? 3 : 10),
+          if (problem)
+            Padding(
+              padding: EdgeInsets.only(bottom: compact ? 1 : 4),
+              child: Text(
+                'Причина',
+                style: style.labelLarge?.copyWith(
+                  fontSize: compact ? 12 : null,
+                  height: compact ? 1.2 : null,
+                  color: secondaryColor,
+                ),
               ),
             ),
-          const SizedBox(height: 8),
-          if (problem)
-            Text(
-              'Причина',
-              style: style.labelLarge?.copyWith(color: cs.onSurfaceVariant),
-            ),
-          Text(article.text, style: style.bodyLarge?.copyWith(height: 1.42)),
+          for (var i = 0; i < paragraphs.length; i++) ...[
+            if (i > 0) SizedBox(height: compact ? 6 : 10),
+            Text(paragraphs[i], style: bodyStyle),
+          ],
           if (article.fix case final fix?) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Что сделать',
-              style: style.labelLarge?.copyWith(color: accent),
+            SizedBox(height: compact ? 8 : 12),
+            Padding(
+              padding: EdgeInsets.only(bottom: compact ? 2 : 4),
+              child: Text(
+                'Что сделать',
+                style: style.labelLarge?.copyWith(
+                  fontSize: compact ? 12 : null,
+                  height: compact ? 1.2 : null,
+                  color: accent,
+                ),
+              ),
             ),
-            Text(fix, style: style.bodyLarge?.copyWith(height: 1.42)),
+            Text(fix, style: bodyStyle),
           ],
           if (article.example case final example?)
             IosGlassCard(
-              tintColor: accent,
+              tintColor: AppTheme.accent(context),
               margin: const EdgeInsets.only(top: 12),
               padding: const EdgeInsets.all(12),
               child: Text(
                 example,
-                style: style.bodyMedium?.copyWith(height: 1.45),
+                style: style.bodyMedium?.copyWith(
+                  fontSize: 13.5,
+                  height: 1.46,
+                ),
               ),
             ),
           if (article.hotWaterDemo) const _HotWaterExample(),
           if (article.destination case final destination?)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                icon: const Icon(Icons.arrow_outward_rounded, size: 18),
-                label: Text(destination.label),
-                onPressed: () => _open(destination),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: accent,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 6,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  icon: const Icon(Icons.arrow_outward_rounded, size: 18),
+                  label: Text(destination.label),
+                  onPressed: () => _open(destination),
+                ),
               ),
             ),
         ],

@@ -50,12 +50,18 @@ class LegalInfoScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = AppTheme.accent(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final muted = onSurface.withAlpha(165);
+    final muted = dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_appBarTitle),
+        title: Text(
+          _appBarTitle,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+        ),
         centerTitle: true,
       ),
       body: Align(
@@ -89,36 +95,58 @@ class LegalInfoScreen extends StatelessWidget {
       children: [
         IosGlassCard(
           padding: const EdgeInsets.all(18),
-          child: Row(
-            children: [
-              IosSquircleIcon(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final stackIntro = constraints.maxWidth < 260 && scale >= 1.25;
+              final icon = IosSquircleIcon(
                 icon: Icons.gavel_rounded,
                 color: accent,
                 size: 46,
                 iconSize: 24,
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
+              );
+              final texts = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Условия использования ${AppLegalConfig.appName}',
+                    style: TextStyle(
+                      color: onSurface,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Правила корпоративного использования и модерации контента (EULA).',
+                    style: TextStyle(
+                      color: muted,
+                      fontSize: 13.5,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              );
+              if (stackIntro) {
+                return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Условия использования ${AppLegalConfig.appName}',
-                      style: TextStyle(
-                        color: onSurface,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      'Правила корпоративного использования и модерации контента (EULA).',
-                      style: TextStyle(color: muted, fontSize: 13, height: 1.3),
-                    ),
+                    icon,
+                    const SizedBox(height: 12),
+                    texts,
                   ],
-                ),
-              ),
-            ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  icon,
+                  const SizedBox(width: 14),
+                  Expanded(child: texts),
+                ],
+              );
+            },
           ),
         ),
         const SizedBox(height: 18),
@@ -133,7 +161,7 @@ class LegalInfoScreen extends StatelessWidget {
           title: '2. Нулевая терпимость к неприемлемому контенту',
           body:
               'В корпоративных чатах инцидентов и при загрузке файлов действует политика нулевой терпимости к оскорбительному, '
-              'непристойному, дискриминационному, спам- и противоправному контенту. Запрещены угрозы, травля, нецензурная брань '
+              'непристойному, дискриминационному, спам- и противоправному контенту.\n\nЗапрещены угрозы, травля, нецензурная брань '
               'и распространение персональных данных третьих лиц без законных оснований.',
         ),
         const SizedBox(height: 12),
@@ -157,7 +185,11 @@ class LegalInfoScreen extends StatelessWidget {
           onPressed: () =>
               _openExternalUrl(context, AppLegalConfig.termsOfUseUrl),
           icon: const Icon(Icons.open_in_new_rounded, size: 18),
-          label: const Text('Открыть полную версию на сайте'),
+          label: const Text(
+            'Открыть полную версию на сайте',
+            textAlign: TextAlign.start,
+            textWidthBasis: TextWidthBasis.longestLine,
+          ),
         ),
       ],
     );
@@ -175,6 +207,7 @@ class LegalInfoScreen extends StatelessWidget {
         IosGlassCard(
           padding: const EdgeInsets.all(18),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               IosSquircleIcon(
                 icon: Icons.shield_outlined,
@@ -195,10 +228,14 @@ class LegalInfoScreen extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Text(
                       'Мы не отслеживаем пользователей и не передаём данные рекламным сетям.',
-                      style: TextStyle(color: muted, fontSize: 13, height: 1.3),
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: 13.5,
+                        height: 1.4,
+                      ),
                     ),
                   ],
                 ),
@@ -292,10 +329,22 @@ class LegalInfoScreen extends StatelessWidget {
               'разрешения на передачу данных и автоматическую публикацию. Отключить её можно на вкладке '
               '«Диалоги» в разделе «WhatsApp-рассылка».',
         ),
+        const SizedBox(height: 6),
         TextButton.icon(
+          style: TextButton.styleFrom(
+            foregroundColor: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF64B5FF)
+                : const Color(0xFF0057B8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            alignment: Alignment.centerLeft,
+          ),
           onPressed: () => _openExternalUrl(context, AppLegalConfig.searchPrivacyUrl),
           icon: const Icon(Icons.open_in_new_rounded, size: 18),
-          label: const Text('Политика конфиденциальности внешнего сервиса поиска'),
+          label: const Text(
+            'Политика конфиденциальности внешнего сервиса поиска',
+            textAlign: TextAlign.start,
+            textWidthBasis: TextWidthBasis.longestLine,
+          ),
         ),
         const SizedBox(height: 12),
         _LegalSectionCard(
@@ -310,7 +359,11 @@ class LegalInfoScreen extends StatelessWidget {
           onPressed: () =>
               _openExternalUrl(context, AppLegalConfig.privacyPolicyUrl),
           icon: const Icon(Icons.open_in_new_rounded, size: 18),
-          label: const Text('Открыть полную версию на сайте'),
+          label: const Text(
+            'Открыть полную версию на сайте',
+            textAlign: TextAlign.start,
+            textWidthBasis: TextWidthBasis.longestLine,
+          ),
         ),
       ],
     );
@@ -328,6 +381,7 @@ class LegalInfoScreen extends StatelessWidget {
         IosGlassCard(
           padding: const EdgeInsets.all(18),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               IosSquircleIcon(
                 icon: Icons.support_agent_rounded,
@@ -348,10 +402,14 @@ class LegalInfoScreen extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Text(
                       'Помощь по подключению сервера УК, авторизации и работе приложения.',
-                      style: TextStyle(color: muted, fontSize: 13, height: 1.3),
+                      style: TextStyle(
+                        color: muted,
+                        fontSize: 13.5,
+                        height: 1.4,
+                      ),
                     ),
                   ],
                 ),
@@ -360,80 +418,108 @@ class LegalInfoScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 18),
-        IosGroupedSection(
-          header: 'Контакты',
-          dividerIndent: 52,
-          children: [
-            IosNavTile(
-              icon: Icons.mail_outline_rounded,
-              iconColor: accent,
-              title: 'Написать на почту',
-              subtitle: AppLegalConfig.supportEmail,
-              onTap: () => _openExternalUrl(
-                context,
-                'mailto:${AppLegalConfig.supportEmail}?subject=${Uri.encodeComponent('Поддержка Pulse (${AppLegalConfig.appVersion})')}',
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Text(
+            'КОНТАКТЫ',
+            style: TextStyle(
+              color: muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.6,
+            ),
+          ),
+        ),
+        Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: Theme.of(context).colorScheme.copyWith(
+              onSurface: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.white
+                  : Colors.black,
+            ),
+          ),
+          child: IosGroupedSection(
+            dividerIndent: 52,
+            children: [
+              IosNavTile(
+                icon: Icons.mail_outline_rounded,
+                iconColor: accent,
+                title: 'Написать на почту',
+                subtitle: AppLegalConfig.supportEmail,
+                onTap: () => _openExternalUrl(
+                  context,
+                  'mailto:${AppLegalConfig.supportEmail}?subject=${Uri.encodeComponent('Поддержка Pulse (${AppLegalConfig.appVersion})')}',
+                ),
               ),
-            ),
-            IosNavTile(
-              icon: Icons.copy_rounded,
-              iconColor: Colors.teal,
-              title: 'Скопировать email поддержки',
-              subtitle: AppLegalConfig.supportEmail,
-              showChevron: false,
-              onTap: () {
-                Clipboard.setData(
-                  const ClipboardData(text: AppLegalConfig.supportEmail),
-                );
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Email поддержки скопирован')),
-                );
-              },
-            ),
-            IosNavTile(
-              icon: Icons.language_rounded,
-              iconColor: Colors.indigo,
-              title: 'Портал поддержки',
-              subtitle: Uri.parse(AppLegalConfig.supportUrl).host,
-              trailing: IconButton(
-                key: const ValueKey('support_url_show_full_btn'),
-                tooltip: 'Показать полный адрес портала',
-                icon: const Icon(Icons.link_rounded, size: 19),
-                onPressed: () {
-                  showDialog<void>(
-                    context: context,
-                    builder: (dlg) => AlertDialog(
-                      title: const Text('Адрес портала поддержки'),
-                      content: SelectableText(AppLegalConfig.supportUrl),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(dlg),
-                          child: const Text('Закрыть'),
-                        ),
-                        FilledButton.icon(
-                          onPressed: () async {
-                            await Clipboard.setData(
-                              const ClipboardData(text: AppLegalConfig.supportUrl),
-                            );
-                            if (dlg.mounted) Navigator.pop(dlg);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Адрес портала скопирован'),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(Icons.copy_rounded, size: 16),
-                          label: const Text('Копировать'),
-                        ),
-                      ],
-                    ),
+              IosNavTile(
+                icon: Icons.copy_rounded,
+                iconColor: Colors.teal,
+                title: 'Скопировать email поддержки',
+                subtitle: AppLegalConfig.supportEmail,
+                showChevron: false,
+                onTap: () {
+                  Clipboard.setData(
+                    const ClipboardData(text: AppLegalConfig.supportEmail),
+                  );
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Email поддержки скопирован')),
                   );
                 },
               ),
-              onTap: () => _openExternalUrl(context, AppLegalConfig.supportUrl),
-            ),
-          ],
+              IosNavTile(
+                icon: Icons.language_rounded,
+                iconColor: Colors.indigo,
+                title: 'Портал поддержки',
+                subtitle: Uri.parse(AppLegalConfig.supportUrl).host,
+                showChevron: false,
+                trailing: IconButton(
+                  key: const ValueKey('support_url_show_full_btn'),
+                  tooltip: 'Показать полный адрес портала',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  color: muted,
+                  icon: const Icon(Icons.link_rounded, size: 19),
+                  onPressed: () {
+                    showDialog<void>(
+                      context: context,
+                      builder: (dlg) => AlertDialog(
+                        title: const Text('Адрес портала поддержки'),
+                        content: SelectableText(AppLegalConfig.supportUrl),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dlg),
+                            child: const Text('Закрыть'),
+                          ),
+                          FilledButton.icon(
+                            onPressed: () async {
+                              await Clipboard.setData(
+                                const ClipboardData(text: AppLegalConfig.supportUrl),
+                              );
+                              if (dlg.mounted) Navigator.pop(dlg);
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Адрес портала скопирован'),
+                                  ),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.copy_rounded, size: 16),
+                            label: const Text('Копировать'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                onTap: () => _openExternalUrl(context, AppLegalConfig.supportUrl),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 18),
         _LegalSectionCard(
@@ -521,7 +607,58 @@ class _LegalSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
+    final bodyStyle = TextStyle(
+      color: dark ? const Color(0xFFDCE0E6) : const Color(0xFF2C2C32),
+      fontSize: 13.5,
+      height: 1.44,
+    );
+    final blocks = body.split('\n\n');
+
+    Widget buildBlock(String block) {
+      final lines = block.split('\n');
+      final hasBullets = lines.any((l) => l.startsWith('• '));
+      if (!hasBullets) {
+        return Text(block, style: bodyStyle);
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (int i = 0; i < lines.length; i++) ...[
+            if (lines[i].startsWith('• ')) ...[
+              if (i > 0) const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 16,
+                    child: Text(
+                      '•',
+                      style: bodyStyle.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: accent,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      lines[i].substring(2),
+                      style: bodyStyle,
+                    ),
+                  ),
+                ],
+              ),
+            ] else ...[
+              if (i > 0) const SizedBox(height: 6),
+              Text(lines[i], style: bodyStyle),
+            ],
+          ],
+        ],
+      );
+    }
+
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -533,17 +670,14 @@ class _LegalSectionCard extends StatelessWidget {
               color: onSurface,
               fontSize: 15,
               fontWeight: FontWeight.w700,
+              height: 1.3,
             ),
           ),
           const SizedBox(height: 8),
-          Text(
-            body,
-            style: TextStyle(
-              color: onSurface.withAlpha(185),
-              fontSize: 13.5,
-              height: 1.42,
-            ),
-          ),
+          for (int i = 0; i < blocks.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
+            buildBlock(blocks[i]),
+          ],
         ],
       ),
     );

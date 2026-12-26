@@ -311,6 +311,21 @@ void main() {
       });
     }
 
+    testWidgets('Подложки карты помещаются при увеличении шрифта до 130%', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(buildSettingsApp(standaloneCategoryId: 'appearance'));
+      await tester.pumpAndSettle();
+      final option = find.text('OpenStreetMap');
+      await tester.ensureVisible(option);
+      await tester.pumpAndSettle();
+      expect(option.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('S22 — стрелки перемещают выбор и фокус, включая край списка карт', (tester) async {
       tester.view.physicalSize = const Size(320, 800);
       tester.view.devicePixelRatio = 1;

@@ -7,25 +7,70 @@ import '../widgets/ios_ui.dart';
 class CashierHelpScreen extends StatelessWidget {
   const CashierHelpScreen({super.key});
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _readableAccent(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
+  }
+
+  String _formatDisplayText(String text) {
+    return text
+        .replaceAll('«Было → Стало»', '«Было\u00A0→\u00A0Стало»')
+        .replaceAll('«было → стало»', '«было\u00A0→\u00A0стало»')
+        .replaceAll(' → ', '\u00A0→ ')
+        .replaceAll(' — ', '\u00A0— ')
+        .replaceAll('на лист А4', 'на\u00A0лист\u00A0А4')
+        .replaceAll('лист А4', 'лист\u00A0А4')
+        .replaceAll('листов А4', 'листов\u00A0А4')
+        .replaceAll('сектора А4', 'сектора\u00A0А4')
+        .replaceAll('7 шаблонов', '7\u00A0шаблонов')
+        .replaceAll('1/4 А4', '1/4\u00A0А4')
+        .replaceAll('1/2 А4', '1/2\u00A0А4')
+        .replaceAll('Полный А4', 'Полный\u00A0А4');
+  }
+
   @override
   Widget build(BuildContext context) {
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
+    final secondaryColor = _secondaryTextColor(context);
+    final isNarrow = MediaQuery.sizeOf(context).width < 360;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Инструкция кассира'),
       ),
-      body: Center(
+      body: SizedBox.expand(
         child: IosAdaptiveBody(
+          maxWidth: 780,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+            padding: EdgeInsets.fromLTRB(
+              isNarrow ? 12 : 16,
+              12,
+              isNarrow ? 12 : 16,
+              32,
+            ),
             children: [
               _intro(context),
               const SizedBox(height: 18),
-              const IosSectionHeader('Руководство по разделам'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                child: Text(
+                  'РУКОВОДСТВО ПО РАЗДЕЛАМ',
+                  style: TextStyle(
+                    color: secondaryColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
               _section(
                 context,
                 Icons.payments_rounded,
@@ -98,45 +143,50 @@ class CashierHelpScreen extends StatelessWidget {
 
   Widget _intro(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
+    const introText =
+        'На широком экране карточка документа разделена на две колонки: '
+        'слева данные ЛС, таблица услуг и история, справа — панель операций с '
+        'мгновенным предпросмотром «Было → Стало». На телефоне панель открывается '
+        'снизу по нажатию на кнопку или на любую строку услуги.';
     return IosGlassCard(
       tintColor: accent,
       padding: const EdgeInsets.all(16),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IosSquircleIcon(
-            icon: Icons.menu_book_rounded,
-            color: accent,
-            size: 42,
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              IosSquircleIcon(
+                icon: Icons.menu_book_rounded,
+                color: accent,
+                size: 40,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
                   'Рабочее место кассира',
                   style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.25,
+                    height: 1.24,
                     color: cs.onSurface,
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  'На широком экране карточка документа разделена на две колонки: '
-                  'слева данные ЛС, таблица услуг и история, справа — панель операций с '
-                  'мгновенным предпросмотром «Было → Стало». На телефоне панель открывается '
-                  'снизу по нажатию на кнопку или на любую строку услуги.',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    height: 1.45,
-                    color: cs.onSurface.withAlpha(190),
-                  ),
-                ),
-              ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            _formatDisplayText(introText),
+            semanticsLabel: introText,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.48,
+              color: cs.onSurface.withAlpha(isDark ? 235 : 225),
             ),
           ),
         ],
@@ -153,19 +203,30 @@ class CashierHelpScreen extends StatelessWidget {
   ) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 10),
       child: Theme(
-        data: theme.copyWith(dividerColor: Colors.transparent),
+        data: theme.copyWith(
+          dividerColor: Colors.transparent,
+          listTileTheme: theme.listTileTheme.copyWith(
+            horizontalTitleGap: 10,
+            minLeadingWidth: 32,
+          ),
+        ),
         child: ExpansionTile(
-          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          leading: IosSquircleIcon(icon: icon, color: color, size: 34),
+          tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+          iconColor: secondaryColor,
+          collapsedIconColor: secondaryColor,
+          leading: IosSquircleIcon(icon: icon, color: color, size: 32),
           title: Text(
-            title,
+            _formatDisplayText(title),
+            semanticsLabel: title,
             style: TextStyle(
               fontWeight: FontWeight.w600,
               fontSize: 14.5,
+              height: 1.32,
               color: cs.onSurface,
             ),
           ),
@@ -237,8 +298,9 @@ class CashierHelpScreen extends StatelessWidget {
   Widget _step(BuildContext context, String num, String text) {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
+    final readableAccent = _readableAccent(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -252,14 +314,23 @@ class CashierHelpScreen extends StatelessWidget {
             ),
             child: Text(
               num,
-              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: accent),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: readableAccent,
+              ),
             ),
           ),
           const SizedBox(width: 9),
           Expanded(
             child: Text(
-              text,
-              style: TextStyle(fontSize: 13, height: 1.4, color: cs.onSurface.withAlpha(220)),
+              _formatDisplayText(text),
+              semanticsLabel: text,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.46,
+                color: cs.onSurface,
+              ),
             ),
           ),
         ],
@@ -268,16 +339,21 @@ class CashierHelpScreen extends StatelessWidget {
   }
 
   Widget _note(BuildContext context, String text) {
+    final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     return Container(
       margin: const EdgeInsets.only(top: 4),
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: accent.withAlpha(18),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: accent.withAlpha(65)),
       ),
-      child: Text(text, style: const TextStyle(fontSize: 12.5, height: 1.35)),
+      child: Text(
+        _formatDisplayText(text),
+        semanticsLabel: text,
+        style: TextStyle(fontSize: 13, height: 1.42, color: cs.onSurface),
+      ),
     );
   }
 }

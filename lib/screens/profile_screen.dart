@@ -320,8 +320,78 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return 'Устройство';
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  Color _readableTone(BuildContext context, Color color) {
+    if (Theme.of(context).brightness == Brightness.dark) {
+      if (color == AppTheme.primaryBlue) {
+        return Color.lerp(color, Colors.white, 0.40)!;
+      }
+      if (color == AppTheme.errorRed) {
+        return Color.lerp(color, Colors.white, 0.25)!;
+      }
+      return color;
+    }
+    return Color.lerp(color, Colors.black, 0.42)!;
+  }
+
+  Widget _sectionTitle(BuildContext context, String text) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          color: _secondaryTextColor(context),
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.6,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInfoRow(
+    BuildContext context, {
+    required String label,
+    required String value,
+    Color? valueColor,
+  }) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: _secondaryTextColor(context),
+              fontSize: 14.5,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                color: valueColor ?? onSurface,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final secondaryColor = _secondaryTextColor(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
@@ -332,7 +402,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             child: Text(
               'Выйти',
               style: TextStyle(
-                color: AppTheme.red(context),
+                color: _readableTone(context, AppTheme.red(context)),
                 fontSize: 15.5,
                 fontWeight: FontWeight.w600,
               ),
@@ -345,16 +415,24 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, stack) {
           final offline = ref.watch(isOfflineProvider);
-          return IosEmptyState(
-            icon: offline ? Icons.cloud_off_rounded : Icons.error_outline_rounded,
-            iconColor: offline ? AppTheme.orange(context) : AppTheme.red(context),
-            title: offline
-                ? 'На устройстве нет сохранённого профиля'
-                : 'Не удалось загрузить профиль',
-            subtitle: offline ? 'Подключитесь к сети, чтобы загрузить данные.' : null,
-            action: FilledButton(
-              onPressed: () => ref.invalidate(currentUserProvider),
-              child: const Text('Повторить'),
+          return LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: IosEmptyState(
+                  icon: offline ? Icons.cloud_off_rounded : Icons.error_outline_rounded,
+                  iconColor: offline ? AppTheme.orange(context) : AppTheme.red(context),
+                  title: offline
+                      ? 'На устройстве нет сохранённого профиля'
+                      : 'Не удалось загрузить профиль',
+                  subtitle: offline ? 'Подключитесь к сети, чтобы загрузить данные.' : null,
+                  subtitleColor: secondaryColor,
+                  action: FilledButton(
+                    onPressed: () => ref.invalidate(currentUserProvider),
+                    child: const Text('Повторить'),
+                  ),
+                ),
+              ),
             ),
           );
         },
@@ -367,7 +445,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final role = user.role;
     final fio = _buildFIO(user);
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = _secondaryTextColor(context);
     final accent = AppTheme.accent(context);
+    final readableAccent = _readableTone(context, accent);
 
     return Align(
       alignment: Alignment.topCenter,
@@ -439,14 +519,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                           : user.username,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: onSurface.withAlpha(145),
+                        color: secondaryColor,
                         fontSize: 13.5,
                       ),
                     ),
                     const SizedBox(height: 10),
                     IosStatusPill(
                       label: role.title,
-                      color: accent,
+                      color: readableAccent,
                       icon: Icons.verified_user_rounded,
                     ),
                   ],
@@ -456,28 +536,34 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               const SizedBox(height: 22),
 
               // ── Учетная запись ──
+              _sectionTitle(context, 'Учётная запись'),
               IosGroupedSection(
-                header: 'Учётная запись',
                 dividerIndent: 16,
                 children: [
-                  IosDetailRow(label: 'Логин', value: user.username),
-                  if (fio.isNotEmpty) IosDetailRow(label: 'ФИО', value: fio),
+                  _buildInfoRow(context, label: 'Логин', value: user.username),
+                  if (fio.isNotEmpty)
+                    _buildInfoRow(context, label: 'ФИО', value: fio),
                   if (user.position != null && user.position!.isNotEmpty)
-                    IosDetailRow(label: 'Должность', value: user.position!),
-                  IosDetailRow(label: 'Роль', value: role.title, valueColor: accent),
+                    _buildInfoRow(context, label: 'Должность', value: user.position!),
+                  _buildInfoRow(
+                    context,
+                    label: 'Роль',
+                    value: role.title,
+                    valueColor: readableAccent,
+                  ),
                 ],
               ),
 
               const SizedBox(height: 22),
 
               // ── Устройство ──
+              _sectionTitle(context, 'Устройство'),
               IosGroupedSection(
-                header: 'Устройство',
                 dividerIndent: 16,
                 children: [
-                  IosDetailRow(label: 'Модель', value: _deviceName),
+                  _buildInfoRow(context, label: 'Модель', value: _deviceName),
                   if (_deviceInfo != null)
-                    IosDetailRow(label: 'Тип', value: _deviceInfo!.deviceType),
+                    _buildInfoRow(context, label: 'Тип', value: _deviceInfo!.deviceType),
                   _buildDeviceIdRow(),
                 ],
               ),
@@ -485,18 +571,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               // ── Последнее местонахождение ──
               if (_lastPosition != null) ...[
                 const SizedBox(height: 22),
-                const IosSectionHeader('Последнее местонахождение'),
+                _sectionTitle(context, 'Последнее местонахождение'),
                 _buildLocationCard(),
               ],
 
               const SizedBox(height: 22),
 
               // ── Ваши права и доступ ──
+              _sectionTitle(context, 'Ваши права и доступ'),
               Builder(builder: (context) {
                 final perms = ref.watch(permissionStateProvider);
                 if (!perms.isLoaded) {
                   return IosGroupedSection(
-                    header: 'Ваши права и доступ',
                     dividerIndent: 16,
                     children: [
                       Padding(
@@ -533,7 +619,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 }
                 final orgFn = ref.watch(currentOrganizationFunctionProvider);
                 return IosGroupedSection(
-                  header: 'Ваши права и доступ',
                   dividerIndent: 16,
                   children: [
                     _buildPermissionRow('Просмотр инцидентов',
@@ -556,8 +641,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               const SizedBox(height: 22),
 
               // ── Безопасность и выход ──
+              _sectionTitle(context, 'Безопасность'),
               IosGroupedSection(
-                header: 'Безопасность',
                 children: [
                   IosNavTile(
                     icon: Icons.lock_reset_rounded,
@@ -625,6 +710,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           '${displayId.substring(0, 12)}…${displayId.substring(displayId.length - 12)}';
     }
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = _secondaryTextColor(context);
+    final readableAccent = _readableTone(context, AppTheme.accent(context));
 
     return InkWell(
       onTap: !hasId
@@ -651,27 +738,59 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            Text('Device ID',
-                style: TextStyle(color: onSurface.withAlpha(145), fontSize: 14.5)),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                shortId,
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                  color: hasId ? onSurface : onSurface.withAlpha(120),
-                  fontSize: 13,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final textScale = MediaQuery.textScalerOf(context).scale(13) / 13;
+            final stack = hasId && constraints.maxWidth < 310 * textScale;
+            if (stack) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Device ID',
+                    style: TextStyle(color: secondaryColor, fontSize: 14.5),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          shortId,
+                          style: TextStyle(color: onSurface, fontSize: 13),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Icon(Icons.copy_rounded, color: readableAccent, size: 17),
+                    ],
+                  ),
+                ],
+              );
+            }
+            return Row(
+              children: [
+                Text(
+                  'Device ID',
+                  style: TextStyle(color: secondaryColor, fontSize: 14.5),
                 ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            if (hasId) ...[
-              const SizedBox(width: 8),
-              Icon(Icons.copy_rounded, color: AppTheme.accent(context), size: 17),
-            ],
-          ],
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    shortId,
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      color: hasId ? onSurface : secondaryColor,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+                if (hasId) ...[
+                  const SizedBox(width: 8),
+                  Icon(Icons.copy_rounded, color: readableAccent, size: 17),
+                ],
+              ],
+            );
+          },
         ),
       ),
     );
@@ -722,6 +841,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Widget _buildPermissionRow(String label, bool allowed) {
+    final statusColor = _readableTone(
+      context,
+      allowed ? AppTheme.green(context) : AppTheme.red(context),
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       child: Row(
@@ -735,9 +858,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ),
             ),
           ),
+          const SizedBox(width: 10),
           IosStatusPill(
             label: allowed ? 'Разрешено' : 'Запрещено',
-            color: allowed ? AppTheme.green(context) : AppTheme.red(context),
+            color: statusColor,
           ),
         ],
       ),

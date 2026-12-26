@@ -523,34 +523,109 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             ? _originalValues
             : const <String, bool>{};
     final keys = saved.keys.toList()..sort();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Scaffold(
       appBar: AppBar(title: const Text('Права доступа')),
-      body: _withIdentity(IosAdaptiveBody(
-        child: ListView.builder(
-          itemCount: keys.length + 1,
-          itemBuilder: (context, index) {
-            if (index == 0) {
-              return Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(keys.isEmpty
-                    ? 'Права сотрудника появятся после подключения к серверу.'
-                    : 'Сохранённые права доступны только для чтения. Изменить их можно после подключения.'),
-              );
-            }
-            final key = keys[index - 1];
-            final enabled = saved[key] == true;
-            return ListTile(
-              leading: Icon(_categoryIcon(key.split('.').first)),
-              title: Text(_localizedCategory(key.split('.').first)),
-              subtitle: Text(_localizedAction(key)),
-              trailing: Icon(
-                enabled ? Icons.check_circle_outline : Icons.remove_circle_outline,
-                semanticLabel: enabled ? 'Разрешено' : 'Запрещено',
-              ),
-            );
-          },
+      body: _withIdentity(
+        Center(
+          child: IosAdaptiveBody(
+            child: keys.isEmpty
+                ? LayoutBuilder(
+                    builder: (context, constraints) => SingleChildScrollView(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight,
+                        ),
+                        child: IosEmptyState(
+                          icon: Icons.cloud_off_rounded,
+                          iconColor: AppTheme.orange(context),
+                          title: 'Права сотрудника',
+                          subtitle:
+                              'Права сотрудника появятся после подключения к серверу.',
+                          subtitleColor: secondaryColor,
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                    itemCount: keys.length + 1,
+                    itemBuilder: (context, index) {
+                      if (index == 0) {
+                        return IosGlassCard(
+                          tintColor: AppTheme.accent(context),
+                          padding: const EdgeInsets.all(14),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.info_outline_rounded,
+                                size: 18,
+                                color: isDark
+                                    ? AppTheme.accent(context)
+                                    : Color.lerp(
+                                        AppTheme.accent(context),
+                                        Colors.black,
+                                        0.35,
+                                      )!,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Сохранённые права доступны только для чтения. Изменить их можно после подключения.',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.38,
+                                    color: onSurface,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+                      final key = keys[index - 1];
+                      final allowed = saved[key] == true;
+                      final allowedColor = isDark
+                          ? AppTheme.green(context)
+                          : Color.lerp(
+                              AppTheme.green(context),
+                              Colors.black,
+                              0.42,
+                            )!;
+                      return ListTile(
+                        leading: Icon(
+                          _categoryIcon(key.split('.').first),
+                          color: secondaryColor,
+                        ),
+                        title: Text(
+                          _localizedAction(key),
+                          style: TextStyle(
+                            color: onSurface,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          _localizedCategory(key.split('.').first),
+                          style: TextStyle(color: secondaryColor),
+                        ),
+                        trailing: Icon(
+                          allowed
+                              ? Icons.check_circle_outline
+                              : Icons.remove_circle_outline,
+                          color: allowed ? allowedColor : secondaryColor,
+                          semanticLabel: allowed ? 'Разрешено' : 'Запрещено',
+                        ),
+                      );
+                    },
+                  ),
+          ),
         ),
-      )),
+      ),
     );
   }
 

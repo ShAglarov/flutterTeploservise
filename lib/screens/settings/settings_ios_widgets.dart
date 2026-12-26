@@ -64,12 +64,14 @@ class SettingsGlassGroup extends StatelessWidget {
   final List<Widget> children;
   final double dividerIndent;
   final EdgeInsetsGeometry? margin;
+  final String? footer;
 
   const SettingsGlassGroup({
     super.key,
     required this.children,
     this.dividerIndent = 60,
     this.margin,
+    this.footer,
   });
 
   @override
@@ -78,6 +80,8 @@ class SettingsGlassGroup extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final surface = Theme.of(context).colorScheme.surface;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(context);
+    final hasFooter = footer != null && footer!.isNotEmpty;
 
     return Container(
       margin: margin,
@@ -113,10 +117,138 @@ class SettingsGlassGroup extends StatelessWidget {
                 endIndent: 16,
               ),
           ],
+          if (hasFooter) ...[
+            Divider(
+              height: 0.75,
+              thickness: 0.75,
+              color: onSurface.withAlpha(isDark ? 22 : 16),
+            ),
+            Container(
+              width: double.infinity,
+              color: onSurface.withAlpha(isDark ? 12 : 7),
+              padding: const EdgeInsets.fromLTRB(14, 9, 14, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1.5),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 14.5,
+                      color: secondaryColor,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _settingsReadableText(
+                      context,
+                      footer!,
+                      style: TextStyle(
+                        color: secondaryColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
+}
+
+/// Контрастный вторичный цвет текста настроек для светлой и тёмной тем.
+Color settingsSecondaryTextColor(BuildContext context) {
+  return Theme.of(context).brightness == Brightness.dark
+      ? const Color(0xFFC7C7CC)
+      : const Color(0xFF484850);
+}
+
+final _settingsCodeHyphenRe = RegExp(
+  r'(\d)-([А-ЯЁа-яёA-Za-z0-9])|([А-ЯЁA-Z]{2,})-(\d)',
+);
+final _settingsPrepWordRe = RegExp(
+  r'(?<=^|[\s(«])(и|в|с|к|о|у|из|по|на|от|до|за|для|при|без) ([А-ЯЁа-яёA-Za-z0-9«».\-]{2,})(\u00A0)?',
+  caseSensitive: false,
+);
+final _settingsShortTailRe = RegExp(
+  r'([А-ЯЁа-яёA-Za-z0-9«».\-]+) ([A-Za-zА-ЯЁа-яё0-9«».\-]{1,8}[.!?]?)$',
+);
+
+/// Неразрывные связки для аккуратных переносов без изменения исходного текста.
+String _formatSettingsTypography(
+  String text, {
+  bool largeScale = false,
+  bool bindShortTail = true,
+}) {
+  var out = text
+      .replaceAll(' → ', '\u00A0→ ')
+      .replaceAll(' / ', '\u00A0/\u00A0')
+      .replaceAllMapped(
+        _settingsCodeHyphenRe,
+        (m) => m.group(1) != null
+            ? '${m.group(1)}\u2060-\u2060${m.group(2)}'
+            : '${m.group(3)}\u2060-\u2060${m.group(4)}',
+      );
+  if (bindShortTail) {
+    out = out.replaceAllMapped(_settingsShortTailRe, (m) {
+      final prev = m.group(1)!;
+      final tail = m.group(2)!;
+      if (largeScale && prev.length + 1 + tail.length > 17) {
+        return m.group(0)!;
+      }
+      return '$prev\u00A0$tail';
+    });
+  }
+  out = out.replaceAllMapped(_settingsPrepWordRe, (m) {
+    final prep = m.group(1)!;
+    final word = m.group(2)!;
+    final trailingNbsp = m.group(3) ?? '';
+    if (largeScale &&
+        (trailingNbsp.isNotEmpty || prep.length + 1 + word.length > 13)) {
+      return m.group(0)!;
+    }
+    return '$prep\u00A0$word$trailingNbsp';
+  });
+  return out;
+}
+
+/// Текст с неразрывными переносами и исходным `semanticsLabel` для поиска и тестов.
+Widget _settingsReadableText(
+  BuildContext context,
+  String text, {
+  required TextStyle style,
+  TextAlign? textAlign,
+  int? maxLines,
+  TextOverflow? overflow,
+  bool bindShortTail = true,
+}) {
+  final largeScale = MediaQuery.textScalerOf(context).scale(12.5) > 15.5;
+  final formatted = _formatSettingsTypography(
+    text,
+    largeScale: largeScale,
+    bindShortTail: bindShortTail,
+  );
+  if (formatted == text) {
+    return Text(
+      text,
+      style: style,
+      textAlign: textAlign,
+      maxLines: maxLines,
+      overflow: overflow,
+    );
+  }
+  return Text.rich(
+    TextSpan(text: formatted, semanticsLabel: text),
+    style: style,
+    textAlign: textAlign,
+    maxLines: maxLines,
+    overflow: overflow,
+  );
 }
 
 /// Заголовок подсекции в стиле iOS Settings.
@@ -127,16 +259,15 @@ class SettingsSectionLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
-          color: onSurface.withAlpha(135),
+          color: settingsSecondaryTextColor(context),
           fontSize: 12,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.6,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.5,
         ),
       ),
     );
@@ -151,14 +282,15 @@ class SettingsSectionFooter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 7, 16, 0),
-      child: Text(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      child: _settingsReadableText(
+        context,
         text,
         style: TextStyle(
-          color: onSurface.withAlpha(115),
-          fontSize: 12.5,
+          color: settingsSecondaryTextColor(context),
+          fontSize: 12,
+          fontWeight: FontWeight.w400,
           height: 1.35,
         ),
       ),
@@ -170,18 +302,108 @@ class SettingsSectionFooter extends StatelessWidget {
 /// новичок сразу понимает, для чего этот раздел и что в нём можно сделать.
 class SettingsCategoryIntroCard extends StatelessWidget {
   final SettingsCategory category;
+  final bool showTitle;
 
-  const SettingsCategoryIntroCard({super.key, required this.category});
+  const SettingsCategoryIntroCard({
+    super.key,
+    required this.category,
+    this.showTitle = true,
+  });
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final surface = Theme.of(context).colorScheme.surface;
+    final descriptionColor =
+        isDark ? const Color(0xFFD8D8DE) : const Color(0xFF3A3A42);
+
+    if (!showTitle) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 330;
+          return Container(
+            width: double.infinity,
+            padding: EdgeInsets.symmetric(
+              horizontal: narrow ? 12 : 14,
+              vertical: narrow ? 10 : 12,
+            ),
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: AppTheme.glassBorder(context),
+                width: 0.75,
+              ),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  category.color.withAlpha(isDark ? 30 : 18),
+                  surface,
+                ],
+                stops: const [0.0, 0.72],
+              ),
+            ),
+            child: narrow
+                ? IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          width: 3.5,
+                          decoration: BoxDecoration(
+                            color: category.color,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _settingsReadableText(
+                            context,
+                            category.introDescription,
+                            style: TextStyle(
+                              color: descriptionColor,
+                              fontSize: 12.5,
+                              height: 1.32,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      SettingsSquircleIcon(
+                        icon: category.icon,
+                        color: category.color,
+                        secondaryColor: category.secondaryColor,
+                        size: 36,
+                        iconSize: 20,
+                      ),
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: _settingsReadableText(
+                          context,
+                          category.introDescription,
+                          style: TextStyle(
+                            color: descriptionColor,
+                            fontSize: 13.5,
+                            height: 1.38,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+          );
+        },
+      );
+    }
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
       decoration: BoxDecoration(
         color: surface,
         borderRadius: BorderRadius.circular(22),
@@ -205,8 +427,8 @@ class SettingsCategoryIntroCard extends StatelessWidget {
             icon: category.icon,
             color: category.color,
             secondaryColor: category.secondaryColor,
-            size: 56,
-            iconSize: 30,
+            size: 52,
+            iconSize: 28,
           ),
           const SizedBox(height: 12),
           Text(
@@ -220,11 +442,12 @@ class SettingsCategoryIntroCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 6),
-          Text(
+          _settingsReadableText(
+            context,
             category.introDescription,
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: onSurface.withAlpha(155),
+              color: descriptionColor,
               fontSize: 13.5,
               height: 1.38,
             ),
@@ -248,6 +471,9 @@ class SettingsNavTile extends StatelessWidget {
   final bool showChevron;
   final bool isDestructive;
   final bool isSelected;
+  final bool relaxed;
+  final Color? subtitleStatusColor;
+  final bool splitStatusDescription;
   final VoidCallback? onTap;
 
   const SettingsNavTile({
@@ -263,100 +489,222 @@ class SettingsNavTile extends StatelessWidget {
     this.showChevron = true,
     this.isDestructive = false,
     this.isSelected = false,
+    this.relaxed = false,
+    this.subtitleStatusColor,
+    this.splitStatusDescription = false,
     this.onTap,
   });
+
+  Widget _buildSubtitle(
+    BuildContext context, {
+    required String text,
+    required Color subtitleColor,
+    required bool narrowTile,
+  }) {
+    final baseStyle = TextStyle(
+      color: subtitleColor,
+      fontSize: 12.5,
+      height: relaxed ? 1.34 : 1.25,
+    );
+    if (subtitleStatusColor != null) {
+      final largeScale = MediaQuery.textScalerOf(context).scale(12.5) > 15.5;
+      final sepIdx = splitStatusDescription ? text.indexOf(' · ') : -1;
+      if (sepIdx > 0) {
+        final statusPart = text.substring(0, sepIdx);
+        final descPart = text.substring(sepIdx + 3);
+        return Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: _formatSettingsTypography(
+                  statusPart,
+                  largeScale: largeScale,
+                  bindShortTail: false,
+                ),
+                semanticsLabel: '$statusPart · ',
+                style: baseStyle.copyWith(
+                  color: subtitleStatusColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              TextSpan(
+                text: '\n${_formatSettingsTypography(descPart, largeScale: largeScale)}',
+                semanticsLabel: descPart,
+                style: baseStyle,
+              ),
+            ],
+          ),
+          style: baseStyle,
+          maxLines: narrowTile ? null : 2,
+          overflow: narrowTile ? null : TextOverflow.ellipsis,
+        );
+      }
+      return _settingsReadableText(
+        context,
+        text,
+        maxLines: narrowTile ? null : 2,
+        overflow: narrowTile ? null : TextOverflow.ellipsis,
+        style: baseStyle.copyWith(
+          color: subtitleStatusColor,
+          fontWeight: FontWeight.w700,
+        ),
+      );
+    }
+    return _settingsReadableText(
+      context,
+      text,
+      maxLines: narrowTile ? null : 2,
+      overflow: narrowTile ? null : TextOverflow.ellipsis,
+      style: baseStyle,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(context);
     final accent = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
+    final hasTrailingText =
+        badgeCount <= 0 && trailingText != null && trailingText!.isNotEmpty;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 16.5;
 
     return Material(
       color: isSelected ? accent.withAlpha(isDark ? 36 : 22) : Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-          child: Row(
-            children: [
-              SettingsSquircleIcon(
-                icon: icon,
-                color: iconColor,
-                secondaryColor: secondaryIconColor,
-                size: 32,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final narrowTile = constraints.maxWidth < 310 || largeText;
+            final compactHorizontal = constraints.maxWidth < 310;
+            final stackTrailing = hasTrailingText && narrowTile;
+            final subtitleColor = relaxed
+                ? (isDark ? const Color(0xFFB8B8C2) : const Color(0xFF55555F))
+                : secondaryColor;
+            return Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: compactHorizontal ? 12 : 14,
+                vertical: relaxed ? 13 : 11,
               ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        color: isDestructive
-                            ? (isDark ? AppTheme.errorRed : AppTheme.errorRedLight)
-                            : onSurface,
-                        fontSize: 15.5,
-                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                        letterSpacing: -0.15,
-                      ),
+              child: Row(
+                children: [
+                  SettingsSquircleIcon(
+                    icon: icon,
+                    color: iconColor,
+                    secondaryColor: secondaryIconColor,
+                    size: 32,
+                  ),
+                  SizedBox(width: compactHorizontal ? 11 : 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (relaxed)
+                          _settingsReadableText(
+                            context,
+                            title,
+                            bindShortTail: false,
+                            style: TextStyle(
+                              color: isDestructive
+                                  ? (isDark ? AppTheme.errorRed : AppTheme.errorRedLight)
+                                  : onSurface,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.15,
+                              height: 1.28,
+                            ),
+                          )
+                        else
+                          Text(
+                            title,
+                            style: TextStyle(
+                              color: isDestructive
+                                  ? (isDark ? AppTheme.errorRed : AppTheme.errorRedLight)
+                                  : onSurface,
+                              fontSize: 15.5,
+                              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                              letterSpacing: -0.15,
+                            ),
+                          ),
+                        if (subtitle != null && subtitle!.isNotEmpty) ...[
+                          SizedBox(height: relaxed ? 6 : 2),
+                          _buildSubtitle(
+                            context,
+                            text: subtitle!,
+                            subtitleColor: subtitleColor,
+                            narrowTile: narrowTile,
+                          ),
+                        ],
+                        if (stackTrailing) ...[
+                          const SizedBox(height: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: onSurface.withAlpha(isDark ? 24 : 12),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: onSurface.withAlpha(isDark ? 34 : 22),
+                                width: 0.7,
+                              ),
+                            ),
+                            child: Text(
+                              trailingText!,
+                              style: TextStyle(
+                                color: secondaryColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    if (subtitle != null && subtitle!.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: onSurface.withAlpha(135),
-                          fontSize: 12.5,
-                          height: 1.25,
+                  ),
+                  if (badgeCount > 0) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: badgeIsError
+                            ? (isDark ? AppTheme.errorRed : AppTheme.errorRedLight)
+                            : accent,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        badgeCount > 99 ? '99+' : '$badgeCount',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                    ],
-                  ],
-                ),
-              ),
-              if (badgeCount > 0) ...[
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: badgeIsError
-                        ? (isDark ? AppTheme.errorRed : AppTheme.errorRedLight)
-                        : accent,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    badgeCount > 99 ? '99+' : '$badgeCount',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
                     ),
-                  ),
-                ),
-              ] else if (trailingText != null && trailingText!.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                Text(
-                  trailingText!,
-                  style: TextStyle(
-                    color: onSurface.withAlpha(125),
-                    fontSize: 13.5,
-                  ),
-                ),
-              ],
-              if (showChevron) ...[
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: onSurface.withAlpha(90),
-                  size: 20,
-                ),
-              ],
-            ],
-          ),
+                  ] else if (hasTrailingText && !stackTrailing) ...[
+                    const SizedBox(width: 10),
+                    Text(
+                      trailingText!,
+                      style: TextStyle(
+                        color: secondaryColor,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                  if (showChevron) ...[
+                    SizedBox(width: compactHorizontal ? 2 : 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: onSurface.withAlpha(isDark ? 150 : 135),
+                      size: compactHorizontal ? 18 : 20,
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -384,6 +732,7 @@ class SettingsSearchBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = settingsSecondaryTextColor(context);
     final accent = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
     final hasText = controller.text.isNotEmpty;
 
@@ -392,7 +741,7 @@ class SettingsSearchBar extends StatelessWidget {
         Expanded(
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            height: 44,
+            constraints: const BoxConstraints(minHeight: 44),
             decoration: BoxDecoration(
               color: isDark
                   ? Theme.of(context).colorScheme.surface
@@ -424,12 +773,12 @@ class SettingsSearchBar extends StatelessWidget {
                 filled: false,
                 hintText: 'Поиск по настройкам...',
                 hintStyle: TextStyle(
-                  color: onSurface.withAlpha(110),
+                  color: secondaryColor,
                   fontSize: 15,
                 ),
                 prefixIcon: Icon(
                   Icons.search_rounded,
-                  color: isSearching ? accent : onSurface.withAlpha(120),
+                  color: isSearching ? accent : secondaryColor,
                   size: 21,
                 ),
                 suffixIcon: hasText
@@ -437,7 +786,7 @@ class SettingsSearchBar extends StatelessWidget {
                         tooltip: 'Очистить',
                         icon: Icon(
                           Icons.cancel_rounded,
-                          color: onSurface.withAlpha(115),
+                          color: secondaryColor,
                           size: 19,
                         ),
                         onPressed: () {

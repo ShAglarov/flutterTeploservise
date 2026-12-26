@@ -87,6 +87,53 @@ class _DebtRecoveryGuideScreenState
     Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
   }
 
+  static final _digitGroupRe = RegExp(r'(?<=\d) (?=\d{3}\b)');
+  static final _currencySpaceRe = RegExp(r'(?<=\d) (?=₽|%)');
+  static final _legalAbbrRe = RegExp(r'\b(ст\.|ч\.|п\.|пп\.|подп\.|№) ');
+
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _readableAccent(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
+  }
+
+  Color _inkColor(BuildContext context, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Color.alphaBlend(
+      isDark ? Colors.white.withAlpha(64) : Colors.black.withAlpha(112),
+      color.withAlpha(255),
+    );
+  }
+
+  String _formatGuideText(String text) {
+    return text
+        .replaceAll(_digitGroupRe, '\u00A0')
+        .replaceAll(_currencySpaceRe, '\u00A0')
+        .replaceAllMapped(_legalAbbrRe, (m) => '${m.group(1)}\u00A0')
+        .replaceAll(' → ', '\u00A0→ ')
+        .replaceAll(' — ', '\u00A0— ');
+  }
+
+  Widget _groupHeader(BuildContext context, String text) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          color: _secondaryTextColor(context),
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.6,
+          height: 1.35,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
@@ -99,19 +146,26 @@ class _DebtRecoveryGuideScreenState
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
+    final isNarrow = MediaQuery.sizeOf(context).width < 360;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Как взыскать долг: инструкция'),
       ),
-      body: Center(
+      body: SizedBox.expand(
         child: IosAdaptiveBody(
+          maxWidth: 780,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+            padding: EdgeInsets.fromLTRB(
+              isNarrow ? 12 : 16,
+              12,
+              isNarrow ? 12 : 16,
+              36,
+            ),
             children: [
               _heroCard(context),
               const SizedBox(height: 18),
-              const IosSectionHeader('Пошаговый порядок (от долга до денег на счёте)'),
+              _groupHeader(context, 'Пошаговый порядок (от долга до денег на счёте)'),
               _section(
                 context,
                 icon: Icons.tune_rounded,
@@ -398,7 +452,7 @@ class _DebtRecoveryGuideScreenState
                 ],
               ),
               const SizedBox(height: 14),
-              const IosSectionHeader('Судебная практика и карта приложения'),
+              _groupHeader(context, 'Судебная практика и карта приложения'),
               _section(
                 context,
                 icon: Icons.gavel_rounded,
@@ -502,7 +556,12 @@ class _DebtRecoveryGuideScreenState
 
   Widget _heroCard(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final indigo = AppTheme.systemIndigo;
+    const heroText =
+        'Судебный приказ выносится мировым судьёй за 10 дней БЕЗ заседаний '
+        'и вызовов сторон (ст. 126 ГПК РФ), если сумма «долг + пени» до 500 000 ₽ '
+        'и пакет документов собран без ошибок. Ниже — весь путь по шагам.';
     return IosGlassCard(
       tintColor: indigo,
       padding: const EdgeInsets.all(16),
@@ -510,65 +569,62 @@ class _DebtRecoveryGuideScreenState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               IosSquircleIcon(
                 icon: Icons.balance_rounded,
                 color: indigo,
-                size: 42,
+                size: 40,
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Взыскание долгов по ЖКУ с нуля',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.25,
-                        color: cs.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      'Судебный приказ выносится мировым судьёй за 10 дней БЕЗ заседаний '
-                      'и вызовов сторон (ст. 126 ГПК РФ), если сумма «долг + пени» до 500 000 ₽ '
-                      'и пакет документов собран без ошибок. Ниже — весь путь по шагам.',
-                      style: TextStyle(
-                        fontSize: 13,
-                        height: 1.42,
-                        color: cs.onSurface.withAlpha(195),
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  'Взыскание долгов по ЖКУ с нуля',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.25,
+                    height: 1.24,
+                    color: cs.onSurface,
+                  ),
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          Text(
+            _formatGuideText(heroText),
+            semanticsLabel: heroText,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.46,
+              color: cs.onSurface.withAlpha(isDark ? 235 : 225),
+            ),
+          ),
           const SizedBox(height: 12),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 7,
+            runSpacing: 7,
             children: _roadmapSteps
                 .map(
                   (label) => Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
+                      horizontal: 9,
+                      vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: indigo.withAlpha(24),
+                      color: indigo.withAlpha(isDark ? 36 : 24),
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: indigo.withAlpha(60)),
+                      border: Border.all(
+                        color: indigo.withAlpha(isDark ? 95 : 70),
+                      ),
                     ),
                     child: Text(
                       label,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: cs.onSurface.withAlpha(220),
+                        color: cs.onSurface,
                       ),
                     ),
                   ),
@@ -591,28 +647,42 @@ class _DebtRecoveryGuideScreenState
   }) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 10),
       child: Theme(
-        data: theme.copyWith(dividerColor: Colors.transparent),
+        data: theme.copyWith(
+          dividerColor: Colors.transparent,
+          listTileTheme: theme.listTileTheme.copyWith(
+            horizontalTitleGap: 10,
+            minLeadingWidth: 32,
+          ),
+        ),
         child: ExpansionTile(
           initiallyExpanded: initiallyExpanded,
-          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          childrenPadding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          leading: IosSquircleIcon(icon: icon, color: color, size: 34),
+          tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+          iconColor: _readableAccent(context),
+          collapsedIconColor: secondaryColor,
+          leading: IosSquircleIcon(icon: icon, color: color, size: 32),
           title: Text(
             title,
             style: TextStyle(
               fontWeight: FontWeight.w600,
               fontSize: 14.5,
+              height: 1.3,
               color: cs.onSurface,
             ),
           ),
-          subtitle: Text(
-            subtitle,
-            style: TextStyle(
-              fontSize: 12,
-              color: cs.onSurface.withAlpha(155),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                color: secondaryColor,
+              ),
             ),
           ),
           children: children,
@@ -625,8 +695,9 @@ class _DebtRecoveryGuideScreenState
     final cs = Theme.of(context).colorScheme;
     final isWarn = num == '!';
     final badgeColor = isWarn ? AppTheme.red(context) : AppTheme.accent(context);
+    final ink = _inkColor(context, badgeColor);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.only(bottom: 11),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -641,20 +712,21 @@ class _DebtRecoveryGuideScreenState
             child: Text(
               num,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12,
                 fontWeight: FontWeight.w800,
-                color: badgeColor,
+                color: ink,
               ),
             ),
           ),
           const SizedBox(width: 9),
           Expanded(
             child: Text(
-              text,
+              _formatGuideText(text),
+              semanticsLabel: text,
               style: TextStyle(
-                fontSize: 13,
-                height: 1.42,
-                color: cs.onSurface.withAlpha(225),
+                fontSize: 13.5,
+                height: 1.46,
+                color: cs.onSurface,
               ),
             ),
           ),
@@ -670,44 +742,75 @@ class _DebtRecoveryGuideScreenState
     VoidCallback? onAction,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final accent = AppTheme.accent(context);
-    return Container(
-      margin: const EdgeInsets.only(left: 31, bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: AppTheme.subtleFill(context),
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: cs.outlineVariant.withAlpha(110)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.near_me_rounded, size: 15, color: accent),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              path,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: cs.onSurface.withAlpha(210),
-              ),
+    final accent = _readableAccent(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final stackAction = width < 460 || textScale >= 1.25;
+    final hasAction = actionLabel != null && onAction != null;
+    final pathRow = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(Icons.near_me_rounded, size: 15, color: accent),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            _formatGuideText(path),
+            semanticsLabel: path,
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.38,
+              fontWeight: FontWeight.w600,
+              color: cs.onSurface,
             ),
           ),
-          if (actionLabel != null && onAction != null) ...[
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: onAction,
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: Text(actionLabel, style: const TextStyle(fontSize: 12)),
+        ),
+      ],
+    );
+    final actionBtn = hasAction
+        ? TextButton(
+            onPressed: onAction,
+            style: TextButton.styleFrom(
+              foregroundColor: accent,
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              minimumSize: const Size(44, 36),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-          ],
-        ],
+            child: Text(
+              actionLabel,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+          )
+        : null;
+    return Container(
+      margin: EdgeInsets.only(left: stackAction ? 0 : 31, bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant.withAlpha(130)),
       ),
+      child: stackAction && actionBtn != null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                pathRow,
+                const SizedBox(height: 6),
+                Align(alignment: Alignment.centerRight, child: actionBtn),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: pathRow),
+                if (actionBtn != null) ...[
+                  const SizedBox(width: 8),
+                  actionBtn,
+                ],
+              ],
+            ),
     );
   }
 
@@ -717,23 +820,29 @@ class _DebtRecoveryGuideScreenState
     required Color color,
     required IconData icon,
   }) {
+    final cs = Theme.of(context).colorScheme;
+    final ink = _inkColor(context, color);
     return Container(
-      margin: const EdgeInsets.only(top: 4),
-      padding: const EdgeInsets.all(11),
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: color.withAlpha(18),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withAlpha(70)),
+        border: Border.all(color: color.withAlpha(75)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 18, color: color),
-          const SizedBox(width: 8),
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icon, size: 18, color: ink),
+          ),
+          const SizedBox(width: 9),
           Expanded(
             child: Text(
-              text,
-              style: const TextStyle(fontSize: 12.5, height: 1.4),
+              _formatGuideText(text),
+              semanticsLabel: text,
+              style: TextStyle(fontSize: 13, height: 1.44, color: cs.onSurface),
             ),
           ),
         ],
@@ -749,7 +858,9 @@ class _DebtRecoveryGuideScreenState
     final (title, hint, fromApp) = item;
     final checked = _checkedDocs.contains(index);
     final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     final tagColor = fromApp ? AppTheme.green(context) : AppTheme.orange(context);
+    final tagInk = _inkColor(context, tagColor);
 
     return InkWell(
       borderRadius: BorderRadius.circular(10),
@@ -761,7 +872,7 @@ class _DebtRecoveryGuideScreenState
         }
       }),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.symmetric(vertical: 7),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -770,7 +881,7 @@ class _DebtRecoveryGuideScreenState
                   ? Icons.check_box_rounded
                   : Icons.check_box_outline_blank_rounded,
               size: 21,
-              color: checked ? AppTheme.green(context) : cs.onSurface.withAlpha(130),
+              color: checked ? AppTheme.green(context) : secondaryColor,
             ),
             const SizedBox(width: 9),
             Expanded(
@@ -785,19 +896,18 @@ class _DebtRecoveryGuideScreenState
                       Text(
                         title,
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
+                          height: 1.35,
                           fontWeight: FontWeight.w600,
                           decoration:
                               checked ? TextDecoration.lineThrough : null,
-                          color: checked
-                              ? cs.onSurface.withAlpha(130)
-                              : cs.onSurface,
+                          color: checked ? secondaryColor : cs.onSurface,
                         ),
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
+                          horizontal: 7,
+                          vertical: 2.5,
                         ),
                         decoration: BoxDecoration(
                           color: tagColor.withAlpha(24),
@@ -806,21 +916,22 @@ class _DebtRecoveryGuideScreenState
                         child: Text(
                           fromApp ? 'Из приложения' : 'Собрать организации',
                           style: TextStyle(
-                            fontSize: 10.5,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w700,
-                            color: tagColor,
+                            color: tagInk,
                           ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(
-                    hint,
+                    _formatGuideText(hint),
+                    semanticsLabel: hint,
                     style: TextStyle(
-                      fontSize: 12,
-                      height: 1.35,
-                      color: cs.onSurface.withAlpha(165),
+                      fontSize: 12.5,
+                      height: 1.38,
+                      color: secondaryColor,
                     ),
                   ),
                 ],
@@ -839,53 +950,74 @@ class _DebtRecoveryGuideScreenState
     required VoidCallback? onOpen,
   }) {
     final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final accent = _readableAccent(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final stackAction = width < 460 || textScale >= 1.25;
+    final info = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: 13.5,
+            height: 1.35,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _formatGuideText(path),
+          semanticsLabel: path,
+          style: TextStyle(
+            fontSize: 12.5,
+            height: 1.38,
+            color: secondaryColor,
+          ),
+        ),
+      ],
+    );
+    final openBtn = onOpen != null
+        ? OutlinedButton(
+            onPressed: onOpen,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: accent,
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(44, 36),
+            ),
+            child: const Text('Открыть', style: TextStyle(fontSize: 12.5)),
+          )
+        : null;
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(10),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: AppTheme.subtleFill(context),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: cs.outlineVariant.withAlpha(100)),
+        border: Border.all(color: cs.outlineVariant.withAlpha(120)),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      child: stackAction && openBtn != null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  path,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: cs.onSurface.withAlpha(165),
-                  ),
-                ),
+                info,
+                const SizedBox(height: 8),
+                Align(alignment: Alignment.centerRight, child: openBtn),
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: info),
+                if (openBtn != null) ...[
+                  const SizedBox(width: 10),
+                  openBtn,
+                ],
               ],
             ),
-          ),
-          if (onOpen != null) ...[
-            const SizedBox(width: 8),
-            OutlinedButton(
-              onPressed: onOpen,
-              style: OutlinedButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              ),
-              child: const Text('Открыть', style: TextStyle(fontSize: 12)),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }

@@ -160,11 +160,205 @@ class _HouseExportScreenState extends ConsumerState<HouseExportScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final screenSize = MediaQuery.sizeOf(context);
+    final shortScreen = screenSize.height < 460;
+    final horizontalFooter = shortScreen && screenSize.width >= 440;
+    final scrollWithFooter = shortScreen && screenSize.width < 440;
+    final secondaryText =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF45454D);
+    final disabledBg =
+        isDark ? const Color(0xFF2C3440) : const Color(0xFFE3E7EE);
+    final disabledFg =
+        isDark ? const Color(0xFFB8BFC9) : const Color(0xFF494E57);
+    final disabledBorder = cs.outlineVariant.withAlpha(isDark ? 120 : 170);
+    final headerTileBg = isDark
+        ? cs.surfaceContainerHighest.withAlpha(115)
+        : const Color(0xFFF1F4F9);
+    final dividerColor = cs.outlineVariant.withAlpha(isDark ? 120 : 175);
+    final itemDividerColor = cs.outlineVariant.withAlpha(isDark ? 70 : 95);
+
     final offline = ref.watch(isOfflineProvider);
     final noOrganization = ref.watch(currentOrganizationProvider) == null;
     final blocked = _expired || !_allowed(ref.watch(permissionStateProvider));
     final busy = _request != null;
     final all = _selected.length == _kinds.length;
+
+    final statusText = busy
+        ? _saving
+              ? 'Сохранение файла…'
+              : _percent == null
+              ? 'Сервер готовит файл…'
+              : 'Загружено $_percent %'
+        : offline
+        ? 'Для выгрузки подключитесь к сети.'
+        : _message ??
+              'Выбрано категорий — ${_selected.length} из ${_kinds.length}';
+
+    final actionButton = busy
+        ? OutlinedButton(
+            style: OutlinedButton.styleFrom(
+              minimumSize: Size(0, shortScreen ? 42 : 48),
+              padding: EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: shortScreen ? 8 : 12,
+              ),
+            ),
+            onPressed: _saving ? null : _cancel,
+            child: const Text('Отменить'),
+          )
+        : FilledButton.icon(
+            style: FilledButton.styleFrom(
+              minimumSize: Size(0, shortScreen ? 42 : 48),
+              padding: EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: shortScreen ? 8 : 12,
+              ),
+              disabledBackgroundColor: disabledBg,
+              disabledForegroundColor: disabledFg,
+            ).copyWith(
+              side: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.disabled)
+                    ? BorderSide(color: disabledBorder, width: 1)
+                    : BorderSide.none,
+              ),
+            ),
+            icon: const Icon(Icons.download_rounded),
+            label: const Text('Сохранить Excel'),
+            onPressed: offline || _selected.isEmpty ? null : _export,
+          );
+
+    final statusLabel = Text(
+      statusText,
+      textAlign: horizontalFooter ? TextAlign.start : TextAlign.center,
+      style: TextStyle(
+        fontSize: 13.5,
+        height: 1.35,
+        color: secondaryText,
+      ),
+    );
+
+    final footerContent = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (busy) ...[
+          LinearProgressIndicator(
+            value: _percent == null ? null : _percent! / 100,
+          ),
+          SizedBox(height: shortScreen ? 6 : 8),
+        ],
+        if (horizontalFooter)
+          Row(
+            children: [
+              Expanded(child: statusLabel),
+              const SizedBox(width: 12),
+              Flexible(fit: FlexFit.loose, child: actionButton),
+            ],
+          )
+        else ...[
+          statusLabel,
+          const SizedBox(height: 8),
+          actionButton,
+        ],
+      ],
+    );
+
+    final tileVisualDensity = VisualDensity(
+      horizontal: -2,
+      vertical: shortScreen ? -2 : -1,
+    );
+    final entries = _kinds.entries.toList(growable: false);
+
+    final listChildren = <Widget>[
+      Text(
+        'В файл XLSX попадут только доступные вам дома текущей организации. Выберите одну или несколько категорий.',
+        style: TextStyle(
+          fontSize: 14,
+          height: 1.38,
+          color: secondaryText,
+        ),
+      ),
+      SizedBox(height: shortScreen ? 8 : 12),
+      Card(
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        child: ListTileTheme.merge(
+          horizontalTitleGap: 4,
+          minLeadingWidth: 24,
+          minVerticalPadding: shortScreen ? 4 : 6,
+          child: Column(
+            children: [
+              CheckboxListTile(
+                tileColor: headerTileBg,
+                contentPadding: const EdgeInsets.fromLTRB(8, 2, 12, 2),
+                dense: shortScreen,
+                visualDensity: tileVisualDensity,
+                title: Text(
+                  'Все категории',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
+                  ),
+                ),
+                value: all
+                    ? true
+                    : _selected.isEmpty
+                    ? false
+                    : null,
+                tristate: true,
+                controlAffinity: ListTileControlAffinity.leading,
+                onChanged: busy
+                    ? null
+                    : (_) => setState(() {
+                        _message = null;
+                        if (all) {
+                          _selected.clear();
+                        } else {
+                          _selected.addAll(_kinds.keys);
+                        }
+                      }),
+              ),
+              Divider(height: 1, thickness: 1, color: dividerColor),
+              for (var i = 0; i < entries.length; i++) ...[
+                if (i > 0)
+                  Divider(
+                    height: 1,
+                    thickness: 0.6,
+                    indent: 52,
+                    color: itemDividerColor,
+                  ),
+                CheckboxListTile(
+                  contentPadding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
+                  dense: shortScreen,
+                  visualDensity: tileVisualDensity,
+                  title: Text(entries[i].value),
+                  value: _selected.contains(entries[i].key),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  onChanged: busy
+                      ? null
+                      : (checked) => setState(() {
+                          _message = null;
+                          if (checked == true) {
+                            _selected.add(entries[i].key);
+                          } else {
+                            _selected.remove(entries[i].key);
+                          }
+                        }),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      if (scrollWithFooter) ...[
+        const SizedBox(height: 12),
+        footerContent,
+      ],
+    ];
+
     return Scaffold(
       appBar: AppBar(
         title: const FittedBox(
@@ -177,12 +371,17 @@ class _HouseExportScreenState extends ConsumerState<HouseExportScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
             child: blocked || noOrganization
-                ? Padding(
+                ? SingleChildScrollView(
                     padding: const EdgeInsets.all(24),
                     child: Text(
                       blocked
                           ? 'Доступ изменился. Откройте выгрузку заново.'
                           : 'Для выгрузки нужна текущая организация.',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        height: 1.4,
+                        color: cs.onSurface,
+                      ),
                     ),
                   )
                 : Column(
@@ -190,105 +389,34 @@ class _HouseExportScreenState extends ConsumerState<HouseExportScreen> {
                     children: [
                       Expanded(
                         child: ListView(
-                          padding: const EdgeInsets.all(16),
-                          children: [
-                            const Text(
-                              'В файл XLSX попадут только доступные вам дома текущей организации. Выберите одну или несколько категорий.',
-                            ),
-                            const SizedBox(height: 12),
-                            Card(
-                              margin: EdgeInsets.zero,
-                              clipBehavior: Clip.antiAlias,
-                              child: Column(
-                                children: [
-                                  CheckboxListTile(
-                                    title: const Text('Все категории'),
-                                    value: all
-                                        ? true
-                                        : _selected.isEmpty
-                                        ? false
-                                        : null,
-                                    tristate: true,
-                                    controlAffinity:
-                                        ListTileControlAffinity.leading,
-                                    onChanged: busy
-                                        ? null
-                                        : (_) => setState(() {
-                                            _message = null;
-                                            if (all) {
-                                              _selected.clear();
-                                            } else {
-                                              _selected.addAll(_kinds.keys);
-                                            }
-                                          }),
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            shortScreen ? 8 : 14,
+                            16,
+                            shortScreen ? 8 : 16,
+                          ),
+                          children: listChildren,
+                        ),
+                      ),
+                      if (!scrollWithFooter)
+                        DecoratedBox(
+                          decoration: horizontalFooter
+                              ? BoxDecoration(
+                                  border: Border(
+                                    top: BorderSide(color: dividerColor),
                                   ),
-                                  const Divider(height: 1),
-                                  for (final entry in _kinds.entries)
-                                    CheckboxListTile(
-                                      title: Text(entry.value),
-                                      value: _selected.contains(entry.key),
-                                      controlAffinity:
-                                          ListTileControlAffinity.leading,
-                                      onChanged: busy
-                                          ? null
-                                          : (checked) => setState(() {
-                                              _message = null;
-                                              if (checked == true) {
-                                                _selected.add(entry.key);
-                                              } else {
-                                                _selected.remove(entry.key);
-                                              }
-                                            }),
-                                    ),
-                                ],
-                              ),
+                                )
+                              : const BoxDecoration(),
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              16,
+                              horizontalFooter ? 6 : 8,
+                              16,
+                              horizontalFooter ? 6 : 12,
                             ),
-                          ],
+                            child: footerContent,
+                          ),
                         ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (busy) ...[
-                              LinearProgressIndicator(
-                                value: _percent == null
-                                    ? null
-                                    : _percent! / 100,
-                              ),
-                              const SizedBox(height: 8),
-                            ],
-                            Text(
-                              busy
-                                  ? _saving
-                                        ? 'Сохранение файла…'
-                                        : _percent == null
-                                        ? 'Сервер готовит файл…'
-                                        : 'Загружено $_percent %'
-                                  : offline
-                                  ? 'Для выгрузки подключитесь к сети.'
-                                  : _message ??
-                                        'Выбрано категорий — ${_selected.length} из ${_kinds.length}',
-                              textAlign: TextAlign.center,
-                            ),
-                            const SizedBox(height: 8),
-                            if (busy)
-                              OutlinedButton(
-                                onPressed: _saving ? null : _cancel,
-                                child: const Text('Отменить'),
-                              )
-                            else
-                              FilledButton.icon(
-                                icon: const Icon(Icons.download_rounded),
-                                label: const Text('Сохранить Excel'),
-                                onPressed: offline || _selected.isEmpty
-                                    ? null
-                                    : _export,
-                              ),
-                          ],
-                        ),
-                      ),
                     ],
                   ),
           ),
