@@ -31,6 +31,10 @@ class OrganizationFunctionSelector extends StatelessWidget {
   final ValueChanged<OrganizationFunction>? onChanged;
   final bool isSaving;
   final bool showDescriptions;
+  final Color? introColor;
+  final Color? descriptionColor;
+  final double? descriptionFontSize;
+  final Color Function(BuildContext, OrganizationFunction)? colorResolver;
 
   const OrganizationFunctionSelector({
     super.key,
@@ -38,6 +42,10 @@ class OrganizationFunctionSelector extends StatelessWidget {
     this.onChanged,
     this.isSaving = false,
     this.showDescriptions = true,
+    this.introColor,
+    this.descriptionColor,
+    this.descriptionFontSize,
+    this.colorResolver,
   });
 
   @override
@@ -57,7 +65,7 @@ class OrganizationFunctionSelector extends StatelessWidget {
             'дома, снятые по этой причине, вернутся на баланс. '
             'Ручное решение о снятии или возврате сохраняется.',
             style: TextStyle(
-              color: cs.onSurfaceVariant,
+              color: introColor ?? cs.onSurfaceVariant,
               fontSize: 13,
               height: 1.35,
             ),
@@ -85,7 +93,9 @@ class OrganizationFunctionSelector extends StatelessWidget {
     required bool enabled,
     required ColorScheme cs,
   }) {
-    final color = organizationFunctionColor(context, fn);
+    final color = colorResolver != null
+        ? colorResolver!(context, fn)
+        : organizationFunctionColor(context, fn);
     final icon = organizationFunctionIcon(fn);
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -156,7 +166,9 @@ class OrganizationFunctionSelector extends StatelessWidget {
                             size: 20,
                             color: selected
                                 ? color
-                                : cs.onSurface.withAlpha(85),
+                                : (descriptionColor != null
+                                    ? cs.onSurface.withAlpha(120)
+                                    : cs.onSurface.withAlpha(85)),
                           ),
                       ],
                     ),
@@ -165,9 +177,9 @@ class OrganizationFunctionSelector extends StatelessWidget {
                       Text(
                         fn.description,
                         style: TextStyle(
-                          color: cs.onSurface.withAlpha(155),
-                          fontSize: 12.2,
-                          height: 1.32,
+                          color: descriptionColor ?? cs.onSurface.withAlpha(155),
+                          fontSize: descriptionFontSize ?? 12.2,
+                          height: 1.35,
                         ),
                       ),
                     ],

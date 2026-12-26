@@ -73,13 +73,34 @@ class FieldUpdatePolicyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
+    final secondary = dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
     final entities = schema.entitiesForScenario(scenarioTag);
     final counts = policy.countModes(entities);
 
-    final summaryText =
-        'Перезаписать: ${counts.overwrite} · Если пусто: ${counts.fillEmpty} · Не менять: ${counts.skip}';
+    final summaryStyle = TextStyle(
+      fontSize: 13,
+      height: 1.38,
+      fontWeight: FontWeight.w500,
+      fontFeatures: const [FontFeature.tabularFigures()],
+      color: secondary,
+    );
+    final summaryItems = <(String, String)>[
+      (
+        'Перезаписать:\u00a0${counts.overwrite}',
+        'Перезаписать: ${counts.overwrite}',
+      ),
+      (
+        'Если\u00a0пусто:\u00a0${counts.fillEmpty}',
+        'Если пусто: ${counts.fillEmpty}',
+      ),
+      (
+        'Не\u00a0менять:\u00a0${counts.skip}',
+        'Не менять: ${counts.skip}',
+      ),
+    ];
 
     return IosGlassCard(
       tintColor: counts.overwrite > 0 ? orange : null,
@@ -96,26 +117,13 @@ class FieldUpdatePolicyCard extends StatelessWidget {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Политика обновления полей',
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                        color: cs.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      summaryText,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: cs.onSurface.withAlpha(155),
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  'Политика обновления полей',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
                 ),
               ),
               if (onSaveProfile != null)
@@ -128,19 +136,42 @@ class FieldUpdatePolicyCard extends StatelessWidget {
                 ),
             ],
           ),
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: AppTheme.subtleFill(context),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Wrap(
+              spacing: 14,
+              runSpacing: 4,
+              children: [
+                for (final (display, semantic) in summaryItems)
+                  Text(
+                    display,
+                    semanticsLabel: semantic,
+                    style: summaryStyle,
+                  ),
+              ],
+            ),
+          ),
           const SizedBox(height: 10),
           // Пресеты + сохранённые профили
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final preset in _sortedPresets)
                 ChoiceChip(
                   key: ValueKey('policy_preset_${preset.id}'),
                   selected: policy.presetId == preset.id,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                   label: Text(
                     preset.label,
-                    style: const TextStyle(fontSize: 12),
+                    style: const TextStyle(fontSize: 12.5),
                   ),
                   visualDensity: VisualDensity.compact,
                   onSelected: enabled ? (_) => _applyPreset(preset) : null,
@@ -149,9 +180,11 @@ class FieldUpdatePolicyCard extends StatelessWidget {
                 InputChip(
                   key: ValueKey('policy_saved_${profile.id}'),
                   avatar: const Icon(Icons.bookmark_rounded, size: 15),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                   label: Text(
                     profile.name,
-                    style: const TextStyle(fontSize: 12),
+                    style: const TextStyle(fontSize: 12.5),
                   ),
                   visualDensity: VisualDensity.compact,
                   onPressed: enabled
@@ -171,13 +204,13 @@ class FieldUpdatePolicyCard extends StatelessWidget {
                 final activePreset = schema.presetById(policy.presetId!);
                 if (activePreset == null) return const SizedBox.shrink();
                 return Padding(
-                  padding: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.only(top: 10),
                   child: Text(
                     activePreset.description,
                     style: TextStyle(
-                      fontSize: 11.5,
-                      height: 1.35,
-                      color: cs.onSurface.withAlpha(160),
+                      fontSize: 12.5,
+                      height: 1.38,
+                      color: secondary,
                     ),
                   ),
                 );
@@ -196,7 +229,7 @@ class FieldUpdatePolicyCard extends StatelessWidget {
               title: Text(
                 'Настроить по каждому полю',
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w600,
                   color: accent,
                 ),
@@ -204,8 +237,9 @@ class FieldUpdatePolicyCard extends StatelessWidget {
               subtitle: Text(
                 'Пустые ячейки из файла никогда не стирают значения в базе',
                 style: TextStyle(
-                  fontSize: 11,
-                  color: cs.onSurface.withAlpha(135),
+                  fontSize: 12.5,
+                  height: 1.38,
+                  color: secondary,
                 ),
               ),
               children: [

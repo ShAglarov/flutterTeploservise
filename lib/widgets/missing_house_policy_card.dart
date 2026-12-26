@@ -48,7 +48,10 @@ class MissingHousePolicyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final orange = AppTheme.orange(context);
+    final warningText = dark ? orange : const Color(0xFFB25000);
+    final secondary = dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
     final accent = AppTheme.accent(context);
     final needsBoiler = missing.createMissingHouses &&
         missing.requireBoilerHouseForNewHouse &&
@@ -62,6 +65,7 @@ class MissingHousePolicyCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               IosSquircleIcon(
                 icon: Icons.apartment_rounded,
@@ -87,8 +91,9 @@ class MissingHousePolicyCard extends StatelessWidget {
                           ? 'Автосоздание отсутствующих домов включено'
                           : 'Строгий порядок: отсутствующие дома не создаются',
                       style: TextStyle(
-                        fontSize: 11.5,
-                        color: cs.onSurface.withAlpha(155),
+                        fontSize: 13,
+                        height: 1.38,
+                        color: secondary,
                       ),
                     ),
                   ],
@@ -97,11 +102,17 @@ class MissingHousePolicyCard extends StatelessWidget {
             ],
           ),
           if (showCreateHousesToggle) ...[
-            const SizedBox(height: 6),
+            Divider(
+              height: 12,
+              thickness: 0.75,
+              color: AppTheme.glassBorder(context),
+            ),
             SwitchListTile.adaptive(
               key: const ValueKey('missing_houses_create_switch'),
               contentPadding: EdgeInsets.zero,
+              horizontalTitleGap: 8,
               dense: true,
+              visualDensity: VisualDensity.compact,
               value: missing.createMissingHouses,
               onChanged: enabled
                   ? (v) => onMissingChanged(
@@ -115,19 +126,31 @@ class MissingHousePolicyCard extends StatelessWidget {
                 'Создавать отсутствующие дома (МКД)',
                 style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
               ),
-              subtitle: Text(
-                missing.createMissingHouses
-                    ? 'Новые дома будут созданы с привязкой к выбранной котельной. '
-                        'После проверки (Dry-Run) можно назначить котельную каждому дому отдельно.'
-                    : 'Рекомендуется: неизвестные адреса пропускаются и показываются в предпросмотре, '
-                        'чтобы сначала загрузить справочник МКД на Шаге 1.',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: cs.onSurface.withAlpha(150),
-                ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              missing.createMissingHouses
+                  ? 'Новые дома будут созданы с привязкой к выбранной котельной. '
+                      'После проверки (Dry-Run) можно назначить котельную каждому дому отдельно.'
+                  : 'Рекомендуется: неизвестные адреса пропускаются и показываются в предпросмотре, '
+                      'чтобы сначала загрузить справочник МКД на Шаге 1.',
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.4,
+                color: secondary,
               ),
             ),
             if (missing.createMissingHouses) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Котельная по умолчанию для новых домов *',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                  color: secondary,
+                ),
+              ),
               const SizedBox(height: 6),
               DropdownButtonFormField<int?>(
                 key: const ValueKey('missing_houses_boiler_dropdown'),
@@ -136,7 +159,6 @@ class MissingHousePolicyCard extends StatelessWidget {
                     : null,
                 isExpanded: true,
                 decoration: InputDecoration(
-                  labelText: 'Котельная по умолчанию для новых домов *',
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
                   ),
@@ -163,13 +185,22 @@ class MissingHousePolicyCard extends StatelessWidget {
                 const SizedBox(height: 6),
                 Row(
                   key: const ValueKey('missing_houses_boiler_warning'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.warning_amber_rounded, size: 16, color: orange),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(Icons.warning_amber_rounded,
+                          size: 16, color: warningText),
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'Выберите котельную — иначе сервер отклонит автосоздание новых домов.',
-                        style: TextStyle(fontSize: 11.5, color: orange),
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.38,
+                          color: warningText,
+                        ),
                       ),
                     ),
                   ],
@@ -178,11 +209,18 @@ class MissingHousePolicyCard extends StatelessWidget {
             ],
           ],
           if (showCreateAccountsToggle) ...[
-            if (showCreateHousesToggle) const Divider(height: 16),
+            if (showCreateHousesToggle)
+              Divider(
+                height: 18,
+                thickness: 0.75,
+                color: AppTheme.glassBorder(context),
+              ),
             SwitchListTile.adaptive(
               key: const ValueKey('missing_accounts_create_switch'),
               contentPadding: EdgeInsets.zero,
+              horizontalTitleGap: 8,
               dense: true,
+              visualDensity: VisualDensity.compact,
               value: missing.createMissingAccounts,
               onChanged: enabled
                   ? (v) => onMissingChanged(
@@ -196,12 +234,14 @@ class MissingHousePolicyCard extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              subtitle: Text(
-                createAccountsSubtitle,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: cs.onSurface.withAlpha(150),
-                ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              createAccountsSubtitle,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.4,
+                color: secondary,
               ),
             ),
           ],

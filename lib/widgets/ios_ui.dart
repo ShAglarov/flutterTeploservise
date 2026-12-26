@@ -515,6 +515,7 @@ class IosSegmentedControl<T> extends StatefulWidget {
   final T selected;
   final ValueChanged<T> onChanged;
   final int? columns;
+  final Color? unselectedTextColor;
 
   const IosSegmentedControl({
     super.key,
@@ -522,6 +523,7 @@ class IosSegmentedControl<T> extends StatefulWidget {
     required this.selected,
     required this.onChanged,
     this.columns,
+    this.unselectedTextColor,
   }) : assert(columns == null || columns > 0);
 
   @override
@@ -617,7 +619,10 @@ class _IosSegmentedControlState<T> extends State<IosSegmentedControl<T>> {
                         entry.value,
                         maxLines: 1,
                         style: TextStyle(
-                          color: isSelected ? onSurface : onSurface.withAlpha(145),
+                          color: isSelected
+                              ? onSurface
+                              : (widget.unselectedTextColor ??
+                                  onSurface.withAlpha(145)),
                           fontSize: 13,
                           fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
                           fontFeatures: const [FontFeature.tabularFigures()],

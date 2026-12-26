@@ -68,42 +68,40 @@ class _OfflineGuardState extends ConsumerState<OfflineGuard> {
     final isOffline = ref.watch(isOfflineProvider);
     _syncOfflineState(isOffline);
 
-    final topOffset = MediaQuery.paddingOf(context).top + 4;
-    final orange = AppTheme.orange(context);
+    final showBanner = _showOfflineBanner && isOffline;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return Stack(
+    // Keep the route under the same wrappers on every connectivity change.
+    return Column(
       children: [
-        widget.child,
-        if (_showOfflineBanner && isOffline)
-          Positioned(
-            top: topOffset,
-            left: 60,
-            right: 60,
-            child: IgnorePointer(
-              child: Center(
-                child: Material(
-                  key: const ValueKey('offline_guard_banner'),
-                  borderRadius: BorderRadius.circular(16),
-                  color: isDark
-                      ? const Color(0xFF3B2412)
-                      : const Color(0xFFFFF4E5),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    child: Text(
-                      'Автономный режим',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: orange),
+        if (showBanner)
+          Material(
+            key: const ValueKey('offline_guard_banner'),
+            color: isDark ? const Color(0xFF3B2412) : const Color(0xFFFFF4E5),
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                child: Center(
+                  child: Text(
+                    'Автономный режим',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isDark ? AppTheme.orange(context) : const Color(0xFF934500),
                     ),
                   ),
                 ),
               ),
             ),
           ),
+        Expanded(
+          child: MediaQuery.removePadding(
+            context: context,
+            removeTop: showBanner,
+            child: widget.child,
+          ),
+        ),
       ],
     );
   }

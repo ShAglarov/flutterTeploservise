@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/screens/gis_screen.dart';
 import 'package:teploservice_flutter/screens/gis_params_screen.dart';
 import 'package:teploservice_flutter/screens/meters/meter_detail_screen.dart';
 import 'package:teploservice_flutter/screens/pd_extra_screen.dart';
+import 'package:teploservice_flutter/screens/resident_dossier_screen.dart';
 import 'package:teploservice_flutter/screens/residents_management_screen.dart';
 import 'package:teploservice_flutter/screens/receipt_generation_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
@@ -311,6 +312,17 @@ void main() {
     expect(find.text('Наименование составляющей *'), findsOneWidget);
     expect(find.text('Сохранить'), findsOneWidget);
   });
+  testWidgets('Статусы досье и сохранение доступны на узком экране', (t) async {
+    await start(t, const ResidentDossierScreen(accountId: 1));
+    for (final width in [390.0, 320.0]) {
+      t.view.physicalSize = Size(width, 844);
+      await pump(t);
+      expect(find.textContaining('Согласие 152-ФЗ'), findsOneWidget);
+      expect(find.textContaining('Полнота:'), findsOneWidget);
+      expect(find.byTooltip('Сохранить').hitTestable(), findsOneWidget);
+    }
+  });
+
   testWidgets('Оценка долга не оставляет кнопку применения доступной без проверки сервера', (t) async {
     await start(t, DebtBackfillDialog(anchorPeriod: DateTime(2026, 10), locationId: 1));
     expect(find.textContaining('Оценка по начислению'), findsOneWidget);
