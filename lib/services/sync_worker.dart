@@ -916,7 +916,7 @@ class SyncWorker {
         if (change.entityId != null) {
           final updated = await _locationService.updateSavedLocation(
             change.entityId!,
-            SavedLocationUpdate.fromJson(payload),
+            SavedLocationUpdate.forReplay(payload),
             ifUnmodifiedSince: _baseVersion,
             idempotencyKey: _idemKey,
           );

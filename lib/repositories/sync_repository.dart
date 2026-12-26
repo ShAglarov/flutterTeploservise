@@ -17,6 +17,7 @@ import '../utils/heating_network_geometry.dart';
 import 'package:latlong2/latlong.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
+import '../utils/offline_write.dart' show isOfflineReplay;
 import '../utils/single_flight_cache.dart';
 import 'offline_outbox_repository.dart';
 import '../services/offline_blob_store.dart';
@@ -1530,17 +1531,63 @@ class SyncRepository {
     });
   }
 
-  /// Не запускаем серверный автоподбор поверх ещё не отправленного паспорта.
-  Future<Set<(bool, int)>> pendingBuildingEdits() async {
+  /// Проверяем до отправки и в транзакции ответа. Пока OSM отвечал, дом
+  /// могли переместить или сохранить ручной контур даже без смены точки.
+  Future<Set<(bool, int)>> eligibleFootprintRequests(
+    Map<(bool, int), LatLng> points, {
+    required bool refreshOsm,
+  }) async {
+    _ensureActive();
+    final eligible = <(bool, int)>{};
+    void consider(bool house, int? id, double? lat, double? lon, String? raw) {
+      if (id == null || lat == null || lon == null) return;
+      final key = (house, id);
+      final point = points[key];
+      if (point == null || (point.latitude - lat).abs() > 1e-5 ||
+          (point.longitude - lon).abs() > 1e-5) {
+        return;
+      }
+      if (raw != null) {
+        try {
+          final extra = jsonDecode(raw);
+          if (extra is! Map<String, dynamic>) return;
+          if (extra[kBoilerBuildingPolygonKey] != null &&
+              !(refreshOsm && isOsmBuildingFootprint(extra))) {
+            return;
+          }
+        } on FormatException {
+          return;
+        }
+      }
+      eligible.add(key);
+    }
+
+    final houses = [for (final (house, id) in points.keys) if (house) id];
+    final boilers = [for (final (house, id) in points.keys) if (!house) id];
+    if (houses.isNotEmpty) {
+      final rows = await (_db.select(_db.savedLocations)
+        ..where((t) => t.backendId.isIn(houses))).get();
+      for (final row in rows) {
+        consider(true, row.backendId, row.latitude, row.longitude, row.additionalDataJson);
+      }
+    }
+    if (boilers.isNotEmpty) {
+      final rows = await (_db.select(_db.boilerHouses)
+        ..where((t) => t.backendId.isIn(boilers))).get();
+      for (final row in rows) {
+        consider(false, row.backendId, row.latitude, row.longitude, row.additionalDataJson);
+      }
+    }
     final jobs = await (_db.select(_db.pendingChanges)
           ..where((t) =>
               t.entityType.isIn(const ['boiler_house', 'saved_location']) &
               t.syncStatus.isIn(const ['pending', 'syncing'])))
         .get();
-    return {
-      for (final job in jobs)
-        if (job.entityId != null) (job.entityType == 'saved_location', job.entityId!),
-    };
+    for (final job in jobs) {
+      eligible.remove((job.entityType == 'saved_location', job.entityId));
+    }
+    _ensureActive();
+    return eligible;
   }
 
   /// Защита оптимистичного переноса при фоновом обновлении графа до PUT.
@@ -1679,6 +1726,7 @@ class SyncRepository {
         updatedAt: Value(version ?? row.updatedAt),
       ));
     }
+    invalidateSnapshot(entity);
     final moved = <String>[], attached = <String>{};
     final targets = <String, LatLng>{};
     final targetVersions = <String, DateTime>{};
@@ -2671,10 +2719,12 @@ class SyncRepository {
   }
 
   Future<Set<int>> _idsWithPendingEdits(String type) async {
+    // Собственный PUT очереди должен принять серверную версию. Фоновая
+    // загрузка не должна отменять локальную правку во время этого PUT.
     final rows = await (_db.select(_db.pendingChanges)
           ..where((t) =>
               t.entityType.equals(type) &
-              t.syncStatus.equals('pending')))
+              t.syncStatus.isIn(isOfflineReplay ? const ['pending'] : const ['pending', 'syncing'])))
         .get();
     // 'failed' сюда не входит: сервер правку отклонил, и его версия
     // должна снова показываться (server wins), а не застыть навсегда.

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/organization_models.dart';
 import '../providers/organization_providers.dart';
+import '../services/registry_access_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
@@ -27,6 +28,12 @@ class OrganizationsScreen extends ConsumerStatefulWidget {
 class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
   final TextEditingController _searchController = TextEditingController();
   _OrganizationFilter _filter = _OrganizationFilter.all;
+  bool _onlyRegistryEditors = false;
+
+  void _refresh() {
+    ref.invalidate(organizationsProvider);
+    if (TenantService.isSuperadmin) ref.invalidate(registryAccessSummaryProvider);
+  }
 
   @override
   void dispose() {
@@ -56,6 +63,13 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
   @override
   Widget build(BuildContext context) {
     final organizations = ref.watch(organizationsProvider);
+    final access = TenantService.isSuperadmin
+        ? ref.watch(registryAccessSummaryProvider)
+        : null;
+    String? registryStatus(int id) {
+      final states = access?.value;
+      return states == null ? null : states['$id'] ?? 'revoked';
+    }
     final currentOrgId = TenantService.currentOrganizationId;
     final isWide = MediaQuery.sizeOf(context).width >= 840;
     final secondaryColor = _secondaryTextColor(context);
@@ -85,7 +99,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
-            onPressed: () => ref.invalidate(organizationsProvider),
+            onPressed: _refresh,
           ),
           const SizedBox(width: 12),
         ],
@@ -145,6 +159,10 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
           final query = _searchController.text.trim().toLowerCase();
 
           final filtered = list.where((org) {
+            if (access?.value != null && _onlyRegistryEditors &&
+                registryStatus(org.id) != 'active') {
+              return false;
+            }
             switch (effectiveFilter) {
               case _OrganizationFilter.all:
                 break;
@@ -160,7 +178,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
           }).toList();
 
           return RefreshIndicator(
-            onRefresh: () async => ref.invalidate(organizationsProvider),
+            onRefresh: () async => _refresh(),
             child: IosAdaptiveBody(
               child: LayoutBuilder(
                 builder: (context, constraints) {
@@ -197,6 +215,19 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                         hasInactive: inactiveCount > 0,
                         effectiveFilter: effectiveFilter,
                       ),
+                      if (access?.value != null)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FilterChip(
+                            label: const Text('Могут вести реестр УК'),
+                            selected: _onlyRegistryEditors,
+                            onSelected: (value) => setState(() {
+                              _onlyRegistryEditors = value;
+                            }),
+                          ),
+                        )
+                      else if (access?.hasError == true)
+                        const Text('Статус доступа к реестру УК не загружен'),
                       const SizedBox(height: 18),
                       if (filtered.isEmpty)
                         IosGlassCard(
@@ -213,6 +244,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                               onPressed: () => setState(() {
                                 _searchController.clear();
                                 _filter = _OrganizationFilter.all;
+                                _onlyRegistryEditors = false;
                               }),
                               child: const Text('Сбросить'),
                             ),
@@ -226,6 +258,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                             for (final org in filtered)
                               _OrganizationTile(
                                 org: org,
+                                registryStatus: registryStatus(org.id),
                                 isCurrent: org.id == currentOrgId,
                                 onTap: () => _openForm(context, ref, org: org),
                                 onBackups: () => Navigator.push(
@@ -261,6 +294,9 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                                               : null,
                                           child: _OrganizationTile(
                                             org: filtered[row * columns + col],
+                                            registryStatus: registryStatus(
+                                              filtered[row * columns + col].id,
+                                            ),
                                             isCurrent:
                                                 filtered[row * columns + col]
                                                         .id ==
@@ -356,7 +392,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  'Данные каждой организации изолированы — сотрудники видят только свою компанию.',
+                  'Характеристики домов хранятся отдельно у каждой организации. Реестр УК общий.',
                   style: TextStyle(
                     fontSize: 12.5,
                     height: 1.35,
@@ -433,12 +469,14 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
 
 class _OrganizationTile extends StatelessWidget {
   final OrganizationResponse org;
+  final String? registryStatus;
   final bool isCurrent;
   final VoidCallback onTap;
   final VoidCallback onBackups;
 
   const _OrganizationTile({
     required this.org,
+    required this.registryStatus,
     required this.isCurrent,
     required this.onTap,
     required this.onBackups,
@@ -516,6 +554,11 @@ class _OrganizationTile extends StatelessWidget {
                             label: 'Отключена',
                             color: pillColor(orange),
                             showDot: true,
+                          ),
+                        if (registryStatus != null)
+                          IosStatusPill(
+                            label: 'Реестр УК · ${registryStatusLabel(registryStatus!)}',
+                            color: registryStatus == 'active' ? pillColor(green) : muted,
                           ),
                         if (org.inn != null && org.inn!.isNotEmpty)
                           IosStatusPill(

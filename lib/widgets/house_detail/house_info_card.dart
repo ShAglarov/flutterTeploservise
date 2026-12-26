@@ -12,12 +12,14 @@ class HouseInfoCard extends StatelessWidget {
   final SavedLocationResponse location;
   final VoidCallback? onEdit;
   final bool showThermalServices;
+  final Widget? management;
 
   const HouseInfoCard({
     super.key,
     required this.location,
     this.onEdit,
     this.showThermalServices = true,
+    this.management,
   });
 
   void _copy(BuildContext context, String text, String message) {
@@ -380,6 +382,10 @@ class HouseInfoCard extends StatelessWidget {
                     ),
                   ),
                 ],
+                if (management != null) ...[
+                  const SizedBox(height: 10),
+                  management!,
+                ],
                 PropertyNote(location.additionalData?['notes']),
                 const SizedBox(height: 14),
 
@@ -429,8 +435,8 @@ class HouseInfoCard extends StatelessWidget {
 
                 const SizedBox(height: 12),
 
-                // Секция «УК / УО»
-                Container(
+                // Standalone previews without an authenticated registry.
+                if (management == null) Container(
                   decoration: BoxDecoration(
                     color: subtleFill,
                     borderRadius: BorderRadius.circular(14),

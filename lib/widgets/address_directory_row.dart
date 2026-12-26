@@ -1,3 +1,4 @@
+import '../management_registry/map_registry.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -171,11 +172,13 @@ class HouseAddressSummary extends StatelessWidget {
     super.key,
     required this.house,
     required this.query,
+    this.registry,
     this.onMap = false,
     this.selecting = false,
     this.columns,
   });
 
+  final RegistryMapSnapshot? registry;
   final SavedLocationResponse house;
   final String query;
   final bool onMap, selecting;
@@ -189,7 +192,7 @@ class HouseAddressSummary extends StatelessWidget {
     final gis = _value(house.gisUniqueNumber);
     final cad = _value(house.cadastralNumber);
     final fias = _value(house.fiasHouseGuid);
-    final company = _value(house.managementCompanyName);
+    final company = _value(registryCompanyLabel(house, registry));
     final area = _area(house);
     final floors = (house.floors ?? 0) > 0 ? house.floors : null;
     final accounts = house.accountsCount ?? house.accounts?.length;
@@ -356,6 +359,12 @@ class HouseAddressSummary extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         address,
+        if (registry?.discrepancy(house.id) == true)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('не размещен в ГИС ЖКХ',
+              style: secondary.copyWith(color: colors.error, fontWeight: FontWeight.w600)),
+          ),
         if (!table) ...[
           const SizedBox(height: 4),
           if (facts.isEmpty)
@@ -545,9 +554,11 @@ class AddressDirectoryRow extends StatelessWidget {
     required this.selecting,
     required this.onOpen,
     required this.onSelect,
+    this.registry,
     required this.menu,
   });
 
+  final RegistryMapSnapshot? registry;
   final SavedLocationResponse house;
   final AddressColumns columns;
   final String query;
@@ -604,6 +615,7 @@ class AddressDirectoryRow extends StatelessWidget {
                   child: Padding(
                     padding: EdgeInsets.symmetric(vertical: table ? 13 : 11),
                     child: HouseAddressSummary(
+                      registry: registry,
                       house: house,
                       query: query,
                       selecting: selecting,
@@ -629,15 +641,19 @@ class AddressDirectoryRow extends StatelessWidget {
 
 Future<bool> showAddressDetails(
   BuildContext context,
-  SavedLocationResponse house,
-) async {
+  SavedLocationResponse house, {
+  RegistryMapSnapshot? registry,
+}) async {
   final kind = resolveHouseBuildingKind(house);
   final fields = <String, String>{
     'Адрес': house.name,
     'Номер ГИС ЖКХ': ?_value(house.gisUniqueNumber),
     'Кадастровый номер': ?_value(house.cadastralNumber),
     'ФИАС / ГАР': ?_value(house.fiasHouseGuid),
-    'Управляющая компания': ?_value(house.managementCompanyName),
+    'Управляющая компания': ?_value(registryCompanyLabel(house, registry)),
+    'По реестру': ?_value(registry?.byLocation[house.id]?['note']),
+    if (registry?.discrepancy(house.id) == true)
+      'не размещен в ГИС ЖКХ': registry!.byLocation[house.id]!['gis']['reason'],
     if (house.additionalData?['notes'] case final String notes)
       'Примечание': ?_value(notes),
   };

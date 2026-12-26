@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/app_update_provider.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
@@ -14,9 +15,11 @@ import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/map_tile_provider.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/user_presence_provider.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/accounts_list_screen.dart';
 import 'package:teploservice_flutter/screens/map_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -56,6 +59,38 @@ class _Permissions extends PermissionStateNotifier {
   PermissionSnapshot build() => const PermissionSnapshot();
 }
 
+class _Directory extends Fake implements SyncRepository {
+  _Directory(this.houses);
+  final List<SavedLocationResponse> houses;
+
+  @override
+  Future<void>? get openingMap => null;
+
+  @override
+  Stream<List<SavedLocationResponse>> watchAllLocations({bool forMap = false}) =>
+      Stream.value(houses);
+}
+
+class _Footprints extends Fake implements BoilerHouseService {
+  final calls = <({bool refresh, List<int> ids})>[];
+  Completer<void>? wait;
+
+  @override
+  Future<Map<(bool, int), BuildingFootprintDetectionResult>>
+  detectBuildingFootprintsBatch(
+    List<FootprintRequest> items, {
+    bool refreshOsm = false,
+  }) async {
+    expect(items.every((item) => item.isHouse), isTrue);
+    calls.add((refresh: refreshOsm, ids: [for (final item in items) item.id]));
+    if (wait != null) await wait!.future;
+    return {
+      for (final item in items)
+        (true, item.id): const BuildingFootprintDetectionResult(found: true),
+    };
+  }
+}
+
 class _Users extends UsersNotifier {
   @override
   UsersState build() => UsersState();
@@ -86,6 +121,7 @@ final _houses = [
 Future<void> _openPanel(
   WidgetTester tester, {
   required bool multiple,
+  _Footprints? footprints,
   List<SavedLocationResponse>? houses,
   Stream<List<IncidentResponse>>? incidents,
 }) async {
@@ -123,7 +159,11 @@ Future<void> _openPanel(
         serverReachabilityProvider.overrideWithBuild(
           (_, _) => ServerReachability.unreachable,
         ),
-        isOfflineProvider.overrideWithValue(true),
+        isOfflineProvider.overrideWithValue(footprints == null),
+        if (footprints != null)
+          boilerHouseServiceProvider.overrideWithValue(footprints),
+        if (footprints != null)
+          syncRepositoryProvider.overrideWithValue(_Directory(houses!)),
         resolvedMapTileSourceProvider.overrideWithValue(
           const MapTileConfig(
             urlTemplate: 'https://example.invalid/{z}/{x}/{y}.png',
@@ -135,7 +175,18 @@ Future<void> _openPanel(
         ),
         appUpdateVersionProvider.overrideWithValue(null),
         unreadCountsProvider.overrideWith(_Unread.new),
-        permissionStateProvider.overrideWith(_Permissions.new),
+        if (footprints == null)
+          permissionStateProvider.overrideWith(_Permissions.new)
+        else
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {
+                PermissionKey.savedLocationRead: true,
+                PermissionKey.savedLocationUpdate: true,
+              },
+            ),
+          ),
         usersWithPresenceProvider.overrideWith(_Users.new),
         usersMapProvider.overrideWithValue(const AsyncData({})),
         housePhotosProvider.overrideWith((ref, id) => Stream.value(const [])),
@@ -178,6 +229,123 @@ Finder _summary(String value) => find.descendant(
 );
 
 void main() {
+  testWidgets(
+    'Карта не запускает OSM при просмотре, массовый подбор пропускает ручные контуры',
+    (tester) async {
+      final service = _Footprints();
+      final houses = [
+        _houses.first,
+        for (final (id, source) in [
+          (2, 'manual'),
+          (3, null),
+          (4, 'osm_map_api'),
+        ])
+          SavedLocationResponse(
+            id: id,
+            name: 'Дом $id',
+            latitude: 42.98,
+            longitude: 47.50,
+            createdAt: '2026-01-01',
+            additionalData: {
+              'building_polygon': [
+                [42.98, 47.50],
+                [42.9802, 47.50],
+                [42.98, 47.5002],
+              ],
+              'building_footprint_source': ?source,
+            },
+          ),
+        SavedLocationResponse(
+          id: 5,
+          name: 'Другой город',
+          latitude: 55.76,
+          longitude: 37.61,
+          createdAt: '2026-01-01',
+          additionalData: {'building_footprint_checked': true},
+        ),
+        SavedLocationResponse(
+          id: 6,
+          name: 'Нет точки',
+          latitude: 0,
+          longitude: 0,
+          createdAt: '2026-01-01',
+        ),
+        SavedLocationResponse(
+          id: 7,
+          name: 'Снят с баланса',
+          latitude: 42.98,
+          longitude: 47.50,
+          createdAt: '2026-01-01',
+          isOffBalance: true,
+        ),
+      ];
+      await _openPanel(
+        tester,
+        multiple: false,
+        houses: houses,
+        footprints: service,
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.dragFrom(const Offset(160, 200), const Offset(80, 60));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
+      expect(service.calls, isEmpty);
+      await tester.tap(find.bySemanticsLabel('Открыть меню'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3D-контуры домов'));
+      await tester.pumpAndSettle();
+      expect(find.text('Подобрать (2)'), findsOneWidget);
+      await tester.tap(find.textContaining('Обновить также'));
+      await tester.pumpAndSettle();
+      expect(service.calls, isEmpty);
+      expect(find.text('Подобрать (3)'), findsOneWidget);
+      await tester.tap(find.text('Включить снятые с баланса'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Подобрать (4)'));
+      await tester.pumpAndSettle();
+      expect(service.calls.single.refresh, isTrue);
+      expect(service.calls.single.ids, unorderedEquals([1, 4, 5, 7]));
+      expect(find.text('Найдено — 4'), findsOneWidget);
+      await tester.tap(find.text('Закрыть'));
+      await tester.pumpAndSettle();
+      expect(service.calls, hasLength(1));
+    },
+  );
+
+  testWidgets('Остановка массового подбора не отправляет следующую группу', (
+    tester,
+  ) async {
+    final service = _Footprints()..wait = Completer<void>();
+    final houses = [
+      for (var id = 1; id <= 25; id++)
+        SavedLocationResponse(
+          id: id,
+          name: 'Дом $id',
+          latitude: 42.98,
+          longitude: 47.50,
+          createdAt: '2026-01-01',
+        ),
+    ];
+    await _openPanel(
+      tester,
+      multiple: false,
+      houses: houses,
+      footprints: service,
+    );
+    await tester.tap(find.bySemanticsLabel('Открыть меню'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3D-контуры домов'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Подобрать (25)'));
+    await tester.pumpAndSettle();
+    expect(service.calls.single.refresh, isFalse);
+    await tester.tap(find.text('Остановить'));
+    service.wait!.complete();
+    await tester.pumpAndSettle();
+    expect(service.calls, hasLength(1));
+    expect(find.text('Подбор остановлен'), findsOneWidget);
+  });
+
   testWidgets(
     'Карта УК исключает 78 отозванных обращений и снимает красный индикатор после закрытия',
     (tester) async {

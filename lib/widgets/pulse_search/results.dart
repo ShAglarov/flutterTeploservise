@@ -547,7 +547,7 @@ class _HouseInfoState extends ConsumerState<_HouseInfo> {
             );
           }
           return _Body([
-            HouseInfoCard(location: location, showThermalServices: hasRso),
+            HouseInfoCard(location: location, management: HouseManagement(location), showThermalServices: hasRso),
           ]);
         },
       ),

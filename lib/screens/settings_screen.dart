@@ -91,7 +91,7 @@ import 'address_compare_screen.dart' if (dart.library.js_interop) 'web_modules.d
 import 'account_deletion_screen.dart';
 import 'hidden_users_screen.dart';
 import 'legal_info_screen.dart';
-import 'management_company_list_screen.dart';
+import '../management_registry/management_registry_screen.dart';
 import '../widgets/logout_confirm.dart';
 import '../providers/pending_count_provider.dart';
 import '../providers/resident_registration_providers.dart';
@@ -1679,13 +1679,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     SettingsEntry(
                       id: 'management_companies',
                       title: 'Управляющие компании',
-                      subtitle: 'Список УК, контакты и привязанные дома',
+                      subtitle: 'Общий реестр Дагестана, дома и основания управления',
                       icon: Icons.business_rounded,
                       iconColor: const Color(0xFF00B894),
                       keywords: const [
                         'ук', 'управляющие компании', 'тсж', 'контакты', 'дома',
+                        'реестр лицензий', 'гжи', 'конкурс', 'временное управление',
                       ],
-                      page: const ManagementCompanyListScreen(),
+                      page: const ManagementRegistryScreen(),
                     ),
                 ],
               ),

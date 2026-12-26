@@ -11,6 +11,100 @@ import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.da
 import 'package:teploservice_flutter/widgets/heating_network/network_map_layers.dart';
 
 void main() {
+  test('Только контуры OSM проверяются по расстоянию до адресной точки', () {
+    const center = LatLng(42.985, 47.505);
+    const moved = LatLng(42.985, 47.510);
+    final ring = defaultBoilerBuildingFootprint(center);
+    final data = {kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(ring)};
+    final saved = cachedBuildingPolygon(data)!;
+    expect(buildingPolygonForMap(data, moved), same(saved));
+    for (final source in ['osm_map_api', 'osm_nominatim']) {
+      final osm = {...data, 'building_footprint_source': source};
+      expect(buildingPolygonForMap(osm, center), same(saved));
+      expect(buildingPolygonForMap(osm, moved), isNull);
+    }
+    expect(buildingPolygonForMap(null, moved, fallback: ring), isNull);
+  });
+
+  testWidgets('Ручной дом и старая котельная доступны по контуру при метках за экраном', (
+    tester,
+  ) async {
+    const center = LatLng(42.985, 47.505);
+    const site = LatLng(42.985, 47.5046);
+    const home = LatLng(42.985, 47.5054);
+    const marker = LatLng(42.985, 47.53);
+    const created = '2026-12-12T10:00:00Z';
+    final house = SavedLocationResponse(
+      id: 1,
+      name: 'Дом',
+      latitude: marker.latitude,
+      longitude: marker.longitude,
+      createdAt: created,
+      additionalData: {
+        'building_footprint_source': 'manual',
+        kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(
+          defaultBoilerBuildingFootprint(home, widthM: 40, depthM: 16),
+        ),
+      },
+    );
+    final station = BoilerHouseResponse(
+      id: 1,
+      address: 'Котельная',
+      latitude: marker.latitude,
+      longitude: marker.longitude,
+      createdAt: created,
+      additionalData: {
+        kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(
+          defaultBoilerBuildingFootprint(site, widthM: 36, depthM: 14),
+        ),
+      },
+    );
+    final map = MapController();
+    addTearDown(map.dispose);
+    final key = GlobalKey<Boiler3DBuildingLayerState>();
+    final cachedOsm = defaultBoilerBuildingFootprint(marker);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FlutterMap(
+          mapController: map,
+          options: const MapOptions(initialCenter: center, initialZoom: 19),
+          children: [
+            Boiler3DBuildingLayer(
+              key: key,
+              boilerHouses: [station],
+              houses: [house],
+              colorStatuses: const {},
+              autoDetectedHousePolygons: {house.id: cachedOsm},
+              autoDetectedPolygons: {station.id: cachedOsm},
+            ),
+          ],
+        ),
+      ),
+    );
+    for (final (zoom, angle) in [(19.0, 0.0), (15.5, 37.0)]) {
+      map.moveAndRotate(center, zoom, angle);
+      await tester.pumpAndSettle();
+      expect(map.camera.visibleBounds.contains(marker), isFalse);
+      final hg = computeHouse3DScreenGeometry(
+        location: house,
+        camera: map.camera,
+        fallbackDetectedPolygon: cachedOsm,
+        fallbackDetectedHeightM: 55,
+      );
+      final bg = computeBoiler3DScreenGeometry(boilerHouse: station, camera: map.camera);
+      expect(hg.hasRealFootprint, isTrue);
+      expect(bg.hasRealFootprint, isTrue);
+      expect(hg.heightM, resolveHouseDefaultHeightM(house));
+      for (final (actual, point) in [(hg.baseCenter, home), (bg.baseCenter, site)]) {
+        final expected = map.camera.latLngToScreenPoint(point);
+        expect((actual - Offset(expected.x, expected.y)).distance, lessThan(1));
+      }
+      expect(key.currentState!.hitTestBuilding(hg.roofCenter)?.house, same(house));
+      expect(key.currentState!.hitTestBuilding(bg.roofCenter)?.boilerHouse, same(station));
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Карта 3D и двухтрубный канал. Выбор после поворота, масштаба и сдвига', (
     tester,
   ) async {

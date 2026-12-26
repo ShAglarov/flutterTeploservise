@@ -21,15 +21,22 @@ class ReportsScreen extends StatelessWidget {
 }
 
 class AddressCompareScreen extends StatelessWidget {
-  const AddressCompareScreen({super.key, this.initialSessionId});
+  const AddressCompareScreen({
+    super.key,
+    this.initialSessionId,
+    this.registryComparison = false,
+  });
+  final bool registryComparison;
   final String? initialSessionId;
 
   @override
   Widget build(BuildContext context) => DeferredPage(
     title: 'Сравнение адресов',
     load: addresses.loadLibrary,
-    builder: (_) =>
-        addresses.AddressCompareScreen(initialSessionId: initialSessionId),
+    builder: (_) => addresses.AddressCompareScreen(
+      initialSessionId: initialSessionId,
+      registryComparison: registryComparison,
+    ),
   );
 }
 

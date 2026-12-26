@@ -1,3 +1,5 @@
+import '../management_registry/house_management.dart';
+import '../management_registry/map_registry.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,9 +19,9 @@ import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/building_form_data.dart';
 import '../utils/gis_validators.dart';
 import '../utils/gis_dictionaries.dart';
-import '../utils/heating_network_geometry.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../providers/offline_edit_permission.dart';
 import '../screens/gis_params_screen.dart';
@@ -122,6 +124,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   int _activeTab = 0; // 0 = Основное, 1 = ГИС ЖКХ, 2 = Файлы и работы
   String? _selectedSiteManager;
   String? _selectedManagementCompanyId;
+  bool _localCompanyChanged = false;
   String? _selectedManagementCompanyName;
   List<Map<String, dynamic>> _documents = [];
   bool _isUploadingDoc = false;
@@ -1095,6 +1098,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
     try {
       final isEditing = widget.initialLocation != null;
+      final legacySelection = _localCompanyChanged &&
+          (ref.read(registryMapProvider)?.revision ?? 0) == 0
+          ? _selectedManagementCompanyId : null;
       final mergedAdditionalData = _buildMergedAdditionalData();
       dynamic result;
 
@@ -1123,7 +1129,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
               double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
           fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
           fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
-          managementCompanyId: _selectedManagementCompanyId,
+          managementCompanyId: legacySelection,
           cadastralNumber: _cadastralController.text.isNotEmpty ? _cadastralController.text : null,
           commissioningDate: _commissioningDateController.text.isNotEmpty ? _commissioningDateController.text : null,
           stoveType: _stoveType,
@@ -1191,7 +1197,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
               double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
           fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
           fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
-          managementCompanyId: _selectedManagementCompanyId,
+          managementCompanyId: legacySelection,
           cadastralNumber: _cadastralController.text.isNotEmpty ? _cadastralController.text : null,
           commissioningDate: _commissioningDateController.text.isNotEmpty ? _commissioningDateController.text : null,
           stoveType: _stoveType,
@@ -1257,7 +1263,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
               double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
           fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
           fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
-          managementCompanyId: _selectedManagementCompanyId,
+          managementCompanyId: legacySelection,
           cadastralNumber: _cadastralController.text.isNotEmpty ? _cadastralController.text : null,
           commissioningDate: _commissioningDateController.text.isNotEmpty ? _commissioningDateController.text : null,
           stoveType: _stoveType,
@@ -1302,7 +1308,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
               double.tryParse(_heatLoadDhwController.text.replaceAll(',', '.')),
           fiasHouseGuid: _fiasHouseController.text.isNotEmpty ? _fiasHouseController.text : null,
           fiasAOGuid: _fiasAOController.text.isNotEmpty ? _fiasAOController.text : null,
-          managementCompanyId: _selectedManagementCompanyId,
+          managementCompanyId: legacySelection,
           cadastralNumber: _cadastralController.text.isNotEmpty ? _cadastralController.text : null,
           commissioningDate: _commissioningDateController.text.isNotEmpty ? _commissioningDateController.text : null,
           stoveType: _stoveType,
@@ -1382,6 +1388,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
     if (mounted && result != null) {
       setState(() {
+        _localCompanyChanged = true;
         _selectedManagementCompanyId = result['id'];
         _selectedManagementCompanyName = result['name'];
       });
@@ -1538,67 +1545,20 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
   Map<String, dynamic>? _buildMergedAdditionalData() {
     final initial = _copySource ?? widget.initialLocation;
-    // После «Оставить мой ввод» остальные ключи берём из новой версии.
-    final remote = _copySource == null ? _conflictCtrl?.lastServerData : null;
-    final existing = remote != null && remote.containsKey('additional_data')
-        ? remote['additional_data']
-        : _houseData;
-    final incoming = widget.initialAdditionalData;
-    final merged = <String, dynamic>{
-      if (existing is Map) ...existing.cast<String, dynamic>(),
-      if (incoming != null) ...incoming,
-      if (_selectedHouseKind != HouseBuildingKind.unknown)
-        kHouseBuildingKindKey: _selectedHouseKind.additionalDataKey,
-    };
-    if (_clearHouseKind || incoming != null && _selectedHouseKind == HouseBuildingKind.unknown) {
+    final merged = buildingDataForForm(
+      initialData: _houseData,
+      serverData: _copySource == null ? _conflictCtrl?.lastServerData : null,
+      incoming: widget.initialAdditionalData,
+      initialCenter: initial == null ? null : LatLng(initial.latitude, initial.longitude),
+      latitude: double.tryParse(_latController.text.trim().replaceAll(',', '.')),
+      longitude: double.tryParse(_lngController.text.trim().replaceAll(',', '.')),
+      initialFloors: initial?.floors ?? widget.initialFloors,
+      floors: int.tryParse(_floorsController.text),
+    );
+    if (_selectedHouseKind != HouseBuildingKind.unknown) {
+      merged[kHouseBuildingKindKey] = _selectedHouseKind.additionalDataKey;
+    } else if (_clearHouseKind || widget.initialAdditionalData != null) {
       merged.remove(kHouseBuildingKindKey);
-    }
-
-    final hasExplicitIncomingPoly =
-        incoming != null && incoming.containsKey(kBoilerBuildingPolygonKey);
-    final floors = int.tryParse(_floorsController.text);
-    final initialFloors = initial?.floors ?? widget.initialFloors;
-    if (merged.containsKey(kBoilerBuildingPolygonKey) && floors != null &&
-        floors > 0 && floors <= 25 && floors != initialFloors) {
-      merged[kBoilerBuildingHeightMKey] = floors * 3.0;
-    }
-    if (initial != null && !hasExplicitIncomingPoly) {
-      final newLat = double.tryParse(_latController.text.trim().replaceAll(',', '.'));
-      final newLon = double.tryParse(_lngController.text.trim().replaceAll(',', '.'));
-      if (newLat != null && newLon != null) {
-        final newPos = LatLng(newLat, newLon);
-        final movedM = haversineDistanceM(
-          LatLng(initial.latitude, initial.longitude),
-          newPos,
-        );
-        final poly = parseBoilerBuildingPolygon(merged);
-        final isDetached =
-            poly != null && minDistanceToGeoRingM(newPos, poly) > 20.0;
-        if (movedM >= 1.0 || isDetached) {
-          if (poly != null) {
-            final source = (merged['building_footprint_source'] ?? '').toString();
-            if (source == 'osm_map_api' || source == 'osm_nominatim') {
-              merged.remove(kBoilerBuildingPolygonKey);
-              merged.remove(kBoilerBuildingHeightMKey);
-              merged.remove('building_footprint_source');
-              merged.remove('building_footprint_checked');
-            } else {
-              final dLat = isDetached
-                  ? newLat - polygonCentroid(poly).latitude
-                  : newLat - initial.latitude;
-              final dLon = isDetached
-                  ? newLon - polygonCentroid(poly).longitude
-                  : newLon - initial.longitude;
-              final shifted = [
-                for (final p in poly) LatLng(p.latitude + dLat, p.longitude + dLon),
-              ];
-              merged[kBoilerBuildingPolygonKey] = serializeBoilerBuildingPolygon(shifted);
-            }
-          } else if (movedM >= 1.0) {
-            merged.remove('building_footprint_checked');
-          }
-        }
-      }
     }
 
     // Пустой объект удаляет последний ключ при явном сбросе типа.
@@ -1850,14 +1810,22 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                                     : 'Исключить из главного экрана, ПД, ЛС, отчётов и ГИС ЖКХ',
                           ),
                           _buildDivider(),
-                          _buildActionRow(
-                            Icons.business_center_rounded,
-                            green,
-                            'УК / УО',
-                            _selectedManagementCompanyName ?? 'Не выбрано',
-                            isEmpty: _selectedManagementCompanyName == null,
-                            onTap: _selectManagementCompany,
-                          ),
+                          if (widget.initialLocation case final location?)
+                            HouseManagement(location)
+                          else if ((ref.watch(registryMapProvider)?.revision ?? 0) > 0)
+                            const Padding(
+                              padding: EdgeInsets.all(14),
+                              child: Text('Управляющая организация определится по адресу из общего реестра. После сохранения проверьте привязку в карточке.'),
+                            )
+                          else
+                            _buildActionRow(
+                              Icons.business_center_rounded,
+                              green,
+                              'Локальная УК / УО',
+                              _selectedManagementCompanyName ?? 'Не выбрано',
+                              isEmpty: _selectedManagementCompanyName == null,
+                              onTap: _selectManagementCompany,
+                            ),
                           _buildDivider(),
                           _buildManagerDropdown(),
                         ]),

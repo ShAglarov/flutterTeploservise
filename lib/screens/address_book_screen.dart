@@ -1,3 +1,4 @@
+import '../management_registry/map_registry.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1007,6 +1008,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     bool canUpdate, {
     required bool shrinkWrap,
   }) {
+    final registry = ref.watch(registryMapProvider);
     if (_isLoading) {
       return const Align(alignment: Alignment.topCenter, child: LinearProgressIndicator(minHeight: 2));
     }
@@ -1043,6 +1045,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
             key: ValueKey(loc.id),
             children: [
               AddressDirectoryRow(
+                registry: registry,
                 house: loc,
                 columns: columns,
                 query: _searchQuery,
@@ -1051,7 +1054,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                 onSelect: () => _toggleSelection(loc.id),
                 onOpen: () async {
                   _focus.unfocus();
-                  final edit = await showAddressDetails(context, loc);
+                  final edit = await showAddressDetails(context, loc, registry: registry);
                   if (mounted && edit) await _openEditDialog(loc);
                 },
                 menu: _houseMenu(loc, canUpdate),

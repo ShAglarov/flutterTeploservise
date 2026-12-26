@@ -11,12 +11,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/address_matcher_models.dart';
+import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/address_matcher_service.dart';
 import '../services/file_export_helper.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/realtime_service.dart';
 import '../services/secure_storage_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -26,6 +29,7 @@ import '../widgets/address_matcher_pulse.dart';
 import '../widgets/address_matcher_review_widgets.dart';
 import '../widgets/address_matcher_setup_widgets.dart';
 import '../widgets/address_matcher_widgets.dart';
+import '../widgets/address_reference_lookup.dart';
 import '../widgets/ai_data_consent_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/review_common_widgets.dart';
@@ -44,6 +48,7 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
 
   /// Опциональный ID существующей сессии для немедленного открытия (например, из ГИС ЖКХ).
   final String? initialSessionId;
+  final bool registryComparison, fromHistory;
 
   /// Опциональная подмена диалога выбора файла (используется в widget-тестах).
   final Future<PlatformFile?> Function()? filePickerOverride;
@@ -55,6 +60,8 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
   const AddressCompareScreen({
     super.key,
     this.initialSessionId,
+    this.registryComparison = false,
+    this.fromHistory = false,
     this.filePickerOverride,
     this.fileSaveOverride,
   });
@@ -172,7 +179,15 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   bool _loadingResults = false;
   int _resultsRevision = 0;
   Timer? _resultsDebounce;
-  int _refSearchRevision = 0;
+  final _sessionGeneration = TenantService.sessionGeneration;
+  String? _registryError, _moderationError, _unmatchedError;
+  bool get _inRegistry => widget.registryComparison ||
+      _session?.sourceMeta['management_registry'] != null;
+  bool get _canEdit => !_inRegistry || (!_sessionChanged &&
+      !ref.read(isOfflineProvider) && ref.read(permissionStateProvider)
+          .hasPermission(PermissionKey.savedLocationUpdate));
+  bool get _sessionChanged =>
+      _sessionGeneration != TenantService.sessionGeneration;
   List<MatcherUnmatchedReferenceItem> _unmatchedRefItems = [];
   int _unmatchedRefTotal = 0;
   bool _loadingUnmatchedRef = false;
@@ -190,11 +205,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   int _moderationRevision = 0;
   bool _submittingDecision = false;
   bool _applyToStreet = false;
-  final TextEditingController _manualRefSearchCtrl = TextEditingController();
-  List<MatcherReferenceItem> _manualRefResults = [];
-  bool _searchingRef = false;
-  Timer? _refSearchDebounce;
-
   // ── Словарь, правила и Шаг 3 (Экспорт) ───────────────────────────────────
   MatcherRulesData? _rulesData;
   bool _loadingRules = false;
@@ -247,7 +257,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         if (_triggerActiveSessionPoll != null) {
           _triggerActiveSessionPoll!();
         } else if (_currentStep == 0 && !_loadingMeta && !ref.read(isOfflineProvider)) {
-          _refreshRecentSessions();
+          if (!widget.registryComparison) _refreshRecentSessions();
         }
       } else if (state != AppLifecycleState.inactive) {
         _background = true;
@@ -277,7 +287,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             (_pulseOnly || _hasPulseSuggestions)) {
           // Другой оператор мог занять рекомендованный лицевой счёт.
           _beginPollingSession(activeId);
-        } else {
+        } else if (!widget.registryComparison) {
           _refreshRecentSessions();
         }
       },
@@ -310,7 +320,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     _lifecycle.dispose();
     _stopPolling();
     _reclassifyDebounce?.cancel();
-    _refSearchDebounce?.cancel();
     _resultsDebounce?.cancel();
     _workspaceFocusNode.dispose();
     _resultsScrollCtrl.dispose();
@@ -321,7 +330,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     _dadataSecretCtrl.dispose();
     _maxCallsCtrl.dispose();
     _resultsSearchCtrl.dispose();
-    _manualRefSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -331,6 +339,27 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       return;
     }
     setState(() => _loadingMeta = true);
+    if (widget.registryComparison) {
+      // The import owns this session. A missing template, access to settings
+      // or unavailable external service must not prevent a manual correction.
+      try {
+        final id = widget.initialSessionId!;
+        final info = await ref.read(addressMatcherServiceProvider).getSessionStatus(id);
+        if (!mounted || _sessionChanged) return;
+        if (info.sessionId != id || info.sourceMeta['management_registry'] == null ||
+            !info.isCompleted) {
+          _registryError = 'Сверка недоступна. Вернитесь к загрузке и повторите сверку.';
+          return;
+        }
+        _registryError = null;
+        await _openExistingSession(info);
+      } catch (e) {
+        _registryError = _errText(e);
+      } finally {
+        if (mounted) setState(() => _loadingMeta = false);
+      }
+      return;
+    }
     try {
       final svc = ref.read(addressMatcherServiceProvider);
       final secureStorage = ref.read(secureStorageServiceProvider);
@@ -940,13 +969,18 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         _exportPutRefFirst = false;
       }
       _session = info;
+      _submittingDecision = false;
+      _applyToStreet = false;
+      if (_inRegistry) _reviewViewMode = 'table';
       _dismissedPartialBanner = false;
       _exportIncludeUnmatchedRef =
           info.isGisReconciliation || info.stats.unmatchedReference > 0;
       // Открываем первой вкладку «Нужно проверить», если есть спорные!
       _resultsFilter = info.stats.disputedRemaining > 0
           ? 'DISPUTED'
-          : (info.isGisReconciliation &&
+          : _inRegistry && info.stats.notFound > 0
+              ? 'NOT_FOUND'
+              : (info.isGisReconciliation &&
                   info.stats.notFound == 0 &&
                   info.stats.unmatchedReference > 0
               ? 'UNMATCHED_REF'
@@ -1098,6 +1132,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     // enter a batch selection while the new query is pending.
     setState(() {
       _resultsQuery = text;
+      if (_inRegistry) {
+        _reviewViewMode = 'table';
+        _quickEditItem = null;
+      }
       _resultsPage = 0;
       _loadingResults = _resultsFilter != 'UNMATCHED_REF';
       _loadingUnmatchedRef = !_loadingResults;
@@ -1134,7 +1172,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           revision != _resultsRevision) {
         return;
       }
-      if (_pulseOnly &&
+      if ((_pulseOnly || _inRegistry) &&
           _resultsPage > 0 &&
           _resultsPage * _resultsPageSize >= page.total) {
         _resultsPage = page.total == 0 ? 0 : (page.total - 1) ~/ _resultsPageSize;
@@ -1190,14 +1228,21 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 limit: _resultsPageSize,
               );
       if (!current()) return;
+      if (_resultsPage > 0 && _resultsPage * _resultsPageSize >= page.total) {
+        _resultsPage = page.total == 0 ? 0 : (page.total - 1) ~/ _resultsPageSize;
+        await _loadUnmatchedReferenceItems();
+        return;
+      }
       setState(() {
+        _unmatchedError = null;
         _unmatchedRefItems = page.items;
         _unmatchedRefTotal = page.total;
         _loadingUnmatchedRef = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!current()) return;
       setState(() {
+        _unmatchedError = _errText(e);
         _unmatchedRefItems = [];
         _unmatchedRefTotal = 0;
         _loadingUnmatchedRef = false;
@@ -1205,10 +1250,91 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     }
   }
 
+  // Reverse lookup from «Только на карте» uses the same paged picker. Keep
+  // the source row (including its revision) with each displayed candidate.
+  Future<void> _chooseRegistrySource(
+    MatcherUnmatchedReferenceItem mapHouse,
+    MatcherSessionInfo session,
+  ) async {
+    bool saving = false;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => PopScope(
+          canPop: !saving,
+          child: AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.all(14),
+            title: const Text('Найти адрес в реестре'),
+            content: SizedBox(
+              width: 520,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(mapHouse.rawAddress),
+                  const SizedBox(height: 12),
+                  AddressReferenceLookup(
+                    source: mapHouse.rawAddress,
+                    hint: 'Улица и номер из реестра',
+                    busy: saving,
+                    reverse: true,
+                    confirm: true,
+                    search: (query, offset, limit) async {
+                      final page = await ref.read(addressMatcherServiceProvider).getItems(
+                        sessionId: session.sessionId,
+                        query: query,
+                        offset: offset,
+                        limit: limit,
+                      );
+                      return (
+                        items: [
+                          for (final item in page.items)
+                            MatcherReferenceItem(
+                              refIndex: item.rowIndex,
+                              refRaw: item.rawAddress,
+                              meta: {'source': item},
+                            ),
+                        ],
+                        total: page.total,
+                      );
+                    },
+                    onPick: (candidate) async {
+                      if (saving || !mounted || !_canEdit ||
+                          _session?.sessionId != session.sessionId) {
+                        return;
+                      }
+                      update(() => saving = true);
+                      final saved = await _handleQuickEditSave(
+                        item: candidate.meta['source'] as MatcherRowItem,
+                        action: 'PICK_REFERENCE',
+                        refIndex: mapHouse.refIndex,
+                      );
+                      if (!ctx.mounted) return;
+                      update(() => saving = false);
+                      if (saved) Navigator.pop(ctx);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx),
+                child: const Text('Закрыть'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openLinkSourceRowDialog(
     MatcherUnmatchedReferenceItem unm,
     MatcherSessionInfo sess,
   ) async {
+    if (_inRegistry) return _chooseRegistrySource(unm, sess);
     final searchCtrl = TextEditingController();
     List<MatcherRowItem> candidates = [];
     bool loading = true;
@@ -1441,10 +1567,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     try {
       final page = await ref.read(addressMatcherServiceProvider).getItems(
             sessionId: sid,
-            status: 'MODERATION',
+            // The generic moderation queue also includes skipped rows.
+            // Here a skip must leave the current card and stay easy to find.
+            status: _inRegistry ? 'DISPUTED' : 'MODERATION',
             offset: 0,
             limit: 500,
-            groupByStreet: true,
+            groupByStreet: !_inRegistry,
           );
       if (!mounted ||
           _session?.sessionId != sid ||
@@ -1463,13 +1591,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               _moderationQueue.isEmpty ? 0 : _moderationQueue.length - 1;
         }
         _loadingModeration = false;
-        ++_refSearchRevision;
-        _refSearchDebounce?.cancel();
-        _searchingRef = false;
-        _manualRefResults = [];
-        _manualRefSearchCtrl.clear();
+        _moderationError = null;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted ||
           _session?.sessionId != sid ||
           revision != _moderationRevision) {
@@ -1477,7 +1601,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
       setState(() {
         _loadingModeration = false;
-        if (_moderationQueue.any((it) => it.pulseSuggestion != null)) {
+        _moderationError = _errText(e);
+        if (_inRegistry || _moderationQueue.any((it) => it.pulseSuggestion != null)) {
           _moderationQueue = [];
           _streetGroups = [];
         }
@@ -1543,7 +1668,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           minChildSize: 0.5,
           builder: (_, scrollCtrl) => SingleChildScrollView(
             controller: scrollCtrl,
-            padding: const EdgeInsets.all(14),
+            padding: EdgeInsets.fromLTRB(
+              14, 14, 14, 14 + MediaQuery.viewInsetsOf(sheetCtx).bottom,
+            ),
             child: StatefulBuilder(
               builder: (modalCtx, setModalState) {
                 _refreshQuickEditSheet = () {
@@ -1563,6 +1690,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     .indexWhere((e) => e.rowIndex == cur.rowIndex);
                 return QuickEditRowPanel(
                   item: cur,
+                  registry: _inRegistry,
+                  onSearchPage: _referenceSearch(_session!.sessionId),
                   streetPeersCount: _streetPeersCountFor(cur),
                   onClose: () => Navigator.pop(sheetCtx),
                   onAcceptPulse: _pulseActionFor(
@@ -1590,7 +1719,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     String? comment,
                     bool applyToStreet = false,
                   }) async {
-                    await _handleQuickEditSave(
+                    final saved = await _handleQuickEditSave(
                       item: cur,
                       action: action,
                       refIndex: refIndex,
@@ -1598,7 +1727,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       comment: comment,
                       applyToStreet: applyToStreet,
                     );
-                    if (sheetCtx.mounted) setModalState(() {});
+                    if (!sheetCtx.mounted) return;
+                    if (_inRegistry && saved && action != 'COMMENT_ONLY') {
+                      Navigator.pop(sheetCtx);
+                    } else {
+                      setModalState(() {});
+                    }
                   },
                   onRequery: (q) async {
                     await _handleQuickEditRequery(cur.rowIndex, q);
@@ -1665,7 +1799,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     };
   }
 
-  Future<void> _handleQuickEditSave({
+  Future<bool> _handleQuickEditSave({
     required MatcherRowItem item,
     required String action,
     int? refIndex,
@@ -1675,8 +1809,17 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     bool pulseConfirmation = false,
   }) async {
     final sid = _session?.sessionId;
-    if (sid == null) return;
+    if (sid == null || _sessionChanged || !_canEdit ||
+        (_inRegistry && _submittingDecision)) {
+      return false;
+    }
+    final registry = _inRegistry;
+    if (registry) setState(() => _submittingDecision = true);
     try {
+      if (registry && action == 'MARK_NOT_FOUND' &&
+          !await _confirmMissing(item, sid)) {
+        return false;
+      }
       final resp = await ref.read(addressMatcherServiceProvider).patchRow(
             sessionId: sid,
             rowIndex: item.rowIndex,
@@ -1685,10 +1828,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             refIndex: refIndex,
             customText: customText,
             comment: comment,
-            applyToStreet: applyToStreet,
+            applyToStreet: !registry && applyToStreet,
             pulseConfirmation: pulseConfirmation,
           );
-      if (!mounted || sid != _session?.sessionId) return;
+      if (!mounted || sid != _session?.sessionId || _sessionChanged) return false;
       final newStats = MatcherStats.fromJson(
         (resp['stats'] as Map?)?.cast<String, dynamic>() ?? const {},
       );
@@ -1708,15 +1851,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           showUndo: true,
         );
       } else {
+        final line = registry ? item.originalRow['Строка'] ?? (item.rowIndex + 1) : item.rowIndex + 1;
         final msg = switch (action) {
-          'MARK_NOT_FOUND' => 'Строка #${item.rowIndex + 1} отмечена как «Не найдено»',
+          'MARK_NOT_FOUND' => 'Строка #$line отмечена как «Не найдено»',
           'CUSTOM_TEXT' => 'Свой вариант адреса сохранён',
           'RESET_AUTO' => 'Возвращён автоматический вариант',
           'COMMENT_ONLY' => 'Примечание сохранено',
-          'SKIPPED' => 'Строка #${item.rowIndex + 1} пропущена',
-          _ => 'Выбор для строки #${item.rowIndex + 1} сохранён',
+          'SKIPPED' => 'Строка #$line пропущена',
+          _ => 'Выбор для строки #$line сохранён',
         };
-        _showSnack(msg, showUndo: action != 'COMMENT_ONLY');
+        _showSnack(registry ? 'Сверка · $msg' : msg, showUndo: action != 'COMMENT_ONLY');
       }
       // Выбранный счёт мог быть занят другой строкой или освободиться.
       if (pulseConfirmation) {
@@ -1726,8 +1870,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           _quickEditItem = null;
         }
       }
+      if (registry) _exportSchema = null;
       await Future.wait([
-        if (pulseConfirmation ||
+        if (registry || pulseConfirmation ||
             _hasPulseSuggestions ||
             autoCnt > 0 ||
             ((resp['updated_row_ids'] as List?)?.length ?? 0) > 1)
@@ -1741,7 +1886,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           wasDisputed &&
           updatedItem != null &&
           updatedItem.effectiveStatus != 'DISPUTED' &&
-          _quickEditItem != null &&
+          _quickEditItem?.rowIndex == item.rowIndex &&
+          _session?.sessionId == sid &&
           MediaQuery.sizeOf(context).width >= 960 &&
           _currentStep == 1) {
         final nextDisputed = _findNextDisputedInResults(item.rowIndex);
@@ -1749,28 +1895,72 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           setState(() => _quickEditItem = nextDisputed);
         }
       }
+      return true;
     } catch (e) {
-      if (!mounted || sid != _session?.sessionId) return;
-      _showSnack('Ошибка сохранения: ${_errText(e)}', isError: true);
+      if (!mounted || sid != _session?.sessionId || _sessionChanged) return false;
       if (e is DioException && e.response?.statusCode == 409) {
         if (_quickEditItem?.rowIndex == item.rowIndex) {
           setState(() => _quickEditItem = null);
+          _refreshQuickEditSheet?.call();
         }
         await Future.wait([_loadResultsItems(), _loadModerationQueue()]);
+      }
+      if (!mounted || sid != _session?.sessionId || _sessionChanged) return false;
+      if (registry) {
+        // A Scaffold snackbar sits behind the bottom sheet on compact screens.
+        unawaited(_decisionError(e));
+      } else {
+        _showSnack('Ошибка сохранения: ${_errText(e)}', isError: true);
+      }
+      return false;
+    } finally {
+      if (registry && mounted && sid == _session?.sessionId) {
+        setState(() => _submittingDecision = false);
       }
     }
   }
 
+  Future<bool> _confirmMissing(MatcherRowItem item, String id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('На карте нет этого дома?'),
+        content: Text(
+          '${item.rawAddress}\n\nПри публикации связь с этим адресом может быть снята для вашей организации. '
+          'Если ещё не проверили адрес, выберите «Пропустить».',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Назад')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Отметить отсутствие')),
+        ],
+      ),
+    );
+    return confirmed == true && mounted && _canEdit && _session?.sessionId == id;
+  }
+
+  Future<void> _decisionError(Object e) => showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      scrollable: true,
+      title: const Text('Выбор не сохранён'),
+      content: Text(_errText(e)),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Понятно')),
+      ],
+    ),
+  );
+
   Future<void> _handleQuickEditRequery(int rowIndex, String queryText) async {
     final sid = _session?.sessionId;
-    if (sid == null || queryText.isEmpty) return;
+    if (sid == null || queryText.isEmpty || !_canEdit) return;
     try {
       final resp = await ref.read(addressMatcherServiceProvider).requeryRow(
             sessionId: sid,
             rowIndex: rowIndex,
             queryText: queryText,
           );
-      if (!mounted) return;
+      if (!mounted || sid != _session?.sessionId || !_canEdit) return;
       if (resp['stats'] is Map) {
         _updateSessionStats(
           MatcherStats.fromJson((resp['stats'] as Map).cast<String, dynamic>()),
@@ -1782,7 +1972,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               (resp['item'] as Map).cast<String, dynamic>()),
         );
       }
-      if (_hasPulseSuggestions ||
+      if (_inRegistry || _hasPulseSuggestions ||
           ((resp['updated_row_ids'] as List?)?.length ?? 0) > 1) {
         await _loadResultsItems();
       }
@@ -1846,17 +2036,36 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     int? refIndex,
   }) async {
     final sid = _session?.sessionId;
-    if (sid == null || _submittingDecision) return;
+    if (sid == null || _submittingDecision || _sessionChanged || !_canEdit) return;
     setState(() => _submittingDecision = true);
     try {
-      final resp = await ref.read(addressMatcherServiceProvider).decideItem(
+      if (_inRegistry && action == 'not_found' &&
+          !await _confirmMissing(item, sid)) {
+        return;
+      }
+      final service = ref.read(addressMatcherServiceProvider);
+      final resp = _inRegistry || action == 'PICK_REFERENCE'
+          ? await service.patchRow(
+              sessionId: sid,
+              rowIndex: item.rowIndex,
+              ifUnmodifiedSince: item.updatedAt,
+              action: switch (action) {
+                'select' => 'PICK_CANDIDATE',
+                'not_found' => 'MARK_NOT_FOUND',
+                'skip' => 'SKIPPED',
+                _ => action,
+              },
+              refIndex: refIndex,
+            )
+          : await service.decideItem(
             sessionId: sid,
             rowIndex: item.rowIndex,
             action: action,
             refIndex: refIndex,
             applyToStreet: action == 'select' ? _applyToStreet : false,
           );
-      if (!mounted) return;
+      if (!mounted || sid != _session?.sessionId || _sessionChanged) return;
+      _exportSchema = null;
 
       final autoCnt = (resp['auto_resolved_count'] as num?)?.toInt() ?? 0;
       final newStats = MatcherStats.fromJson(
@@ -1875,29 +2084,38 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           'skip' => 'Адрес пропущен',
           _ => 'Выбор сохранён',
         };
-        _showSnack(msg, showUndo: true);
+        _showSnack(_inRegistry ? 'Сверка · $msg' : msg, showUndo: true);
       }
 
-      setState(() {
-        _applyToStreet = false;
-        _submittingDecision = false;
-      });
+      setState(() => _applyToStreet = false);
       await Future.wait([_loadModerationQueue(), _loadResultsItems()]);
     } catch (e) {
-      if (mounted) {
-        setState(() => _submittingDecision = false);
+      if (!mounted || sid != _session?.sessionId || _sessionChanged) return;
+      if (e is DioException && e.response?.statusCode == 409) {
+        await Future.wait([_loadModerationQueue(), _loadResultsItems()]);
+      }
+      if (!mounted || sid != _session?.sessionId || _sessionChanged) return;
+      if (_inRegistry) {
+        unawaited(_decisionError(e));
+      } else {
         _showSnack('Ошибка сохранения: ${_errText(e)}', isError: true);
+      }
+    } finally {
+      if (mounted && sid == _session?.sessionId) {
+        setState(() => _submittingDecision = false);
       }
     }
   }
 
   Future<void> _undoLastDecision() async {
+    if (!_canEdit || _submittingDecision) return;
     final sid = _session?.sessionId;
     if (sid == null) return;
     try {
       final resp =
           await ref.read(addressMatcherServiceProvider).undoDecision(sid);
-      if (!mounted) return;
+      if (!mounted || sid != _session?.sessionId || !_canEdit) return;
+      if (_inRegistry) setState(() => _quickEditItem = null);
       final undone = resp['undone'] as bool? ?? false;
       if (!undone) {
         _showSnack('Нет действий для отмены');
@@ -1915,12 +2133,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _redoLastDecision() async {
+    if (!_canEdit || _submittingDecision) return;
     final sid = _session?.sessionId;
     if (sid == null) return;
     try {
       final resp =
           await ref.read(addressMatcherServiceProvider).redoDecision(sid);
-      if (!mounted) return;
+      if (!mounted || sid != _session?.sessionId || !_canEdit) return;
+      if (_inRegistry) setState(() => _quickEditItem = null);
       final redone = resp['redone'] as bool? ?? false;
       if (!redone) {
         _showSnack('Нет действий для повтора');
@@ -1965,34 +2185,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     });
   }
 
-  void _onManualRefSearchChanged(String q) {
-    final sid = _session?.sessionId;
-    if (sid == null) return;
-    _refSearchDebounce?.cancel();
-    final revision = ++_refSearchRevision;
-    bool current() => mounted && revision == _refSearchRevision && sid == _session?.sessionId;
-    setState(() {
-      _manualRefResults = [];
-      _searchingRef = q.trim().isNotEmpty;
-    });
-    if (q.trim().isEmpty) return;
-    _refSearchDebounce = Timer(const Duration(milliseconds: 240), () async {
-      if (!current()) return;
-      try {
-        final hits = await ref
-            .read(addressMatcherServiceProvider)
-            .searchReference(sessionId: sid, query: q.trim(), limit: 25);
-        if (current()) {
-          setState(() {
-            _manualRefResults = hits;
-            _searchingRef = false;
-          });
-        }
-      } catch (_) {
-        if (current()) setState(() => _searchingRef = false);
-      }
-    });
-  }
+  ReferenceSearch _referenceSearch(String id) =>
+      (query, offset, limit) => ref.read(addressMatcherServiceProvider)
+          .searchReferencePage(
+            sessionId: id,
+            query: query,
+            offset: offset,
+            limit: limit,
+          );
 
   // ── Ключи ИИ и DaData в Keychain / Keystore ──────────────────────────────
 
@@ -3178,7 +3378,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   KeyEventResult _handleStep2KeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent || !_canEdit || _submittingDecision) {
+      return KeyEventResult.ignored;
+    }
     if (_isEditingTextField()) return KeyEventResult.ignored;
 
     final hw = HardwareKeyboard.instance;
@@ -3273,6 +3475,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         backgroundColor:
             isError ? AppTheme.red(context) : null,
         behavior: SnackBarBehavior.floating,
+        margin: _inRegistry && MediaQuery.sizeOf(context).width >= 960 &&
+            _reviewViewMode == 'table' && _quickEditItem != null
+            ? const EdgeInsets.fromLTRB(14, 8, 456, 14)
+            : null,
         action: showUndo
             ? SnackBarAction(
                 label: 'Отменить',
@@ -3316,6 +3522,43 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
     });
 
+    if (_inRegistry) {
+      ref.watch(permissionStateProvider);
+      final offline = ref.watch(isOfflineProvider);
+      if (widget.registryComparison) {
+        final message = _sessionChanged
+            ? 'Учётная запись изменилась. Откройте загрузку заново.'
+            : offline ? 'Для сверки адресов требуется подключение к серверу.'
+            : _registryError;
+        return PopScope(
+          canPop: !_submittingDecision,
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Text('Сравнение адресов', maxLines: 2),
+              actions: [
+                IconButton(
+                  tooltip: widget.fromHistory ? 'К списку сверок' : 'Вернуться в реестр',
+                  onPressed: _submittingDecision ? null : () => Navigator.maybePop(context),
+                  icon: const Icon(Icons.done_rounded),
+                ),
+              ],
+            ),
+            body: message != null
+                ? Center(child: SingleChildScrollView(child: IosEmptyState(
+                    icon: Icons.error_outline,
+                    title: 'Не удалось открыть сверку',
+                    subtitle: message,
+                    action: offline || _sessionChanged ? null : OutlinedButton(
+                      onPressed: _initLoad, child: const Text('Повторить'),
+                    ),
+                  )))
+                : _loadingMeta || _session == null
+                    ? const Center(child: CircularProgressIndicator())
+                    : _buildStep2Review(),
+          ),
+        );
+      }
+    }
     final hasSession = _session != null;
     final disputedRem = _session?.stats.disputedRemaining ?? 0;
     final compact = MediaQuery.sizeOf(context).width < 520;
@@ -4172,12 +4415,26 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     final dtStr = _formatSessionDate(s.createdAt);
     final isAptsOrAccounts = s.isApartmentsMode || s.isAccountsSession;
     final badgeColor = isAptsOrAccounts ? AppTheme.systemIndigo : accent;
-    final badgeText = s.isGisReconciliation
+    final registry = s.sourceMeta['management_registry'] != null;
+    final badgeText = registry ? 'Реестр УК' : s.isGisReconciliation
         ? (s.isAccountsSession ? 'ГИС · ЛС' : 'ГИС · Дома')
         : (s.isApartmentsMode
             ? 'Квартиры'
             : (s.isAccountsSession ? 'Лицевые счета' : 'Дома'));
-    final canSwitchMode = !s.isGisReconciliation && s.isCompleted;
+    final canSwitchMode = !registry && !s.isGisReconciliation && s.isCompleted;
+    Future<void> open() async {
+      if (!registry) return _openExistingSession(s);
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => AddressCompareScreen(
+            initialSessionId: s.sessionId,
+            registryComparison: true,
+            fromHistory: true,
+          ),
+        ),
+      );
+      if (mounted) _refreshRecentSessions();
+    }
     final targetMode = isAptsOrAccounts ? 'houses' : 'apartments';
     final isRerunningThis = _rerunningSessionId == s.sessionId;
     final anyRerunning = _rerunningSessionId != null || _starting;
@@ -4225,6 +4482,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                   _sessionStatusLabel(s),
                   if (s.isRunning && _hasStageCount(s))
                     '${s.progressCurrent} из ${s.progressTotal}',
+                ] else if (registry) ...[
+                  'Спорных ${st.disputedRemaining}',
+                  'Не найдено ${st.notFound}',
+                  'Пропущено ${st.skipped}',
                 ] else if (s.isGisReconciliation) ...[
                   'Совпало: ${st.auto + st.manual}',
                   'Нет в Базе: ${st.notFound}',
@@ -4302,10 +4563,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         ),
       ),
       trailing: FilledButton.tonal(
-        onPressed: () => _openExistingSession(s),
+        onPressed: open,
         child: Text(s.isCompleted ? 'Продолжить' : 'Статус'),
       ),
-      onTap: () => _openExistingSession(s),
+      onTap: open,
     );
   }
 
@@ -4433,7 +4694,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     final showPulseFilter = _pulseOnly ||
         _hasPulseSuggestions ||
         (sess.enrichmentProvider == 'pulse' && sess.enrichedDone > 0);
-    final showReadyBanner = sess.isCompleted &&
+    final showReadyBanner = !_inRegistry && sess.isCompleted &&
         st.disputedRemaining == 0 &&
         !(_pulseOnly && (_loadingResults || _resultsTotal > 0)) &&
         !_hasPulseSuggestions;
@@ -4441,7 +4702,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         (showPulseFilter || _resultsItems.any((row) => row.pulseResult != null));
     final green = AppTheme.green(context);
     final accent = AppTheme.accent(context);
-    final showSplitDrawer = isWide &&
+    final showSplitDrawer = isWide && _canEdit &&
         _reviewViewMode == 'table' &&
         _resultsFilter != 'UNMATCHED_REF' &&
         _quickEditItem != null;
@@ -4479,7 +4740,30 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                   const SizedBox(height: 12),
                 ],
 
-                if (sess.isCompleted && !sess.isGisReconciliation) ...[
+                if (_inRegistry) ...[
+                  IosGlassCard(
+                    padding: const EdgeInsets.all(14),
+                    tintColor: accent,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Адреса реестра и дома на карте',
+                            style: TextStyle(fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 4),
+                        Text(_canEdit
+                            ? 'Откройте строку, чтобы выбрать дом на карте. Итоговый результат появится в загрузке реестра. Управление домом проверяется отдельно.'
+                            : 'Только просмотр. Для ручной сверки нужно право изменять дома на карте.'),
+                        if (widget.registryComparison)
+                          TextButton.icon(
+                            icon: const Icon(Icons.arrow_back_rounded),
+                            label: Text(widget.fromHistory ? 'К списку сверок' : 'Вернуться в реестр'),
+                            onPressed: _submittingDecision ? null : () => Navigator.maybePop(context),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ] else if (sess.isCompleted && !sess.isGisReconciliation) ...[
                   _buildStep2MatchModeBar(sess, accent),
                   const SizedBox(height: 12),
                 ],
@@ -4570,7 +4854,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                                   visualDensity: VisualDensity.compact,
                                 ),
                                 onPressed:
-                                    st.canUndo ? _undoLastDecision : null,
+                                    _canEdit && !_submittingDecision && st.canUndo ? _undoLastDecision : null,
                                 icon:
                                     const Icon(Icons.undo_rounded, size: 16),
                                 label: const Text('Отменить'),
@@ -4580,12 +4864,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                                   visualDensity: VisualDensity.compact,
                                 ),
                                 onPressed:
-                                    st.canRedo ? _redoLastDecision : null,
+                                    _canEdit && !_submittingDecision && st.canRedo ? _redoLastDecision : null,
                                 icon:
                                     const Icon(Icons.redo_rounded, size: 16),
                                 label: const Text('Повторить'),
                               ),
-                              if (sess.isCompleted)
+                              if (sess.isCompleted && !_inRegistry)
                                 FilledButton.tonalIcon(
                                   key: const ValueKey('open_pulse_check'),
                                   style: FilledButton.styleFrom(
@@ -4610,7 +4894,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                                       size: 16),
                                   label: const Text('Настроить и скачать Excel'),
                                 ),
-                              if (sess.isCompleted &&
+                              if (sess.isCompleted && !_inRegistry &&
                                   (st.disputedRemaining > 0 ||
                                       st.autoImperfect > 0 ||
                                       st.notFound > 0) &&
@@ -4675,16 +4959,23 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                               count: st.disputedRemaining,
                               color: AppTheme.orange(context),
                             ),
-                            if (sess.isGisReconciliation) ...[
+                            if (sess.isGisReconciliation || _inRegistry) ...[
                               _filterPill(
                                 key: 'NOT_FOUND',
-                                label: 'Нет в Базе',
+                                label: _inRegistry ? 'Не найдены на карте' : 'Нет в Базе',
                                 count: st.notFound,
                                 color: AppTheme.red(context),
                               ),
+                              if (_inRegistry && (st.skipped > 0 || _resultsFilter == 'SKIPPED'))
+                                _filterPill(
+                                  key: 'SKIPPED',
+                                  label: 'Пропущено',
+                                  count: st.skipped,
+                                  color: AppTheme.orange(context),
+                                ),
                               _filterPill(
                                 key: 'UNMATCHED_REF',
-                                label: 'Нет в ГИС',
+                                label: _inRegistry ? 'Только на карте' : 'Нет в ГИС',
                                 count: st.unmatchedReference,
                                 color: AppTheme.systemIndigo,
                               ),
@@ -4714,7 +5005,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                                 count: st.customText,
                                 color: accent,
                               ),
-                            if (!sess.isGisReconciliation) ...[
+                            if (!sess.isGisReconciliation && !_inRegistry) ...[
                               _filterPill(
                                 key: 'NOT_FOUND',
                                 label: 'Не найдено',
@@ -4785,14 +5076,17 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                               onChanged: _onResultsChanged,
                             ),
                           ),
+                          if (!_inRegistry || (_canEdit &&
+                              _resultsFilter == 'DISPUTED' && _resultsQuery.isEmpty))
                           SegmentedButton<String>(
                             showSelectedIcon: width >= 520,
                             style: _segmentStyle(dense: width < 520),
                             segments: [
-                              for (final (value, label, icon) in const [
+                              for (final (value, label, icon) in [
                                 ('table', 'Таблица', Icons.table_rows_outlined),
                                 ('card', 'Карточки', Icons.view_agenda_outlined),
-                                ('groups', 'По улицам', Icons.workspaces_outline),
+                                if (!_inRegistry)
+                                  ('groups', 'По улицам', Icons.workspaces_outline),
                               ])
                                 ButtonSegment(
                                   value: value,
@@ -4821,7 +5115,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                               }
                             },
                           ),
-                          OutlinedButton.icon(
+                          if (!_inRegistry) OutlinedButton.icon(
                             key: const ValueKey('toggle_threshold_panel_btn'),
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
@@ -4839,7 +5133,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       ),
 
                       // Раскрываемая панель ползунков точности + гистограмма
-                      if (_showThresholdPanel) ...[
+                      if (!_inRegistry && _showThresholdPanel) ...[
                         const SizedBox(height: 12),
                         const Divider(height: 1),
                         const SizedBox(height: 10),
@@ -4893,7 +5187,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 // Контент выбранного вида: Таблица / Карточки / По улицам (или «Нет в ГИС»)
                 if (_resultsFilter == 'UNMATCHED_REF')
                   _buildUnmatchedReferenceView(sess)
-                else if (_reviewViewMode == 'table')
+                else if (_reviewViewMode == 'table' || !_canEdit)
                   _buildTableView()
                 else if (_reviewViewMode == 'card')
                   _buildCardView()
@@ -4926,6 +5220,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         .indexWhere((e) => e.rowIndex == cur.rowIndex);
                     return QuickEditRowPanel(
                       item: cur,
+                      registry: _inRegistry,
+                      onSearchPage: _referenceSearch(sess.sessionId),
                       streetPeersCount: _streetPeersCountFor(cur),
                       onAcceptPulse: _pulseActionFor(cur),
                       onClose: () => setState(() => _quickEditItem = null),
@@ -4984,8 +5280,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           _resultsFilter = key;
           _resultsPage = 0;
           _selectedRowIds.clear();
-          if (key == 'UNMATCHED_REF') {
+          if (key == 'UNMATCHED_REF' || _inRegistry) {
             _quickEditItem = null;
+            if (_inRegistry) _reviewViewMode = 'table';
           }
         });
         _loadResultsItems();
@@ -5053,7 +5350,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  sess.isGisReconciliation
+                  _inRegistry
+                      ? 'Эти дома на карте пока не сопоставлены с адресами из файла. Для выбранного дома можно найти строку реестра вручную.'
+                      : sess.isGisReconciliation
                       ? (sess.isAccountsSession
                           ? 'Лицевые счета, которые есть в Базе приложения, но отсутствуют в выгрузке ГИС ЖКХ. При привязке к строке из ГИС запись сразу исчезнет из этого списка.'
                           : 'Дома, которые есть в Базе приложения, но отсутствуют в выгрузке ГИС ЖКХ. При привязке к строке из ГИС запись сразу исчезнет из этого списка.')
@@ -5072,6 +5371,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           const Padding(
             padding: EdgeInsets.all(32),
             child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_unmatchedError != null)
+          TextButton.icon(
+            onPressed: _loadUnmatchedReferenceItems,
+            icon: const Icon(Icons.refresh),
+            label: Text('Не удалось получить дома. $_unmatchedError Повторить'),
           )
         else if (_unmatchedRefItems.isEmpty)
           IosGlassCard(
@@ -5124,6 +5429,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         'ФИО',
                         'Котельная',
                         'Кадастровый номер',
+                        'ID дома',
                         'ФИАС GUID',
                       ]) {
                         final v = (extra[col] ?? '').toString().trim();
@@ -5160,7 +5466,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                               ),
                             ),
                             const SizedBox(width: 10),
-                            OutlinedButton.icon(
+                            if (_canEdit) OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
                                 foregroundColor: accent,
@@ -5204,7 +5510,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Массовые действия (показываются только при выделении строк)
-        if (!_pulseOnly && _selectedRowIds.isNotEmpty) ...[
+        if (!_inRegistry && !_pulseOnly && _selectedRowIds.isNotEmpty) ...[
           IosGlassCard(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             tintColor: AppTheme.accent(context),
@@ -5291,7 +5597,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   child: Row(
                     children: [
-                      if (!_pulseOnly)
+                      if (!_inRegistry && !_pulseOnly)
                         Checkbox(
                           visualDensity: VisualDensity.compact,
                           value: allVisibleSelected,
@@ -5308,7 +5614,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       const SizedBox(width: 4),
                       Expanded(
                         child: Text(
-                          _pulseOnly
+                          !_canEdit
+                              ? 'Показано ${_resultsItems.length} из $_resultsTotal'
+                              : _pulseOnly
                               ? 'Показано ${_resultsItems.length} из $_resultsTotal. Подтвердите каждую привязку отдельно.'
                               : 'Показано ${_resultsItems.length} из $_resultsTotal · клик по строке открывает правку',
                           style: TextStyle(
@@ -5327,7 +5635,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 for (int i = 0; i < _resultsItems.length; i++) ...[
                   ResultsRowTile(
                     item: _resultsItems[i],
-                    showSelection: !_pulseOnly,
+                    registry: _inRegistry,
+                    showSelection: !_inRegistry && !_pulseOnly,
                     selected: _selectedRowIds.contains(_resultsItems[i].rowIndex),
                     activeInDrawer:
                         _quickEditItem?.rowIndex == _resultsItems[i].rowIndex,
@@ -5340,10 +5649,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         }
                       });
                     },
-                    onOpenEdit: () => _openQuickEdit(_resultsItems[i]),
+                    onOpenEdit: _canEdit && !_submittingDecision ? () => _openQuickEdit(_resultsItems[i]) : null,
                     onAcceptPulse: _pulseActionFor(_resultsItems[i]),
                     onQuickAcceptTop1:
-                        !_pulseOnly &&
+                        !_inRegistry && !_pulseOnly &&
                                 _resultsItems[i].effectiveStatus == 'DISPUTED' &&
                                 _resultsItems[i].topCandidates.isNotEmpty
                             ? () => _handleQuickEditSave(
@@ -5378,6 +5687,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         child: Center(child: CircularProgressIndicator()),
       );
     }
+    if (_moderationError != null) {
+      return TextButton.icon(
+        onPressed: _loadModerationQueue,
+        icon: const Icon(Icons.refresh),
+        label: Text('Не удалось получить карточки. $_moderationError Повторить'),
+      );
+    }
     if (_moderationQueue.isEmpty) {
       return IosGlassCard(
         padding: const EdgeInsets.all(28),
@@ -5386,12 +5702,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             Icon(Icons.check_circle_rounded,
                 size: 44, color: AppTheme.green(context)),
             const SizedBox(height: 10),
-            const Text(
-              'Спорных адресов не осталось!',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            Text(
+              _inRegistry && (_session?.stats.skipped ?? 0) > 0
+                  ? 'Вы можете вернуться к пропущенным адресам.'
+                  : 'Спорных адресов не осталось!',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 10),
-            FilledButton.icon(
+            if (!_inRegistry) FilledButton.icon(
               onPressed: () => _setCurrentStep(2),
               icon: const Icon(Icons.download_rounded),
               label: const Text('Перейти к скачиванию Excel'),
@@ -5411,10 +5729,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       submitting: _submittingDecision,
       applyToStreet: _applyToStreet,
       onApplyToStreetChanged: (v) => setState(() => _applyToStreet = v),
-      manualSearchCtrl: _manualRefSearchCtrl,
-      manualSearchResults: _manualRefResults,
-      searchingRef: _searchingRef,
-      onSearchChanged: _onManualRefSearchChanged,
+      registry: _inRegistry,
+      onSearchPage: _referenceSearch(_session!.sessionId),
+      onPickReference: (refIdx) => _submitDecision(
+        item: current,
+        action: 'PICK_REFERENCE',
+        refIndex: refIdx,
+      ),
       onPickCandidate: (refIdx) => _submitDecision(
         item: current,
         action: 'select',

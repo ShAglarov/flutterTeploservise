@@ -3,10 +3,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:teploservice_flutter/management_registry/map_registry.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/services/house_incidents_pdf_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/widgets/house_detail/house_incidents_pdf_sheet.dart';
 
 pw.Font _loadCyrillicFont() {
   final candidates = [
@@ -180,6 +183,53 @@ void main() {
   });
 
   group('HouseIncidentsPdfService.buildPdfBytes', () {
+    test('УО экспортируется только по правам и текущей связи с картой', () async {
+      const rights = PermissionSnapshot(
+        isLoaded: true,
+        permissions: {
+          'saved_location.read': true,
+          'management_company.read': true,
+          'management_company.export': true,
+        },
+      );
+      final saved = RegistryMapSnapshot({
+        'date': '2026-12-05',
+        'revision': 8,
+        'items': [
+          <String, dynamic>{
+            'location_id': 101,
+            'company_name': 'ООО Новая',
+            'note': 'ООО Новая. Управляет по результатам конкурса. Протокол № 7.',
+          },
+        ],
+      }, cached: true);
+      final text = managementForIncidentsPdf(sampleHouse, rights, saved);
+      expect(text, contains('Протокол № 7'));
+      expect(text, contains('05.12.2026'));
+      expect(text, isNot(contains('Комфорт')));
+      final bytes = await HouseIncidentsPdfService.buildPdfBytes(
+        location: sampleHouse,
+        managementText: text,
+        incidents: sampleIncidents,
+        selectedFields: HouseIncidentPdfField.standardFields,
+        fontOverride: cyrillicFont,
+      );
+      expect(ascii.decode(bytes.sublist(0, 5)), '%PDF-');
+      for (final denied in rights.permissions.keys) {
+        final limited = rights.copyWith(
+          permissions: {...rights.permissions, denied: false},
+        );
+        expect(managementForIncidentsPdf(sampleHouse, limited, saved), isNull);
+      }
+      expect(managementForIncidentsPdf(sampleHouse, rights, null), isNull);
+      final noLink = RegistryMapSnapshot({
+        'date': '2026-12-05',
+        'revision': 9,
+        'items': [],
+      });
+      expect(managementForIncidentsPdf(sampleHouse, rights, noLink), isNull);
+    });
+
     test('генерирует валидный PDF (%PDF-) с кириллицей и стандартными полями',
         () async {
       final bytes = await HouseIncidentsPdfService.buildPdfBytes(

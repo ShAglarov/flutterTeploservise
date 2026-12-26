@@ -3,12 +3,16 @@ import 'package:universal_io/universal_io.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MissingPluginException, Uint8List;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/boiler_house_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
+import '../../models/permission_key.dart';
+import '../../management_registry/map_registry.dart';
+import '../../services/permission_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/house_incidents_pdf_service.dart';
 import '../../utils/app_theme.dart';
@@ -41,7 +45,26 @@ Future<void> showHouseIncidentsPdfSheet(
 
 enum _ExportAction { save, share }
 
-class _HouseIncidentsPdfSheet extends StatefulWidget {
+String? managementForIncidentsPdf(
+  SavedLocationResponse location,
+  PermissionSnapshot rights,
+  RegistryMapSnapshot? snapshot,
+) {
+  if (!readsRegistryMap(rights) ||
+      !rights.hasPermission(PermissionKey.managementCompanyExport) ||
+      snapshot == null) {
+    return null;
+  }
+  final assignment = snapshot.byLocation[location.id];
+  final note = (assignment?['note'] as String?)?.trim();
+  final value = note == null || note.isEmpty ? snapshot.company(location) : note;
+  if (value == null || value.isEmpty) return null;
+  if (!snapshot.cached) return value;
+  final day = snapshot.day.split('-').reversed.join('.');
+  return '$value (Сохранённые данные на $day)';
+}
+
+class _HouseIncidentsPdfSheet extends ConsumerStatefulWidget {
   final SavedLocationResponse location;
   final List<IncidentResponse> incidents;
   final BoilerHouseResponse? boilerHouse;
@@ -55,11 +78,11 @@ class _HouseIncidentsPdfSheet extends StatefulWidget {
   });
 
   @override
-  State<_HouseIncidentsPdfSheet> createState() =>
+  ConsumerState<_HouseIncidentsPdfSheet> createState() =>
       _HouseIncidentsPdfSheetState();
 }
 
-class _HouseIncidentsPdfSheetState extends State<_HouseIncidentsPdfSheet> {
+class _HouseIncidentsPdfSheetState extends ConsumerState<_HouseIncidentsPdfSheet> {
   static const _prefsKey = 'house_incidents_pdf_fields_v1';
 
   late HouseIncidentsPdfScope _scope;
@@ -139,8 +162,16 @@ class _HouseIncidentsPdfSheetState extends State<_HouseIncidentsPdfSheet> {
   }
 
   Future<Uint8List> _generatePdfBytes() {
+    final rights = ref.read(permissionStateProvider);
     return HouseIncidentsPdfService.buildPdfBytes(
       location: widget.location,
+      managementText: managementForIncidentsPdf(
+        widget.location,
+        rights,
+        rights.hasPermission(PermissionKey.managementCompanyExport)
+            ? ref.read(registryMapProvider)
+            : null,
+      ),
       incidents: widget.incidents,
       selectedFields: _selectedFields,
       boilerHouse: widget.boilerHouse,

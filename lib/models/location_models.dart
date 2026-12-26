@@ -251,6 +251,12 @@ class SavedLocationCreate {
 // «присланные» и затёрли уже заполненные значения.
 @JsonSerializable(fieldRename: FieldRename.snake, includeIfNull: false)
 class SavedLocationUpdate {
+  /// Old pending edits could echo a stale tenant FK along with a note or polygon.
+  /// Only the dedicated registry workflow can change a published appointment.
+  factory SavedLocationUpdate.forReplay(Map<String, dynamic> payload) =>
+      SavedLocationUpdate.fromJson({...payload}..remove('management_company_id'));
+
+
   final String? name;
   final double? latitude;
   final double? longitude;

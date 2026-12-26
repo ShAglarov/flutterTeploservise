@@ -394,13 +394,15 @@ SnapTarget? findSnapTargetAtScreenPoint({
     );
   }
   for (final bh in boilerHouses) {
-    consider(LatLng(bh.latitude, bh.longitude),
-        cachedBuildingPolygon(bh.additionalData) ?? boilerPolygons[bh.id],
+    final center = LatLng(bh.latitude, bh.longitude);
+    consider(center,
+        buildingPolygonForMap(bh.additionalData, center, fallback: boilerPolygons[bh.id]),
         hitBoilerId == bh.id, boiler: bh);
   }
   for (final loc in locations) {
-    consider(LatLng(loc.latitude, loc.longitude),
-        cachedBuildingPolygon(loc.additionalData) ?? housePolygons[loc.id],
+    final center = LatLng(loc.latitude, loc.longitude);
+    consider(center,
+        buildingPolygonForMap(loc.additionalData, center, fallback: housePolygons[loc.id]),
         hitHouseId == loc.id, house: loc);
   }
   if (bestBuilding?.isWallEntry == true) return bestBuilding;
@@ -951,6 +953,26 @@ List<LatLng>? cachedBuildingPolygon(Map<String, dynamic>? data) {
   final raw = data?[kBoilerBuildingPolygonKey];
   if (raw is! List) return null;
   return _parsedBuildingRings[raw] ??= parseBoilerBuildingPolygon(data);
+}
+
+bool isOsmBuildingFootprint(Map<String, dynamic>? data) =>
+    const {'osm_map_api', 'osm_nominatim'}.contains(data?['building_footprint_source']);
+
+/// Ручные и старые контуры без источника задают положение самого здания.
+/// Расстояние от адресной точки проверяем только для результатов подбора OSM.
+List<LatLng>? buildingPolygonForMap(
+  Map<String, dynamic>? data,
+  LatLng center, {
+  List<LatLng>? fallback,
+}) {
+  final saved = cachedBuildingPolygon(data);
+  if (saved != null && !isOsmBuildingFootprint(data)) return saved;
+  final ring = saved ?? fallback;
+  if (ring == null || ring.length < 3) return null;
+  return minDistanceToGeoRingM(center, ring) <= 20 ||
+          haversineDistanceM(center, polygonCentroid(ring)) < 1
+      ? ring
+      : null;
 }
 
 /// Читает полигон контура 3D-здания котельной из `additionalData['building_polygon']`.

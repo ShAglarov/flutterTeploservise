@@ -1,3 +1,4 @@
+import '../management_registry/map_registry.dart';
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -452,8 +453,12 @@ final mapHouseScoresProvider = Provider((ref) {
   if (search.isEmpty) return const <int, double>{};
   final houses = ref.watch(mapDataProvider.select((data) => data.locations));
   final scores = <int, double>{};
+  final registry = ref.watch(registryMapProvider);
   for (final house in houses) {
-    final score = search.houseScore(house);
+    final score = registry == null ? search.houseScore(house) : search.score(
+      house.name, extra: [registry.company(house)],
+      identifiers: [house.cadastralNumber, house.fiasHouseGuid, house.gisUniqueNumber],
+    );
     if (score > 0) scores[house.id] = score;
   }
   return scores;

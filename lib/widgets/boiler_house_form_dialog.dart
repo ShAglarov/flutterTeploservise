@@ -15,6 +15,7 @@ import '../services/boiler_house_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/building_form_data.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
 import '../utils/media_permission_helper.dart';
@@ -151,14 +152,16 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           final v = val is num ? val.toDouble() : double.tryParse('$val');
           if (v != null) {
             _latController.text = v.toStringAsFixed(6);
-            _baselineValues['latitude'] = v;
+            // Сравниваем с отображённым значением. Иначе округление
+            // выглядит как ручной перенос при следующем обновлении.
+            _baselineValues['latitude'] = _parseCoord(_latController.text);
           }
           break;
         case 'longitude':
           final v = val is num ? val.toDouble() : double.tryParse('$val');
           if (v != null) {
             _lngController.text = v.toStringAsFixed(6);
-            _baselineValues['longitude'] = v;
+            _baselineValues['longitude'] = _parseCoord(_lngController.text);
           }
           break;
         case 'site_number':
@@ -518,7 +521,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           actionType: isEditing ? 'update' : 'create',
           payload: payload,
           // Версия, поверх которой правим: чужая правка за это время → 409.
-          baseVersion: isEditing ? widget.initialBoilerHouse!.updatedAt : null,
+          baseVersion: _conflictCtrl?.baseVersion ?? widget.initialBoilerHouse?.updatedAt,
         );
 
         // Также обновляем локальный кэш в Drift если это update
@@ -642,62 +645,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
 
   Map<String, dynamic>? _buildMergedAdditionalData() {
     final initial = widget.initialBoilerHouse;
-    final existing = initial?.additionalData;
-    final incoming = widget.initialAdditionalData;
-    if ((existing == null || existing.isEmpty) && (incoming == null || incoming.isEmpty)) {
-      return null;
-    }
-    final merged = <String, dynamic>{
-      if (existing != null) ...existing,
-      if (incoming != null) ...incoming,
-    };
-
-    // Если при редактировании котельной пользователь изменил координаты (lat/lon >= 1 м)
-    // ИЛИ существующий полигон уже оторван от точки (> 20 м до ближайшей стены),
-    // синхронизируем 3D-полигон с актуальными координатами:
-    // - автоподобранный OSM-полигон сбрасываем, чтобы на новом месте подобрался новый дом;
-    // - вручную нарисованный 3D-контур переносим вслед за объектом.
-    final hasExplicitIncomingPoly =
-        incoming != null && incoming.containsKey(kBoilerBuildingPolygonKey);
-    if (initial != null && !hasExplicitIncomingPoly) {
-      final newLat = _parseCoord(_latController.text);
-      final newLon = _parseCoord(_lngController.text);
-      if (newLat != null && newLon != null) {
-        final newPos = LatLng(newLat, newLon);
-        final movedM = haversineDistanceM(
-          LatLng(initial.latitude, initial.longitude),
-          newPos,
-        );
-        final poly = parseBoilerBuildingPolygon(merged);
-        final isDetached =
-            poly != null && minDistanceToGeoRingM(newPos, poly) > 20.0;
-        if (movedM >= 1.0 || isDetached) {
-          if (poly != null) {
-            final source = (merged['building_footprint_source'] ?? '').toString();
-            if (source == 'osm_map_api' || source == 'osm_nominatim') {
-              merged.remove(kBoilerBuildingPolygonKey);
-              merged.remove(kBoilerBuildingHeightMKey);
-              merged.remove('building_footprint_source');
-              merged.remove('building_footprint_checked');
-            } else {
-              final dLat = isDetached
-                  ? newLat - polygonCentroid(poly).latitude
-                  : newLat - initial.latitude;
-              final dLon = isDetached
-                  ? newLon - polygonCentroid(poly).longitude
-                  : newLon - initial.longitude;
-              final shifted = [
-                for (final p in poly) LatLng(p.latitude + dLat, p.longitude + dLon),
-              ];
-              merged[kBoilerBuildingPolygonKey] = serializeBoilerBuildingPolygon(shifted);
-            }
-          } else if (movedM >= 1.0) {
-            merged.remove('building_footprint_checked');
-          }
-        }
-      }
-    }
-
+    final merged = buildingDataForForm(
+      initialData: initial?.additionalData,
+      serverData: _conflictCtrl?.lastServerData,
+      incoming: widget.initialAdditionalData,
+      initialCenter: initial == null ? null : LatLng(initial.latitude, initial.longitude),
+      latitude: _parseCoord(_latController.text),
+      longitude: _parseCoord(_lngController.text),
+    );
     return merged.isEmpty ? null : merged;
   }
 

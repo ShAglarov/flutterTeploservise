@@ -165,7 +165,8 @@ typedef _Footprint = ({List<Offset> base, double extrude, bool real});
 _Footprint _projectFootprint({
   required MapCamera camera,
   required LatLng center,
-  required List<LatLng>? ring,
+  required Map<String, dynamic>? data,
+  required List<LatLng>? fallback,
   required double heightM,
   required double lift,
   HouseBuildingKind? kind,
@@ -177,7 +178,16 @@ _Footprint _projectFootprint({
   final scale =
       minimumScale + (1 - minimumScale) * _smoothstep((camera.zoom - 13) / 2);
   final compactHeight = scale * (private ? 7.5 : (mkd ? 13.5 : 10.5));
-  final anchor = _projectPoint(camera, center);
+  final ring = camera.zoom > 13.5
+      ? buildingPolygonForMap(data, center, fallback: fallback)
+      : null;
+  // При переходе от значка к контуру не тянем здание к далёкой адресной точке.
+  late final anchor = _projectPoint(
+    camera,
+    ring != null && minDistanceToGeoRingM(center, ring) > 20
+        ? polygonCentroid(ring)
+        : center,
+  );
   final rx = scale * (private ? 9.0 : (mkd ? 11.2 : 11.0));
   final ry = scale * (private ? 5.8 : 6.8);
   List<Offset> compact(Offset c) => [
@@ -187,11 +197,7 @@ _Footprint _projectFootprint({
     c - Offset(rx, 0),
   ];
 
-  if (ring != null &&
-      ring.length >= 3 &&
-      camera.zoom > 13.5 &&
-      (minDistanceToGeoRingM(center, ring) <= 20 ||
-          haversineDistanceM(center, polygonCentroid(ring)) < 1)) {
+  if (ring != null) {
     final projected = ring.map((p) => _projectPoint(camera, p)).toList();
     final span = screenRingBounds(projected).longestSide;
     final t = _smoothstep(
@@ -346,7 +352,8 @@ Boiler3DScreenGeometry computeBoiler3DScreenGeometry({
     _projectFootprint(
       center: LatLng(boilerHouse.latitude, boilerHouse.longitude),
       camera: camera,
-      ring: saved ?? fallbackDetectedPolygon,
+      data: boilerHouse.additionalData,
+      fallback: fallbackDetectedPolygon,
       heightM: height,
       lift: liftPx,
     ),
@@ -402,7 +409,9 @@ House3DScreenGeometry computeHouse3DScreenGeometry({
       location.additionalData,
       maxHeightM: 75,
     );
-  } else if (fallbackDetectedHeightM != null && location.floors == null) {
+  } else if (saved == null &&
+      fallbackDetectedHeightM != null &&
+      location.floors == null) {
     height = kind == HouseBuildingKind.privateHouse
         ? fallbackDetectedHeightM.clamp(4.0, 9.0)
         : fallbackDetectedHeightM;
@@ -415,7 +424,8 @@ House3DScreenGeometry computeHouse3DScreenGeometry({
     _projectFootprint(
       center: LatLng(location.latitude, location.longitude),
       camera: camera,
-      ring: saved ?? fallbackDetectedPolygon,
+      data: location.additionalData,
+      fallback: fallbackDetectedPolygon,
       heightM: height,
       lift: liftPx,
       kind: kind,

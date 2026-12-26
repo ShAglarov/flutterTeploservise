@@ -1926,7 +1926,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                     flex: 4,
                     child: Tooltip(
                       message:
-                          'Подобрать точный контур дома с карты (OSM) в точке прицела / котельной',
+                          'Подобрать контур из OpenStreetMap. Изменения попадут на карту после сохранения.',
                       child: _IosDockButton(
                         key: const ValueKey('editor_auto_detect_3d_btn'),
                         icon: isAutoDetectingBuilding
@@ -1934,7 +1934,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                             : Icons.auto_fix_high_rounded,
                         label: isAutoDetectingBuilding
                             ? 'Поиск…'
-                            : (isNarrow ? 'Авто' : 'По контуру дома'),
+                            : (isNarrow ? 'Авто' : 'Автоподбор'),
                         backgroundColor: HeatingNetworkPalette.boiler3dNormal.withValues(
                           alpha: isDark ? 0.24 : 0.14,
                         ),

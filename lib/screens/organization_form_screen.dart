@@ -8,11 +8,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/organization_models.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/organization_service.dart';
+import '../services/registry_access_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import '../widgets/organization_function_selector.dart';
+import 'registry_access_screen.dart';
 
 /// Создание организации (с первым администратором) или правка существующей.
 ///
@@ -566,6 +568,10 @@ class _OrganizationFormScreenState
                     entityLabel: 'Организация',
                   ),
                 _buildHeroCard(context),
+                if (_isEditing && TenantService.isSuperadmin) ...[
+                  const SizedBox(height: 16),
+                  _registryAccess(),
+                ],
                 const SizedBox(height: 20),
                 if (isWideCreate)
                   Row(
@@ -601,6 +607,29 @@ class _OrganizationFormScreenState
                 _buildBottomSaveButton(context, isWideCreate: isWideCreate),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _registryAccess() {
+    final id = widget.organization!.id;
+    final states = ref.watch(registryAccessSummaryProvider);
+    final label = states.when(
+      data: (items) => registryStatusLabel(items['$id'] ?? 'revoked'),
+      error: (_, _) => 'Откройте для проверки доступа',
+      loading: () => 'Проверяем права…',
+    );
+    return IosGlassCard(
+      child: ListTile(
+        leading: const Icon(Icons.admin_panel_settings_outlined),
+        title: const Text('Доступ к реестру УК'),
+        subtitle: Text(label),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: _isSaving ? null : () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => RegistryAccessScreen(organizationId: id),
           ),
         ),
       ),

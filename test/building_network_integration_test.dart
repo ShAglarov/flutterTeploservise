@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +11,8 @@ import 'package:teploservice_flutter/models/heating_network_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
+import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/utils/heating_network_geometry.dart';
 import 'package:teploservice_flutter/utils/heating_network_styles.dart';
 import 'package:teploservice_flutter/widgets/heating_network/network_map_layers.dart';
@@ -356,6 +360,159 @@ void main() {
             .latLng,
         source,
       );
+    },
+  );
+
+  test(
+    'Поздний ответ или повторная команда OSM не заменяют ручной контур',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+      await repo.upsertSavedLocations([house]);
+      final point = LatLng(house.latitude, house.longitude);
+      final manual = {
+        kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(ring),
+        'building_footprint_source': 'manual',
+      };
+      final dio = Dio();
+      var calls = 0;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) async {
+            calls++;
+            expect(request.queryParameters['mode'], 'refresh_osm');
+            await repo.applyBuildingFootprint(
+              isHouse: true,
+              id: house.id,
+              additionalData: manual,
+              center: point,
+            );
+            final auto = serializeBoilerBuildingPolygon(
+              defaultBoilerBuildingFootprint(point),
+            );
+            handler.resolve(
+              Response<List<dynamic>>(
+                requestOptions: request,
+                data: [
+                  {
+                    'kind': 'location',
+                    'id': house.id,
+                    'found': true,
+                    'persisted': true,
+                    'polygon': auto,
+                    'additional_data': {
+                      kBoilerBuildingPolygonKey: auto,
+                      'building_footprint_source': 'osm_map_api',
+                    },
+                  },
+                ],
+              ),
+            );
+          },
+        ),
+      );
+      final service = BoilerHouseService(dio, repo);
+      for (var i = 0; i < 2; i++) {
+        final result = await service.detectBuildingFootprintsBatch([
+          FootprintRequest(
+            isHouse: true,
+            id: house.id,
+            point: point,
+            address: house.name,
+          ),
+        ], refreshOsm: true);
+        expect(result, isEmpty);
+        expect(
+          (await repo.watchAllLocations().first).single.additionalData,
+          manual,
+        );
+      }
+      expect(calls, 1);
+    },
+  );
+
+  test('Старый GET дома не откатывает сохранение контура через PUT', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = SyncRepository(db);
+    await repo.upsertSavedLocations([house]);
+    final extra = {
+      kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(ring),
+      'building_footprint_source': 'manual',
+    };
+    final dio = Dio();
+    final started = Completer<void>(), release = Completer<void>();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) async {
+          if (request.method == 'GET') {
+            started.complete();
+            await release.future;
+          }
+          handler.resolve(
+            Response(
+              requestOptions: request,
+              data: {
+                ...house.toJson(),
+                if (request.method == 'PUT') 'additional_data': extra,
+              },
+            ),
+          );
+        },
+      ),
+    );
+    final service = LocationService(dio, repo);
+    final pending = service.getSavedLocation(house.id);
+    await started.future;
+    await service.updateSavedLocation(
+      house.id,
+      SavedLocationUpdate(
+        name: house.name,
+        latitude: house.latitude,
+        longitude: house.longitude,
+        additionalData: extra,
+      ),
+    );
+    release.complete();
+    await pending;
+    expect((await repo.watchAllLocations().first).single.additionalData, extra);
+  });
+
+  test(
+    'Синхронизация защищает локальный контур вплоть до ответа своей очереди',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+      await repo.upsertSavedLocations([house]);
+      final extra = {
+        kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(ring),
+        'building_footprint_source': 'manual',
+      };
+      await repo.applyBuildingFootprint(
+        isHouse: true,
+        id: house.id,
+        center: polygonCentroid(ring),
+        additionalData: extra,
+        offlineUpdate: {'additional_data': extra},
+      );
+      final job = (await repo.getPendingChanges()).single;
+      await repo.updatePendingStatus(job.id, 'syncing');
+      await repo.upsertSavedLocations([house]);
+      expect(
+        (await repo.watchAllLocations().first).single.additionalData,
+        extra,
+      );
+      final saved = SavedLocationResponse.fromJson({
+        ...house.toJson(),
+        'additional_data': extra,
+        'updated_at': created,
+      });
+      await asOfflineReplay(() => repo.upsertSavedLocations([saved]));
+      final latest = (await repo.watchAllLocations().first).single;
+      expect(latest.updatedAt, isNotNull);
+      expect(latest.additionalData, extra);
     },
   );
 

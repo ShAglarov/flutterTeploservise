@@ -26,6 +26,8 @@ import 'house_boiler_card.dart';
 import 'house_incidents_card.dart';
 import 'house_incidents_pdf_sheet.dart';
 import 'house_info_card.dart';
+import '../../management_registry/house_management.dart';
+import '../../management_registry/map_registry.dart';
 import 'house_media_docs.dart';
 
 /// Открывает карточку дома (Bottom Sheet) в стиле iOS 27.2.1 Liquid Glass.
@@ -305,7 +307,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     }
   }
 
-  String _buildSubtitle(SavedLocationResponse loc) {
+  String _buildSubtitle(SavedLocationResponse loc, RegistryMapSnapshot? registry) {
     final parts = <String>[];
     if (loc.floors != null && loc.floors! > 0) {
       parts.add('${loc.floors} эт.');
@@ -313,7 +315,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     if (loc.residentsCount != null && loc.residentsCount! > 0) {
       parts.add('${loc.residentsCount} жил.');
     }
-    final uk = loc.managementCompanyName?.trim() ?? '';
+    final uk = registryCompanyLabel(loc, registry)?.trim() ?? '';
     if (uk.isNotEmpty) {
       parts.add(uk);
     }
@@ -417,6 +419,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         perms.hasPermission(PermissionKey.announcementCreate);
     final canUpdateLocation =
         perms.hasPermission(PermissionKey.savedLocationUpdate);
+    final registry = ref.watch(registryMapProvider);
     final isOffBalance = loc.isOffBalance == true;
 
     return DraggableScrollableSheet(
@@ -427,7 +430,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
       builder: (sheetCtx, scrollController) {
         final glassBorder = AppTheme.glassBorder(sheetCtx);
         final narrow = MediaQuery.sizeOf(sheetCtx).width < 480;
-        final subtitle = _buildSubtitle(loc);
+        final subtitle = _buildSubtitle(loc, registry);
 
         final houseIconColor = houseActiveIncidents.isNotEmpty
             ? (hasCriticalActiveIncident
@@ -436,6 +439,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
             : AppTheme.green(sheetCtx);
 
         final infoCard = HouseInfoCard(
+          management: HouseManagement(loc),
           location: loc,
           showThermalServices: hasRso,
           onEdit: () {

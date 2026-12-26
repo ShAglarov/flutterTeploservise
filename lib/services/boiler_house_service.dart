@@ -266,29 +266,33 @@ class BoilerHouseService {
   }
 
   Future<Map<(bool, int), BuildingFootprintDetectionResult>> detectBuildingFootprintsBatch(
-    List<FootprintRequest> items,
-  ) async {
+    List<FootprintRequest> items, {
+    bool refreshOsm = false,
+  }) async {
     if (items.isEmpty) return const {};
-    final pending = await _syncRepository.pendingBuildingEdits();
+    final points = {for (final item in items) (item.isHouse, item.id): item.point};
+    final eligible = await _syncRepository.eligibleFootprintRequests(points, refreshOsm: refreshOsm);
     final requested = {
       for (final item in items)
-        if (!pending.contains((item.isHouse, item.id))) (item.isHouse, item.id): item,
+        if (eligible.contains((item.isHouse, item.id))) (item.isHouse, item.id): item,
     };
     if (requested.isEmpty) return const {};
     final devId = (await _deviceIdService?.getDeviceId()) ?? 'flutter-client';
     final response = await _dio.post<List<dynamic>>(
       '/boiler-houses/building-footprints-batch',
-      queryParameters: {'device_id': devId},
+      queryParameters: {'device_id': devId, 'mode': refreshOsm ? 'refresh_osm' : 'missing'},
       data: [for (final item in requested.values) item.toJson()],
     );
     final results = <(bool, int), BuildingFootprintDetectionResult>{};
     await _syncRepository.transaction(() async {
-      final editing = await _syncRepository.pendingBuildingEdits();
+      // Свой результат OSM мог уже прийти по WebSocket раньше HTTP-ответа.
+      final current = await _syncRepository.eligibleFootprintRequests(points, refreshOsm: true);
       for (final row in response.data ?? const []) {
-        if (row is! Map<String, dynamic> || row['retry'] == true) continue;
+        if (row is! Map<String, dynamic> || row['retry'] == true || row['skipped'] == true) continue;
         final key = (row['kind'] == 'location', row['id'] as int);
         final item = requested[key];
-        if (item == null || editing.contains(key)) continue;
+        if (item == null || !current.contains(key)) continue;
+        if (row['found'] == true && row['persisted'] != true) continue;
         results[key] = BuildingFootprintDetectionResult.fromJson(row);
         if (row['persisted'] == true && row['additional_data'] is Map<String, dynamic>) {
           await _syncRepository.applyBuildingFootprint(
@@ -302,7 +306,6 @@ class BoilerHouseService {
         }
       }
     });
-    invalidateAllBoilerHousesCache();
     return results;
   }
 

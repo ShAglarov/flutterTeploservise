@@ -24,6 +24,11 @@ class PulseScopeNotConfirmed implements Exception {
 /// Клиент REST API модуля «Сравнение адресов» (/api/v1/address-matcher).
 class AddressMatcherService {
   final Dio _dio;
+  static const _liveRows = {
+    offlineNoStoreExtraKey: true,
+    offlineSkipFallbackExtraKey: true,
+    retrySkipExtraKey: true,
+  };
 
   AddressMatcherService(this._dio);
 
@@ -143,7 +148,7 @@ class AddressMatcherService {
       '/address-matcher/sessions/$sessionId/status',
       options: Options(
         receiveTimeout: const Duration(seconds: 12),
-        extra: const {offlineNoStoreExtraKey: true, retrySkipExtraKey: true},
+        extra: _liveRows,
       ),
     );
     return MatcherSessionInfo.fromJson(
@@ -185,6 +190,7 @@ class AddressMatcherService {
   }) async {
     final resp = await _dio.get(
       '/address-matcher/sessions/$sessionId/rows',
+      options: Options(extra: _liveRows),
       queryParameters: {
         'status': status,
         if (query.isNotEmpty) 'q': query,
@@ -211,7 +217,10 @@ class AddressMatcherService {
   }) async {
     final resp = await _dio.patch(
       '/address-matcher/sessions/$sessionId/rows/$rowIndex',
-      options: Options(headers: {'If-Unmodified-Since': ?ifUnmodifiedSince}),
+      options: Options(
+        headers: {'If-Unmodified-Since': ?ifUnmodifiedSince},
+        extra: _liveRows,
+      ),
       data: {
         'action': action,
         'ref_index': ?refIndex,
@@ -250,6 +259,7 @@ class AddressMatcherService {
   }) async {
     final resp = await _dio.post(
       '/address-matcher/sessions/$sessionId/rows/$rowIndex/requery',
+      options: Options(extra: _liveRows),
       data: {'query_text': queryText},
     );
     return (resp.data as Map).cast<String, dynamic>();
@@ -278,12 +288,14 @@ class AddressMatcherService {
   }
 
   Future<Map<String, dynamic>> undoDecision(String sessionId) async {
-    final resp = await _dio.post('/address-matcher/sessions/$sessionId/undo');
+    final resp = await _dio.post('/address-matcher/sessions/$sessionId/undo',
+        options: Options(extra: _liveRows));
     return (resp.data as Map).cast<String, dynamic>();
   }
 
   Future<Map<String, dynamic>> redoDecision(String sessionId) async {
-    final resp = await _dio.post('/address-matcher/sessions/$sessionId/redo');
+    final resp = await _dio.post('/address-matcher/sessions/$sessionId/redo',
+        options: Options(extra: _liveRows));
     return (resp.data as Map).cast<String, dynamic>();
   }
 
@@ -291,16 +303,30 @@ class AddressMatcherService {
     required String sessionId,
     required String query,
     int limit = 30,
+  }) async =>
+      (await searchReferencePage(
+        sessionId: sessionId,
+        query: query,
+        limit: limit,
+      )).items;
+
+  Future<({List<MatcherReferenceItem> items, int total})> searchReferencePage({
+    required String sessionId,
+    required String query,
+    int offset = 0,
+    int limit = 25,
   }) async {
     final resp = await _dio.get(
       '/address-matcher/sessions/$sessionId/reference-search',
-      queryParameters: {'q': query, 'limit': limit},
+      queryParameters: {'q': query, 'offset': offset, 'limit': limit},
+      options: Options(extra: _liveRows),
     );
     final data = (resp.data as Map).cast<String, dynamic>();
-    return ((data['items'] as List?) ?? const [])
+    final items = ((data['items'] as List?) ?? const [])
         .map((e) =>
             MatcherReferenceItem.fromJson((e as Map).cast<String, dynamic>()))
         .toList();
+    return (items: items, total: (data['total'] as num?)?.toInt() ?? items.length);
   }
 
   Future<MatcherUnmatchedReferencePage> getUnmatchedReference({
@@ -311,6 +337,7 @@ class AddressMatcherService {
   }) async {
     final resp = await _dio.get(
       '/address-matcher/sessions/$sessionId/unmatched-reference',
+      options: Options(extra: _liveRows),
       queryParameters: {
         if (query.isNotEmpty) 'q': query,
         'offset': offset,

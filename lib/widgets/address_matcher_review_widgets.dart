@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/address_matcher_models.dart';
 import '../utils/app_theme.dart';
 import 'address_matcher_pulse.dart';
+import 'address_reference_lookup.dart';
 import 'address_matcher_widgets.dart';
 import 'ios_ui.dart';
 
@@ -11,10 +12,10 @@ import 'ios_ui.dart';
 class ResultsRowTile extends StatelessWidget {
   final MatcherRowItem item;
   final bool selected;
-  final bool showSelection;
+  final bool showSelection, registry;
   final bool activeInDrawer;
   final ValueChanged<bool> onToggleSelect;
-  final VoidCallback onOpenEdit;
+  final VoidCallback? onOpenEdit;
   final VoidCallback? onQuickAcceptTop1;
   final VoidCallback? onAcceptPulse;
 
@@ -23,6 +24,7 @@ class ResultsRowTile extends StatelessWidget {
     required this.item,
     required this.selected,
     this.showSelection = true,
+    this.registry = false,
     required this.activeInDrawer,
     required this.onToggleSelect,
     required this.onOpenEdit,
@@ -71,7 +73,7 @@ class ResultsRowTile extends StatelessWidget {
               ),
             ),
           ),
-        IconButton(
+        if (onOpenEdit != null) IconButton(
           icon: const Icon(Icons.edit_outlined, size: 19),
           tooltip: 'Редактировать',
           onPressed: onOpenEdit,
@@ -117,7 +119,7 @@ class ResultsRowTile extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '#${item.rowIndex + 1} ',
+                          '#${registry ? item.originalRow['Строка'] ?? item.rowIndex + 1 : item.rowIndex + 1} ',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -330,10 +332,9 @@ class ModerationCardView extends StatefulWidget {
   final bool submitting;
   final bool applyToStreet;
   final ValueChanged<bool> onApplyToStreetChanged;
-  final TextEditingController manualSearchCtrl;
-  final List<MatcherReferenceItem> manualSearchResults;
-  final bool searchingRef;
-  final ValueChanged<String> onSearchChanged;
+  final ReferenceSearch onSearchPage;
+  final ValueChanged<int> onPickReference;
+  final bool registry;
   final void Function(int refIndex) onPickCandidate;
   final VoidCallback onNotFound;
   final VoidCallback onSkip;
@@ -348,10 +349,9 @@ class ModerationCardView extends StatefulWidget {
     required this.submitting,
     required this.applyToStreet,
     required this.onApplyToStreetChanged,
-    required this.manualSearchCtrl,
-    required this.manualSearchResults,
-    required this.searchingRef,
-    required this.onSearchChanged,
+    required this.onSearchPage,
+    required this.onPickReference,
+    this.registry = false,
     required this.onPickCandidate,
     required this.onNotFound,
     required this.onSkip,
@@ -390,7 +390,9 @@ class _ModerationCardViewState extends State<ModerationCardView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
                     children: [
                       Text(
                         'Адрес ${widget.currentIndex + 1} из ${widget.totalCount}',
@@ -400,7 +402,6 @@ class _ModerationCardViewState extends State<ModerationCardView> {
                           color: accent,
                         ),
                       ),
-                      const Spacer(),
                       TextButton.icon(
                         style: TextButton.styleFrom(
                           visualDensity: VisualDensity.compact,
@@ -499,7 +500,7 @@ class _ModerationCardViewState extends State<ModerationCardView> {
                     if (i < cands.length - 1) const SizedBox(height: 10),
                   ],
                   const SizedBox(height: 10),
-                  CheckboxListTile(
+                  if (!widget.registry) CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
                     dense: true,
                     controlAffinity: ListTileControlAffinity.leading,
@@ -551,61 +552,20 @@ class _ModerationCardViewState extends State<ModerationCardView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Найти другой адрес в эталоне',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                  Text(
+                    widget.registry ? 'Поиск по всем домам карты' : 'Найти другой адрес в эталоне',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                   ),
                   const SizedBox(height: 8),
-                  TextField(
-                    controller: widget.manualSearchCtrl,
-                    decoration: InputDecoration(
-                      hintText: 'Введите улицу или номер дома...',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: widget.searchingRef
-                          ? const Padding(
-                              padding: EdgeInsets.all(10),
-                              child: SizedBox(
-                                width: 16,
-                                height: 16,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2),
-                              ),
-                            )
-                          : null,
-                      isDense: true,
-                    ),
-                    onChanged: widget.onSearchChanged,
+                  AddressReferenceLookup(
+                    key: ValueKey(item.rowIndex),
+                    source: item.rawAddress,
+                    hint: 'Введите улицу или номер дома...',
+                    busy: widget.submitting,
+                    confirm: widget.registry,
+                    search: widget.onSearchPage,
+                    onPick: (match) => widget.onPickReference(match.refIndex),
                   ),
-                  if (widget.manualSearchResults.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 200),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: widget.manualSearchResults.length,
-                        separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (_, idx) {
-                          final refItem = widget.manualSearchResults[idx];
-                          return ListTile(
-                            dense: true,
-                            title: Text(
-                              refItem.refRaw,
-                              softWrap: true,
-                              style: const TextStyle(fontSize: 13.5),
-                            ),
-                            trailing: FilledButton.tonal(
-                              onPressed: widget.submitting
-                                  ? null
-                                  : () => widget.onPickCandidate(
-                                        refItem.refIndex,
-                                      ),
-                              child: const Text('Выбрать'),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),

@@ -1,11 +1,10 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/address_matcher_models.dart';
 import '../utils/app_theme.dart';
 import 'address_matcher_pulse.dart';
+import 'address_reference_lookup.dart';
 import '../widgets/ios_ui.dart';
 import 'review_common_widgets.dart';
 
@@ -725,6 +724,8 @@ class QuickEditRowPanel extends StatefulWidget {
   final Future<void> Function(String queryText) onRequery;
   final Future<List<MatcherReferenceItem>> Function(String query)
       onSearchReference;
+  final ReferenceSearch? onSearchPage;
+  final bool registry;
 
   /// Количество похожих строк с той же улицей (если > 1, показываем число на кнопке «Для всей улицы»).
   final int streetPeersCount;
@@ -741,6 +742,8 @@ class QuickEditRowPanel extends StatefulWidget {
     this.onAcceptPulse,
     required this.onRequery,
     required this.onSearchReference,
+    this.onSearchPage,
+    this.registry = false,
     this.streetPeersCount = 0,
     this.onPrev,
     this.onNext,
@@ -754,13 +757,9 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
   late TextEditingController _customTextCtrl;
   late TextEditingController _commentCtrl;
   late TextEditingController _requeryCtrl;
-  final TextEditingController _refSearchCtrl = TextEditingController();
-  List<MatcherReferenceItem> _refResults = [];
-  bool _searchingRef = false;
   bool _busy = false;
   bool _copied = false;
   bool _showRequeryBox = false;
-  Timer? _debounce;
 
   @override
   void initState() {
@@ -775,8 +774,6 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
       _customTextCtrl.dispose();
       _commentCtrl.dispose();
       _requeryCtrl.dispose();
-      _refSearchCtrl.clear();
-      _refResults = [];
       _copied = false;
       _showRequeryBox = false;
       _initControllers();
@@ -799,11 +796,9 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
 
   @override
   void dispose() {
-    _debounce?.cancel();
     _customTextCtrl.dispose();
     _commentCtrl.dispose();
     _requeryCtrl.dispose();
-    _refSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -815,28 +810,6 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  void _onRefQueryChanged(String q) {
-    _debounce?.cancel();
-    if (q.trim().isEmpty) {
-      setState(() => _refResults = []);
-      return;
-    }
-    _debounce = Timer(const Duration(milliseconds: 220), () async {
-      setState(() => _searchingRef = true);
-      try {
-        final hits = await widget.onSearchReference(q.trim());
-        if (mounted) {
-          setState(() {
-            _refResults = hits;
-            _searchingRef = false;
-          });
-        }
-      } catch (_) {
-        if (mounted) setState(() => _searchingRef = false);
-      }
-    });
   }
 
   Future<void> _copySource() async {
@@ -933,7 +906,7 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Строка #${item.rowIndex + 1}',
+                      'Строка #${widget.registry ? item.originalRow['Строка'] ?? item.rowIndex + 1 : item.rowIndex + 1}',
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 15.5,
@@ -948,7 +921,7 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
                   ],
                 ),
               ),
-              if (_busy)
+              if (_busy && (ModalRoute.isCurrentOf(context) ?? true))
                 const Padding(
                   padding: EdgeInsets.only(right: 8),
                   child: SizedBox(
@@ -1150,84 +1123,29 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
           const SizedBox(height: 14),
 
           // ── Блок 2: Найти другой адрес в эталоне ─────────────────────────
-          const Text(
-            'Найти другой адрес в эталоне',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+          Text(
+            widget.registry ? 'Поиск по всем домам карты' : 'Найти другой адрес в эталоне',
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
           ),
           const SizedBox(height: 6),
-          TextField(
-            controller: _refSearchCtrl,
-            decoration: InputDecoration(
-              hintText: 'Поиск по улице или дому...',
-              prefixIcon: const Icon(Icons.search_rounded, size: 19),
-              suffixIcon: _searchingRef
-                  ? const Padding(
-                      padding: EdgeInsets.all(11),
-                      child: SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
-                  : (_refSearchCtrl.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear_rounded, size: 17),
-                          onPressed: () {
-                            _refSearchCtrl.clear();
-                            setState(() => _refResults = []);
-                          },
-                        )
-                      : null),
-              isDense: true,
+          AddressReferenceLookup(
+            key: ValueKey(item.rowIndex),
+            source: item.rawAddress,
+            busy: _busy,
+            confirm: widget.registry,
+            search: widget.onSearchPage ?? (query, _, _) async {
+              final items = await widget.onSearchReference(query);
+              return (items: items, total: items.length);
+            },
+            onPick: (match) => _runAction(
+              () => widget.onSaveAction(
+                action: 'PICK_REFERENCE',
+                refIndex: match.refIndex,
+                comment: _commentCtrl.text.trim(),
+                applyToStreet: false,
+              ),
             ),
-            onChanged: _onRefQueryChanged,
           ),
-          if (_refResults.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(top: 6),
-              constraints: const BoxConstraints(maxHeight: 190),
-              decoration: BoxDecoration(
-                color: AppTheme.subtleFill(context),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.glassBorder(context)),
-              ),
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: _refResults.length,
-                separatorBuilder: (_, _) => const Divider(height: 1),
-                itemBuilder: (_, idx) {
-                  final r = _refResults[idx];
-                  return ListTile(
-                    dense: true,
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                    title: Text(
-                      r.refRaw,
-                      softWrap: true,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    trailing: Icon(
-                      Icons.check_circle_outline_rounded,
-                      size: 18,
-                      color: accent,
-                    ),
-                    onTap: _busy
-                        ? null
-                        : () => _runAction(
-                              () => widget.onSaveAction(
-                                action: 'PICK_REFERENCE',
-                                refIndex: r.refIndex,
-                                comment: _commentCtrl.text.trim(),
-                                applyToStreet: false,
-                              ),
-                            ),
-                  );
-                },
-              ),
-            ),
 
           const SizedBox(height: 16),
 
@@ -1277,8 +1195,13 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
             ],
           ),
           const SizedBox(height: 8),
+          if (widget.registry)
+            const Text(
+              'Введите полный адрес, включая город, номер и корпус. Для связи нужен один подходящий дом на карте. Новый дом при вводе не создаётся.',
+            ),
           TextField(
             controller: _customTextCtrl,
+            onChanged: (_) => setState(() {}),
             minLines: 1,
             maxLines: 3,
             decoration: const InputDecoration(
@@ -1294,7 +1217,7 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               ),
-              onPressed: _busy
+              onPressed: _busy || _customTextCtrl.text.trim().isEmpty
                   ? null
                   : () => _runAction(
                         () => widget.onSaveAction(
@@ -1531,7 +1454,7 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 8),
                       ),
-                      onPressed: widget.onPrev,
+                      onPressed: _busy ? null : widget.onPrev,
                       child: const Text('← Пред.'),
                     ),
                     const SizedBox(width: 6),
@@ -1540,7 +1463,7 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 8),
                       ),
-                      onPressed: widget.onNext,
+                      onPressed: _busy ? null : widget.onNext,
                       child: const Text('След. →'),
                     ),
                   ],
@@ -1659,7 +1582,7 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
                 icon: const Icon(Icons.check_rounded, size: 16),
                 label: const Text('Выбрать'),
               ),
-              Tooltip(
+              if (!widget.registry) Tooltip(
                 message: 'Применить это соответствие ко всем домам этой улицы',
                 child: OutlinedButton.icon(
                   onPressed: _busy

@@ -206,6 +206,7 @@ class HouseIncidentsPdfService {
     required SavedLocationResponse location,
     required List<IncidentResponse> incidents,
     required Set<HouseIncidentPdfField> selectedFields,
+    String? managementText,
     BoilerHouseResponse? boilerHouse,
     Map<int, String> userNames = const {},
     HouseIncidentsPdfScope scope = HouseIncidentsPdfScope.all,
@@ -322,6 +323,7 @@ class HouseIncidentsPdfService {
           _buildDocumentHeader(
             font: font,
             location: location,
+            managementText: managementText,
             boilerHouse: boilerHouse,
             generatedAt: createdTimestamp,
             totalCount: totalCount,
@@ -398,6 +400,7 @@ class HouseIncidentsPdfService {
   static pw.Widget _buildDocumentHeader({
     required pw.Font font,
     required SavedLocationResponse location,
+    required String? managementText,
     required BoilerHouseResponse? boilerHouse,
     required DateTime generatedAt,
     required int totalCount,
@@ -406,7 +409,8 @@ class HouseIncidentsPdfService {
     required int filteredCount,
     required HouseIncidentsPdfScope scope,
   }) {
-    final uk = location.managementCompanyName?.trim();
+    // A cached local UUID/name cannot authorize a regional export.
+    final uk = managementText?.trim();
     final bhAddress = _formatBoilerHouseHeader(boilerHouse);
     final formattedDate = _formatDateTime(generatedAt);
 
@@ -479,7 +483,7 @@ class HouseIncidentsPdfService {
             runSpacing: 3,
             children: [
               if (uk != null && uk.isNotEmpty)
-                _inlineMetaText(font, 'УК: ', uk),
+                _inlineMetaText(font, 'Управление: ', uk),
               if (bhAddress != null)
                 _inlineMetaText(font, 'Котельная: ', bhAddress),
             ],
