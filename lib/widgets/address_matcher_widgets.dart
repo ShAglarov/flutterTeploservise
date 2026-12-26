@@ -750,16 +750,21 @@ class QuickEditRowPanel extends StatefulWidget {
   });
 
   @override
-  State<QuickEditRowPanel> createState() => _QuickEditRowPanelState();
+  QuickEditRowPanelState createState() => QuickEditRowPanelState();
 }
 
-class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
+class QuickEditRowPanelState extends State<QuickEditRowPanel> {
   late TextEditingController _customTextCtrl;
   late TextEditingController _commentCtrl;
   late TextEditingController _requeryCtrl;
   bool _busy = false;
   bool _copied = false;
   bool _showRequeryBox = false;
+
+  bool get hasUnsavedChanges =>
+      _commentCtrl.text.trim() != widget.item.manualComment.trim() ||
+      _customTextCtrl.text.trim() !=
+          (widget.item.manualText ?? widget.item.effectiveRefRaw ?? '').trim();
 
   @override
   void initState() {

@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../management_registry/management_registry_screen.dart'
+    show continueRegistryComparison, registryImportForComparison;
 import '../models/address_matcher_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
@@ -50,6 +52,9 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
   final String? initialSessionId;
   final bool registryComparison, fromHistory;
 
+  /// Мастер загрузки принимает true только после явного перехода к назначениям.
+  final bool canProceedToRegistry;
+
   /// Опциональная подмена диалога выбора файла (используется в widget-тестах).
   final Future<PlatformFile?> Function()? filePickerOverride;
 
@@ -62,6 +67,7 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
     this.initialSessionId,
     this.registryComparison = false,
     this.fromHistory = false,
+    this.canProceedToRegistry = false,
     this.filePickerOverride,
     this.fileSaveOverride,
   });
@@ -88,6 +94,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   double? _uploadRefProgress;
   bool _starting = false;
   String? _rerunningSessionId;
+  String? _openingRegistrySession;
   bool _dismissedPartialBanner = false;
   bool _launchingPulse = false;
 
@@ -183,6 +190,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   String? _registryError, _moderationError, _unmatchedError;
   bool get _inRegistry => widget.registryComparison ||
       _session?.sourceMeta['management_registry'] != null;
+  bool get _registryHandoff =>
+      widget.registryComparison && widget.canProceedToRegistry;
+  final _registryEditor = GlobalKey<QuickEditRowPanelState>();
+  final _unsavedRows = <int>{};
   bool get _canEdit => !_inRegistry || (!_sessionChanged &&
       !ref.read(isOfflineProvider) && ref.read(permissionStateProvider)
           .hasPermission(PermissionKey.savedLocationUpdate));
@@ -352,6 +363,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           return;
         }
         _registryError = null;
+        _unsavedRows.clear();
         await _openExistingSession(info);
       } catch (e) {
         _registryError = _errText(e);
@@ -1832,6 +1844,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             pulseConfirmation: pulseConfirmation,
           );
       if (!mounted || sid != _session?.sessionId || _sessionChanged) return false;
+      if (_registryHandoff && action != 'COMMENT_ONLY') {
+        _unsavedRows.remove(item.rowIndex);
+      }
       final newStats = MatcherStats.fromJson(
         (resp['stats'] as Map?)?.cast<String, dynamic>() ?? const {},
       );
@@ -1907,6 +1922,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
       if (!mounted || sid != _session?.sessionId || _sessionChanged) return false;
       if (registry) {
+        if (_registryHandoff && action != 'COMMENT_ONLY') {
+          _unsavedRows.add(item.rowIndex);
+        }
         // A Scaffold snackbar sits behind the bottom sheet on compact screens.
         unawaited(_decisionError(e));
       } else {
@@ -1954,6 +1972,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   Future<void> _handleQuickEditRequery(int rowIndex, String queryText) async {
     final sid = _session?.sessionId;
     if (sid == null || queryText.isEmpty || !_canEdit) return;
+    if (_registryHandoff && _submittingDecision) return;
+    if (_registryHandoff) setState(() => _submittingDecision = true);
     try {
       final resp = await ref.read(addressMatcherServiceProvider).requeryRow(
             sessionId: sid,
@@ -1982,6 +2002,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       if (mounted) {
         _showSnack('Ошибка поиска: ${_errText(e)}', isError: true);
       }
+    } finally {
+      if (_registryHandoff && mounted) setState(() => _submittingDecision = false);
     }
   }
 
@@ -2065,6 +2087,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             applyToStreet: action == 'select' ? _applyToStreet : false,
           );
       if (!mounted || sid != _session?.sessionId || _sessionChanged) return;
+      if (_registryHandoff) _unsavedRows.remove(item.rowIndex);
       _exportSchema = null;
 
       final autoCnt = (resp['auto_resolved_count'] as num?)?.toInt() ?? 0;
@@ -2096,6 +2119,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
       if (!mounted || sid != _session?.sessionId || _sessionChanged) return;
       if (_inRegistry) {
+        if (_registryHandoff) _unsavedRows.add(item.rowIndex);
         unawaited(_decisionError(e));
       } else {
         _showSnack('Ошибка сохранения: ${_errText(e)}', isError: true);
@@ -2108,9 +2132,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _undoLastDecision() async {
-    if (!_canEdit || _submittingDecision) return;
+    if (!mounted || !_canEdit || _submittingDecision) return;
     final sid = _session?.sessionId;
     if (sid == null) return;
+    if (_registryHandoff) setState(() => _submittingDecision = true);
     try {
       final resp =
           await ref.read(addressMatcherServiceProvider).undoDecision(sid);
@@ -2129,6 +2154,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       _showSnack('Последнее действие отменено');
     } catch (e) {
       if (mounted) _showSnack('Ошибка отмены: ${_errText(e)}', isError: true);
+    } finally {
+      if (_registryHandoff && mounted) setState(() => _submittingDecision = false);
     }
   }
 
@@ -2136,6 +2163,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     if (!_canEdit || _submittingDecision) return;
     final sid = _session?.sessionId;
     if (sid == null) return;
+    if (_registryHandoff) setState(() => _submittingDecision = true);
     try {
       final resp =
           await ref.read(addressMatcherServiceProvider).redoDecision(sid);
@@ -2154,6 +2182,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       _showSnack('Действие повторено');
     } catch (e) {
       if (mounted) _showSnack('Ошибка повтора: ${_errText(e)}', isError: true);
+    } finally {
+      if (_registryHandoff && mounted) setState(() => _submittingDecision = false);
     }
   }
 
@@ -3498,6 +3528,78 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     return e.toString();
   }
 
+  bool get _registryCanContinue {
+    final rights = ref.read(permissionStateProvider);
+    if (!_registryHandoff || _sessionChanged || _loadingMeta ||
+        _submittingDecision || _unsavedRows.isNotEmpty ||
+        ref.read(isOfflineProvider) || _registryError != null ||
+        !rights.hasPermission(PermissionKey.managementCompanyRead) ||
+        !rights.hasPermission(PermissionKey.savedLocationRead) ||
+        _session?.sessionId != widget.initialSessionId ||
+        _session?.isCompleted != true) {
+      return false;
+    }
+    if (_resultsFilter == 'UNMATCHED_REF') {
+      return !_loadingUnmatchedRef && _unmatchedError == null;
+    }
+    if (_reviewViewMode == 'card' && _canEdit) {
+      return !_loadingModeration && _moderationError == null;
+    }
+    return !_loadingResults && _resultsListError == null;
+  }
+
+  void _continueToAssignments() {
+    if (!_registryCanContinue || ModalRoute.of(context)?.isCurrent != true) return;
+    if (_registryEditor.currentState?.hasUnsavedChanges == true) {
+      _showSnack(
+        'Сохраните адрес или примечание в открытой строке. '
+        'Чтобы оставить прежние данные, закройте редактор строки.',
+        isError: true,
+      );
+      return;
+    }
+    // The import owns the check token and will re-read it before continuing.
+    // Unresolved addresses stay unresolved. No write or publication here.
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    Navigator.pop(context, true);
+  }
+
+  Widget _registryNextStep() {
+    final failed = _unsavedRows.isNotEmpty && !_submittingDecision;
+    final compact = MediaQuery.sizeOf(context).width < 720;
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 4,
+          children: [
+            if (failed)
+              TextButton(
+                onPressed: _initLoad,
+                child: const Text('Выбор не сохранён. Обновить сверку'),
+              )
+            else if (!compact)
+              const Text('Привязки на карте изменятся только после проверки и публикации.'),
+            SizedBox(
+              width: compact ? double.infinity : null,
+              child: FilledButton.icon(
+                onPressed: _registryCanContinue ? _continueToAssignments : null,
+                icon: const Icon(Icons.arrow_forward_rounded, size: 19),
+                iconAlignment: IconAlignment.end,
+                label: const Text('К назначениям УК'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ═════════════════════════════════════════════════════════════════════════
   // BUILD
   // ═════════════════════════════════════════════════════════════════════════
@@ -3536,13 +3638,17 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             appBar: AppBar(
               title: const Text('Сравнение адресов', maxLines: 2),
               actions: [
-                IconButton(
+                if (!_registryHandoff) IconButton(
                   tooltip: widget.fromHistory ? 'К списку сверок' : 'Вернуться в реестр',
                   onPressed: _submittingDecision ? null : () => Navigator.maybePop(context),
                   icon: const Icon(Icons.done_rounded),
                 ),
               ],
             ),
+            bottomNavigationBar: _registryHandoff && message == null &&
+                !_loadingMeta && _session != null
+                ? _registryNextStep()
+                : null,
             body: message != null
                 ? Center(child: SingleChildScrollView(child: IosEmptyState(
                     icon: Icons.error_outline,
@@ -4423,21 +4529,40 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             : (s.isAccountsSession ? 'Лицевые счета' : 'Дома'));
     final canSwitchMode = !registry && !s.isGisReconciliation && s.isCompleted;
     Future<void> open() async {
+      if (_openingRegistrySession != null) return;
       if (!registry) return _openExistingSession(s);
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(
+      if (_sessionChanged) return;
+      setState(() => _openingRegistrySession = s.sessionId);
+      final importId = await registryImportForComparison(ref, s.sessionId);
+      if (!mounted) return;
+      setState(() => _openingRegistrySession = null);
+      if (_sessionChanged || _currentStep != 0 ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final proceed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
           builder: (_) => AddressCompareScreen(
             initialSessionId: s.sessionId,
             registryComparison: true,
             fromHistory: true,
+            canProceedToRegistry: importId != null,
           ),
         ),
       );
-      if (mounted) _refreshRecentSessions();
+      if (!mounted || _sessionChanged) return;
+      if (proceed == true && importId != null &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await continueRegistryComparison(context, ref, s.sessionId, importId);
+      }
+      if (mounted && !_sessionChanged) _refreshRecentSessions();
     }
     final targetMode = isAptsOrAccounts ? 'houses' : 'apartments';
     final isRerunningThis = _rerunningSessionId == s.sessionId;
     final anyRerunning = _rerunningSessionId != null || _starting;
+    final compact = registry && MediaQuery.sizeOf(context).width <
+        520 * MediaQuery.textScalerOf(context).scale(1);
+    final openLabel = s.isCompleted ? 'Продолжить' : 'Статус';
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -4562,11 +4687,22 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           ],
         ),
       ),
-      trailing: FilledButton.tonal(
-        onPressed: open,
-        child: Text(s.isCompleted ? 'Продолжить' : 'Статус'),
-      ),
-      onTap: open,
+      trailing: _openingRegistrySession == s.sessionId
+          ? const SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : compact
+              ? IconButton.filledTonal(
+                  tooltip: openLabel,
+                  onPressed: _openingRegistrySession == null ? open : null,
+                  icon: const Icon(Icons.arrow_forward_rounded),
+                )
+              : FilledButton.tonal(
+                  onPressed: _openingRegistrySession == null ? open : null,
+                  child: Text(openLabel),
+                ),
+      onTap: _openingRegistrySession == null ? open : null,
     );
   }
 
@@ -4751,8 +4887,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                             style: TextStyle(fontWeight: FontWeight.w700)),
                         const SizedBox(height: 4),
                         Text(_canEdit
-                            ? 'Откройте строку, чтобы выбрать дом на карте. Итоговый результат появится в загрузке реестра. Управление домом проверяется отдельно.'
+                            ? 'Откройте строку и выберите дом на карте. Спорные адреса не привязываются автоматически.'
                             : 'Только просмотр. Для ручной сверки нужно право изменять дома на карте.'),
+                        if (!_registryHandoff || width < 720)
+                          const Text('Привязки на карте изменятся только после проверки и публикации.'),
                         if (widget.registryComparison)
                           TextButton.icon(
                             icon: const Icon(Icons.arrow_back_rounded),
@@ -5219,6 +5357,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     final idx = _resultsItems
                         .indexWhere((e) => e.rowIndex == cur.rowIndex);
                     return QuickEditRowPanel(
+                      key: _registryHandoff ? _registryEditor : null,
                       item: cur,
                       registry: _inRegistry,
                       onSearchPage: _referenceSearch(sess.sessionId),

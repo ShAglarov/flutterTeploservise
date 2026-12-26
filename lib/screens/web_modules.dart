@@ -25,8 +25,9 @@ class AddressCompareScreen extends StatelessWidget {
     super.key,
     this.initialSessionId,
     this.registryComparison = false,
+    this.canProceedToRegistry = false,
   });
-  final bool registryComparison;
+  final bool registryComparison, canProceedToRegistry;
   final String? initialSessionId;
 
   @override
@@ -36,6 +37,7 @@ class AddressCompareScreen extends StatelessWidget {
     builder: (_) => addresses.AddressCompareScreen(
       initialSessionId: initialSessionId,
       registryComparison: registryComparison,
+      canProceedToRegistry: canProceedToRegistry,
     ),
   );
 }

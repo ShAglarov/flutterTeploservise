@@ -9,6 +9,44 @@ String _terminationDetails(RegistryData row) {
   ].where((s) => s.isNotEmpty).join(' · ');
 }
 
+Widget _importHeading(BuildContext context, RegistryData row) {
+  final status = row['status'];
+  final blocked =
+      row['source'] == 'admin' &&
+      (status == 'review' || status == 'addresses') &&
+      _map(row['admin_validation'])['blocked'] == true;
+  final color = switch (status) {
+    'failed' => AppTheme.red(context),
+    'stale' => AppTheme.orange(context),
+    'published' => Colors.teal,
+    'reverted' ||
+    'cancelled' ||
+    'unchanged' ||
+    'duplicate' => Theme.of(context).colorScheme.onSurfaceVariant,
+    _ => AppTheme.accent(context),
+  };
+  final progress = _integer(_map(row['stats'])['progress']);
+  final label = switch (status) {
+    _ when blocked => 'Исправьте файл ОМС',
+    'reverted' => 'Выпуск отменён',
+    'processing' when progress != null =>
+      'Обработка · ${progress.clamp(0, 100)} %',
+    _ => _stages[status] ?? _text(status, 'Статус уточняется'),
+  };
+  return Wrap(
+    crossAxisAlignment: WrapCrossAlignment.center,
+    spacing: 8,
+    runSpacing: 4,
+    children: [
+      Text(
+        'Загрузка № ${row['id']}',
+        style: _muted(context).copyWith(fontWeight: FontWeight.w600),
+      ),
+      _badge(label, blocked ? AppTheme.red(context) : color),
+    ],
+  );
+}
+
 class _RegistryRow extends StatelessWidget {
   const _RegistryRow({
     required this.section,
@@ -29,7 +67,7 @@ class _RegistryRow extends StatelessWidget {
     final title = switch (section) {
       _Section.houses => _text(h['address'], 'Адрес уточняется'),
       _Section.organizations => _text(h['name'], 'Организация № ${h['id']}'),
-      _Section.imports => _text(h['filename'], 'Загрузка № ${h['id']}'),
+      _Section.imports => _text(h['filename'], 'Файл без названия'),
       _Section.issues => _text(h['address'], 'Вопрос № ${h['id']}'),
     };
     final info = switch (section) {
@@ -55,9 +93,7 @@ class _RegistryRow extends StatelessWidget {
       _Section.imports => [
         _source(h['source']),
         if (h['history_only'] == true) 'Только история',
-        _date(h['as_of']),
         _text(h['territory']),
-        _publicationTime(h['created_at']),
         _text(h['author']),
       ],
       _Section.issues => [
@@ -87,6 +123,10 @@ class _RegistryRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (section == _Section.imports) ...[
+                      _importHeading(context, h),
+                      const SizedBox(height: 5),
+                    ],
                     Text(
                       title,
                       style: _strong.copyWith(
@@ -123,13 +163,18 @@ class _RegistryRow extends StatelessWidget {
                           if (canSeeLocal && _integer(counts['mine']) != null)
                             _badge('На карте · ${counts['mine']}', Colors.teal),
                         ],
-                        if (section == _Section.imports)
-                          _badge(
-                            _stages[h['status']] ?? _text(h['status']),
-                            h['status'] == 'failed'
-                                ? AppTheme.red(context)
-                                : accent,
-                          ),
+                        if (section == _Section.imports) ...[
+                          if (_text(h['as_of']).isNotEmpty)
+                            Text(
+                              'Сведения на ${_date(h['as_of'])}',
+                              style: _muted(context),
+                            ),
+                          if (_text(h['created_at']).isNotEmpty)
+                            Text(
+                              'Загружено ${_publicationTime(h['created_at'])}',
+                              style: _muted(context),
+                            ),
+                        ],
                         if (section == _Section.issues && h['assigned'] == true)
                           _badge(
                             h['mine'] == true
@@ -181,9 +226,11 @@ class _Detail extends ConsumerStatefulWidget {
     this.asOf,
     this.knownAt,
     this.editInitially = false,
+    this.reviewRequest,
     this.issueId,
   });
   final _Section section;
+  final _ReviewRequest? reviewRequest;
   final int id;
   final RegistryAccess rights;
   final String? asOf, knownAt;
@@ -219,7 +266,8 @@ class _DetailState extends ConsumerState<_Detail> {
           );
         }
         if (widget.section == _Section.imports) {
-          return _ImportCard(row: data, rights: widget.rights);
+          return _ImportCard(row: data, rights: widget.rights,
+            reviewRequest: widget.reviewRequest);
         }
         final issues = _items(data['issues']);
         final chosenIssue = issues

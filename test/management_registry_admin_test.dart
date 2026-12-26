@@ -249,6 +249,69 @@ void main() {
     );
   }
 
+  for (final docx in [true, false]) {
+    testWidgets('Повторная загрузка ГЖИ с новой проверкой, Word $docx', (
+      t,
+    ) async {
+      final api = fixture.fixture(roles: fixture.operator);
+      const input = MethodChannel('miguelruivo.flutter.plugins.filepicker');
+      final messenger = t.binding.defaultBinaryMessenger;
+      final name = docx ? 'УК.docx' : 'Лицензии 08.12.2026г..xlsx';
+      messenger.setMockMethodCallHandler(
+        input,
+        (call) async => [
+          {
+            'name': name,
+            'size': bytes.length,
+            'bytes': Uint8List.fromList(bytes),
+          },
+        ],
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(input, null));
+      final checked = {
+        ...fixture.batch,
+        'source': docx ? 'docx' : 'gji',
+        'id': 4,
+        'changes': [],
+        'issues': [],
+        'stats': {'changes': 0, 'issues': 0},
+        'registry_unchanged': true,
+      };
+      api.on('POST', '$prefix/imports', (_) => FakeReply(200, checked));
+      api.on(
+        'GET',
+        '$prefix/imports/4/preview',
+        (_) => FakeReply(200, checked),
+      );
+      await fixture.mount(t, api);
+      await tap(t, 'Загрузки');
+      await tap(t, 'Загрузить файл');
+      if (docx) {
+        await tap(t, 'Реестр лицензий ГЖИ · XLSX');
+        await tap(t, 'Реестр организаций ГЖИ · DOCX');
+      }
+      await tap(t, 'Выбрать файл .${docx ? 'docx' : 'xlsx'} до 32 МБ');
+      if (!docx) await tap(t, 'Взять дату из имени файла · 08.12.2026');
+      await tap(t, 'Полный срез');
+      await tap(t, 'Новая сверка для повторного файла');
+      await tap(t, 'Предпросмотр');
+      final body =
+          api.requests.singleWhere((r) => r.method == 'POST').data as FormData;
+      expect(Map.fromEntries(body.fields), {
+        'source': docx ? 'docx' : 'gji',
+        if (!docx) 'as_of': '2026-12-08',
+        'background': 'true',
+        'full': 'true',
+        'recheck': 'true',
+        'grant_version': '3',
+      });
+      expect(body.files.single.value.filename, name);
+      await tap(t, 'Завершить проверку');
+      expect(find.text('Завершить проверку?'), findsOneWidget);
+      expect(api.requests.where((r) => r.method == 'POST'), hasLength(1));
+    });
+  }
+
   testWidgets(
     'Исправленный файл ОМС отправляется на новую проверку, после которой доступна сверка',
     (t) async {

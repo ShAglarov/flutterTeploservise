@@ -29,6 +29,7 @@ class _Scenario {
   final String source;
   final List<String> roles;
   bool ready = true, canOpen = true, conflict = false;
+  String token = check['token'] as String, sid = session;
   String status = 'addresses';
   late final FakeAdapter api;
   _Scenario({this.source = 'gji', this.roles = fixture.operator}) {
@@ -55,7 +56,13 @@ class _Scenario {
     'source': source,
     'status': status,
     if (source != 'docx')
-      'address_check': {...check, 'can_open': canOpen, 'ready': ready},
+      'address_check': {
+        ...check,
+        'can_open': canOpen,
+        'ready': ready,
+        'token': token,
+        'session_id': sid,
+      },
   };
   Future<void> start(WidgetTester t) async {
     await fixture.mount(t, api);
@@ -67,6 +74,40 @@ class _Scenario {
 }
 
 void main() {
+  for (final replaced in [false, true]) {
+    testWidgets(
+      'Переход из сверки проверяет обновлённый результат, смена сессии $replaced',
+      (t) async {
+        final upload = _Scenario();
+        await upload.start(t);
+        final button = find.text('Открыть сравнение адресов');
+        await t.ensureVisible(button);
+        await t.pumpAndSettle();
+        await t.tap(button);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
+        final screen = find.byType(AddressCompareScreen);
+        expect(
+          t.widget<AddressCompareScreen>(screen).canProceedToRegistry,
+          isTrue,
+        );
+        upload.token = 'после ручной правки';
+        if (replaced) upload.sid = 'чужая сессия';
+        Navigator.of(t.element(screen)).pop(true);
+        await t.pumpAndSettle();
+        if (replaced) {
+          expect(upload.writes, isEmpty);
+        } else {
+          expect(
+            upload.writes.single.uri.path,
+            '$prefix/imports/2/confirm-addresses',
+          );
+          expect(upload.writes.single.data['token'], upload.token);
+          expect(find.text('Назначения УК'), findsOneWidget);
+        }
+      },
+    );
+  }
   testWidgets('Сверка адресов предшествует назначениям и публикации', (
     t,
   ) async {

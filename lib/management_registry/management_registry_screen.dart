@@ -42,6 +42,55 @@ enum _Section {
   bool get directory => this == houses || this == organizations;
 }
 
+/// Only current imports owned by this operator can be resumed from history.
+/// A normal comparison or a closed import remains available for viewing.
+Future<int?> registryImportForComparison(
+  WidgetRef ref,
+  String sessionId,
+) async {
+  if (sessionId.isEmpty || ref.read(isOfflineProvider)) return null;
+  try {
+    final service = ref.read(registryServiceProvider);
+    final data = await service.get(
+      '/imports/for-comparison',
+      query: {'session_id': sessionId},
+    );
+    return ref.context.mounted && ref.read(registryServiceProvider) == service
+        ? _integer(data['id'])
+        : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+class _ReviewRequest {
+  _ReviewRequest(this.session, this.service);
+  final String session;
+  final RegistryService service;
+  bool handled = false;
+}
+
+Future<void> continueRegistryComparison(
+  BuildContext context,
+  WidgetRef ref,
+  String sessionId,
+  int importId,
+) async {
+  final request = _ReviewRequest(sessionId, ref.read(registryServiceProvider));
+  ref.invalidate(
+    registryPageProvider(registryRequest('/imports/$importId/preview')),
+  );
+  await Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => ManagementRegistryScreen._detail(
+        importId: importId,
+        reviewRequest: request,
+      ),
+    ),
+  );
+}
+
 class ManagementRegistryScreen extends ConsumerWidget {
   const ManagementRegistryScreen({
     super.key,
@@ -49,6 +98,7 @@ class ManagementRegistryScreen extends ConsumerWidget {
     int? companyId,
     this.editInitially = false,
   }) : _companyId = companyId,
+       _reviewRequest = null,
        _knownAt = null,
        _importId = null,
        _issueId = null,
@@ -57,10 +107,12 @@ class ManagementRegistryScreen extends ConsumerWidget {
     this.houseId,
     int? companyId,
     int? importId,
+    _ReviewRequest? reviewRequest,
     int? issueId,
     String? asOf,
     String? knownAt,
   }) : _companyId = companyId,
+       _reviewRequest = reviewRequest,
        _importId = importId,
        _issueId = issueId,
        _asOf = asOf,
@@ -68,6 +120,7 @@ class ManagementRegistryScreen extends ConsumerWidget {
        editInitially = false;
 
   final int? houseId;
+  final _ReviewRequest? _reviewRequest;
   final bool editInitially;
   final int? _companyId, _importId, _issueId;
   final String? _asOf, _knownAt;
@@ -466,6 +519,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                       return _Detail(
                         section: section,
                         id: directId!,
+                        reviewRequest: widget.screen._reviewRequest,
                         rights: rights,
                         asOf: asOf,
                         knownAt: section.directory ? knownAt : null,

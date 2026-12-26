@@ -25,14 +25,31 @@ class _UploadState extends ConsumerState<_Upload> {
   double? progress;
   String? error, templateError;
   String get extension => source == 'docx' ? 'docx' : 'xlsx';
+
+  // A date in the filename is only a suggestion. The operator must select it.
+  String? get suggestedDate {
+    if (source == 'docx' || stamp != null || file == null) return null;
+    final matches = RegExp(
+      r'(?<!\d)(\d{2})\.(\d{2})\.(20\d{2})(?!\d)',
+    ).allMatches(file!.name);
+    if (matches.length != 1) return null;
+    final m = matches.single;
+    final iso = '${m[3]}-${m[2]}-${m[1]}';
+    final day = DateTime.tryParse(iso);
+    if (day == null || !day.toIso8601String().startsWith(iso)) return null;
+    return iso;
+  }
+
   @override
   void initState() {
     super.initState();
     source = widget.rights.canUploadGji ? 'gji' : 'admin';
     city.text = widget.rights.territories.firstOrNull ?? '';
     final old = widget.correction;
-    if (old != null && widget.rights.allows('admin')) {
-      source = 'admin';
+    if (old != null &&
+        widget.rights.source(_text(old['source'])) &&
+        (old['source'] == 'admin' || widget.rights.canUploadGji)) {
+      source = old['source'] as String;
       final area = _text(old['territory']);
       if (widget.rights.covers(area)) city.text = area;
       stamp = old['as_of'];
@@ -148,7 +165,10 @@ class _UploadState extends ConsumerState<_Upload> {
       if (!mounted) return;
       ref.invalidate(registryPageProvider);
       if (result['duplicate'] == true) {
-        _toast(context, 'Файл уже загружен. Открыта существующая проверка.');
+        _toast(
+          context,
+          'Этот файл уже загружен. Открыта загрузка № ${result['id']}.',
+        );
       }
       Navigator.pop(context, result['id']);
     } catch (e) {
@@ -169,8 +189,10 @@ class _UploadState extends ConsumerState<_Upload> {
         400 * MediaQuery.textScalerOf(context).scale(1);
     final picker = OutlinedButton.icon(
       onPressed: pick,
-      icon: const Icon(Icons.attach_file_rounded),
-      label: Text(file?.name ?? 'Выбрать файл .$extension до 32 МБ'),
+      icon: Icon(file == null ? Icons.upload_file : Icons.swap_horiz),
+      label: Text(
+        file == null ? 'Выбрать файл .$extension до 32 МБ' : 'Заменить файл',
+      ),
     );
     return _formDialog(
       context,
@@ -186,7 +208,8 @@ class _UploadState extends ConsumerState<_Upload> {
               'Источник',
               source,
               {
-                if (widget.correction == null && rights.canUploadGji) ...{
+                if (widget.correction?['source'] != 'admin' &&
+                    rights.canUploadGji) ...{
                   'gji': 'Реестр лицензий ГЖИ · XLSX',
                   'docx': 'Реестр организаций ГЖИ · DOCX',
                 },
@@ -236,23 +259,32 @@ class _UploadState extends ConsumerState<_Upload> {
                 'Заполните лист «Временное управление», «Конкурс» или оба. Одна строка — один дом по одному решению.',
               ),
               _AdminHelp(canCreate: rights.canEditCompanies),
-              picker,
-              _gap,
             ] else
               _info(
                 context,
                 source == 'docx'
-                    ? 'Сводка и реквизиты организаций. Адресные назначения останутся прежними.'
-                    : 'В рабочей книге нужен лист «Обновленная». Дату сведений укажите по реестру.',
+                    ? 'Проверим организации и их реквизиты. В DOCX нет адресов домов, поэтому назначения УК не изменятся.'
+                    : 'Выберите книгу с листом «Обновленная». Сначала сверим адреса, затем покажем изменения УК.',
               ),
-            if (source != 'docx') ...[
-              _ImportStages('addresses'),
-              _gap,
-              Text(
-                'Сначала проверьте адреса. Повторно выбирать файл для проверки назначений не нужно.',
-                style: _muted(context),
+            if (file != null) ...[Text(file!.name, style: _strong), _gap],
+            picker,
+            _day(
+              context,
+              stamp != null
+                  ? 'Дата сведений'
+                  : source == 'docx'
+                  ? 'Дата сведений · необязательно'
+                  : 'Дата сведений · обязательно',
+              stamp,
+              (v) => setState(() => stamp = v),
+              clear: true,
+            ),
+            if (suggestedDate case final day?)
+              TextButton.icon(
+                icon: const Icon(Icons.event_available, size: 18),
+                onPressed: () => setState(() => stamp = day),
+                label: Text('Взять дату из имени файла · ${_date(day)}'),
               ),
-            ],
             if (rights.territories.isEmpty)
               _field(
                 city,
@@ -264,13 +296,6 @@ class _UploadState extends ConsumerState<_Upload> {
               _dropdown('Территория', city.text, {
                 for (final t in rights.territories) t: t,
               }, (v) => setState(() => city.text = v)),
-            _day(
-              context,
-              'Дата сведений',
-              stamp,
-              (v) => setState(() => stamp = v),
-              clear: true,
-            ),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               value: full,
@@ -279,7 +304,7 @@ class _UploadState extends ConsumerState<_Upload> {
                   : (v) => setState(() => full = v == true),
               title: const Text('Полный срез'),
               subtitle: const Text(
-                'Если загрузить только изменения, остальные записи сохранятся.',
+                'Включите для полного реестра. Для частичного обновления оставьте выключенным.',
               ),
             ),
             if (source != 'docx')
@@ -295,23 +320,29 @@ class _UploadState extends ConsumerState<_Upload> {
                   'Для старого среза. Добавятся только отсутствующие периоды, закрытые к дате среза, без пересечения с известными. Действующие записи и связи карты сохранятся.',
                 ),
               ),
-            if (source != 'docx')
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: recheck,
-                onChanged: (v) => setState(() => recheck = v == true),
-                title: const Text('Новая сверка для повторного файла'),
-                subtitle: const Text(
-                  'Вместо открытия прежней проверки начнётся новая. Сначала убедитесь, что все ручные решения учтены.',
-                ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: recheck,
+              onChanged: (v) => setState(() => recheck = v == true),
+              title: const Text('Новая сверка для повторного файла'),
+              subtitle: Text(
+                !recheck
+                    ? 'Если файл уже загружали с этими параметрами, откроется прежняя проверка.'
+                    : source == 'docx'
+                    ? 'Снова сравним реквизиты и сводку с реестром. Результат появится отдельной строкой в журнале.'
+                    : 'Создадим отдельную проверку. Ручные решения из прошлой сверки не перенесутся.',
               ),
-            if (source != 'admin') picker,
+            ),
             _gap,
             Text(
               busy
                   ? (progress == null || progress! >= 1
                         ? 'Сервер проверяет данные…'
                         : 'Загружено ${(progress! * 100).floor()} %')
+                  : file == null
+                  ? 'Сначала выберите файл. Изменения появятся только после публикации.'
+                  : source != 'docx' && stamp == null
+                  ? 'Укажите дату сведений из реестра.'
                   : 'До публикации на карте ничего не изменится.',
               style: _muted(context),
             ),
@@ -319,7 +350,9 @@ class _UploadState extends ConsumerState<_Upload> {
         ),
       ),
       'Предпросмотр',
-      file == null || downloading ? null : send,
+      file == null || downloading || (source != 'docx' && stamp == null)
+          ? null
+          : send,
       waiting: busy,
       error: error,
     );
@@ -526,7 +559,12 @@ List<Widget> _stats(BuildContext context, RegistryData row) {
 }
 
 class _ImportCard extends ConsumerStatefulWidget {
-  const _ImportCard({required this.row, required this.rights});
+  const _ImportCard({
+    required this.row,
+    required this.rights,
+    this.reviewRequest,
+  });
+  final _ReviewRequest? reviewRequest;
   final RegistryData row;
   final RegistryAccess rights;
   @override
@@ -542,10 +580,27 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
       {'queued', 'processing'}.contains(widget.row['status']);
   bool get reduction =>
       _map(widget.row['stats'])['requires_confirmation'] == true;
+  bool get unchanged =>
+      widget.row['status'] == 'review' &&
+      widget.row['registry_unchanged'] == true &&
+      !reduction;
   @override
   void initState() {
     super.initState();
     schedulePoll();
+    final request = widget.reviewRequest;
+    if (request != null && !request.handled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || request.handled) return;
+        request.handled = true;
+        if (request.session == check['session_id'] &&
+            widget.row['status'] == 'addresses' &&
+            check['can_open'] == true &&
+            _currentGrant(ref, request.service, widget.rights)) {
+          addresses(confirm: true);
+        }
+      });
+    }
   }
 
   void schedulePoll() {
@@ -663,14 +718,56 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
     });
     try {
       if (open) {
-        await Navigator.of(context).push<void>(
-          MaterialPageRoute(
+        final grant = widget.rights;
+        final proceed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute<bool>(
             builder: (_) => AddressCompareScreen(
               initialSessionId: session,
               registryComparison: true,
+              canProceedToRegistry:
+                  !blocked &&
+                  !outdated &&
+                  check['ready'] == true &&
+                  r['status'] == 'addresses' &&
+                  r['revision'] != null,
             ),
           ),
         );
+        if (!mounted || service != ref.read(registryServiceProvider)) return;
+        if (proceed == true) {
+          setState(() => busy = true);
+          // A manual choice changes the token. Never confirm the old preview
+          // or carry a decision across a replaced session, grant or account.
+          final fresh = await service.get('/imports/${r['id']}/preview');
+          if (!mounted || service != ref.read(registryServiceProvider)) return;
+          final latest = _map(fresh['address_check']);
+          if (_currentGrant(ref, service, grant) &&
+              canCheck &&
+              !blocked &&
+              !outdated &&
+              widget.row['id'] == r['id'] &&
+              check['session_id'] == session &&
+              fresh['id'] == r['id'] &&
+              fresh['revision'] == r['revision'] &&
+              fresh['status'] == 'addresses' &&
+              fresh['can_cancel'] != false &&
+              fresh['source'] == r['source'] &&
+              _map(fresh['admin_validation'])['blocked'] != true &&
+              latest['session_id'] == session &&
+              latest['ready'] == true &&
+              latest['can_open'] == true &&
+              _text(latest['token']).isNotEmpty) {
+            await service.submit('/imports/${r['id']}/confirm-addresses', {
+              'revision': r['revision'],
+              'token': latest['token'],
+            }, grant);
+          } else {
+            _toast(
+              context,
+              'Сверка или права изменились. Проверьте обновлённую загрузку.',
+            );
+          }
+        }
       } else {
         final action = confirm ? 'confirm-addresses' : 'compare-addresses';
         final params = keep ? '?keep_session=true' : '';
@@ -735,7 +832,14 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
     try {
       final service = ref.read(registryServiceProvider);
       final version = (await service.get('/version'))['revision'];
-      if (!mounted) return;
+      if (!mounted ||
+          !canCheck ||
+          !_currentGrant(ref, service, grant) ||
+          widget.row['id'] != r['id'] ||
+          widget.row['status'] != r['status'] ||
+          widget.row[retry ? 'can_retry' : 'can_cancel'] != true) {
+        return;
+      }
       await service.submit('/imports/${r['id']}/$action', {
         'revision': version,
       }, grant);
@@ -781,7 +885,7 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
     }
     final confirmed = await _confirm(
       context,
-      'Опубликовать выпуск?',
+      unchanged ? 'Завершить проверку?' : 'Опубликовать выпуск?',
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -796,7 +900,7 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
             const _ImportStages('published'),
             _gap,
             ..._addressNotices(context, check),
-            if (r['history_only'] != true)
+            if (r['history_only'] != true && !unchanged)
               Text(
                 'После публикации организация на карте обновится. Для своих МКД сверяйте её с загруженной выгрузкой ГИС ЖКХ.',
                 style: _muted(context),
@@ -806,12 +910,15 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
           ..._stats(context, r),
           _info(
             context,
-            'Сведения изменятся для всех организаций. Спорные строки останутся на проверке.',
-            warning: true,
+            unchanged
+                ? 'Изменений в общем реестре нет. Сервер повторно проверит данные и сохранит результат в журнале.'
+                      '${requiresAddresses ? ' Ручные решения по адресам применятся только на карте вашей организации.' : ''}'
+                : 'Сведения изменятся для всех организаций. Спорные строки останутся на проверке.',
+            warning: !unchanged,
           ),
         ],
       ),
-      accept: 'Опубликовать',
+      accept: unchanged ? 'Завершить' : 'Опубликовать',
     );
     if (!mounted || !confirmed) return;
     if (checkedToken != check['token'] ||
@@ -1019,12 +1126,24 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
           ),
         if (processing) ...[
           if (_integer(_map(r['stats'])['progress']) case final percent?)
-            LinearProgressIndicator(value: percent.clamp(0, 100) / 100),
+            LinearProgressIndicator(value: percent.clamp(0, 100) / 100)
+          else if (r['status'] == 'processing')
+            const LinearProgressIndicator(),
           _info(
             context,
-            'Сервер обрабатывает файл. Можно закрыть окно и вернуться к загрузке позже. Действующие записи пока не меняются.',
+            'Сервер обрабатывает файл. Статус обновляется автоматически. Большая сверка может занять несколько минут. Можно закрыть окно и вернуться в «Загрузки» к № ${r['id']}.',
           ),
         ],
+        if (r['status'] == 'unchanged')
+          _info(
+            context,
+            'Проверка завершена. Общий реестр не изменился. Новый выпуск не создан.',
+          ),
+        if (unchanged && !compare)
+          _info(
+            context,
+            'Новых изменений в общем реестре нет. Проверьте итог и завершите проверку.',
+          ),
         if (r['status'] == 'failed' && _map(r['stats'])['error'] != null)
           _info(context, _text(_map(r['stats'])['error']), warning: true),
         if (canCheck &&
@@ -1050,19 +1169,29 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
             icon: const Icon(Icons.refresh),
             label: const Text('Повторить обработку'),
           ),
-        if (!blocked && r['status'] == 'stale' && rights.canUpload)
+        if (!blocked &&
+            r['status'] == 'stale' &&
+            canCheck &&
+            (r['source'] == 'admin' || rights.canUploadGji))
           OutlinedButton(
             onPressed: busy
                 ? null
                 : () async {
-                    final id = await _startUpload(context, rights);
+                    final id = await _startUpload(
+                      context,
+                      rights,
+                      correction: r,
+                    );
                     if (id != null && context.mounted) {
                       _open(context, importId: id);
                     }
                   },
             child: const Text('Выбрать файл заново'),
           ),
-        if (busy) const LinearProgressIndicator(),
+        if (busy) ...[
+          const LinearProgressIndicator(),
+          if (compare) const Text('Проверяем результат сверки…'),
+        ],
         if (originals && !processing)
           Wrap(
             spacing: 8,
@@ -1151,8 +1280,8 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
                 r['revision'] != null)
               FilledButton.icon(
                 onPressed: busy ? null : publish,
-                icon: const Icon(Icons.publish),
-                label: const Text('Опубликовать'),
+                icon: Icon(unchanged ? Icons.done : Icons.publish),
+                label: Text(unchanged ? 'Завершить проверку' : 'Опубликовать'),
               ),
             if (r['status'] == 'published' &&
                 (_integer(r['revision']) ?? 0) > 0)
