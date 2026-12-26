@@ -236,14 +236,21 @@ void main() {
     );
     expect(list.queryParameters['status'], 'word_only');
     expect(list.queryParameters['legal_form'], 'ТСЖ');
+    expect(find.text('Правовая форма'), findsNothing);
+    await fixture.tap(t, 'Реквизиты');
     expect(find.text('Правовая форма'), findsOneWidget);
     expect(find.text('19.03.2026'), findsOneWidget);
-    await t.drag(find.text('Правовая форма'), const Offset(0, -510));
-    await t.pumpAndSettle();
+    expect(find.text('-2'), findsNothing);
+    await fixture.tap(t, 'Сводка реестра организаций');
     expect(find.text('-2'), findsOneWidget);
-    await fixture.tap(t, 'Дома');
+    await t.tap(find.text('Дома').first);
+    await t.pumpAndSettle();
     final query = api.requests
-        .lastWhere((r) => r.uri.path == '$prefix/houses')
+        .lastWhere(
+          (r) =>
+              r.uri.path == '$prefix/houses' &&
+              !r.queryParameters.containsKey('company_id'),
+        )
         .queryParameters;
     expect(query.containsKey('legal_form'), isFalse);
     expect(query.containsKey('status'), isFalse);

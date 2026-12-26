@@ -1068,13 +1068,11 @@ void main() {
     },
   );
 
-  testWidgets('Завершение §4 · поиск УО, лицензия и список исключённых домов', (
-    t,
-  ) async {
-    late FakeAdapter backend;
+  const companyName = 'ООО «Учебная управляющая компания»';
+  void companyFixture(FakeAdapter api) {
     final row = {
       ...fixture.company,
-      'name': 'ООО «Учебная управляющая компания»',
+      'name': companyName,
       'aliases': ['УК «Учебный пример»'],
       'legal_form': 'ООО',
       'license_count': 1,
@@ -1092,7 +1090,7 @@ void main() {
         {
           'number': 'Л-100',
           'issued_on': '2023-02-01',
-          'authority': 'ГЖИ',
+          'authority': 'Государственная жилищная инспекция Республики Дагестан',
           'status': 'Без отметки о прекращении',
           'events': [
             {
@@ -1104,18 +1102,102 @@ void main() {
           ],
         },
       ],
+      'history': [
+        {
+          'revision': 8,
+          'description': 'Обновлены реквизиты организации',
+          'source': 'gji',
+          'created_at': '2026-12-08',
+        },
+      ],
     };
+    api.on(
+      'GET',
+      '$_prefix/organizations',
+      (_) => FakeReply(200, fixture.page(row)),
+    );
+    api.on('GET', '$_prefix/organizations/7', (_) => FakeReply(200, row));
+  }
+
+  for (final size in [const Size(320, 568), const Size(702, 868)]) {
+    testWidgets('Карточка УК в тёмной теме, дома и три раздела на $size', (
+      t,
+    ) async {
+      final key = await open(
+        t,
+        size,
+        dark: true,
+        scale: size.width == 320 ? 1.3 : 1,
+        configure: (api) {
+          companyFixture(api);
+          api.on(
+            'GET',
+            '$_prefix/version',
+            (_) => const FakeReply(200, {
+              'revision': 8,
+              'territories': ['Дербент', 'Махачкала'],
+            }),
+          );
+          api.on(
+            'GET',
+            '$_prefix/houses',
+            (_) => FakeReply(200, {
+              'items': [
+                for (var i = 0; i < 6; i++)
+                  {
+                    ...fixture.house,
+                    'id': 11 + i,
+                    'address': 'ул. Лазурная, ${14 + i}',
+                    'company_name': companyName,
+                    'location_ids': i < 3 ? [5 + i] : [],
+                    if (i == 1 || i == 2) ...{
+                      'basis': i == 1 ? 'competition' : 'temporary_order',
+                      'number': i == 1 ? '21' : '134-П',
+                      'in_registry': false,
+                    },
+                  },
+              ],
+              'total': 6,
+              'revision': 8,
+            }),
+          );
+        },
+      );
+      final suffix = size.width.toInt();
+      await fixture.tap(t, 'Организации');
+      await fixture.tap(t, 'Все города');
+      await fixture.tap(t, 'Дербент');
+      await fixture.tap(t, companyName);
+      expect(fixture.companyHouseSearch.hitTestable(), findsOneWidget);
+      if (size.width == 702) {
+        expect(find.text('ул. Лазурная, 14').hitTestable(), findsOneWidget);
+      }
+      await _capture(t, key, 'company_houses_$suffix');
+      await fixture.tap(t, 'Лицензии');
+      expect(find.textContaining('Переоформление'), findsOneWidget);
+      await _capture(t, key, 'company_licenses_$suffix');
+      await fixture.tap(t, 'Реквизиты');
+      expect(find.text('Дербент, улица Учебная, д. 5'), findsOneWidget);
+      await _capture(t, key, 'company_details_$suffix');
+      await fixture.tap(t, 'История');
+      expect(find.text('Обновлены реквизиты организации'), findsOneWidget);
+      await _capture(t, key, 'company_history_$suffix');
+      await fixture.tap(t, 'Дома');
+      expect(fixture.companyHouseSearch.hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Завершение §4 · поиск УО, лицензия и список исключённых домов', (
+    t,
+  ) async {
+    late FakeAdapter backend;
     final key = await open(
       t,
       const Size(1440, 1360),
       configure: (api) {
         backend = api;
-        api.on(
-          'GET',
-          '$_prefix/organizations',
-          (_) => FakeReply(200, fixture.page(row)),
-        );
-        api.on('GET', '$_prefix/organizations/7', (_) => FakeReply(200, row));
+        companyFixture(api);
         api.on(
           'GET',
           '$_prefix/houses',
@@ -1142,7 +1224,12 @@ void main() {
       },
     );
     await fixture.tap(t, 'Организации');
-    await t.enterText(find.byType(TextField), 'Учебная');
+    expect(fixture.companyHouseSearch, findsOneWidget);
+    final directorySearch = find.descendant(
+      of: find.byKey(const ValueKey('registry-query')),
+      matching: find.byType(TextField),
+    );
+    await t.enterText(directorySearch, 'Учебная');
     await t.pump(const Duration(milliseconds: 430));
     await t.pumpAndSettle();
     expect(
@@ -1151,16 +1238,17 @@ void main() {
           .queryParameters['q'],
       'Учебная',
     );
+    await fixture.tap(t, 'Лицензии');
     expect(find.textContaining('Переоформление'), findsOneWidget);
     await fixture.tap(t, 'Показать дома этой лицензии');
+    await fixture.openCompanyHouseFilters(t);
     await fixture.tap(t, 'Действующие дома');
     await fixture.tap(t, 'Исключённые дома');
     final q = backend.requests.last.queryParameters;
     expect(q['company_id'], 7);
     expect(q['status'], 'excluded');
     expect(q['license_number'], 'Л-100');
-    await t.drag(find.text('Лицензии'), const Offset(0, 240));
-    await t.pumpAndSettle();
+    expect(t.widget<TextField>(directorySearch).controller?.text, 'Учебная');
     await _capture(t, key, 'flutter_company_detail');
     expect(t.takeException(), isNull);
   });

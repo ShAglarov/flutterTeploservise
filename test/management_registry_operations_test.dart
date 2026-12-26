@@ -440,12 +440,18 @@ void main() {
         );
       await fixture.mount(t, api);
       await tap(t, 'Организации');
+      expect(fixture.companyHouseSearch, findsOneWidget);
+      await tap(t, 'Лицензии');
+      expect(find.textContaining('Продление'), findsNothing);
+      await tap(t, '№ Л-100');
       expect(find.textContaining('Продление'), findsOneWidget);
+      await tap(t, '№ Л-200');
       await tap(t, 'Показать дома этой лицензии');
       expect(
         api.requests.last.queryParameters,
         containsPair('license_number', 'Л-200'),
       );
+      await fixture.openCompanyHouseFilters(t);
       await tap(t, 'Действующие дома');
       await tap(t, 'Исключённые дома');
       expect(
@@ -487,7 +493,17 @@ void main() {
         (r) => r.uri.path == '$prefix/organizations/7',
       );
       expect(company.queryParameters['known_at'], q['known_at']);
+      final houses = api.requests.lastWhere(
+        (r) =>
+            r.uri.path == '$prefix/houses' &&
+            r.queryParameters['company_id'] == 7,
+      );
+      expect(houses.queryParameters['known_at'], q['known_at']);
+      await tap(t, 'Реквизиты');
       expect(find.byTooltip('Изменить реквизиты'), findsNothing);
+      expect(find.text('Изменить реквизиты'), findsNothing);
+      expect(find.text('Архив и дубликаты'), findsNothing);
+      expect(find.text('Строки из загруженных файлов'), findsNothing);
     },
   );
 
@@ -827,6 +843,7 @@ void main() {
           );
         await fixture.mount(t, api);
         await tap(t, 'Организации');
+        await tap(t, 'Реквизиты');
         await tap(t, 'Архив и дубликаты');
         await tap(t, merge ? 'Объединить дубликаты' : 'Перенести в архив');
         if (merge) {
@@ -869,7 +886,7 @@ void main() {
   }
 
   testWidgets(
-    'Лицензия и история УО ведут к строкам и сравнению версий без потери поиска',
+    'Реквизиты и история УО ведут к строкам и сравнению версий без потери поиска',
     (t) async {
       final api = fixture.fixture(roles: fixture.operator)
         ..on(
@@ -907,15 +924,12 @@ void main() {
         );
       await fixture.mount(t, api);
       await tap(t, 'Организации');
-      await tap(t, 'Исходные строки УО');
+      await tap(t, 'Реквизиты');
+      await tap(t, 'Строки из загруженных файлов');
       expect(find.text('Учебный файл.xlsx'), findsOneWidget);
       await t.tap(find.byType(CloseButton).last);
       await t.pumpAndSettle();
-      final compare = find.text('Сравнить версию 8 с предыдущей');
-      if (compare.evaluate().isEmpty) {
-        await t.drag(find.text('Лицензии'), const Offset(0, -550));
-        await t.pumpAndSettle();
-      }
+      await tap(t, 'История');
       await tap(t, 'Сравнить версию 8 с предыдущей');
       final q = api.requests.last.queryParameters;
       expect(q['before'], 7);

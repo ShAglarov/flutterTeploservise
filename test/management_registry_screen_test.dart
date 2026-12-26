@@ -231,6 +231,18 @@ Future<void> tap(WidgetTester t, String label) async {
   await t.pumpAndSettle();
 }
 
+Finder get companyHouseSearch =>
+    find.byKey(const ValueKey('company-house-search'));
+
+Future<void> openCompanyHouseFilters(WidgetTester t) async {
+  expect(companyHouseSearch, findsOneWidget);
+  final filters = find.byTooltip('Фильтры домов');
+  await t.ensureVisible(filters);
+  await t.pumpAndSettle();
+  await t.tap(filters);
+  await t.pumpAndSettle();
+}
+
 void main() {
   ProviderContainer scope(WidgetTester t) => ProviderScope.containerOf(
     t.element(find.byType(ManagementRegistryScreen)),
@@ -556,8 +568,16 @@ void main() {
         isTrue,
       );
       await tap(t, 'Организации');
-      expect(find.text('№ Л-100'), findsOneWidget);
+      expect(companyHouseSearch, findsOneWidget);
       expect(find.byTooltip('Добавить УО'), findsNothing);
+      await tap(t, 'Лицензии');
+      expect(find.text('№ Л-100'), findsOneWidget);
+      await tap(t, 'Реквизиты');
+      expect(find.byTooltip('Изменить реквизиты'), findsNothing);
+      expect(find.text('Изменить реквизиты'), findsNothing);
+      expect(find.text('Архив и дубликаты'), findsNothing);
+      expect(find.text('Строки из загруженных файлов'), findsNothing);
+      expect(fake.requests.every((r) => r.method == 'GET'), isTrue);
     },
   );
   testWidgets('Мобильная карточка, возврат к поиску без потери фильтра', (

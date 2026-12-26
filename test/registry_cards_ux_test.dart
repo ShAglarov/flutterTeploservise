@@ -24,6 +24,74 @@ FakeAdapter _house(
 }
 
 void main() {
+  testWidgets(
+    'Вкладки остаются видимыми в середине списка, история сгруппирована по версии',
+    (t) async {
+      final company = {
+        ...fixture.company,
+        'history': [
+          for (var i = 1; i <= 11; i++)
+            {
+              'revision': 8,
+              'description': 'Управление домом',
+              'house_id': i,
+              'basis': 'competition',
+              'created_at': '2026-03-01',
+              'source': 'admin',
+            },
+        ],
+        'counts': {'total': 12, 'competition': 12, 'mine': 1},
+      };
+      final api = fixture.fixture()
+        ..on('GET', '$_prefix/organizations/7', (_) => FakeReply(200, company))
+        ..on(
+          'GET',
+          '$_prefix/houses',
+          (_) => FakeReply(200, {
+            'total': 12,
+            'items': [
+              for (var i = 1; i <= 12; i++)
+                {
+                  ...fixture.house,
+                  'id': i,
+                  'address': 'Улица Садовая, $i',
+                  'location_ids': [if (i == 1) 3],
+                  'basis': 'competition',
+                },
+            ],
+          }),
+        );
+      await fixture.mount(t, api, width: 390);
+      await fixture.tap(t, 'Организации');
+      await fixture.tap(t, 'Учебная УК');
+      expect(find.text('12 домов · 1 на моей карте'), findsOneWidget);
+      expect(find.text('На моей карте'), findsOneWidget);
+      expect(find.text('Не связан с картой'), findsNWidgets(11));
+      await fixture.tap(t, 'По всей республике');
+      expect(
+        find.textContaining('Сверка с ГИС ЖКХ проводится отдельно'),
+        findsOneWidget,
+      );
+      await fixture.tap(t, 'По всей республике');
+      await t.drag(find.text('Улица Садовая, 1'), const Offset(0, -510));
+      await t.pumpAndSettle();
+      expect(find.text('Учебная УК').hitTestable(), findsNothing);
+      for (final section in ['Дома', 'Лицензии', 'Реквизиты', 'История']) {
+        expect(find.text(section).hitTestable(), findsOneWidget);
+      }
+      await t.tap(find.text('История'));
+      await t.pumpAndSettle();
+      expect(find.text('Управление домом'), findsNWidgets(10));
+      expect(find.text('Сравнить версию 8 с предыдущей'), findsOneWidget);
+      await t.tap(find.byTooltip('Вперёд на страницу'));
+      await t.pumpAndSettle();
+      expect(find.text('Карточка дома № 11'), findsOneWidget);
+      expect(find.text('Управление домом'), findsOneWidget);
+      expect(api.requests.every((r) => r.method == 'GET'), isTrue);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('Будущий период отделён от назначения на дату просмотра', (
     t,
   ) async {
@@ -95,7 +163,9 @@ void main() {
       expect(find.text('Изменить управление'), findsNothing);
       expect(find.byTooltip('Открыть карточку организации'), findsOneWidget);
       await fixture.tap(t, 'Учебная УК');
-      expect(find.text('К списку домов'), findsOneWidget);
+      expect(find.text('Дома в управлении'), findsOneWidget);
+      await fixture.tap(t, 'Реквизиты');
+      expect(find.text('Изменить реквизиты'), findsNothing);
       expect(find.byTooltip('Изменить реквизиты'), findsNothing);
       expect(api.requests.every((r) => r.method == 'GET'), isTrue);
       expect(t.takeException(), isNull);
@@ -149,11 +219,12 @@ void main() {
         });
       await fixture.mount(t, api);
       await fixture.tap(t, 'Организации');
-      await fixture.tap(t, 'К списку домов');
+      await fixture.openCompanyHouseFilters(t);
       await fixture.tap(t, 'Действующие дома');
       await fixture.tap(t, 'Исключённые дома');
-      expect(find.text('Всего на дату просмотра'), findsOneWidget);
-      expect(find.text('По выбранным условиям · 1'), findsOneWidget);
+      expect(find.text('По всей республике'), findsOneWidget);
+      expect(find.text('14 домов'), findsOneWidget);
+      expect(find.text('Все города · 1 дом'), findsOneWidget);
       expect(find.text('Завершённое управление'), findsOneWidget);
       expect(find.text('с 01.01.2024 по 16.03.2026'), findsOneWidget);
       expect(
@@ -166,7 +237,7 @@ void main() {
   );
 
   testWidgets(
-    'На телефоне можно перейти к домам через длинный список лицензий',
+    'На телефоне сначала показаны дома, даже если у организации 8 лицензий',
     (t) async {
       final company = {
         ...fixture.company,
@@ -189,12 +260,16 @@ void main() {
       expect(find.text('Основание уточняется · 1'), findsOneWidget);
       expect(find.text('На карте · 1'), findsNothing);
       await fixture.tap(t, 'Учебная УК');
-      expect(find.text('Лицензий · 8'), findsOneWidget);
-      expect(find.text('На моей карте'), findsNothing);
-      expect(find.text('Дома в управлении').hitTestable(), findsNothing);
-      await fixture.tap(t, 'К списку домов');
       expect(find.text('Дома в управлении').hitTestable(), findsOneWidget);
-      expect(find.text('Действующие дома').hitTestable(), findsOneWidget);
+      expect(find.text('№ Л-1'), findsNothing);
+      expect(find.text('На моей карте'), findsNothing);
+      await fixture.tap(t, 'Лицензии');
+      expect(find.text('Лицензии организации · 8'), findsOneWidget);
+      expect(find.text('№ Л-8'), findsOneWidget);
+      expect(find.text('Дома в управлении').hitTestable(), findsNothing);
+      await fixture.tap(t, 'Дома');
+      expect(find.text('Дома в управлении').hitTestable(), findsOneWidget);
+      expect(find.text('Действующие дома'), findsNothing);
       await fixture.tap(t, fixture.house['address'] as String);
       expect(find.text(fixture.note), findsOneWidget);
       expect(api.requests.every((r) => r.method == 'GET'), isTrue);
