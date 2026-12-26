@@ -52,6 +52,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         RealtimeScreenMixin<MetersScreen> {
   late final TabController _tabController;
   final TextEditingController _searchCtrl = TextEditingController();
+  final ScrollController _kpiScrollCtrl = ScrollController();
   Timer? _searchDebounce;
 
   MeterStatsModel _stats = const MeterStatsModel();
@@ -153,6 +154,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   void dispose() {
     _searchDebounce?.cancel();
     _searchCtrl.dispose();
+    _kpiScrollCtrl.dispose();
     _tabController.dispose();
     super.dispose();
   }
@@ -321,10 +323,15 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     final compactBar = size.width < 660;
     final shortHeight = size.height <= 490;
     final showGuide = size.height > 620;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: compactBar ? 4 : null,
+        centerTitle: compactBar ? false : null,
+        titleSpacing: compactBar ? 8 : null,
         title: Text(
           compactBar ? 'Приборы учёта' : 'Приборы учёта и показания',
           style: compactBar ? const TextStyle(fontSize: 17, height: 1.15) : null,
@@ -421,6 +428,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         bottom: TabBar(
           controller: _tabController,
           isScrollable: !compactBar,
+          unselectedLabelColor: secondaryColor,
           labelPadding: compactBar ? const EdgeInsets.symmetric(horizontal: 2) : null,
           labelStyle: compactBar ? const TextStyle(fontSize: 12) : null,
           tabs: [
@@ -481,6 +489,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                             iconColor: AppTheme.red(context),
                             title: 'Ошибка загрузки реестра',
                             subtitle: _error!,
+                            subtitleColor: secondaryColor,
                             action: FilledButton(
                               onPressed: () => _load(reset: true),
                               child: const Text('Повторить'),
@@ -493,6 +502,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                                 title: 'Приборы учёта не найдены',
                                 subtitle:
                                     'Измените фильтры или добавьте новый прибор учёта',
+                                subtitleColor: secondaryColor,
                                 action: canWrite
                                     ? FilledButton.icon(
                                         onPressed: _openCreateMeter,
@@ -552,21 +562,38 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   }
 
   Widget _buildKpiStrip() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final compact = MediaQuery.sizeOf(context).width < 420;
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
+    final gap = compact ? 5.0 : 8.0;
+
+    Color readableValueColor(Color color) {
+      if (isDark) {
+        return color == AppTheme.systemIndigo ? const Color(0xFF8E8CF0) : color;
+      }
+      return Color.lerp(color, Colors.black, 0.42)!;
+    }
 
     Widget tile(String label, int value, Color color, VoidCallback onTap) {
       return InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 7 : 11,
+            vertical: compact ? 6 : 7,
+          ),
           decoration: BoxDecoration(
-            color: color.withAlpha(20),
+            color: color.withAlpha(isDark ? 28 : 20),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: color.withAlpha(70), width: 0.75),
+            border: Border.all(
+              color: color.withAlpha(isDark ? 95 : 85),
+              width: 0.75,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -574,15 +601,18 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
               Text(
                 '$value',
                 style: TextStyle(
-                  fontSize: 15,
+                  fontSize: compact ? 14 : 15,
                   fontWeight: FontWeight.w800,
-                  color: color,
+                  color: readableValueColor(color),
                 ),
               ),
-              const SizedBox(width: 6),
+              SizedBox(width: compact ? 4 : 6),
               Text(
                 label,
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  fontSize: compact ? 11.5 : 12,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
           ),
@@ -590,37 +620,50 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       );
     }
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+    return RawScrollbar(
+      controller: _kpiScrollCtrl,
+      thumbVisibility: true,
+      thickness: 3,
+      radius: const Radius.circular(2),
+      mainAxisMargin: compact ? 12 : 16,
+      crossAxisMargin: 1,
+      thumbColor: onSurface.withAlpha(isDark ? 90 : 72),
       child: SingleChildScrollView(
+        controller: _kpiScrollCtrl,
         scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.fromLTRB(
+          compact ? 12 : 16,
+          10,
+          compact ? 12 : 16,
+          9,
+        ),
         child: Row(
           children: [
             tile('Всего', _stats.total, accent, () => _tabController.animateTo(0)),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             tile('Активных', _stats.active, green, () => _tabController.animateTo(0)),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             tile(
               'Истекает',
               _stats.verificationExpiring,
               orange,
               () => _tabController.animateTo(2),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             tile(
               'Просрочено',
               _stats.verificationExpired,
               red,
               () => _tabController.animateTo(2),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             tile(
               'Без № ГИС',
               _stats.withoutGisNumber,
               AppTheme.systemIndigo,
               () => _tabController.animateTo(3),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: gap),
             tile(
               'Ошибки ГИС',
               _stats.gisError + _stats.gisArchivePending,
@@ -748,9 +791,14 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       if (_filterResource != null) MeterUiHelper.resourceShortLabel(_filterResource!),
       if (_includeArchived && _tabController.index < 2) 'С архивными',
     ];
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     final search = IosSearchBar(
       controller: _searchCtrl,
       hintText: 'Прибор, Л/С, ФИО, адрес',
+      hintColor: secondaryColor,
       onChanged: _onSearchChanged,
     );
     final actions = Wrap(alignment: WrapAlignment.spaceBetween, children: [
@@ -787,6 +835,10 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   }
 
   Widget _buildFiltersBar(bool canGis) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
       child: Column(
@@ -798,6 +850,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                 child: IosSearchBar(
                   controller: _searchCtrl,
                   hintText: 'Поиск по № ПУ, Л/С, ФИО, адресу, № ГИС…',
+                  hintColor: secondaryColor,
                   onChanged: _onSearchChanged,
                 ),
               ),
@@ -927,7 +980,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     required bool canReadings,
     required bool canGis,
   }) {
-    final cs = Theme.of(context).colorScheme;
     final res = m.primaryResource;
     final resCode = res?.resource ?? 'cold_water';
     final resColor = MeterUiHelper.resourceColor(resCode);
@@ -1035,7 +1087,9 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                   overflow: compact ? TextOverflow.visible : TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
-                    color: cs.onSurface.withAlpha(155),
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFFD1D1D6)
+                        : const Color(0xFF44444C),
                   ),
                 ),
                 const SizedBox(height: 4),

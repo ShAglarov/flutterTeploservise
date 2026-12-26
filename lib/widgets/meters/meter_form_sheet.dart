@@ -71,15 +71,19 @@ Future<MeterModel?> showMeterFormSheet(
         top: Radius.circular(AppTheme.sheetCornerRadius),
       ),
     ),
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.92,
-      child: MeterFormSheet(
-        existing: existing,
-        defaultLocationId: defaultLocationId,
-        defaultAccountId: defaultAccountId,
-        defaultMeterKind: defaultMeterKind,
-      ),
-    ),
+    builder: (sheetCtx) {
+      final m = MediaQuery.of(sheetCtx);
+      final usableH = m.size.height - m.viewInsets.bottom;
+      return FractionallySizedBox(
+        heightFactor: usableH < 320 || m.size.height < 420 ? 1.0 : 0.92,
+        child: MeterFormSheet(
+          existing: existing,
+          defaultLocationId: defaultLocationId,
+          defaultAccountId: defaultAccountId,
+          defaultMeterKind: defaultMeterKind,
+        ),
+      );
+    },
   );
 }
 
@@ -966,327 +970,1295 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
     }
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFC7C7CC)
+          : const Color(0xFF42424C);
+
+  bool _formLabelFits(
+    BuildContext context,
+    String text,
+    double fieldWidth, {
+    required TextStyle labelStyle,
+    required double horizontalInset,
+  }) {
+    if (!fieldWidth.isFinite) return true;
+    final theme = Theme.of(context);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
+        .merge(theme.inputDecorationTheme.labelStyle)
+        .merge(labelStyle);
+    final unfloatedMaxW =
+        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
+    final unfloated = TextPainter(
+      text: TextSpan(text: text, style: effectiveLabelStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
+    unfloated.dispose();
+    if (!fitsUnfloated) return false;
+
+    final effectiveFloatingStyle = effectiveLabelStyle
+        .merge(theme.inputDecorationTheme.floatingLabelStyle)
+        .copyWith(
+          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
+        );
+    final floatingMaxW =
+        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
+    final floating = TextPainter(
+      text: TextSpan(text: text, style: effectiveFloatingStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsFloating = floating.width <= floatingMaxW;
+    floating.dispose();
+    return fitsFloating;
+  }
+
+  Widget _buildHint(
+    BuildContext context,
+    String text, {
+    TextAlign textAlign = TextAlign.start,
+    EdgeInsetsGeometry padding = const EdgeInsets.only(top: 5, left: 2, right: 2),
+  }) {
+    return Padding(
+      padding: padding,
+      child: Text(
+        text,
+        textAlign: textAlign,
+        softWrap: true,
+        style: TextStyle(
+          fontSize: 12,
+          height: 1.38,
+          color: _secondaryTextColor(context),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader({
+    required Widget title,
+    required Widget action,
+  }) {
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 4,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [title, action],
+      ),
+    );
+  }
+
+  Widget _buildAdaptiveTextField({
+    required BuildContext context,
+    required double fieldWidth,
+    required double horizontalInset,
+    required TextStyle labelStyle,
+    required TextStyle helperStyle,
+    Key? fieldKey,
+    required TextEditingController controller,
+    required String label,
+    String? hintText,
+    String? helperText,
+    TextInputType? keyboardType,
+    int? minLines,
+    int? maxLines = 1,
+    bool? compactHeight,
+    ValueChanged<String>? onChanged,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final media = MediaQuery.of(context);
+    final isShortHeight = media.size.height < 420;
+    final isCompact =
+        compactHeight ?? ((media.size.height - media.viewInsets.bottom) < 250);
+    final textScale = media.textScaler.scale(1.0).clamp(1.0, 1.5);
+    final useExternal = !_formLabelFits(
+      context,
+      label,
+      fieldWidth,
+      labelStyle: labelStyle,
+      horizontalInset: horizontalInset,
+    );
+    final field = TextField(
+      key: fieldKey,
+      controller: controller,
+      keyboardType: keyboardType,
+      minLines: minLines,
+      maxLines: maxLines,
+      onChanged: onChanged,
+      scrollPadding: EdgeInsets.fromLTRB(
+        20,
+        (useExternal ? 34.0 : (isCompact || isShortHeight ? 16.0 : 22.0)) *
+            textScale,
+        20,
+        isCompact || isShortHeight ? 8.0 : 20.0,
+      ),
+      decoration: InputDecoration(
+        labelText: useExternal ? null : label,
+        labelStyle: labelStyle,
+        hintText: hintText,
+        hintStyle: TextStyle(
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFFA8A8B2)
+              : const Color(0xFF5A5A64),
+        ),
+        helperText: helperText,
+        helperMaxLines: 6,
+        helperStyle: helperStyle,
+        border: const OutlineInputBorder(),
+        isDense: true,
+        contentPadding: isShortHeight
+            ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
+            : null,
+      ),
+    );
+    if (!useExternal) return field;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.28,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 5),
+        field,
+      ],
+    );
+  }
+
+  Widget _buildAdaptiveDropdown<T>({
+    required BuildContext context,
+    required double fieldWidth,
+    required double horizontalInset,
+    required TextStyle labelStyle,
+    required TextStyle helperStyle,
+    Key? fieldKey,
+    required T? value,
+    required String label,
+    String? helperText,
+    Widget? suffixIcon,
+    required List<DropdownMenuItem<T>> items,
+    required ValueChanged<T?> onChanged,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final useExternal = !_formLabelFits(
+      context,
+      label,
+      fieldWidth,
+      labelStyle: labelStyle,
+      horizontalInset: horizontalInset + 24,
+    );
+    final dropdown = DropdownButtonFormField<T>(
+      key: fieldKey,
+      isExpanded: true,
+      initialValue: value,
+      isDense: false,
+      itemHeight: null,
+      decoration: InputDecoration(
+        labelText: useExternal ? null : label,
+        labelStyle: labelStyle,
+        helperText: helperText,
+        helperMaxLines: 6,
+        helperStyle: helperStyle,
+        border: const OutlineInputBorder(),
+        isDense: true,
+        suffixIcon: suffixIcon,
+      ),
+      items: items,
+      onChanged: onChanged,
+    );
+    if (!useExternal) return dropdown;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.28,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 5),
+        dropdown,
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final green = AppTheme.green(context);
-    final orange = AppTheme.orange(context);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cs = theme.colorScheme;
+    final secondary = _secondaryTextColor(context);
+    final green = isDark ? const Color(0xFF4CD964) : const Color(0xFF147A38);
+    final orange = isDark ? const Color(0xFFFFB340) : const Color(0xFF9A3412);
     final red = AppTheme.red(context);
     final readinessIssues = _gisReadinessWarnings();
 
-    return Column(
-      children: [
-        // ── Шапка ──
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  _isEdit
-                      ? 'Редактирование ПУ № ${_existing!.serialNumber}'
-                      : 'Новый прибор учёта',
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
+    final media = MediaQuery.of(context);
+    final keyboardOpen = media.viewInsets.bottom > 0;
+    final textScale = media.textScaler.scale(1.0);
+    final resolvedContentPad = theme.inputDecorationTheme.contentPadding
+        ?.resolve(Directionality.of(context));
+    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldLabelStyle = TextStyle(
+      fontSize: 14,
+      letterSpacing: 0,
+      color: secondary,
+    );
+    final helperStyle = TextStyle(
+      fontSize: 12,
+      height: 1.38,
+      color: secondary,
+    );
+    final fieldGap = textScale >= 1.3 ? 14.0 : 10.0;
+    final sectionGap = textScale >= 1.3 ? 16.0 : 12.0;
+    final sheetTitle = _isEdit
+        ? 'Редактирование ПУ № ${_existing!.serialNumber}'
+        : 'Новый прибор учёта';
+    const sheetTitleStyle = TextStyle(
+      fontSize: 17,
+      height: 1.24,
+      fontWeight: FontWeight.w700,
+    );
+    final footerHintText = _isEdit
+        ? 'Обновит паспорт счётчика в программе; для отправки изменений в ГИС ЖКХ используйте «Мастер обмена»'
+        : 'Сохранит счётчик в реестре и привяжет к квартире/дому; начисления и чеки при этом не меняются';
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+      child: LayoutBuilder(
+        builder: (sheetCtx, sheetBox) {
+          final availH = sheetBox.maxHeight.isFinite
+              ? sheetBox.maxHeight
+              : (media.size.height - media.viewInsets.bottom);
+          final isUltraShort = availH < 250;
+          final isShort = media.size.height < 460 || availH < 360;
+          final compactFooter = isShort || keyboardOpen;
+          final headerIconTheme = isUltraShort
+              ? IconButtonThemeData(
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(44, 44),
+                    padding: const EdgeInsets.all(8),
                   ),
+                )
+              : theme.iconButtonTheme;
+
+          return Column(
+            children: [
+              // ── Шапка ──
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  isUltraShort ? 0 : (isShort ? 8 : 12),
+                  10,
+                  isUltraShort ? 0 : (isShort ? 6 : 8),
                 ),
-              ),
-              const MeterHelpButton(
-                initialSection: MeterHelpSection.meters,
-                compact: true,
-              ),
-              IconButton(
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close_rounded),
-              ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
+                child: LayoutBuilder(
+                  builder: (hCtx, hBox) {
+                    final longestWord = sheetTitle
+                        .split(RegExp(r'\s+'))
+                        .reduce((a, b) => a.length >= b.length ? a : b);
+                    final effectiveTitleStyle =
+                        DefaultTextStyle.of(hCtx).style.merge(sheetTitleStyle);
+                    final wp = TextPainter(
+                      text: TextSpan(
+                        text: longestWord,
+                        style: effectiveTitleStyle,
+                      ),
+                      textDirection: Directionality.of(hCtx),
+                      textScaler: MediaQuery.textScalerOf(hCtx),
+                      maxLines: 1,
+                    )..layout();
+                    final splitHeader = wp.width > (hBox.maxWidth - 96);
+                    wp.dispose();
 
-        if (_conflict != null)
-          LiveConflictBanner(
-            controller: _conflict!,
-            entityLabel: 'Прибор учёта',
-            onCloseDeleted: () => Navigator.of(context).pop(),
-          ),
-        if (_checking) const LinearProgressIndicator(),
-        if (_failedRefresh)
-          TextButton(onPressed: _checking ? null : _refreshMeter, child: const Text('Повторить обновление прибора')),
+                    final actions = IconButtonTheme(
+                      data: headerIconTheme,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const MeterHelpButton(
+                            initialSection: MeterHelpSection.meters,
+                            compact: true,
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ],
+                      ),
+                    );
 
-        // ── Тело формы ──
-        Expanded(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              18,
-              14,
-              18,
-              24 + MediaQuery.of(context).viewInsets.bottom,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // ── Баннер GIS-lock ──
-                if (_existing?.gisReadingsLocked == true) ...[
-                  Container(
-                    key: const Key('meter_form_gis_lock_banner'),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: orange.withAlpha(24),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: orange.withAlpha(110)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    if (splitHeader) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: actions,
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8, bottom: 2),
+                            child: Text(sheetTitle, style: sheetTitleStyle),
+                          ),
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      crossAxisAlignment: isUltraShort
+                          ? CrossAxisAlignment.center
+                          : CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Icon(Icons.lock_outline_rounded, color: orange, size: 18),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'По ПУ уже переданы показания в ГИС ЖКХ. Изменение заводского номера, вида ПУ или состава ресурсов может вызвать отказ/дубль в ГИС.',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: orange,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_gisKeyModified)
-                          CheckboxListTile(
-                            key: const Key('meter_form_gis_lock_confirm'),
-                            value: _confirmGisKeyChange,
-                            onChanged: (v) =>
-                                setState(() => _confirmGisKeyChange = v ?? false),
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            controlAffinity: ListTileControlAffinity.leading,
-                            title: const Text(
-                              'Подтверждаю изменение ключевых реквизитов ГИС',
-                              style: TextStyle(fontSize: 12.5),
+                        Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(top: isUltraShort ? 0 : 6),
+                            child: Text(
+                              sheetTitle,
+                              maxLines: isUltraShort ? 1 : null,
+                              overflow: isUltraShort
+                                  ? TextOverflow.ellipsis
+                                  : null,
+                              style: sheetTitleStyle,
                             ),
                           ),
+                        ),
+                        actions,
                       ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-
-                // ── Вид ПУ ──
-                DropdownButtonFormField<String>(
-                  key: const Key('meter_form_kind_dropdown'),
-                  isExpanded: true,
-                  initialValue: _meterKind,
-                  decoration: const InputDecoration(
-                    labelText: 'Вид прибора учёта *',
-                    helperText:
-                        'ИПУ — квартирный; ОДПУ — общедомовой; Общий/Комнатный — для коммунальной квартиры',
-                    helperMaxLines: 3,
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: [
-                    for (final k in MeterUiHelper.meterKindCodes)
-                      DropdownMenuItem(
-                        value: k,
-                        child: Text(MeterUiHelper.meterKindLabel(k)),
-                      ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _meterKind = v);
+                    );
                   },
                 ),
-                const SizedBox(height: 12),
+              ),
+              const Divider(height: 1),
 
-                // ── Дом (МКД/ЖД) ──
-                if (_locations.length >= MeterService.locationMenuLimit)
-                  HousePickerButton(
-                    key: const Key('meter_form_location_dropdown'),
-                    label: _locations.where((r) => r['id'] == _locationId).firstOrNull?['name']?.toString()
-                        ?? (_isOdpu ? 'Выбрать дом (МКД) *' : 'Выбрать дом'),
-                    onSelected: (house) => _selectLocation(house.id, name: house.name),
-                    onClear: _locationId == null ? null : () => _selectLocation(null),
-                  )
-                else if (_locations.isNotEmpty)
-                  DropdownButtonFormField<int?>(
-                    key: const Key('meter_form_location_dropdown'),
-                    isExpanded: true,
-                    initialValue: _locations.any(
-                      (l) => (l['id'] as num?)?.toInt() == _locationId,
-                    )
-                        ? _locationId
-                        : null,
-                    decoration: InputDecoration(
-                      labelText: _isOdpu ? 'Дом (МКД) *' : 'Дом',
-                      helperText: _isOdpu
-                          ? 'Обязательно для общедомового счётчика — по дому подставится уникальный номер из ГИС ЖКХ'
-                          : 'Выберите дом, чтобы подобрать квартиру и лицевой счёт ниже',
-                      helperMaxLines: 3,
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                      suffixIcon: _loadingRefs
-                          ? const Padding(
-                              padding: EdgeInsets.all(10),
-                              child: SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              ),
-                            )
-                          : null,
-                    ),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('Не выбран'),
-                      ),
-                      for (final l in _locations)
-                        if (l['id'] != null)
-                          DropdownMenuItem<int?>(
-                            value: (l['id'] as num).toInt(),
-                            child: Text(
-                              l['name']?.toString() ?? 'Дом #${l['id']}',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                    ],
-                    onChanged: _selectLocation,
+          if (_conflict != null)
+            LiveConflictBanner(
+              controller: _conflict!,
+              entityLabel: 'Прибор учёта',
+              onCloseDeleted: () => Navigator.of(context).pop(),
+            ),
+          if (_checking) const LinearProgressIndicator(),
+          if (_failedRefresh)
+            TextButton(
+              onPressed: _checking ? null : _refreshMeter,
+              child: const Text('Повторить обновление прибора'),
+            ),
+
+          // ── Тело формы ──
+          Expanded(
+            child: LayoutBuilder(
+              builder: (ctx, box) {
+                final contentW = (box.maxWidth - 36).clamp(160.0, double.infinity);
+                final halfW = (contentW - 10) / 2;
+                final stackBrandModel =
+                    halfW < 126 ||
+                    !_formLabelFits(
+                      ctx,
+                      'Марка *',
+                      halfW,
+                      labelStyle: fieldLabelStyle,
+                      horizontalInset: fieldHorizontalInset,
+                    ) ||
+                    !_formLabelFits(
+                      ctx,
+                      'Модель *',
+                      halfW,
+                      labelStyle: fieldLabelStyle,
+                      horizontalInset: fieldHorizontalInset,
+                    );
+                final stackTopDates =
+                    halfW < 138 ||
+                    textScale >= 1.25 ||
+                    !_formLabelFits(
+                      ctx,
+                      'Дата установки',
+                      halfW,
+                      labelStyle: fieldLabelStyle,
+                      horizontalInset: fieldHorizontalInset,
+                    );
+                final stackVerificationRow = contentW < 400 || textScale >= 1.15;
+                final stackMpiDigits =
+                    halfW < 126 ||
+                    !_formLabelFits(
+                      ctx,
+                      'МПИ (лет)',
+                      halfW,
+                      labelStyle: fieldLabelStyle,
+                      horizontalInset: fieldHorizontalInset,
+                    ) ||
+                    !_formLabelFits(
+                      ctx,
+                      'Разрядн.',
+                      halfW,
+                      labelStyle: fieldLabelStyle,
+                      horizontalInset: fieldHorizontalInset,
+                    );
+
+                final brandField = _buildAdaptiveTextField(
+                  context: ctx,
+                  fieldWidth: stackBrandModel ? contentW : halfW,
+                  horizontalInset: fieldHorizontalInset,
+                  labelStyle: fieldLabelStyle,
+                  helperStyle: helperStyle,
+                  fieldKey: const Key('meter_form_brand_field'),
+                  controller: _brandCtrl,
+                  label: 'Марка *',
+                  hintText: 'Напр. Бетар',
+                );
+                final modelField = _buildAdaptiveTextField(
+                  context: ctx,
+                  fieldWidth: stackBrandModel ? contentW : halfW,
+                  horizontalInset: fieldHorizontalInset,
+                  labelStyle: fieldLabelStyle,
+                  helperStyle: helperStyle,
+                  fieldKey: const Key('meter_form_model_field'),
+                  controller: _modelCtrl,
+                  label: 'Модель *',
+                  hintText: 'Напр. СХВ-15',
+                );
+                final commissioningTile = _dateTile(
+                  context: ctx,
+                  fieldWidth: stackTopDates ? contentW : halfW,
+                  horizontalInset: fieldHorizontalInset,
+                  labelStyle: fieldLabelStyle,
+                  label: 'Дата ввода *',
+                  value: _commissioningDate,
+                  onTap: () async {
+                    final d = await _pickDate(_commissioningDate);
+                    if (mounted && d != null) {
+                      setState(() => _commissioningDate = d);
+                    }
+                  },
+                );
+                final installTile = _dateTile(
+                  context: ctx,
+                  fieldWidth: stackTopDates ? contentW : halfW,
+                  horizontalInset: fieldHorizontalInset,
+                  labelStyle: fieldLabelStyle,
+                  label: 'Дата установки',
+                  value: _installDate,
+                  onTap: () async {
+                    final d = await _pickDate(_installDate);
+                    if (mounted && d != null) setState(() => _installDate = d);
+                  },
+                );
+                final lastVerificationTile = _dateTile(
+                  context: ctx,
+                  fieldWidth: stackVerificationRow
+                      ? contentW
+                      : (contentW - 221).clamp(120.0, double.infinity),
+                  horizontalInset: fieldHorizontalInset,
+                  labelStyle: fieldLabelStyle,
+                  label: 'Последняя поверка',
+                  value: _lastVerificationDate,
+                  onTap: () async {
+                    final d = await _pickDate(_lastVerificationDate);
+                    if (mounted && d != null) {
+                      setState(() => _lastVerificationDate = d);
+                    }
+                  },
+                );
+                final intervalField = _buildAdaptiveTextField(
+                  context: ctx,
+                  fieldWidth: stackVerificationRow
+                      ? (stackMpiDigits ? contentW : halfW)
+                      : 100,
+                  horizontalInset: fieldHorizontalInset,
+                  labelStyle: fieldLabelStyle,
+                  helperStyle: helperStyle,
+                  controller: _intervalCtrl,
+                  keyboardType: TextInputType.number,
+                  label: 'МПИ (лет)',
+                );
+                final digitsField = _buildAdaptiveTextField(
+                  context: ctx,
+                  fieldWidth: stackVerificationRow
+                      ? (stackMpiDigits ? contentW : halfW)
+                      : 105,
+                  horizontalInset: fieldHorizontalInset,
+                  labelStyle: fieldLabelStyle,
+                  helperStyle: helperStyle,
+                  controller: _digitsCtrl,
+                  keyboardType: TextInputType.number,
+                  label: 'Разрядн.',
+                  hintText: '5–8',
+                );
+
+                return SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    18,
+                    (14 * textScale).clamp(14.0, 22.0),
+                    18,
+                    24,
                   ),
-
-                // ── Лицевые счета (только для не-ОДПУ) ──
-                if (!_isOdpu) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    key: const Key('meter_form_accounts_section'),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.subtleFill(context),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Лицевые счета (основной и доп. ЛС)',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            TextButton.icon(
-                              onPressed: _pickAccountDialog,
-                              icon: const Icon(Icons.add_rounded, size: 16),
-                              label: const Text('Выбрать Л/С'),
-                            ),
-                          ],
-                        ),
-                        const MeterActionHint(
-                          'Нажмите «Выбрать Л/С», чтобы найти квартиру по номеру, ФИО или лицевому счёту — это свяжет счётчик с кассой и кабинетом жильца',
-                          padding: EdgeInsets.only(bottom: 6),
-                        ),
-                        if (_accountIds.isEmpty)
-                          Text(
-                            'Л/С не привязан',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: cs.onSurface.withAlpha(140),
-                            ),
-                          )
-                        else
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // ── Баннер GIS-lock ──
+                      if (_existing?.gisReadingsLocked == true) ...[
+                        Container(
+                          key: const Key('meter_form_gis_lock_banner'),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppTheme.orange(context).withAlpha(24),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: orange.withAlpha(110)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              for (final id in _accountIds)
-                                InputChip(
-                                  label: Text(
-                                    _accountLabels[id] ?? 'Л/С #$id',
-                                    style: const TextStyle(fontSize: 12),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    Icons.lock_outline_rounded,
+                                    color: orange,
+                                    size: 18,
                                   ),
-                                  onDeleted: () =>
-                                      setState(() => _accountIds.remove(id)),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'По ПУ уже переданы показания в ГИС ЖКХ. Изменение заводского номера, вида ПУ или состава ресурсов может вызвать отказ/дубль в ГИС.',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        height: 1.35,
+                                        fontWeight: FontWeight.w600,
+                                        color: orange,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (_gisKeyModified)
+                                CheckboxListTile(
+                                  key: const Key('meter_form_gis_lock_confirm'),
+                                  value: _confirmGisKeyChange,
+                                  onChanged: (v) => setState(
+                                    () => _confirmGisKeyChange = v ?? false,
+                                  ),
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  controlAffinity:
+                                      ListTileControlAffinity.leading,
+                                  title: const Text(
+                                    'Подтверждаю изменение ключевых реквизитов ГИС',
+                                    style: TextStyle(fontSize: 12.5),
+                                  ),
                                 ),
                             ],
                           ),
+                        ),
+                        const SizedBox(height: 12),
                       ],
-                    ),
-                  ),
-                ],
 
-                // ── Комнаты (только для комнатного ПУ) ──
-                if (_isRoom) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    key: const Key('meter_form_rooms_section'),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.subtleFill(context),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Комнаты (для комнатного ПУ)',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
+                      // ── Вид ПУ ──
+                      _buildAdaptiveDropdown<String>(
+                        context: ctx,
+                        fieldWidth: contentW,
+                        horizontalInset: fieldHorizontalInset,
+                        labelStyle: fieldLabelStyle,
+                        helperStyle: helperStyle,
+                        fieldKey: const Key('meter_form_kind_dropdown'),
+                        value: _meterKind,
+                        label: 'Вид прибора учёта *',
+                        helperText:
+                            'ИПУ — квартирный; ОДПУ — общедомовой; Общий/Комнатный — для коммунальной квартиры',
+                        items: [
+                          for (final k in MeterUiHelper.meterKindCodes)
+                            DropdownMenuItem(
+                              value: k,
+                              child: Text(MeterUiHelper.meterKindLabel(k)),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _meterKind = v);
+                        },
+                      ),
+                      SizedBox(height: sectionGap),
+
+                      // ── Дом (МКД/ЖД) ──
+                      if (_locations.length >= MeterService.locationMenuLimit)
+                        HousePickerButton(
+                          key: const Key('meter_form_location_dropdown'),
+                          label: _locations
+                                  .where((r) => r['id'] == _locationId)
+                                  .firstOrNull?['name']
+                                  ?.toString() ??
+                              (_isOdpu ? 'Выбрать дом (МКД) *' : 'Выбрать дом'),
+                          onSelected: (house) =>
+                              _selectLocation(house.id, name: house.name),
+                          onClear: _locationId == null
+                              ? null
+                              : () => _selectLocation(null),
+                        )
+                      else if (_locations.isNotEmpty)
+                        _buildAdaptiveDropdown<int?>(
+                          context: ctx,
+                          fieldWidth: contentW,
+                          horizontalInset: fieldHorizontalInset,
+                          labelStyle: fieldLabelStyle,
+                          helperStyle: helperStyle,
+                          fieldKey: const Key('meter_form_location_dropdown'),
+                          value: _locations.any(
+                            (l) => (l['id'] as num?)?.toInt() == _locationId,
+                          )
+                              ? _locationId
+                              : null,
+                          label: _isOdpu ? 'Дом (МКД) *' : 'Дом',
+                          helperText: _isOdpu
+                              ? 'Обязательно для общедомового счётчика — по дому подставится уникальный номер из ГИС ЖКХ'
+                              : 'Выберите дом, чтобы подобрать квартиру и лицевой счёт ниже',
+                          suffixIcon: _loadingRefs
+                              ? const Padding(
+                                  padding: EdgeInsets.all(10),
+                                  child: SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                )
+                              : null,
+                          items: [
+                            const DropdownMenuItem<int?>(
+                              value: null,
+                              child: Text('Не выбран'),
+                            ),
+                            for (final l in _locations)
+                              if (l['id'] != null)
+                                DropdownMenuItem<int?>(
+                                  value: (l['id'] as num).toInt(),
+                                  child: Text(
+                                    l['name']?.toString() ?? 'Дом #${l['id']}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                          ],
+                          onChanged: _selectLocation,
+                        ),
+
+                      // ── Лицевые счета (только для не-ОДПУ) ──
+                      if (!_isOdpu) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          key: const Key('meter_form_accounts_section'),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppTheme.subtleFill(context),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildSectionHeader(
+                                title: const Text(
+                                  'Лицевые счета (основной и доп. ЛС)',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.28,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                action: TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 6,
+                                    ),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: _pickAccountDialog,
+                                  icon: const Icon(Icons.add_rounded, size: 16),
+                                  label: const Text('Выбрать Л/С'),
                                 ),
                               ),
-                            ),
-                            TextButton.icon(
-                              onPressed: () =>
-                                  setState(() => _rooms.add(_RoomDraft())),
-                              icon: const Icon(Icons.add_rounded, size: 16),
-                              label: const Text('Комната'),
-                            ),
+                              _buildHint(
+                                ctx,
+                                'Нажмите «Выбрать Л/С», чтобы найти квартиру по номеру, ФИО или лицевому счёту — это свяжет счётчик с кассой и кабинетом жильца',
+                                padding: const EdgeInsets.only(top: 6, bottom: 6),
+                              ),
+                              if (_accountIds.isEmpty)
+                                Text(
+                                  'Л/С не привязан',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: secondary,
+                                  ),
+                                )
+                              else
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final id in _accountIds)
+                                      InputChip(
+                                        label: Text(
+                                          _accountLabels[id] ?? 'Л/С #$id',
+                                          style: const TextStyle(fontSize: 12),
+                                        ),
+                                        onDeleted: () => setState(
+                                          () => _accountIds.remove(id),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+
+                      // ── Комнаты (только для комнатного ПУ) ──
+                      if (_isRoom) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          key: const Key('meter_form_rooms_section'),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppTheme.subtleFill(context),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildSectionHeader(
+                                title: const Text(
+                                  'Комнаты (для комнатного ПУ)',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                action: TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 6,
+                                    ),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () =>
+                                      setState(() => _rooms.add(_RoomDraft())),
+                                  icon: const Icon(Icons.add_rounded, size: 16),
+                                  label: const Text('Комната'),
+                                ),
+                              ),
+                              _buildHint(
+                                ctx,
+                                'Укажите номер комнаты и её уникальный номер из ГИС ЖКХ (заполняется автоматически после загрузки «Экспорт объектов ЖФ»)',
+                                padding: const EdgeInsets.only(top: 4, bottom: 8),
+                              ),
+                              for (int i = 0; i < _rooms.length; i++) ...[
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: _buildAdaptiveTextField(
+                                        context: ctx,
+                                        fieldWidth: (contentW - 72) / 3,
+                                        horizontalInset: fieldHorizontalInset,
+                                        labelStyle: fieldLabelStyle,
+                                        helperStyle: helperStyle,
+                                        controller: _rooms[i].number,
+                                        label: '№ комнаты',
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      flex: 2,
+                                      child: _buildAdaptiveTextField(
+                                        context: ctx,
+                                        fieldWidth: (contentW - 72) * 2 / 3,
+                                        horizontalInset: fieldHorizontalInset,
+                                        labelStyle: fieldLabelStyle,
+                                        helperStyle: helperStyle,
+                                        controller: _rooms[i].gisUniqueNumber,
+                                        label: 'Уникальный № комнаты ГИС',
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 18,
+                                      ),
+                                      onPressed: () => setState(() {
+                                        _rooms[i].dispose();
+                                        _rooms.removeAt(i);
+                                      }),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+
+                      const SizedBox(height: 12),
+
+                      // ── Заводской номер, марка, модель, номер ГИС ──
+                      _buildAdaptiveTextField(
+                        context: ctx,
+                        fieldWidth: contentW,
+                        horizontalInset: fieldHorizontalInset,
+                        labelStyle: fieldLabelStyle,
+                        helperStyle: helperStyle,
+                        fieldKey: const Key('meter_form_serial_field'),
+                        controller: _serialCtrl,
+                        label: 'Заводской номер *',
+                        helperText:
+                            'Точно как в паспорте прибора, без лишних пробелов',
+                      ),
+                      const SizedBox(height: 10),
+                      if (stackBrandModel) ...[
+                        brandField,
+                        const SizedBox(height: 10),
+                        modelField,
+                      ] else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: brandField),
+                            const SizedBox(width: 10),
+                            Expanded(child: modelField),
                           ],
                         ),
-                        const MeterFieldHint(
-                          'Укажите номер комнаты и её уникальный номер из ГИС ЖКХ (заполняется автоматически после загрузки «Экспорт объектов ЖФ»)',
-                          padding: EdgeInsets.only(bottom: 6),
+                      _buildHint(
+                        ctx,
+                        'Марка (производитель) и модель из паспорта прибора — обязательны для выгрузки в ГИС ЖКХ',
+                      ),
+                      const SizedBox(height: 12),
+                      _buildAdaptiveTextField(
+                        context: ctx,
+                        fieldWidth: contentW,
+                        horizontalInset: fieldHorizontalInset,
+                        labelStyle: fieldLabelStyle,
+                        helperStyle: helperStyle,
+                        controller: _gisNumCtrl,
+                        label: 'Номер ПУ в ГИС ЖКХ (если уже размещён)',
+                        helperText:
+                            'Для нового счётчика оставьте пустым — заполнится сам после выгрузки в ГИС и загрузки ответа',
+                      ),
+                      const SizedBox(height: 12),
+
+                      // ── Переключатель авторасчёта объёма ──
+                      SwitchListTile(
+                        key: const Key('meter_form_auto_calc_switch'),
+                        value: _autoCalcVolume,
+                        onChanged: (v) => setState(() => _autoCalcVolume = v),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Объём ресурса определяется автоматически',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                        for (int i = 0; i < _rooms.length; i++) ...[
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            'Включайте только для приборов, сразу показывающих расход за месяц; для обычных счётчиков оставьте выключенным',
+                            style: helperStyle,
+                          ),
+                        ),
+                      ),
+
+                      // ── Ресурсы и КР2ЕИ ──
+                      const SizedBox(height: 8),
+                      _buildSectionHeader(
+                        title: const Text(
+                          'Коммунальные ресурсы и ЕИ (КР2ЕИ)',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        action: TextButton.icon(
+                          key: const Key('meter_form_add_resource_btn'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () {
+                            final used = _resources.map((r) => r.resource).toSet();
+                            final next = MeterUiHelper.resourceCodes.firstWhere(
+                              (c) => !used.contains(c),
+                              orElse: () => 'hot_water',
+                            );
+                            setState(
+                              () => _resources.add(_ResourceDraft(resource: next)),
+                            );
+                          },
+                          icon: const Icon(Icons.add_rounded, size: 16),
+                          label: const Text('Доп. ресурс'),
+                        ),
+                      ),
+                      _buildHint(
+                        ctx,
+                        'Нажмите «Доп. ресурс», только если один прибор одновременно учитывает два ресурса (например, ГВС и тепло)',
+                        padding: const EdgeInsets.only(top: 4, bottom: 8),
+                      ),
+                      for (int i = 0; i < _resources.length; i++)
+                        _buildResourceCard(
+                          ctx,
+                          i,
+                          cardWidth: contentW,
+                          horizontalInset: fieldHorizontalInset,
+                          labelStyle: fieldLabelStyle,
+                          helperStyle: helperStyle,
+                        ),
+
+                      // ── Электроэнергия: тарифность и K_transf ──
+                      if (_hasElectricity) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          key: const Key('meter_form_electricity_section'),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppTheme.subtleFill(context),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Text(
+                                'Параметры электроэнергии',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              SegmentedButton<int>(
+                                segments: const [
+                                  ButtonSegment(value: 1, label: Text('1 тариф')),
+                                  ButtonSegment(value: 2, label: Text('2 тарифа')),
+                                  ButtonSegment(value: 3, label: Text('3 тарифа')),
+                                ],
+                                selected: {_tariffCount},
+                                onSelectionChanged: (s) =>
+                                    setState(() => _tariffCount = s.first),
+                              ),
+                              _buildHint(
+                                ctx,
+                                'Сколько тарифов показывает электросчётчик на табло (1 — единый, 2 — день/ночь, 3 — пик/полупик/ночь)',
+                              ),
+                              const SizedBox(height: 10),
+                              _buildAdaptiveTextField(
+                                context: ctx,
+                                fieldWidth: (contentW - 24).clamp(120.0, double.infinity),
+                                horizontalInset: fieldHorizontalInset,
+                                labelStyle: fieldLabelStyle,
+                                helperStyle: helperStyle,
+                                fieldKey: const Key('meter_form_coeff_field'),
+                                controller: _coeffCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                label: 'Коэффициент трансформации (необяз.)',
+                                hintText: 'Например, 40',
+                                helperText:
+                                    'Только если есть трансформатор тока; для обычной квартиры оставьте пустым',
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+
+                      // ── Даты, поверка и разрядность ──
+                      SizedBox(height: sectionGap),
+                      if (stackTopDates) ...[
+                        commissioningTile,
+                        SizedBox(height: fieldGap),
+                        installTile,
+                      ] else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: commissioningTile),
+                            const SizedBox(width: 8),
+                            Expanded(child: installTile),
+                          ],
+                        ),
+                      _buildHint(
+                        ctx,
+                        'Дата ввода — по акту ввода в эксплуатацию (обязательна для ГИС ЖКХ); дата установки — день монтажа, если отличается',
+                        padding: EdgeInsets.only(top: 5, bottom: fieldGap),
+                      ),
+                      if (stackVerificationRow) ...[
+                        lastVerificationTile,
+                        SizedBox(height: fieldGap),
+                        if (stackMpiDigits) ...[
+                          intervalField,
+                          SizedBox(height: fieldGap),
+                          digitsField,
+                        ] else
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: intervalField),
+                              const SizedBox(width: 10),
+                              Expanded(child: digitsField),
+                            ],
+                          ),
+                      ] else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: lastVerificationTile),
+                            const SizedBox(width: 8),
+                            SizedBox(width: 100, child: intervalField),
+                            const SizedBox(width: 8),
+                            SizedBox(width: 105, child: digitsField),
+                          ],
+                        ),
+                      _buildHint(
+                        ctx,
+                        'Последняя поверка + МПИ (сколько лет между поверками: напр. 6 для воды, 16 для э/э) рассчитают срок следующей поверки. Разрядность — число целых цифр до запятой на барабане (нужна при переходе через 0)',
+                      ),
+
+                      // ── Блок ОДПУ: опломбирование и датчики ──
+                      if (_isOdpu) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          key: const Key('meter_form_odpu_section'),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AppTheme.subtleFill(context),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Text(
+                                'Параметры общедомового ПУ (ОДПУ)',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              _dateTile(
+                                context: ctx,
+                                fieldWidth:
+                                    (contentW - 24).clamp(120.0, double.infinity),
+                                horizontalInset: fieldHorizontalInset,
+                                labelStyle: fieldLabelStyle,
+                                key: const Key('meter_form_factory_seal_field'),
+                                label: 'Дата опломбирования изготовителем',
+                                value: _factorySealDate,
+                                onTap: () async {
+                                  final d = await _pickDate(_factorySealDate);
+                                  if (mounted && d != null) {
+                                    setState(() => _factorySealDate = d);
+                                  }
+                                },
+                              ),
+                              _buildHint(
+                                ctx,
+                                'Обязательно для ОДПУ в ГИС ЖКХ — указана в заводском паспорте счётчика',
+                              ),
+                              SwitchListTile(
+                                value: _hasTempSensor,
+                                onChanged: (v) =>
+                                    setState(() => _hasTempSensor = v),
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text(
+                                  'Датчики температуры',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  'Включите, если на общедомовом узле установлены датчики температуры',
+                                  style: helperStyle,
+                                ),
+                              ),
+                              if (_hasTempSensor) ...[
+                                _buildAdaptiveTextField(
+                                  context: ctx,
+                                  fieldWidth: (contentW - 24)
+                                      .clamp(120.0, double.infinity),
+                                  horizontalInset: fieldHorizontalInset,
+                                  labelStyle: fieldLabelStyle,
+                                  helperStyle: helperStyle,
+                                  controller: _tempInfoCtrl,
+                                  label: 'Сведения о датчиках температуры',
+                                  helperText:
+                                      'Укажите марку или тип датчиков температуры',
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              SwitchListTile(
+                                value: _hasPressureSensor,
+                                onChanged: (v) =>
+                                    setState(() => _hasPressureSensor = v),
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text(
+                                  'Датчики давления',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  'Включите, если на узле учёта есть датчики давления',
+                                  style: helperStyle,
+                                ),
+                              ),
+                              if (_hasPressureSensor)
+                                _buildAdaptiveTextField(
+                                  context: ctx,
+                                  fieldWidth: (contentW - 24)
+                                      .clamp(120.0, double.infinity),
+                                  horizontalInset: fieldHorizontalInset,
+                                  labelStyle: fieldLabelStyle,
+                                  helperStyle: helperStyle,
+                                  controller: _pressureInfoCtrl,
+                                  label: 'Сведения о датчиках давления',
+                                  helperText:
+                                      'Укажите марку или тип датчиков давления',
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+
+                      // ── Несколько ПУ на одном ресурсе / подача-обратка / связи ПУ (M/N/O) ──
+                      const SizedBox(height: 6),
+                      SwitchListTile(
+                        key: const Key('meter_form_multi_meter_switch'),
+                        value: _multiMeterVolume,
+                        onChanged: (v) => setState(() => _multiMeterVolume = v),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Объём определяется несколькими ПУ',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Например, два счётчика на подающем и обратном трубопроводе',
+                          style: helperStyle,
+                        ),
+                      ),
+                      if (_multiMeterVolume) ...[
+                        const SizedBox(height: 6),
+                        _buildAdaptiveDropdown<String>(
+                          context: ctx,
+                          fieldWidth: contentW,
+                          horizontalInset: fieldHorizontalInset,
+                          labelStyle: fieldLabelStyle,
+                          helperStyle: helperStyle,
+                          fieldKey:
+                              const Key('meter_form_install_place_dropdown'),
+                          value: (_installPlace == 'inlet' ||
+                                  _installPlace == 'outlet')
+                              ? _installPlace
+                              : null,
+                          label: 'Место установки (подача/обратка)',
+                          helperText:
+                              'Обязательно для ГИС ЖКХ, если объём считается несколькими счётчиками',
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'inlet',
+                              child: Text('На входе / на подающем трубопроводе'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'outlet',
+                              child: Text('На выходе / на обратном трубопроводе'),
+                            ),
+                          ],
+                          onChanged: (v) => setState(() => _installPlace = v),
+                        ),
+                        const SizedBox(height: 8),
+                        _buildSectionHeader(
+                          title: const Text(
+                            'Связанные ПУ (номера ГИС)',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          action: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () =>
+                                setState(() => _links.add(_LinkDraft())),
+                            icon: const Icon(Icons.add_rounded, size: 16),
+                            label: const Text('Связь'),
+                          ),
+                        ),
+                        _buildHint(
+                          ctx,
+                          'Нажмите «Связь» и впишите номер парного счётчика из ГИС ЖКХ (например, на обратном трубопроводе)',
+                          padding: const EdgeInsets.only(top: 4, bottom: 8),
+                        ),
+                        for (int i = 0; i < _links.length; i++) ...[
                           Row(
                             children: [
                               Expanded(
-                                child: TextField(
-                                  controller: _rooms[i].number,
-                                  decoration: const InputDecoration(
-                                    labelText: '№ комнаты',
-                                    isDense: true,
-                                    border: OutlineInputBorder(),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                flex: 2,
-                                child: TextField(
-                                  controller: _rooms[i].gisUniqueNumber,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Уникальный № комнаты ГИС',
-                                    isDense: true,
-                                    border: OutlineInputBorder(),
-                                  ),
+                                child: _buildAdaptiveTextField(
+                                  context: ctx,
+                                  fieldWidth: (contentW - 48)
+                                      .clamp(120.0, double.infinity),
+                                  horizontalInset: fieldHorizontalInset,
+                                  labelStyle: fieldLabelStyle,
+                                  helperStyle: helperStyle,
+                                  controller: _links[i].gisMeterNumber,
+                                  label: 'Номер связанного ПУ в ГИС',
                                 ),
                               ),
                               IconButton(
-                                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                ),
                                 onPressed: () => setState(() {
-                                  _rooms[i].dispose();
-                                  _rooms.removeAt(i);
+                                  _links[i].dispose();
+                                  _links.removeAt(i);
                                 }),
                               ),
                             ],
@@ -1294,614 +2266,342 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                           const SizedBox(height: 6),
                         ],
                       ],
-                    ),
-                  ),
-                ],
 
-                const SizedBox(height: 12),
-
-                // ── Заводской номер, марка, модель, номер ГИС ──
-                TextField(
-                  key: const Key('meter_form_serial_field'),
-                  controller: _serialCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Заводской номер *',
-                    helperText: 'Точно как в паспорте прибора, без лишних пробелов',
-                    helperMaxLines: 2,
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('meter_form_brand_field'),
-                        controller: _brandCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Марка *',
-                          hintText: 'Напр. Бетар',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        key: const Key('meter_form_model_field'),
-                        controller: _modelCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Модель *',
-                          hintText: 'Напр. СХВ-15',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const MeterFieldHint(
-                  'Марка (производитель) и модель из паспорта прибора — обязательны для выгрузки в ГИС ЖКХ',
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _gisNumCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Номер ПУ в ГИС ЖКХ (если уже размещён)',
-                    helperText:
-                        'Для нового счётчика оставьте пустым — заполнится сам после выгрузки в ГИС и загрузки ответа',
-                    helperMaxLines: 3,
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // ── Переключатель авторасчёта объёма ──
-                SwitchListTile(
-                  key: const Key('meter_form_auto_calc_switch'),
-                  value: _autoCalcVolume,
-                  onChanged: (v) => setState(() => _autoCalcVolume = v),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text(
-                    'Объём ресурса определяется автоматически',
-                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: const Text(
-                    'Включайте только для приборов, сразу показывающих расход за месяц; для обычных счётчиков оставьте выключенным',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                ),
-
-                // ── Ресурсы и КР2ЕИ ──
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Коммунальные ресурсы и ЕИ (КР2ЕИ)',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    TextButton.icon(
-                      key: const Key('meter_form_add_resource_btn'),
-                      onPressed: () {
-                        final used = _resources.map((r) => r.resource).toSet();
-                        final next = MeterUiHelper.resourceCodes.firstWhere(
-                          (c) => !used.contains(c),
-                          orElse: () => 'hot_water',
-                        );
-                        setState(() => _resources.add(_ResourceDraft(resource: next)));
-                      },
-                      icon: const Icon(Icons.add_rounded, size: 16),
-                      label: const Text('Доп. ресурс'),
-                    ),
-                  ],
-                ),
-                const MeterActionHint(
-                  'Нажмите «Доп. ресурс», только если один прибор одновременно учитывает два ресурса (например, ГВС и тепло)',
-                  padding: EdgeInsets.only(bottom: 8),
-                ),
-                for (int i = 0; i < _resources.length; i++)
-                  _buildResourceCard(i),
-
-                // ── Электроэнергия: тарифность и K_transf ──
-                if (_hasElectricity) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    key: const Key('meter_form_electricity_section'),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.subtleFill(context),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const Text(
-                          'Параметры электроэнергии',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        SegmentedButton<int>(
-                          segments: const [
-                            ButtonSegment(value: 1, label: Text('1 тариф')),
-                            ButtonSegment(value: 2, label: Text('2 тарифа')),
-                            ButtonSegment(value: 3, label: Text('3 тарифа')),
-                          ],
-                          selected: {_tariffCount},
-                          onSelectionChanged: (s) =>
-                              setState(() => _tariffCount = s.first),
-                        ),
-                        const MeterFieldHint(
-                          'Сколько тарифов показывает электросчётчик на табло (1 — единый, 2 — день/ночь, 3 — пик/полупик/ночь)',
-                        ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          key: const Key('meter_form_coeff_field'),
-                          controller: _coeffCtrl,
-                          keyboardType:
-                              const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(
-                            labelText: 'Коэффициент трансформации (необяз.)',
-                            hintText: 'Например, 40',
-                            helperText:
-                                'Только если есть трансформатор тока; для обычной квартиры оставьте пустым',
-                            helperMaxLines: 2,
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-
-                // ── Даты, поверка и разрядность ──
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _dateTile(
-                        label: 'Дата ввода *',
-                        value: _commissioningDate,
-                        onTap: () async {
-                          final d = await _pickDate(_commissioningDate);
-                          if (mounted && d != null) setState(() => _commissioningDate = d);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _dateTile(
-                        label: 'Дата установки',
-                        value: _installDate,
-                        onTap: () async {
-                          final d = await _pickDate(_installDate);
-                          if (mounted && d != null) setState(() => _installDate = d);
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const MeterFieldHint(
-                  'Дата ввода — по акту ввода в эксплуатацию (обязательна для ГИС ЖКХ); дата установки — день монтажа, если отличается',
-                  padding: EdgeInsets.only(bottom: 8),
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _dateTile(
-                        label: 'Последняя поверка',
-                        value: _lastVerificationDate,
-                        onTap: () async {
-                          final d = await _pickDate(_lastVerificationDate);
-                          if (mounted && d != null) {
-                            setState(() => _lastVerificationDate = d);
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 100,
-                      child: TextField(
-                        controller: _intervalCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'МПИ (лет)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 105,
-                      child: TextField(
-                        controller: _digitsCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'Разрядн.',
-                          hintText: '5–8',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const MeterFieldHint(
-                  'Последняя поверка + МПИ (сколько лет между поверками: напр. 6 для воды, 16 для э/э) рассчитают срок следующей поверки. Разрядность — число целых цифр до запятой на барабане (нужна при переходе через 0)',
-                ),
-
-                // ── Блок ОДПУ: опломбирование и датчики ──
-                if (_isOdpu) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    key: const Key('meter_form_odpu_section'),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.subtleFill(context),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const Text(
-                          'Параметры общедомового ПУ (ОДПУ)',
+                      // ── Удалённый сбор показаний (телеметрия) ──
+                      SwitchListTile(
+                        value: _remoteReading,
+                        onChanged: (v) => setState(() => _remoteReading = v),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Дистанционное снятие показаний (телеметрия)',
                           style: TextStyle(
                             fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        const SizedBox(height: 8),
-                        _dateTile(
-                          key: const Key('meter_form_factory_seal_field'),
-                          label: 'Дата опломбирования изготовителем',
-                          value: _factorySealDate,
-                          onTap: () async {
-                            final d = await _pickDate(_factorySealDate);
-                            if (mounted && d != null) setState(() => _factorySealDate = d);
-                          },
+                        subtitle: Text(
+                          'Включите, если показания передаются автоматически по модему или системе АСКУЭ',
+                          style: helperStyle,
                         ),
-                        const MeterFieldHint(
-                          'Обязательно для ОДПУ в ГИС ЖКХ — указана в заводском паспорте счётчика',
+                      ),
+                      if (_remoteReading) ...[
+                        const SizedBox(height: 6),
+                        _buildAdaptiveTextField(
+                          context: ctx,
+                          fieldWidth: contentW,
+                          horizontalInset: fieldHorizontalInset,
+                          labelStyle: fieldLabelStyle,
+                          helperStyle: helperStyle,
+                          controller: _remoteInfoCtrl,
+                          label: 'Сведения о системе телеметрии *',
+                          helperText:
+                              'Укажите название или модель системы дистанционного сбора',
                         ),
-                        SwitchListTile(
-                          value: _hasTempSensor,
-                          onChanged: (v) => setState(() => _hasTempSensor = v),
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text(
-                            'Датчики температуры',
-                            style: TextStyle(fontSize: 13),
-                          ),
-                          subtitle: const Text(
-                            'Включите, если на общедомовом узле установлены датчики температуры',
-                            style: TextStyle(fontSize: 11.5),
-                          ),
-                        ),
-                        if (_hasTempSensor) ...[
-                          TextField(
-                            controller: _tempInfoCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Сведения о датчиках температуры',
-                              helperText: 'Укажите марку или тип датчиков температуры',
-                              helperMaxLines: 2,
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                        ],
-                        SwitchListTile(
-                          value: _hasPressureSensor,
-                          onChanged: (v) =>
-                              setState(() => _hasPressureSensor = v),
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text(
-                            'Датчики давления',
-                            style: TextStyle(fontSize: 13),
-                          ),
-                          subtitle: const Text(
-                            'Включите, если на узле учёта есть датчики давления',
-                            style: TextStyle(fontSize: 11.5),
-                          ),
-                        ),
-                        if (_hasPressureSensor)
-                          TextField(
-                            controller: _pressureInfoCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Сведения о датчиках давления',
-                              helperText: 'Укажите марку или тип датчиков давления',
-                              helperMaxLines: 2,
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
+                        const SizedBox(height: 10),
                       ],
-                    ),
-                  ),
-                ],
 
-                // ── Несколько ПУ на одном ресурсе / подача-обратка / связи ПУ (M/N/O) ──
-                SwitchListTile(
-                  key: const Key('meter_form_multi_meter_switch'),
-                  value: _multiMeterVolume,
-                  onChanged: (v) => setState(() => _multiMeterVolume = v),
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text(
-                    'Объём определяется несколькими ПУ',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                  subtitle: const Text(
-                    'Например, два счётчика на подающем и обратном трубопроводе',
-                    style: TextStyle(fontSize: 11.5),
-                  ),
-                ),
-                if (_multiMeterVolume) ...[
-                  DropdownButtonFormField<String>(
-                    key: const Key('meter_form_install_place_dropdown'),
-                    isExpanded: true,
-                    initialValue: (_installPlace == 'inlet' ||
-                            _installPlace == 'outlet')
-                        ? _installPlace
-                        : null,
-                    decoration: const InputDecoration(
-                      labelText: 'Место установки (подача/обратка)',
-                      helperText:
-                          'Обязательно для ГИС ЖКХ, если объём считается несколькими счётчиками',
-                      helperMaxLines: 2,
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'inlet',
-                        child: Text('На входе / на подающем трубопроводе'),
+                      const SizedBox(height: 6),
+                      _buildAdaptiveTextField(
+                        context: ctx,
+                        fieldWidth: contentW,
+                        horizontalInset: fieldHorizontalInset,
+                        labelStyle: fieldLabelStyle,
+                        helperStyle: helperStyle,
+                        controller: _notesCtrl,
+                        minLines: media.size.height < 420 ? 1 : null,
+                        maxLines: 2,
+                        compactHeight: isUltraShort,
+                        label: 'Примечание',
+                        helperText:
+                            'Внутренняя заметка для сотрудников (в ГИС ЖКХ не выгружается)',
                       ),
-                      DropdownMenuItem(
-                        value: 'outlet',
-                        child: Text('На выходе / на обратном трубопроводе'),
+
+                      // ── Мини-валидация готовности к ГИС ──
+                      const SizedBox(height: 12),
+                      Container(
+                        key: const Key('meter_form_gis_readiness'),
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: (readinessIssues.isEmpty
+                                  ? AppTheme.green(context)
+                                  : AppTheme.orange(context))
+                              .withAlpha(isDark ? 30 : 20),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: (readinessIssues.isEmpty ? green : orange)
+                                .withAlpha(isDark ? 110 : 85),
+                          ),
+                        ),
+                        child: readinessIssues.isEmpty
+                            ? Row(
+                                children: [
+                                  Icon(
+                                    Icons.cloud_done_rounded,
+                                    color: green,
+                                    size: 18,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Готов к выгрузке в ГИС ЖКХ',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: green,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Icon(
+                                        Icons.info_outline_rounded,
+                                        color: orange,
+                                        size: 17,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Для выгрузки в ГИС ЖКХ нужно заполнить (${readinessIssues.length}):',
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            height: 1.3,
+                                            fontWeight: FontWeight.w700,
+                                            color: orange,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  for (final msg in readinessIssues.take(4))
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 2),
+                                      child: Text(
+                                        '• $msg',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          height: 1.35,
+                                          color: cs.onSurface,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
                       ),
-                    ],
-                    onChanged: (v) => setState(() => _installPlace = v),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Связанные ПУ (номера ГИС)',
+
+                      if (_error != null) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          _error!,
                           style: TextStyle(
+                            color: red,
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                      ),
-                      TextButton.icon(
-                        onPressed: () =>
-                            setState(() => _links.add(_LinkDraft())),
-                        icon: const Icon(Icons.add_rounded, size: 16),
-                        label: const Text('Связь'),
-                      ),
+                      ],
+
+                      if (compactFooter)
+                        _buildHint(
+                          ctx,
+                          footerHintText,
+                          textAlign: TextAlign.center,
+                          padding: const EdgeInsets.only(top: 10),
+                        ),
                     ],
                   ),
-                  const MeterActionHint(
-                    'Нажмите «Связь» и впишите номер парного счётчика из ГИС ЖКХ (например, на обратном трубопроводе)',
-                    padding: EdgeInsets.only(bottom: 6),
-                  ),
-                  for (int i = 0; i < _links.length; i++) ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _links[i].gisMeterNumber,
-                            decoration: const InputDecoration(
-                              labelText: 'Номер связанного ПУ в ГИС',
-                              isDense: true,
-                              border: OutlineInputBorder(),
-                            ),
+                );
+              },
+            ),
+          ),
+
+          // ── Кнопка сохранения ──
+          const Divider(height: 1),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              18,
+              isUltraShort ? 2 : (compactFooter ? 7 : 10),
+              18,
+              isUltraShort ? 2 : (compactFooter ? 8 : 14),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                FilledButton.icon(
+                  key: const Key('meter_form_submit_btn'),
+                  onPressed: _submitting ||
+                          _checking ||
+                          _failedRefresh ||
+                          _conflict?.hasWarning == true
+                      ? null
+                      : _submit,
+                  icon: _submitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
                           ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                          onPressed: () => setState(() {
-                            _links[i].dispose();
-                            _links.removeAt(i);
-                          }),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                  ],
-                ],
-
-                // ── Удалённый сбор показаний (телеметрия) ──
-                SwitchListTile(
-                  value: _remoteReading,
-                  onChanged: (v) => setState(() => _remoteReading = v),
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text(
-                    'Дистанционное снятие показаний (телеметрия)',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                  subtitle: const Text(
-                    'Включите, если показания передаются автоматически по модему или системе АСКУЭ',
-                    style: TextStyle(fontSize: 11.5),
-                  ),
-                ),
-                if (_remoteReading) ...[
-                  TextField(
-                    controller: _remoteInfoCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Сведения о системе телеметрии *',
-                      helperText: 'Укажите название или модель системы дистанционного сбора',
-                      helperMaxLines: 2,
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                ],
-
-                TextField(
-                  controller: _notesCtrl,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: 'Примечание',
-                    helperText: 'Внутренняя заметка для сотрудников (в ГИС ЖКХ не выгружается)',
-                    helperMaxLines: 2,
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-
-                // ── Мини-валидация готовности к ГИС ──
-                const SizedBox(height: 12),
-                Container(
-                  key: const Key('meter_form_gis_readiness'),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: (readinessIssues.isEmpty ? green : orange)
-                        .withAlpha(20),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: (readinessIssues.isEmpty ? green : orange)
-                          .withAlpha(90),
-                    ),
-                  ),
-                  child: readinessIssues.isEmpty
-                      ? Row(
-                          children: [
-                            Icon(Icons.cloud_done_rounded, color: green, size: 18),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Готов к выгрузке в ГИС ЖКХ',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: green,
-                                ),
-                              ),
-                            ),
-                          ],
                         )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(Icons.info_outline_rounded, color: orange, size: 17),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    'Для выгрузки в ГИС ЖКХ нужно заполнить (${readinessIssues.length}):',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: orange,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            for (final msg in readinessIssues.take(4))
-                              Text(
-                                '• $msg',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: cs.onSurface.withAlpha(190),
-                                ),
-                              ),
-                          ],
-                        ),
-                ),
-
-                if (_error != null) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    _error!,
-                    style: TextStyle(
-                      color: red,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
+                      : const Icon(Icons.check_rounded, size: 18),
+                  label: Text(
+                    _submitting
+                        ? 'Сохранение…'
+                        : (_isEdit ? 'Сохранить изменения' : 'Создать прибор учёта'),
+                  ),
+                  style: FilledButton.styleFrom(
+                    tapTargetSize: isUltraShort
+                        ? MaterialTapTargetSize.shrinkWrap
+                        : null,
+                    padding: isUltraShort
+                        ? const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 6,
+                          )
+                        : null,
+                    minimumSize: Size.fromHeight(
+                      isUltraShort ? 44 : (compactFooter ? 42 : 46),
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
                     ),
                   ),
-                ],
+                ),
+                if (!compactFooter)
+                  _buildHint(
+                    context,
+                    footerHintText,
+                    textAlign: TextAlign.center,
+                    padding: const EdgeInsets.only(top: 6, left: 2, right: 2),
+                  ),
               ],
             ),
           ),
-        ),
-
-        // ── Кнопка сохранения ──
-        const Divider(height: 1),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              FilledButton.icon(
-                key: const Key('meter_form_submit_btn'),
-                onPressed: _submitting || _checking || _failedRefresh || _conflict?.hasWarning == true ? null : _submit,
-                icon: _submitting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.check_rounded, size: 18),
-                label: Text(
-                  _submitting
-                      ? 'Сохранение…'
-                      : (_isEdit ? 'Сохранить изменения' : 'Создать прибор учёта'),
-                ),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(46),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              MeterActionHint(
-                _isEdit
-                    ? 'Обновит паспорт счётчика в программе; для отправки изменений в ГИС ЖКХ используйте «Мастер обмена»'
-                    : 'Сохранит счётчик в реестре и привяжет к квартире/дому; начисления и чеки при этом не меняются',
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-        ),
-      ],
+        ],
+      );
+        },
+      ),
     );
   }
 
-  Widget _buildResourceCard(int idx) {
+  Widget _buildResourceCard(
+    BuildContext context,
+    int idx, {
+    required double cardWidth,
+    required double horizontalInset,
+    required TextStyle labelStyle,
+    required TextStyle helperStyle,
+  }) {
     final draft = _resources[idx];
     final allowedUnits =
         kMeterUnitsByResource[draft.resource] ?? kMeterUnitsByResource['cold_water']!;
     if (!allowedUnits.any((u) => u.code == draft.unitCode)) {
       draft.unitCode = allowedUnits.first.code;
     }
+
+    final innerW = (cardWidth - 22 - (_resources.length > 1 ? 40 : 0))
+        .clamp(120.0, double.infinity);
+    final halfInnerW = (innerW - 8) / 2;
+    final stackResourceUnit =
+        halfInnerW < 155 || MediaQuery.textScalerOf(context).scale(1.0) >= 1.25;
+    final stackBaseTariffs =
+        (cardWidth - 22) < 340 || MediaQuery.textScalerOf(context).scale(1.0) >= 1.25;
+
+    final resourceDropdown = _buildAdaptiveDropdown<String>(
+      context: context,
+      fieldWidth: stackResourceUnit ? innerW : halfInnerW,
+      horizontalInset: horizontalInset,
+      labelStyle: labelStyle,
+      helperStyle: helperStyle,
+      fieldKey: Key('meter_form_res_dropdown_$idx'),
+      value: draft.resource,
+      label: idx == 0 ? 'Основной ресурс *' : 'Доп. ресурс',
+      items: [
+        for (final code in MeterUiHelper.resourceCodes)
+          DropdownMenuItem(
+            value: code,
+            child: Text(MeterUiHelper.resourceLabel(code)),
+          ),
+      ],
+      onChanged: (v) {
+        if (v != null) {
+          setState(() {
+            draft.resource = v;
+            draft.unitCode = _ResourceDraft._defaultUnitFor(v);
+            if (!_hasElectricity) _tariffCount = 1;
+          });
+        }
+      },
+    );
+
+    final unitDropdown = _buildAdaptiveDropdown<String>(
+      context: context,
+      fieldWidth: stackResourceUnit ? innerW : halfInnerW,
+      horizontalInset: horizontalInset,
+      labelStyle: labelStyle,
+      helperStyle: helperStyle,
+      fieldKey: Key('meter_form_unit_dropdown_$idx'),
+      value: draft.unitCode,
+      label: 'Ед. изм. (КР2ЕИ)',
+      items: [
+        for (final u in allowedUnits)
+          DropdownMenuItem(
+            value: u.code,
+            child: Text(u.label),
+          ),
+      ],
+      onChanged: (v) {
+        if (v != null) setState(() => draft.unitCode = v);
+      },
+    );
+
+    final baseT1Field = _buildAdaptiveTextField(
+      context: context,
+      fieldWidth: stackBaseTariffs
+          ? (cardWidth - 22)
+          : (cardWidth - 22) / (draft.resource == 'electricity' ? _tariffCount : 1),
+      horizontalInset: horizontalInset,
+      labelStyle: labelStyle,
+      helperStyle: helperStyle,
+      controller: draft.baseT1,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      onChanged: (_) => setState(() {}),
+      label: draft.resource == 'electricity' && _tariffCount > 1
+          ? 'Базовое Т1'
+          : 'Базовое показание',
+    );
+    final baseT2Field = _buildAdaptiveTextField(
+      context: context,
+      fieldWidth: stackBaseTariffs
+          ? (cardWidth - 22)
+          : (cardWidth - 22) / _tariffCount,
+      horizontalInset: horizontalInset,
+      labelStyle: labelStyle,
+      helperStyle: helperStyle,
+      controller: draft.baseT2,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      label: 'Базовое Т2',
+    );
+    final baseT3Field = _buildAdaptiveTextField(
+      context: context,
+      fieldWidth: stackBaseTariffs
+          ? (cardWidth - 22)
+          : (cardWidth - 22) / _tariffCount,
+      horizontalInset: horizontalInset,
+      labelStyle: labelStyle,
+      helperStyle: helperStyle,
+      controller: draft.baseT3,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      label: 'Базовое Т3',
+    );
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1913,127 +2613,82 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  key: Key('meter_form_res_dropdown_$idx'),
-                  isExpanded: true,
-                  initialValue: draft.resource,
-                  isDense: true,
-                  decoration: InputDecoration(
-                    labelText: idx == 0 ? 'Основной ресурс *' : 'Доп. ресурс',
-                    border: const OutlineInputBorder(),
-                    isDense: true,
+          if (stackResourceUnit) ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: resourceDropdown),
+                if (_resources.length > 1)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    onPressed: () => setState(() {
+                      _resources[idx].dispose();
+                      _resources.removeAt(idx);
+                    }),
                   ),
-                  items: [
-                    for (final code in MeterUiHelper.resourceCodes)
-                      DropdownMenuItem(
-                        value: code,
-                        child: Text(MeterUiHelper.resourceLabel(code)),
-                      ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) {
-                      setState(() {
-                        draft.resource = v;
-                        draft.unitCode = _ResourceDraft._defaultUnitFor(v);
-                        if (!_hasElectricity) _tariffCount = 1;
-                      });
-                    }
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  key: Key('meter_form_unit_dropdown_$idx'),
-                  isExpanded: true,
-                  initialValue: draft.unitCode,
-                  isDense: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Ед. изм. (КР2ЕИ)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+              ],
+            ),
+            SizedBox(
+              height: MediaQuery.textScalerOf(context).scale(1.0) >= 1.3 ? 14 : 10,
+            ),
+            unitDropdown,
+          ] else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: resourceDropdown),
+                const SizedBox(width: 8),
+                Expanded(child: unitDropdown),
+                if (_resources.length > 1)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    onPressed: () => setState(() {
+                      _resources[idx].dispose();
+                      _resources.removeAt(idx);
+                    }),
                   ),
-                  items: [
-                    for (final u in allowedUnits)
-                      DropdownMenuItem(
-                        value: u.code,
-                        child: Text(u.label, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => draft.unitCode = v);
-                  },
-                ),
-              ),
-              if (_resources.length > 1)
-                IconButton(
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  onPressed: () => setState(() {
-                    _resources[idx].dispose();
-                    _resources.removeAt(idx);
-                  }),
-                ),
-            ],
-          ),
-          const MeterFieldHint(
+              ],
+            ),
+          _buildHint(
+            context,
             'Ед. изм. (КР2ЕИ) меняется, только если прибор действительно считает не в стандартных единицах (например, в литрах или ГДж)',
           ),
           if (!_autoCalcVolume) ...[
-            const SizedBox(height: 8),
-            Row(
-              key: Key('meter_form_base_values_$idx'),
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: draft.baseT1,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      labelText: draft.resource == 'electricity' && _tariffCount > 1
-                          ? 'Базовое Т1'
-                          : 'Базовое показание',
-                      isDense: true,
-                      border: const OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                if (draft.resource == 'electricity' && _tariffCount >= 2) ...[
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: TextField(
-                      controller: draft.baseT2,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'Базовое Т2',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
+            const SizedBox(height: 10),
+            if (stackBaseTariffs &&
+                draft.resource == 'electricity' &&
+                _tariffCount >= 2)
+              Column(
+                key: Key('meter_form_base_values_$idx'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  baseT1Field,
+                  const SizedBox(height: 8),
+                  baseT2Field,
+                  if (_tariffCount >= 3) ...[
+                    const SizedBox(height: 8),
+                    baseT3Field,
+                  ],
                 ],
-                if (draft.resource == 'electricity' && _tariffCount >= 3) ...[
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: TextField(
-                      controller: draft.baseT3,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'Базовое Т3',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
+              )
+            else
+              Row(
+                key: Key('meter_form_base_values_$idx'),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: baseT1Field),
+                  if (draft.resource == 'electricity' && _tariffCount >= 2) ...[
+                    const SizedBox(width: 6),
+                    Expanded(child: baseT2Field),
+                  ],
+                  if (draft.resource == 'electricity' && _tariffCount >= 3) ...[
+                    const SizedBox(width: 6),
+                    Expanded(child: baseT3Field),
+                  ],
                 ],
-              ],
-            ),
-            const MeterFieldHint(
+              ),
+            _buildHint(
+              context,
               'Стартовая цифра из акта ввода в эксплуатацию (от неё считается первый расход)',
             ),
           ],
@@ -2043,37 +2698,80 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
   }
 
   Widget _dateTile({
+    required BuildContext context,
+    required double fieldWidth,
+    required double horizontalInset,
+    required TextStyle labelStyle,
     Key? key,
     required String label,
     required DateTime? value,
     required VoidCallback onTap,
   }) {
-    return InkWell(
+    final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
+    final useExternal = !_formLabelFits(
+      context,
+      label,
+      fieldWidth,
+      labelStyle: labelStyle,
+      horizontalInset: horizontalInset,
+    );
+    final tile = InkWell(
       key: key,
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(12),
       child: InputDecorator(
         decoration: InputDecoration(
-          labelText: label,
+          labelText: useExternal ? null : label,
+          labelStyle: labelStyle,
           border: const OutlineInputBorder(),
           isDense: true,
         ),
         child: Row(
           children: [
-            const Icon(Icons.calendar_today_rounded, size: 14),
-            const SizedBox(width: 6),
+            Icon(
+              Icons.calendar_today_rounded,
+              size: 16,
+              color: AppTheme.accent(context),
+            ),
+            const SizedBox(width: 7),
             Expanded(
               child: Text(
                 value != null
                     ? MeterUiHelper.formatIsoDateRu(MeterUiHelper.toIsoDate(value))
                     : 'Не указана',
+                maxLines: 1,
+                softWrap: false,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: value != null ? cs.onSurface : secondary,
+                ),
               ),
             ),
           ],
         ),
       ),
+    );
+    if (!useExternal) return tile;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.28,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 5),
+        tile,
+      ],
     );
   }
 }

@@ -22,7 +22,6 @@ import '../../widgets/meters/meter_form_sheet.dart';
 import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_lifecycle_dialogs.dart';
 import '../../widgets/meters/meter_reading_sheet.dart';
-import '../../widgets/meters/meter_verification_badge.dart';
 
 class MeterDetailScreen extends ConsumerStatefulWidget {
   final int meterId;
@@ -204,6 +203,79 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     }
   }
 
+  bool _archiveLabelFits(
+    BuildContext context,
+    String text,
+    double fieldWidth, {
+    required TextStyle labelStyle,
+    required double horizontalInset,
+  }) {
+    if (!fieldWidth.isFinite) return true;
+    final theme = Theme.of(context);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
+        .merge(theme.inputDecorationTheme.labelStyle)
+        .merge(labelStyle);
+    final unfloatedMaxW =
+        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
+    final unfloated = TextPainter(
+      text: TextSpan(text: text, style: effectiveLabelStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
+    unfloated.dispose();
+    if (!fitsUnfloated) return false;
+
+    final effectiveFloatingStyle = effectiveLabelStyle
+        .merge(theme.inputDecorationTheme.floatingLabelStyle)
+        .copyWith(
+          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
+        );
+    final floatingMaxW =
+        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
+    final floating = TextPainter(
+      text: TextSpan(text: text, style: effectiveFloatingStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsFloating = floating.width <= floatingMaxW;
+    floating.dispose();
+    return fitsFloating;
+  }
+
+  Widget _buildArchiveField({
+    required BuildContext context,
+    required bool useExternalLabel,
+    required String label,
+    required Widget field,
+  }) {
+    if (!useExternalLabel) return field;
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.28,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 5),
+        field,
+      ],
+    );
+  }
+
   Future<void> _onArchive() async {
     final m = _meter;
     if (m == null) return;
@@ -214,110 +286,336 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dlgCtx) => StatefulBuilder(
-        builder: (dlgCtx, ss) => AlertDialog(
-          title: Row(
-            children: [
-              Expanded(child: Text('Архивировать ПУ № ${m.serialNumber}?')),
-              const MeterHelpButton(
-                initialSection: MeterHelpSection.meters,
-                compact: true,
+        builder: (dlgCtx, ss) {
+          final theme = Theme.of(dlgCtx);
+          final isDark = theme.brightness == Brightness.dark;
+          final accent = AppTheme.accent(dlgCtx);
+          final secondary =
+              isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
+          final warningColor =
+              isDark ? const Color(0xFFFFB340) : const Color(0xFF9A3412);
+          final media = MediaQuery.of(dlgCtx);
+          final size = media.size;
+          final usableH = size.height - media.viewInsets.bottom;
+          final screenW = size.width;
+          final isNarrow = screenW < 420;
+          final isUltraShort = usableH < 250;
+          final isShort = size.height < 420 || usableH < 360;
+          final dialogWidth = isNarrow
+              ? (screenW - 28).clamp(240.0, 380.0)
+              : (size.height < 420
+                  ? (screenW - 32).clamp(360.0, 480.0)
+                  : 380.0);
+          final titleIconTheme = isUltraShort
+              ? IconButtonThemeData(
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(44, 44),
+                    padding: const EdgeInsets.all(8),
+                  ),
+                )
+              : theme.iconButtonTheme;
+          final compactActionPad = isUltraShort
+              ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6)
+              : null;
+          final compactMinSize = isUltraShort ? const Size(44, 44) : null;
+          final compactTapTarget =
+              isUltraShort ? MaterialTapTargetSize.shrinkWrap : null;
+
+          final resolvedContentPad = theme.inputDecorationTheme.contentPadding
+              ?.resolve(Directionality.of(dlgCtx));
+          final fieldHorizontalInset =
+              (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+          final fieldLabelStyle = TextStyle(
+            fontSize: 14,
+            letterSpacing: 0,
+            color: secondary,
+          );
+          final helperStyle = TextStyle(
+            fontSize: 12,
+            height: 1.38,
+            color: secondary,
+          );
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+            child: MediaQuery.removeViewInsets(
+              context: dlgCtx,
+              removeBottom: true,
+              child: AlertDialog(
+            insetPadding: EdgeInsets.symmetric(
+              horizontal: isNarrow ? 14 : 24,
+              vertical:
+                  isUltraShort ? 2 : (isShort ? 8 : (isNarrow ? 16 : 20)),
+            ),
+            titlePadding: EdgeInsets.fromLTRB(
+              isNarrow ? 16 : 24,
+              isUltraShort ? 2 : (isShort ? 12 : (isNarrow ? 16 : 20)),
+              isNarrow ? 10 : 16,
+              isUltraShort ? 0 : (isShort ? 2 : (isNarrow ? 4 : 8)),
+            ),
+            contentPadding: EdgeInsets.fromLTRB(
+              isNarrow ? 16 : 24,
+              isUltraShort ? 0 : (isShort ? 4 : (isNarrow ? 8 : 10)),
+              isNarrow ? 16 : 24,
+              isUltraShort ? 0 : (isShort ? 4 : (isNarrow ? 8 : 10)),
+            ),
+            actionsPadding: EdgeInsets.fromLTRB(
+              isNarrow ? 16 : 24,
+              isUltraShort ? 0 : (isShort ? 2 : 4),
+              isNarrow ? 16 : 24,
+              isUltraShort ? 2 : (isShort ? 10 : (isNarrow ? 14 : 18)),
+            ),
+            title: Row(
+              crossAxisAlignment: isUltraShort
+                  ? CrossAxisAlignment.center
+                  : CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    'Архивировать ПУ № ${m.serialNumber}?',
+                    maxLines: isUltraShort ? 1 : null,
+                    overflow: isUltraShort ? TextOverflow.ellipsis : null,
+                    softWrap: !isUltraShort,
+                  ),
+                ),
+                IconButtonTheme(
+                  data: titleIconTheme,
+                  child: const MeterHelpButton(
+                    initialSection: MeterHelpSection.meters,
+                    compact: true,
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: dialogWidth,
+              child: LayoutBuilder(
+                builder: (ctx, box) {
+                  final textScale = MediaQuery.textScalerOf(ctx).scale(1.0);
+                  final clampedScale = textScale.clamp(1.0, 1.5);
+                  final fieldGap = textScale >= 1.3 ? 14.0 : 12.0;
+                  final fieldContentPadding = size.height < 420
+                      ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
+                      : null;
+
+                  final dateUseExternal = !_archiveLabelFits(
+                    ctx,
+                    'Дата архивации',
+                    box.maxWidth,
+                    labelStyle: fieldLabelStyle,
+                    horizontalInset: fieldHorizontalInset,
+                  );
+                  final reasonUseExternal = !_archiveLabelFits(
+                    ctx,
+                    'Причина',
+                    box.maxWidth,
+                    labelStyle: fieldLabelStyle,
+                    horizontalInset: fieldHorizontalInset + 24,
+                  );
+                  final noteUseExternal = !_archiveLabelFits(
+                    ctx,
+                    'Примечание',
+                    box.maxWidth,
+                    labelStyle: fieldLabelStyle,
+                    horizontalInset: fieldHorizontalInset,
+                  );
+
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.only(top: 2, bottom: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: EdgeInsets.only(
+                            bottom: dateUseExternal ? 10 : fieldGap,
+                          ),
+                          child: Text(
+                            'Используйте архив при демонтаже без установки нового прибора. Если счётчик меняют на новый — выберите «Заменить».',
+                            softWrap: true,
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.4,
+                              color: secondary,
+                            ),
+                          ),
+                        ),
+                        if (m.hasGisNumber)
+                          Container(
+                            margin: EdgeInsets.only(
+                              bottom: dateUseExternal ? 10 : fieldGap,
+                            ),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppTheme.orange(ctx)
+                                  .withAlpha(isDark ? 30 : 22),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: warningColor.withAlpha(isDark ? 110 : 85),
+                              ),
+                            ),
+                            child: Text(
+                              'После локальной архивации прибор попадёт в очередь ручных действий — его нужно также архивировать в ЛК ГИС ЖКХ.',
+                              softWrap: true,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                height: 1.38,
+                                fontWeight: FontWeight.w500,
+                                color: warningColor,
+                              ),
+                            ),
+                          ),
+                        _buildArchiveField(
+                          context: ctx,
+                          useExternalLabel: dateUseExternal,
+                          label: 'Дата архивации',
+                          field: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () async {
+                              final d = await showDatePicker(
+                                context: dlgCtx,
+                                initialDate: archiveDate,
+                                firstDate: DateTime(2000),
+                                lastDate:
+                                    DateTime.now().add(const Duration(days: 31)),
+                              );
+                              if (d != null) ss(() => archiveDate = d);
+                            },
+                            child: InputDecorator(
+                              decoration: InputDecoration(
+                                labelText:
+                                    dateUseExternal ? null : 'Дата архивации',
+                                labelStyle: fieldLabelStyle,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                contentPadding: fieldContentPadding,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.calendar_today_rounded,
+                                    size: 17,
+                                    color: accent,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      MeterUiHelper.formatIsoDateRu(
+                                        MeterUiHelper.toIsoDate(archiveDate),
+                                      ),
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        SizedBox(height: fieldGap),
+                        _buildArchiveField(
+                          context: ctx,
+                          useExternalLabel: reasonUseExternal,
+                          label: 'Причина',
+                          field: DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            initialValue: reason,
+                            isDense: false,
+                            itemHeight: null,
+                            decoration: InputDecoration(
+                              labelText: reasonUseExternal ? null : 'Причина',
+                              labelStyle: fieldLabelStyle,
+                              helperText:
+                                  'Причина снятия прибора с учёта из акта',
+                              helperMaxLines: 6,
+                              helperStyle: helperStyle,
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: [
+                              for (final c in MeterUiHelper.archiveReasonCodes)
+                                DropdownMenuItem(
+                                  value: c,
+                                  child: Text(
+                                    MeterUiHelper.archiveReasonLabel(c),
+                                  ),
+                                ),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) ss(() => reason = v);
+                            },
+                          ),
+                        ),
+                        SizedBox(height: fieldGap),
+                        _buildArchiveField(
+                          context: ctx,
+                          useExternalLabel: noteUseExternal,
+                          label: 'Примечание',
+                          field: TextField(
+                            controller: noteCtrl,
+                            scrollPadding: EdgeInsets.fromLTRB(
+                              20,
+                              (noteUseExternal
+                                      ? 34.0
+                                      : (isUltraShort ? 16.0 : 22.0)) *
+                                  clampedScale,
+                              20,
+                              isUltraShort ? 8.0 : 20.0,
+                            ),
+                            decoration: InputDecoration(
+                              labelText:
+                                  noteUseExternal ? null : 'Примечание',
+                              labelStyle: fieldLabelStyle,
+                              helperText:
+                                  'Номер акта демонтажа или комментарий для коллег',
+                              helperMaxLines: 6,
+                              helperStyle: helperStyle,
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                              contentPadding: fieldContentPadding,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                style: isUltraShort
+                    ? TextButton.styleFrom(
+                        tapTargetSize: compactTapTarget,
+                        minimumSize: compactMinSize,
+                        padding: compactActionPad,
+                      )
+                    : null,
+                onPressed: () => Navigator.pop(dlgCtx, false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                style: isUltraShort
+                    ? FilledButton.styleFrom(
+                        tapTargetSize: compactTapTarget,
+                        minimumSize: compactMinSize,
+                        padding: compactActionPad,
+                      )
+                    : null,
+                onPressed: () => Navigator.pop(dlgCtx, true),
+                child: const Text('В архив'),
               ),
             ],
-          ),
-          content: SizedBox(
-            width: 360,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const MeterFieldHint(
-                    'Используйте архив при демонтаже без установки нового прибора. Если счётчик меняют на новый — выберите «Заменить».',
-                    padding: EdgeInsets.only(bottom: 10),
-                  ),
-                  if (m.hasGisNumber)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Text(
-                        'После локальной архивации прибор попадёт в очередь ручных действий — его нужно также архивировать в ЛК ГИС ЖКХ.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppTheme.orange(dlgCtx),
-                        ),
-                      ),
-                    ),
-                  InkWell(
-                    onTap: () async {
-                      final d = await showDatePicker(
-                        context: dlgCtx,
-                        initialDate: archiveDate,
-                        firstDate: DateTime(2000),
-                        lastDate: DateTime.now().add(const Duration(days: 31)),
-                      );
-                      if (d != null) ss(() => archiveDate = d);
-                    },
-                    child: InputDecorator(
-                      decoration: const InputDecoration(
-                        labelText: 'Дата архивации',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      child: Text(
-                        MeterUiHelper.formatIsoDateRu(
-                          MeterUiHelper.toIsoDate(archiveDate),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    initialValue: reason,
-                    isDense: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Причина',
-                      helperText: 'Причина снятия прибора с учёта из акта',
-                      helperMaxLines: 2,
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    items: [
-                      for (final c in MeterUiHelper.archiveReasonCodes)
-                        DropdownMenuItem(
-                          value: c,
-                          child: Text(MeterUiHelper.archiveReasonLabel(c)),
-                        ),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) ss(() => reason = v);
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: noteCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Примечание',
-                      helperText: 'Номер акта демонтажа или комментарий для коллег',
-                      helperMaxLines: 2,
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ],
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dlgCtx, false),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dlgCtx, true),
-              child: const Text('В архив'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
     final note = noteCtrl.text;
@@ -375,11 +673,16 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
   }
 
   Future<void> _onCancelValue(MeterValueModel val) async {
+    final rawDate = val.readingDate?.trim() ?? '';
+    final formattedDate =
+        rawDate.isEmpty ? '' : MeterUiHelper.formatIsoDateRu(rawDate);
+    final datePart =
+        formattedDate.isNotEmpty && formattedDate != '—' ? ' от $formattedDate' : '';
     final ok = await showIosConfirmDialog(
       context,
       title: 'Отменить показание?',
       message:
-          'Показание ${val.formatValuesSummary()} от ${MeterUiHelper.formatIsoDateRu(val.readingDate)} будет помечено как отменённое, а расход следующего периода пересчитается.',
+          'Показание ${val.formatValuesSummary()}$datePart будет помечено как отменённое, а расход следующего периода пересчитается.',
       confirmLabel: 'Отменить показание',
       isDestructive: true,
       icon: Icons.cancel_outlined,
@@ -435,17 +738,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Не удалось загрузить ПУ',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
-                  ),
-                )
+              ? _buildErrorState(context, _error!)
               : m == null
                   ? const SizedBox.shrink()
                   : Center(
@@ -474,187 +767,280 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     );
   }
 
-  Widget _buildPassportCard(
-    MeterModel m,
-    bool canWrite,
-    bool canReadings,
-  ) {
-    final cs = Theme.of(context).colorScheme;
-    final res = m.primaryResource;
-    final resCode = res?.resource ?? 'cold_water';
-    final resColor = MeterUiHelper.resourceColor(resCode);
-    final orange = AppTheme.orange(context);
-    final red = AppTheme.red(context);
+  Widget _buildErrorState(BuildContext context, String message) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final subtitleColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF42424A);
+    final retryButton = FilledButton.icon(
+      onPressed: _load,
+      icon: const Icon(Icons.refresh_rounded, size: 18),
+      label: const Text('Повторить'),
+    );
 
-    return IosGlassCard(
-      padding: const EdgeInsets.all(16),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isShort = constraints.maxHeight < 340;
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: isShort
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 12,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IosSquircleIcon(
+                              icon: Icons.error_outline_rounded,
+                              color: AppTheme.red(context),
+                              size: 40,
+                              iconSize: 22,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Не удалось загрузить ПУ',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: onSurface,
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.25,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              message,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: subtitleColor,
+                                fontSize: 13,
+                                height: 1.32,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            retryButton,
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                : IosEmptyState(
+                    icon: Icons.error_outline_rounded,
+                    iconColor: AppTheme.red(context),
+                    title: 'Не удалось загрузить ПУ',
+                    subtitle: message,
+                    subtitleColor: subtitleColor,
+                    action: retryButton,
+                  ),
+          ),
+        );
+      },
+    );
+  }
+
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFC7C7CC)
+          : const Color(0xFF42424C);
+
+  Color _readableGreen(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF4CD964)
+          : const Color(0xFF147A38);
+
+  Color _readableOrange(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFFFB340)
+          : const Color(0xFFB45309);
+
+  Color _readableRed(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFFF6961)
+          : const Color(0xFFC62828);
+
+  Color _readableAccent(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF5AC8FA)
+          : const Color(0xFF005EC4);
+
+  Color _readableIndigo(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF9399FF)
+          : const Color(0xFF3F3DA8);
+
+  Color _readableMuted(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFC7C7CC)
+          : const Color(0xFF475569);
+
+  Widget _buildDetailBadge({
+    required IconData icon,
+    required String label,
+    required Color color,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withAlpha(isDark ? 42 : 26),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: color.withAlpha(isDark ? 105 : 85), width: 0.8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13.5, color: color),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              softWrap: true,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.22,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVerificationBadge(MeterModel m) {
+    final (color, icon, label) = switch (m.verificationStatus) {
+      'ok' => (
+          _readableGreen(context),
+          Icons.verified_rounded,
+          m.nextVerificationDate != null
+              ? 'Поверка до ${MeterUiHelper.formatIsoDateRu(m.nextVerificationDate)}'
+              : 'Поверка ОК',
+        ),
+      'expiring' => (
+          _readableOrange(context),
+          Icons.schedule_rounded,
+          MeterUiHelper.verificationShortLabel(
+            m.verificationStatus,
+            m.daysUntilVerification,
+          ),
+        ),
+      'expired' => (
+          _readableRed(context),
+          Icons.error_outline_rounded,
+          MeterUiHelper.verificationShortLabel(
+            m.verificationStatus,
+            m.daysUntilVerification,
+          ),
+        ),
+      _ => (
+          _readableMuted(context),
+          Icons.help_outline_rounded,
+          'Нет поверки',
+        ),
+    };
+    return _buildDetailBadge(icon: icon, label: label, color: color);
+  }
+
+  Widget _buildGisBadge(MeterModel m) {
+    final Color color;
+    final IconData icon;
+    final String label;
+
+    if (m.gisArchivePending) {
+      color = _readableOrange(context);
+      icon = Icons.archive_outlined;
+      label = 'Архив в ГИС';
+    } else if (m.gisSyncStatus == 'error') {
+      color = _readableRed(context);
+      icon = Icons.cloud_off_rounded;
+      label = 'Ошибка ГИС';
+    } else if (m.hasGisNumber) {
+      color = _readableIndigo(context);
+      icon = Icons.cloud_done_rounded;
+      label = 'В ГИС';
+    } else {
+      color = _readableMuted(context);
+      icon = Icons.cloud_queue_rounded;
+      label = 'Нет номера ГИС';
+    }
+    return _buildDetailBadge(icon: icon, label: label, color: color);
+  }
+
+  Widget _buildActionLegend(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cs = theme.colorScheme;
+    final secondary = _secondaryTextColor(context);
+    const items = <(String, String)>[
+      ('«Внести показания»', 'приём цифр и расчёт Δ'),
+      ('«Поверка»', 'продление срока поверки'),
+      ('«Заменить»', 'закрыть старый и сразу создать новый ПУ'),
+      ('«В архив»', 'демонтаж без замены'),
+      ('Карандаш вверху', 'правка паспорта'),
+    ];
+
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: cs.onSurface.withAlpha(isDark ? 18 : 10),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: cs.onSurface.withAlpha(isDark ? 34 : 22),
+          width: 0.75,
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              IosSquircleIcon(
-                icon: MeterUiHelper.resourceIcon(resCode),
-                color: resColor,
-                size: 42,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${m.brand} ${m.model} · № ${m.serialNumber}',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${MeterUiHelper.meterKindLabel(m.meterKind)}'
-                      '${m.locationName != null ? ' · ${m.locationName}' : ''}',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: cs.onSurface.withAlpha(160),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IosStatusPill(
-                label: m.isActive ? 'Активен' : 'Архив',
-                color: m.isActive ? AppTheme.green(context) : Colors.blueGrey,
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              MeterVerificationBadge(
-                status: m.verificationStatus,
-                daysLeft: m.daysUntilVerification,
-                nextVerificationDate: m.nextVerificationDate,
-              ),
-              MeterGisBadge(
-                hasGisNumber: m.hasGisNumber,
-                gisSyncStatus: m.gisSyncStatus,
-                gisArchivePending: m.gisArchivePending,
-                compact: false,
-              ),
-              if (m.gisReadingsLocked)
-                IosStatusPill(
-                  label: 'Есть показания в ГИС (lock)',
-                  color: orange,
-                ),
-            ],
-          ),
-
-          if (m.gisStatusText != null && m.gisStatusText!.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: (m.gisSyncStatus == 'error' ? red : orange).withAlpha(20),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                'Статус ГИС: ${m.gisStatusText}',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: m.gisSyncStatus == 'error' ? red : cs.onSurface,
-                ),
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 16,
-            runSpacing: 8,
-            children: [
-              _kv('Номер в ГИС', m.gisMeterNumber ?? '—'),
-              _kv('Тарифность', '${m.tariffCount}'),
-              if (m.transformationCoeff != null)
-                _kv('K трансф.', MeterUiHelper.displayNumber(m.transformationCoeff)),
-              if (m.digitCapacity != null)
-                _kv('Разрядность', '${m.digitCapacity}'),
-              _kv('Ввод в экспл.', MeterUiHelper.formatIsoDateRu(m.commissioningDate)),
-              _kv('Посл. поверка', MeterUiHelper.formatIsoDateRu(m.lastVerificationDate)),
-              _kv('След. поверка', MeterUiHelper.formatIsoDateRu(m.nextVerificationDate)),
-              if (m.verificationIntervalYears != null)
-                _kv('МПИ', '${m.verificationIntervalYears} лет'),
-              if (m.factorySealDate != null)
-                _kv('Опломб. изг.', MeterUiHelper.formatIsoDateRu(m.factorySealDate)),
-              if (m.isArchived) ...[
-                _kv('Дата архивации', MeterUiHelper.formatIsoDateRu(m.archiveDate)),
-                if (m.archiveReason != null)
-                  _kv('Причина', MeterUiHelper.archiveReasonLabel(m.archiveReason!)),
-              ],
-            ],
-          ),
-
-          if (m.notes != null && m.notes!.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Примечание: ${m.notes}',
-              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(180)),
-            ),
-          ],
-
-          // ── Кнопки операций ──
-          if (canReadings || canWrite) ...[
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+          for (int i = 0; i < items.length; i++) ...[
+            if (i > 0) const SizedBox(height: 5),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (canReadings && m.isActive)
-                  FilledButton.icon(
-                    key: const Key('meter_detail_add_reading_btn'),
-                    onPressed: _onAddReading,
-                    icon: const Icon(Icons.add_chart_rounded, size: 17),
-                    label: const Text('Внести показания'),
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Text(
+                    '•',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      fontWeight: FontWeight.w700,
+                      color: secondary,
+                    ),
                   ),
-                if (canWrite && m.isActive) ...[
-                  OutlinedButton.icon(
-                    key: const Key('meter_detail_verify_btn'),
-                    onPressed: _onVerify,
-                    icon: const Icon(Icons.verified_outlined, size: 17),
-                    label: const Text('Поверка'),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.35,
+                        color: secondary,
+                      ),
+                      children: [
+                        TextSpan(
+                          text: items[i].$1,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        TextSpan(text: ' — ${items[i].$2}'),
+                      ],
+                    ),
                   ),
-                  OutlinedButton.icon(
-                    key: const Key('meter_detail_replace_btn'),
-                    onPressed: _onReplace,
-                    icon: const Icon(Icons.swap_horiz_rounded, size: 17),
-                    label: const Text('Заменить'),
-                  ),
-                  OutlinedButton.icon(
-                    key: const Key('meter_detail_archive_btn'),
-                    onPressed: _onArchive,
-                    icon: const Icon(Icons.archive_outlined, size: 17),
-                    label: const Text('В архив'),
-                  ),
-                ],
-                if (canWrite && m.isArchived)
-                  FilledButton.tonalIcon(
-                    onPressed: _onRestore,
-                    icon: const Icon(Icons.unarchive_outlined, size: 17),
-                    label: const Text('Восстановить'),
-                  ),
-                if (canWrite && !m.hasGisNumber)
-                  TextButton.icon(
-                    onPressed: _onDelete,
-                    icon: Icon(Icons.delete_outline_rounded, size: 17, color: red),
-                    label: Text('Удалить', style: TextStyle(color: red)),
-                  ),
+                ),
               ],
-            ),
-            const MeterActionHint(
-              '«Внести показания» — приём цифр и расчёт Δ · «Поверка» — продление срока поверки · «Заменить» — закрыть старый и сразу создать новый ПУ · «В архив» — демонтаж без замены · карандаш вверху — правка паспорта.',
-              padding: EdgeInsets.only(top: 6),
             ),
           ],
         ],
@@ -662,8 +1048,230 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     );
   }
 
-  Widget _buildRelationsCard(MeterModel m) {
+  Widget _buildPassportCard(
+    MeterModel m,
+    bool canWrite,
+    bool canReadings,
+  ) {
     final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
+    final res = m.primaryResource;
+    final resCode = res?.resource ?? 'cold_water';
+    final resColor = MeterUiHelper.resourceColor(resCode);
+    final orange = _readableOrange(context);
+    final red = _readableRed(context);
+
+    final device = [
+      m.brand.trim(),
+      m.model.trim(),
+    ].where((s) => s.isNotEmpty).join(' ');
+    final title = [
+      if (device.isNotEmpty) device,
+      '№ ${m.serialNumber}',
+    ].join(' · ');
+
+    final statusPill = IosStatusPill(
+      label: m.isActive ? 'Активен' : 'Архив',
+      color: m.isActive ? _readableGreen(context) : _readableMuted(context),
+    );
+
+    final fieldEntries = <(String, String)>[
+      ('Номер в ГИС', m.gisMeterNumber ?? '—'),
+      ('Тарифность', '${m.tariffCount}'),
+      if (m.transformationCoeff != null)
+        ('K трансф.', MeterUiHelper.displayNumber(m.transformationCoeff)),
+      if (m.digitCapacity != null) ('Разрядность', '${m.digitCapacity}'),
+      ('Ввод в экспл.', MeterUiHelper.formatIsoDateRu(m.commissioningDate)),
+      ('Посл. поверка', MeterUiHelper.formatIsoDateRu(m.lastVerificationDate)),
+      ('След. поверка', MeterUiHelper.formatIsoDateRu(m.nextVerificationDate)),
+      if (m.verificationIntervalYears != null)
+        ('МПИ', '${m.verificationIntervalYears} лет'),
+      if (m.factorySealDate != null)
+        ('Опломб. изг.', MeterUiHelper.formatIsoDateRu(m.factorySealDate)),
+      if (m.isArchived) ...[
+        ('Дата архивации', MeterUiHelper.formatIsoDateRu(m.archiveDate)),
+        if (m.archiveReason != null)
+          ('Причина', MeterUiHelper.archiveReasonLabel(m.archiveReason!)),
+      ],
+    ];
+
+    return IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: LayoutBuilder(
+        builder: (ctx, box) {
+          final textScale = MediaQuery.textScalerOf(ctx).scale(1.0);
+          final moveStatusBelow = box.maxWidth < 330 && textScale >= 1.25;
+          final fieldCols = box.maxWidth >= 540
+              ? (textScale >= 1.3 ? 2 : 3)
+              : (box.maxWidth >= 236 && textScale < 1.3 ? 2 : 1);
+          const fieldGap = 14.0;
+          final fieldWidth = fieldCols == 1
+              ? box.maxWidth
+              : (box.maxWidth - fieldGap * (fieldCols - 1)) / fieldCols;
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IosSquircleIcon(
+                    icon: MeterUiHelper.resourceIcon(resCode),
+                    color: resColor,
+                    size: 42,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            height: 1.22,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${MeterUiHelper.meterKindLabel(m.meterKind)}'
+                          '${m.locationName != null ? ' · ${m.locationName}' : ''}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.3,
+                            color: secondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!moveStatusBelow) ...[
+                    const SizedBox(width: 8),
+                    statusPill,
+                  ],
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (moveStatusBelow) statusPill,
+                  _buildVerificationBadge(m),
+                  _buildGisBadge(m),
+                  if (m.gisReadingsLocked)
+                    IosStatusPill(
+                      label: 'Есть показания в ГИС (lock)',
+                      color: orange,
+                      maxLines: null,
+                    ),
+                ],
+              ),
+
+              if (m.gisStatusText != null && m.gisStatusText!.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: (m.gisSyncStatus == 'error' ? red : orange).withAlpha(20),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    'Статус ГИС: ${m.gisStatusText}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.32,
+                      color: m.gisSyncStatus == 'error' ? red : cs.onSurface,
+                    ),
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: fieldGap,
+                runSpacing: 10,
+                children: [
+                  for (final entry in fieldEntries)
+                    _kv(entry.$1, entry.$2, width: fieldWidth),
+                ],
+              ),
+
+              if (m.notes != null && m.notes!.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Примечание: ${m.notes}',
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.35,
+                    color: secondary,
+                  ),
+                ),
+              ],
+
+              // ── Кнопки операций ──
+              if (canReadings || canWrite) ...[
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (canReadings && m.isActive)
+                      FilledButton.icon(
+                        key: const Key('meter_detail_add_reading_btn'),
+                        onPressed: _onAddReading,
+                        icon: const Icon(Icons.add_chart_rounded, size: 17),
+                        label: const Text('Внести показания'),
+                      ),
+                    if (canWrite && m.isActive) ...[
+                      OutlinedButton.icon(
+                        key: const Key('meter_detail_verify_btn'),
+                        onPressed: _onVerify,
+                        icon: const Icon(Icons.verified_outlined, size: 17),
+                        label: const Text('Поверка'),
+                      ),
+                      OutlinedButton.icon(
+                        key: const Key('meter_detail_replace_btn'),
+                        onPressed: _onReplace,
+                        icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                        label: const Text('Заменить'),
+                      ),
+                      OutlinedButton.icon(
+                        key: const Key('meter_detail_archive_btn'),
+                        onPressed: _onArchive,
+                        icon: const Icon(Icons.archive_outlined, size: 17),
+                        label: const Text('В архив'),
+                      ),
+                    ],
+                    if (canWrite && m.isArchived)
+                      FilledButton.tonalIcon(
+                        onPressed: _onRestore,
+                        icon: const Icon(Icons.unarchive_outlined, size: 17),
+                        label: const Text('Восстановить'),
+                      ),
+                    if (canWrite && !m.hasGisNumber)
+                      TextButton.icon(
+                        onPressed: _onDelete,
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          size: 17,
+                          color: red,
+                        ),
+                        label: Text('Удалить', style: TextStyle(color: red)),
+                      ),
+                  ],
+                ),
+                _buildActionLegend(context),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildRelationsCard(MeterModel m) {
     return IosGlassCard(
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -698,9 +1306,9 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
             Text(
               'Лицевые счета:',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w600,
-                color: cs.onSurface.withAlpha(150),
+                color: _secondaryTextColor(context),
               ),
             ),
             const SizedBox(height: 4),
@@ -780,6 +1388,59 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     );
     final barColor = MeterUiHelper.resourceColor(activeRes.resource);
     final unit = activeRes.shortUnit;
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondary = _secondaryTextColor(context);
+
+    Widget buildBarItem(MeterValueModel p) {
+      final periodLabel = p.period != null && p.period!.length >= 7
+          ? '${p.period!.substring(5, 7)}.${p.period!.substring(2, 4)}'
+          : '—';
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            Text(
+              p.totalDelta!.format(comma: true, maxFrac: 1),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.2,
+                fontWeight: FontWeight.w700,
+                color: cs.onSurface,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+            const SizedBox(height: 4),
+            Container(
+              height: ((p.totalDelta!.scaled * BigInt.from(78)) ~/ maxScaled)
+                  .toInt()
+                  .clamp(4, 78)
+                  .toDouble(),
+              decoration: BoxDecoration(
+                color: barColor.withAlpha(200),
+                borderRadius: BorderRadius.circular(6),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              periodLabel,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.2,
+                fontWeight: FontWeight.w600,
+                color: secondary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return IosGlassCard(
       padding: const EdgeInsets.all(14),
@@ -787,75 +1448,70 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Expanded(
                 child: Text(
                   'Динамика расхода по периодам',
-                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    height: 1.25,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
-              Text(
-                unit,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: cs.onSurface.withAlpha(isDark ? 24 : 14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  unit,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.2,
+                    fontWeight: FontWeight.w600,
+                    color: secondary,
+                  ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          SizedBox(
-            height: 120,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (final p in points)
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          Text(
-                            p.totalDelta!.format(comma: true, maxFrac: 1),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Container(
-                            height: ((p.totalDelta!.scaled * BigInt.from(78)) ~/
-                                    maxScaled)
-                                .toInt()
-                                .clamp(4, 78)
-                                .toDouble(),
-                            decoration: BoxDecoration(
-                              color: barColor.withAlpha(200),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            p.period != null && p.period!.length >= 7
-                                ? '${p.period!.substring(5, 7)}.${p.period!.substring(2, 4)}'
-                                : '—',
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurface
-                                  .withAlpha(140),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+          LayoutBuilder(
+            builder: (ctx, box) {
+              final textScale = MediaQuery.textScalerOf(ctx).scale(1.0);
+              final minBarColWidth = (46.0 * textScale).clamp(46.0, 84.0);
+              final needsHorizontalScroll =
+                  points.length > 1 &&
+                  box.maxWidth.isFinite &&
+                  points.length * minBarColWidth > box.maxWidth;
+
+              if (needsHorizontalScroll) {
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      for (final p in points)
+                        SizedBox(
+                          width: minBarColWidth,
+                          child: buildBarItem(p),
+                        ),
+                    ],
                   ),
-              ],
-            ),
+                );
+              }
+
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (final p in points) Expanded(child: buildBarItem(p)),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -864,6 +1520,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   Widget _buildHistoryCard(MeterModel m, bool canReadings) {
     final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
     final visible = _selectedResourceId == null
         ? _values
         : _values
@@ -875,28 +1532,47 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text(
                   'История показаний',
-                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    height: 1.25,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-              FilterChip(
-                label: const Text('С отменёнными', style: TextStyle(fontSize: 11.5)),
-                selected: _showInactiveValues,
-                onSelected: (v) {
-                  setState(() => _showInactiveValues = v);
-                  _load();
-                },
-              ),
-            ],
+                FilterChip(
+                  label: Text(
+                    'С отменёнными',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: _showInactiveValues
+                          ? _readableAccent(context)
+                          : cs.onSurface,
+                    ),
+                  ),
+                  selected: _showInactiveValues,
+                  onSelected: (v) {
+                    setState(() => _showInactiveValues = v);
+                    _load();
+                  },
+                ),
+              ],
+            ),
           ),
           if (m.resources.length > 1) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 6,
+              runSpacing: 6,
               children: [
                 for (final r in m.resources)
                   ChoiceChip(
@@ -913,7 +1589,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
               padding: const EdgeInsets.symmetric(vertical: 14),
               child: Text(
                 'Показаний ещё нет.',
-                style: TextStyle(color: cs.onSurface.withAlpha(140)),
+                style: TextStyle(fontSize: 13, color: secondary),
               ),
             )
           else
@@ -940,7 +1616,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     MeterValueModel v,
     bool canReadings,
   ) {
-    final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
     final isInactive = v.status != 'active';
     final canCancel = canReadings &&
         v.status == 'active' &&
@@ -956,7 +1632,9 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
                   children: [
                     Text(
                       MeterUiHelper.formatPeriodRu(v.period),
@@ -965,14 +1643,14 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'от ${MeterUiHelper.formatIsoDateRu(v.readingDate)}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurface.withAlpha(145),
+                    if (v.readingDate?.trim().isNotEmpty == true)
+                      Text(
+                        'от ${MeterUiHelper.formatIsoDateRu(v.readingDate)}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: secondary,
+                        ),
                       ),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 3),
@@ -984,18 +1662,18 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 5),
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
                   children: [
                     IosStatusPill(
                       label: MeterUiHelper.readingTypeLabel(v.readingType),
-                      color: AppTheme.accent(context),
+                      color: _readableAccent(context),
                     ),
                     IosStatusPill(
                       label: MeterUiHelper.valueSourceLabel(v.source),
-                      color: Colors.blueGrey,
+                      color: _readableMuted(context),
                     ),
                     if (v.exportedToGisAt != null)
                       IosStatusPill(
@@ -1005,18 +1683,18 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                                 ? 'ГИС: ошибка'
                                 : 'Выгружено в ГИС'),
                         color: v.gisStatus == 'error'
-                            ? AppTheme.red(context)
-                            : AppTheme.systemIndigo,
+                            ? _readableRed(context)
+                            : _readableIndigo(context),
                       ),
                     if (isInactive)
                       IosStatusPill(
                         label: v.status == 'cancelled' ? 'Отменено' : 'Замещено',
-                        color: Colors.grey,
+                        color: _readableMuted(context),
                       ),
                     for (final flag in v.anomalyFlags)
                       IosStatusPill(
                         label: MeterUiHelper.anomalyLabel(flag),
-                        color: AppTheme.orange(context),
+                        color: _readableOrange(context),
                       ),
                   ],
                 ),
@@ -1029,7 +1707,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
               icon: Icon(
                 Icons.cancel_outlined,
                 size: 19,
-                color: AppTheme.red(context),
+                color: _readableRed(context),
               ),
               onPressed: () => _onCancelValue(v),
             ),
@@ -1040,6 +1718,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
 
   Widget _buildAuditLogCard() {
     final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
     return IosGlassCard(
       key: const Key('meter_detail_audit_card'),
       padding: const EdgeInsets.all(14),
@@ -1073,11 +1752,12 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                             ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Text(
                           stamp,
                           style: TextStyle(
-                            fontSize: 11,
-                            color: cs.onSurface.withAlpha(140),
+                            fontSize: 11.5,
+                            color: secondary,
                           ),
                         ),
                       ],
@@ -1086,8 +1766,9 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                     Text(
                       entry.displayDescription,
                       style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurface.withAlpha(190),
+                        fontSize: 12.5,
+                        height: 1.32,
+                        color: secondary,
                       ),
                     ),
                   ],
@@ -1106,21 +1787,30 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     );
   }
 
-  Widget _kv(String label, String value) {
-    final cs = Theme.of(context).colorScheme;
+  Widget _kv(String label, String value, {double width = 150}) {
+    final secondary = _secondaryTextColor(context);
     return SizedBox(
-      width: 150,
+      width: width,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             label,
-            style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(135)),
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.24,
+              fontWeight: FontWeight.w500,
+              color: secondary,
+            ),
           ),
-          const SizedBox(height: 1),
+          const SizedBox(height: 2),
           Text(
             value,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            style: const TextStyle(
+              fontSize: 13.5,
+              height: 1.25,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ],
       ),

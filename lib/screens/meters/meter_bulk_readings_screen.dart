@@ -886,6 +886,10 @@ class _MeterBulkReadingsScreenState
     final showKeyboardControls = ios && canReadings &&
         (_sheet?.rows.isNotEmpty ?? false) &&
         MediaQuery.viewInsetsOf(context).bottom > 0;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     final save = canReadings && _canSave && dirty > 0 ? _saveBulk : null;
     final saveIcon = _saving && _individualResourceId == null
         ? const SizedBox(
@@ -961,17 +965,19 @@ class _MeterBulkReadingsScreenState
                     iconColor: AppTheme.red(context),
                     title: 'Не удалось загрузить ведомость',
                     subtitle: _error!,
+                    subtitleColor: secondaryColor,
                     action: FilledButton(
                       onPressed: _locations.isEmpty ? _loadLocations : _loadSheet,
                       child: const Text('Повторить'),
                     ),
                   )
                 else if (_sheet == null || _sheet!.rows.isEmpty)
-                  const IosEmptyState(
+                  IosEmptyState(
                     icon: Icons.speed_rounded,
                     iconColor: Colors.blueGrey,
                     title: 'Нет приборов учёта',
                     subtitle: 'По выбранному дому и режиму активные приборы не найдены',
+                    subtitleColor: secondaryColor,
                   )
                 else ...[
                   if (canReadings)
@@ -1004,6 +1010,10 @@ class _MeterBulkReadingsScreenState
   }
 
   Widget _buildToolbar() {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final outlineColor = isDark ? Colors.white.withAlpha(35) : cs.outline;
+    final controlFill = isDark ? cs.surfaceContainerHighest : cs.surface;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
       child: IosGlassCard(
@@ -1074,6 +1084,14 @@ class _MeterBulkReadingsScreenState
             ),
             SegmentedButton<String>(
               key: const Key('bulk_scope_selector'),
+              style: SegmentedButton.styleFrom(
+                selectedBackgroundColor: cs.secondary,
+                selectedForegroundColor: Colors.white,
+                foregroundColor: cs.onSurface,
+                backgroundColor: controlFill,
+                side: BorderSide(color: outlineColor),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
               segments: const [
                 ButtonSegment(value: 'ipu', label: Text('ИПУ')),
                 ButtonSegment(value: 'odpu', label: Text('ОДПУ')),
@@ -1099,16 +1117,33 @@ class _MeterBulkReadingsScreenState
                 'Дата: ${MeterUiHelper.formatIsoDateRu(MeterUiHelper.toIsoDate(_readingDate))}',
               ),
             ),
-            DropdownButton<String>(
-              value: _readingType,
-              underline: const SizedBox.shrink(),
-              items: const [
-                DropdownMenuItem(value: 'current', child: Text('Текущие')),
-                DropdownMenuItem(value: 'control', child: Text('Контрольные')),
-              ],
-              onChanged: _saving ? null : (v) {
-                if (v != null) setState(() => _readingType = v);
-              },
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: controlFill,
+                borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+                border: Border.all(color: outlineColor),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: _readingType,
+                  isDense: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+                  iconEnabledColor: cs.onSurface,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: _saving ? Theme.of(context).disabledColor : cs.onSurface,
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'current', child: Text('Текущие')),
+                    DropdownMenuItem(value: 'control', child: Text('Контрольные')),
+                  ],
+                  onChanged: _saving ? null : (v) {
+                    if (v != null) setState(() => _readingType = v);
+                  },
+                ),
+              ),
             ),
           ],
         ),
@@ -1313,7 +1348,9 @@ class _MeterBulkReadingsScreenState
                                   : 'Прошлого нет',
                               style: TextStyle(
                                 fontSize: 11.5,
-                                color: cs.onSurface.withAlpha(150),
+                                color: Theme.of(context).brightness == Brightness.dark
+                                    ? const Color(0xFFD1D1D6)
+                                    : const Color(0xFF44444C),
                               ),
                             ),
                             for (int i = 0; i < count; i++)

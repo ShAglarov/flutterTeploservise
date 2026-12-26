@@ -708,14 +708,161 @@ class _VerifyMeterDialogState extends _MeterOperationState<_VerifyMeterDialog> {
     }
   }
 
+  bool _verifyLabelFits(
+    BuildContext context,
+    String text,
+    double fieldWidth, {
+    required TextStyle labelStyle,
+    required double horizontalInset,
+  }) {
+    if (!fieldWidth.isFinite) return true;
+    final theme = Theme.of(context);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
+        .merge(theme.inputDecorationTheme.labelStyle)
+        .merge(labelStyle);
+    final unfloatedMaxW = (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
+    final unfloated = TextPainter(
+      text: TextSpan(text: text, style: effectiveLabelStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
+    unfloated.dispose();
+    if (!fitsUnfloated) return false;
+
+    final effectiveFloatingStyle = effectiveLabelStyle
+        .merge(theme.inputDecorationTheme.floatingLabelStyle)
+        .copyWith(
+          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
+        );
+    final floatingMaxW = (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
+    final floating = TextPainter(
+      text: TextSpan(text: text, style: effectiveFloatingStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsFloating = floating.width <= floatingMaxW;
+    floating.dispose();
+    return fitsFloating;
+  }
+
+  Widget _buildVerifyField({
+    required BuildContext context,
+    required bool useExternalLabel,
+    required String label,
+    required Widget field,
+    String? helperText,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final secondary = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFFC7C7CC)
+        : const Color(0xFF42424C);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (useExternalLabel) ...[
+          Text(
+            label,
+            softWrap: true,
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.28,
+              fontWeight: FontWeight.w600,
+              color: cs.onSurface,
+            ),
+          ),
+          const SizedBox(height: 5),
+        ],
+        field,
+        if (helperText != null) ...[
+          const SizedBox(height: 5),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Text(
+              helperText,
+              softWrap: true,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.36,
+                color: secondary,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final red = AppTheme.red(context);
+    final accent = AppTheme.accent(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final secondary =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
+    final size = MediaQuery.sizeOf(context);
+    final screenW = size.width;
+    final isNarrow = screenW < 420;
+    final isShort = size.height < 420;
+    final dialogWidth = isNarrow
+        ? (screenW - 28).clamp(240.0, 400.0)
+        : (screenW >= 480 ? 400.0 : 380.0);
+
+    const dateLabel = 'Дата поверки *';
+    const intervalLabel = 'Межповерочный интервал (лет) *';
+    final valueT1Label = _tariffCount > 1
+        ? 'Поверочное показание Т1 (необяз.)'
+        : 'Поверочное показание (необяз.)';
+    const noteLabel = 'Примечание / № свидетельства';
+
+    final resolvedContentPad =
+        theme.inputDecorationTheme.contentPadding?.resolve(Directionality.of(context));
+    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldLabelStyle = TextStyle(
+      fontSize: 14,
+      letterSpacing: 0,
+      color: secondary,
+    );
+
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 14 : 24,
+        vertical: isShort ? 8 : (isNarrow ? 16 : 20),
+      ),
+      titlePadding: EdgeInsets.fromLTRB(
+        isNarrow ? 16 : 24,
+        isShort ? 12 : (isNarrow ? 16 : 20),
+        isNarrow ? 10 : 16,
+        isShort ? 2 : (isNarrow ? 4 : 8),
+      ),
+      contentPadding: EdgeInsets.fromLTRB(
+        isNarrow ? 16 : 24,
+        isShort ? 4 : (isNarrow ? 8 : 10),
+        isNarrow ? 16 : 24,
+        isShort ? 4 : (isNarrow ? 8 : 10),
+      ),
+      actionsPadding: EdgeInsets.fromLTRB(
+        isNarrow ? 16 : 24,
+        isShort ? 2 : 4,
+        isNarrow ? 16 : 24,
+        isShort ? 10 : (isNarrow ? 14 : 18),
+      ),
       title: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: Text('Поверка ПУ № ${_meter.serialNumber}'),
+            child: Text(
+              'Поверка ПУ № ${_meter.serialNumber}',
+              softWrap: true,
+            ),
           ),
           const MeterHelpButton(
             initialSection: MeterHelpSection.meters,
@@ -724,132 +871,251 @@ class _VerifyMeterDialogState extends _MeterOperationState<_VerifyMeterDialog> {
         ],
       ),
       content: SizedBox(
-        width: 380,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_blocked) _reviewBanner(),
-              InkWell(
-                onTap: () async {
-                  final d = await showDatePicker(
-                    context: context,
-                    initialDate: _verificationDate,
-                    firstDate: DateTime(2000),
-                    lastDate: DateTime.now().add(const Duration(days: 31)),
-                  );
-                  if (d != null && mounted) {
-                    setState(() => _verificationDate = d);
-                  }
-                },
-                child: InputDecorator(
-                  decoration: const InputDecoration(
-                    labelText: 'Дата поверки *',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  child: Text(
-                    MeterUiHelper.formatIsoDateRu(
-                      MeterUiHelper.toIsoDate(_verificationDate),
-                    ),
-                  ),
-                ),
-              ),
-              const MeterFieldHint(
-                'Дата проведения поверки из свидетельства — от неё пересчитается срок следующей поверки',
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _intervalCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Межповерочный интервал (лет) *',
-                  helperText: 'Сколько лет действует поверка (напр. 6 для воды, 16 для э/э)',
-                  helperMaxLines: 2,
-                  border: OutlineInputBorder(),
+        width: dialogWidth,
+        child: LayoutBuilder(
+          builder: (ctx, box) {
+            final textScale = MediaQuery.textScalerOf(ctx).scale(1.0);
+            final useExternalLabels =
+                !_verifyLabelFits(
+                  ctx,
+                  dateLabel,
+                  box.maxWidth,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                ) ||
+                !_verifyLabelFits(
+                  ctx,
+                  intervalLabel,
+                  box.maxWidth,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                ) ||
+                !_verifyLabelFits(
+                  ctx,
+                  valueT1Label,
+                  box.maxWidth,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                ) ||
+                !_verifyLabelFits(
+                  ctx,
+                  noteLabel,
+                  box.maxWidth,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                );
+            final stackMultiTariff =
+                useExternalLabels || box.maxWidth < 280 || textScale >= 1.3;
+            final helperStyle = TextStyle(
+              fontSize: 12,
+              height: 1.36,
+              color: secondary,
+            );
+            final scrollTopPadding = useExternalLabels
+                ? 2.0
+                : (10.0 * textScale).clamp(10.0, 20.0);
+
+            final dateWidget = InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () async {
+                final d = await showDatePicker(
+                  context: context,
+                  initialDate: _verificationDate,
+                  firstDate: DateTime(2000),
+                  lastDate: DateTime.now().add(const Duration(days: 31)),
+                );
+                if (d != null && mounted) {
+                  setState(() => _verificationDate = d);
+                }
+              },
+              child: InputDecorator(
+                decoration: InputDecoration(
+                  labelText: useExternalLabels ? null : dateLabel,
+                  labelStyle: fieldLabelStyle,
+                  border: const OutlineInputBorder(),
                   isDense: true,
                 ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.calendar_today_rounded,
+                      size: 17,
+                      color: accent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        MeterUiHelper.formatIsoDateRu(
+                          MeterUiHelper.toIsoDate(_verificationDate),
+                        ),
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _valueT1Ctrl,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+            );
+
+            final t2Field = _buildVerifyField(
+              context: ctx,
+              useExternalLabel: useExternalLabels,
+              label: 'Поверочное Т2',
+              field: TextField(
+                key: const Key('verify_value_t2_field'),
+                controller: _valueT2Ctrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 decoration: InputDecoration(
-                  labelText: _tariffCount > 1
-                      ? 'Поверочное показание Т1 (необяз.)'
-                      : 'Поверочное показание (необяз.)',
-                  helperText: _tariffCount > 1
-                      ? 'Цифры с табло на момент поверки (для многотарифного заполните также Т2/Т3)'
-                      : 'Цифра на счётчике из акта поверки — запишется в историю показаний',
-                  helperMaxLines: 2,
+                  labelText: useExternalLabels ? null : 'Поверочное Т2',
+                  labelStyle: fieldLabelStyle,
                   border: const OutlineInputBorder(),
                   isDense: true,
                 ),
               ),
-              if (_tariffCount >= 2) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('verify_value_t2_field'),
-                        controller: _valueT2Ctrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: const InputDecoration(
-                          labelText: 'Поверочное Т2',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    if (_tariffCount >= 3) ...[
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          key: const Key('verify_value_t3_field'),
-                          controller: _valueT3Ctrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Поверочное Т3',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
+            );
+
+            final t3Field = _buildVerifyField(
+              context: ctx,
+              useExternalLabel: useExternalLabels,
+              label: 'Поверочное Т3',
+              field: TextField(
+                key: const Key('verify_value_t3_field'),
+                controller: _valueT3Ctrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
                 ),
-              ],
-              const SizedBox(height: 10),
-              TextField(
-                controller: _noteCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Примечание / № свидетельства',
-                  helperText: 'Например, номер свидетельства о поверке или записи в ФГИС «Аршин»',
-                  helperMaxLines: 2,
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: useExternalLabels ? null : 'Поверочное Т3',
+                  labelStyle: fieldLabelStyle,
+                  border: const OutlineInputBorder(),
                   isDense: true,
                 ),
               ),
-              const MeterActionHint(
-                'Кнопка «Зафиксировать» обновит дату следующей поверки и при заполнении показания запишет его в историю',
-                padding: EdgeInsets.only(top: 8),
+            );
+
+            return SingleChildScrollView(
+              padding: EdgeInsets.only(top: scrollTopPadding, bottom: 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_blocked) _reviewBanner(),
+                  _buildVerifyField(
+                    context: ctx,
+                    useExternalLabel: useExternalLabels,
+                    label: dateLabel,
+                    field: dateWidget,
+                    helperText:
+                        'Дата проведения поверки из свидетельства — от неё пересчитается срок следующей поверки',
+                  ),
+                  const SizedBox(height: 12),
+                  _buildVerifyField(
+                    context: ctx,
+                    useExternalLabel: useExternalLabels,
+                    label: intervalLabel,
+                    field: TextField(
+                      controller: _intervalCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: useExternalLabels ? null : intervalLabel,
+                        labelStyle: fieldLabelStyle,
+                        helperText:
+                            'Сколько лет действует поверка (напр. 6 для воды, 16 для э/э)',
+                        helperMaxLines: 6,
+                        helperStyle: helperStyle,
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildVerifyField(
+                    context: ctx,
+                    useExternalLabel: useExternalLabels,
+                    label: valueT1Label,
+                    field: TextField(
+                      controller: _valueT1Ctrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: useExternalLabels ? null : valueT1Label,
+                        labelStyle: fieldLabelStyle,
+                        helperText: _tariffCount > 1
+                            ? 'Цифры с табло на момент поверки (для многотарифного заполните также Т2/Т3)'
+                            : 'Цифра на счётчике из акта поверки — запишется в историю показаний',
+                        helperMaxLines: 6,
+                        helperStyle: helperStyle,
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  if (_tariffCount >= 2) ...[
+                    const SizedBox(height: 10),
+                    if (stackMultiTariff) ...[
+                      t2Field,
+                      if (_tariffCount >= 3) ...[
+                        const SizedBox(height: 10),
+                        t3Field,
+                      ],
+                    ] else
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: t2Field),
+                          if (_tariffCount >= 3) ...[
+                            const SizedBox(width: 8),
+                            Expanded(child: t3Field),
+                          ],
+                        ],
+                      ),
+                  ],
+                  const SizedBox(height: 12),
+                  _buildVerifyField(
+                    context: ctx,
+                    useExternalLabel: useExternalLabels,
+                    label: noteLabel,
+                    field: TextField(
+                      controller: _noteCtrl,
+                      decoration: InputDecoration(
+                        labelText: useExternalLabels ? null : noteLabel,
+                        labelStyle: fieldLabelStyle,
+                        helperText:
+                            'Например, номер свидетельства о поверке или записи в ФГИС «Аршин»',
+                        helperMaxLines: 6,
+                        helperStyle: helperStyle,
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, left: 2, right: 2),
+                    child: Text(
+                      'Кнопка «Зафиксировать» обновит дату следующей поверки и при заполнении показания запишет его в историю',
+                      softWrap: true,
+                      style: helperStyle,
+                    ),
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _error!,
+                      style: TextStyle(
+                        color: red,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: TextStyle(color: red, fontSize: 12.5),
-                ),
-              ],
-            ],
-          ),
+            );
+          },
         ),
       ),
       actions: [
@@ -1065,310 +1331,717 @@ class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog>
     }
   }
 
+  bool _replaceLabelFits(
+    BuildContext context,
+    String text,
+    double fieldWidth, {
+    required TextStyle labelStyle,
+    required double horizontalInset,
+  }) {
+    if (!fieldWidth.isFinite) return true;
+    final theme = Theme.of(context);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
+        .merge(theme.inputDecorationTheme.labelStyle)
+        .merge(labelStyle);
+    final unfloatedMaxW =
+        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
+    final unfloated = TextPainter(
+      text: TextSpan(text: text, style: effectiveLabelStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
+    unfloated.dispose();
+    if (!fitsUnfloated) return false;
+
+    final effectiveFloatingStyle = effectiveLabelStyle
+        .merge(theme.inputDecorationTheme.floatingLabelStyle)
+        .copyWith(
+          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
+        );
+    final floatingMaxW =
+        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
+    final floating = TextPainter(
+      text: TextSpan(text: text, style: effectiveFloatingStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsFloating = floating.width <= floatingMaxW;
+    floating.dispose();
+    return fitsFloating;
+  }
+
+  bool _replaceValueFits(
+    BuildContext context,
+    String text,
+    double maxWidth, {
+    double fontSize = 14,
+    FontWeight fontWeight = FontWeight.w500,
+  }) {
+    if (!maxWidth.isFinite) return true;
+    final style = DefaultTextStyle.of(context).style.merge(
+          TextStyle(fontSize: fontSize, fontWeight: fontWeight),
+        );
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final fits = tp.width + 6 <= maxWidth;
+    tp.dispose();
+    return fits;
+  }
+
+  Widget _buildReplaceField({
+    required BuildContext context,
+    required bool useExternalLabel,
+    required String label,
+    required Widget field,
+    String? helperText,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final secondary = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFFC7C7CC)
+        : const Color(0xFF42424C);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (useExternalLabel) ...[
+          Text(
+            label,
+            softWrap: true,
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.28,
+              fontWeight: FontWeight.w600,
+              color: cs.onSurface,
+            ),
+          ),
+          const SizedBox(height: 5),
+        ],
+        field,
+        if (helperText != null) ...[
+          const SizedBox(height: 5),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Text(
+              helperText,
+              softWrap: true,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.36,
+                color: secondary,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final red = AppTheme.red(context);
+    final accent = AppTheme.accent(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final secondary =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
+    final memoColor =
+        isDark ? const Color(0xFFFFB340) : const Color(0xFF9A3412);
+    final media = MediaQuery.of(context);
+    final size = media.size;
+    final usableH = size.height - media.viewInsets.bottom;
+    final screenW = size.width;
+    final isNarrow = screenW < 420;
+    final isUltraShort = usableH < 250;
+    final isShort = size.height < 420 || usableH < 360;
+    final dialogWidth = isNarrow
+        ? (screenW - 28).clamp(240.0, 410.0)
+        : (size.height < 420 ? (screenW - 32).clamp(410.0, 520.0) : 410.0);
+    final titleIconTheme = isUltraShort
+        ? IconButtonThemeData(
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              minimumSize: const Size(44, 44),
+              padding: const EdgeInsets.all(8),
+            ),
+          )
+        : theme.iconButtonTheme;
+    final compactActionPad = isUltraShort
+        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6)
+        : null;
+    final compactMinSize = isUltraShort ? const Size(44, 44) : null;
+    final compactTapTarget =
+        isUltraShort ? MaterialTapTargetSize.shrinkWrap : null;
+
+    final resolvedContentPad = theme.inputDecorationTheme.contentPadding
+        ?.resolve(Directionality.of(context));
+    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldLabelStyle = TextStyle(
+      fontSize: 14,
+      letterSpacing: 0,
+      color: secondary,
+    );
+    final helperStyle = TextStyle(
+      fontSize: 12,
+      height: 1.36,
+      color: secondary,
+    );
+
+    final finalT1Label = _tariffCount > 1
+        ? 'Финальное показание Т1 старого ПУ'
+        : 'Финальное показание старого ПУ';
+    const newSerialLabel = 'Заводской номер нового ПУ *';
+    final initT1Label =
+        _tariffCount > 1 ? 'Начальное Т1' : 'Начальное показание';
+    const intervalLabel = 'МПИ (лет)';
+
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 14 : 24,
+        vertical: isUltraShort ? 2 : (isShort ? 8 : (isNarrow ? 16 : 20)),
+      ),
+      titlePadding: EdgeInsets.fromLTRB(
+        isNarrow ? 16 : 24,
+        isUltraShort ? 2 : (isShort ? 12 : (isNarrow ? 16 : 20)),
+        isNarrow ? 10 : 16,
+        isUltraShort ? 0 : (isShort ? 2 : (isNarrow ? 4 : 8)),
+      ),
+      contentPadding: EdgeInsets.fromLTRB(
+        isNarrow ? 16 : 24,
+        isUltraShort ? 0 : (isShort ? 4 : (isNarrow ? 8 : 10)),
+        isNarrow ? 16 : 24,
+        isUltraShort ? 0 : (isShort ? 4 : (isNarrow ? 8 : 10)),
+      ),
+      actionsPadding: EdgeInsets.fromLTRB(
+        isNarrow ? 16 : 24,
+        isUltraShort ? 0 : (isShort ? 2 : 4),
+        isNarrow ? 16 : 24,
+        isUltraShort ? 2 : (isShort ? 10 : (isNarrow ? 14 : 18)),
+      ),
       title: Row(
+        crossAxisAlignment: isUltraShort
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: Text('Замена ПУ № ${_meter.serialNumber}'),
+            child: Text(
+              'Замена ПУ № ${_meter.serialNumber}',
+              maxLines: isUltraShort ? 1 : null,
+              overflow: isUltraShort ? TextOverflow.ellipsis : null,
+              softWrap: !isUltraShort,
+            ),
           ),
-          const MeterHelpButton(
-            initialSection: MeterHelpSection.meters,
-            compact: true,
+          IconButtonTheme(
+            data: titleIconTheme,
+            child: const MeterHelpButton(
+              initialSection: MeterHelpSection.meters,
+              compact: true,
+            ),
           ),
         ],
       ),
       content: SizedBox(
-        width: 410,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_blocked) _reviewBanner(),
-              Row(
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      onTap: () async {
-                        final d = await showDatePicker(
-                          context: context,
-                          initialDate: _replaceDate,
-                          firstDate: DateTime(2000),
-                          lastDate: DateTime.now().add(const Duration(days: 31)),
-                        );
-                        if (d != null && mounted) {
-                          setState(() => _replaceDate = d);
-                        }
-                      },
-                      child: InputDecorator(
-                        decoration: const InputDecoration(
-                          labelText: 'Дата замены',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
+        width: dialogWidth,
+        child: LayoutBuilder(
+          builder: (ctx, box) {
+            final textScale = MediaQuery.textScalerOf(ctx).scale(1.0);
+            final formattedDate = MeterUiHelper.formatIsoDateRu(
+              MeterUiHelper.toIsoDate(_replaceDate),
+            );
+            final halfW = (box.maxWidth - 8) / 2;
+
+            final longestReason = MeterUiHelper.archiveReasonCodes
+                .map(MeterUiHelper.archiveReasonLabel)
+                .reduce((a, b) => a.length >= b.length ? a : b);
+            final stackDateReason =
+                !_replaceValueFits(
+                  ctx,
+                  formattedDate,
+                  halfW - fieldHorizontalInset - 28,
+                ) ||
+                !_replaceValueFits(
+                  ctx,
+                  longestReason,
+                  halfW - fieldHorizontalInset - 30,
+                ) ||
+                !_replaceLabelFits(
+                  ctx,
+                  'Дата замены',
+                  halfW,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                ) ||
+                !_replaceLabelFits(
+                  ctx,
+                  'Причина',
+                  halfW,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                );
+
+            final stackBrandModel =
+                halfW < 130 ||
+                !_replaceLabelFits(
+                  ctx,
+                  'Марка *',
+                  halfW,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                ) ||
+                !_replaceLabelFits(
+                  ctx,
+                  'Модель *',
+                  halfW,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                );
+
+            const mpiColW = 116.0;
+            final initRowW = box.maxWidth - 8 - mpiColW;
+            final stackInitInterval =
+                initRowW < 150 ||
+                !_replaceLabelFits(
+                  ctx,
+                  initT1Label,
+                  initRowW,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                ) ||
+                !_replaceLabelFits(
+                  ctx,
+                  intervalLabel,
+                  mpiColW,
+                  labelStyle: fieldLabelStyle,
+                  horizontalInset: fieldHorizontalInset,
+                );
+
+            final stackMultiTariff = box.maxWidth < 280 || textScale >= 1.3;
+            final dateUseExternal = !_replaceLabelFits(
+              ctx,
+              'Дата замены',
+              stackDateReason ? box.maxWidth : halfW,
+              labelStyle: fieldLabelStyle,
+              horizontalInset: fieldHorizontalInset,
+            );
+            final reasonUseExternal = !_replaceLabelFits(
+              ctx,
+              'Причина',
+              stackDateReason ? box.maxWidth : halfW,
+              labelStyle: fieldLabelStyle,
+              horizontalInset: fieldHorizontalInset + 24,
+            );
+            final scrollTopPadding = dateUseExternal
+                ? 2.0
+                : (10.0 * textScale).clamp(10.0, 20.0);
+            final fieldContentPadding = size.height < 420
+                ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
+                : null;
+            final clampedScale = textScale.clamp(1.0, 1.5);
+
+            Widget buildReplaceTextField({
+              Key? fieldKey,
+              required TextEditingController controller,
+              required String label,
+              required double width,
+              TextInputType? keyboardType,
+              String? hintText,
+              String? helperText,
+            }) {
+              final useExternal = !_replaceLabelFits(
+                ctx,
+                label,
+                width,
+                labelStyle: fieldLabelStyle,
+                horizontalInset: fieldHorizontalInset,
+              );
+              return _buildReplaceField(
+                context: ctx,
+                useExternalLabel: useExternal,
+                label: label,
+                field: TextField(
+                  key: fieldKey,
+                  controller: controller,
+                  scrollPadding: EdgeInsets.fromLTRB(
+                    20,
+                    (useExternal ? 34.0 : (isUltraShort ? 16.0 : 22.0)) *
+                        clampedScale,
+                    20,
+                    isUltraShort ? 8.0 : 20.0,
+                  ),
+                  keyboardType: keyboardType,
+                  decoration: InputDecoration(
+                    labelText: useExternal ? null : label,
+                    labelStyle: fieldLabelStyle,
+                    hintText: hintText,
+                    helperText: helperText,
+                    helperMaxLines: helperText != null ? 6 : null,
+                    helperStyle: helperText != null ? helperStyle : null,
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding: fieldContentPadding,
+                  ),
+                ),
+              );
+            }
+
+            final dateField = _buildReplaceField(
+              context: ctx,
+              useExternalLabel: dateUseExternal,
+              label: 'Дата замены',
+              field: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () async {
+                  final d = await showDatePicker(
+                    context: context,
+                    initialDate: _replaceDate,
+                    firstDate: DateTime(2000),
+                    lastDate: DateTime.now().add(const Duration(days: 31)),
+                  );
+                  if (d != null && mounted) {
+                    setState(() => _replaceDate = d);
+                  }
+                },
+                child: InputDecorator(
+                  decoration: InputDecoration(
+                    labelText: dateUseExternal ? null : 'Дата замены',
+                    labelStyle: fieldLabelStyle,
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.calendar_today_rounded,
+                        size: 17,
+                        color: accent,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
                         child: Text(
-                          MeterUiHelper.formatIsoDateRu(
-                            MeterUiHelper.toIsoDate(_replaceDate),
+                          formattedDate,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: _reason,
-                      isDense: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Причина',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: [
-                        for (final code in MeterUiHelper.archiveReasonCodes)
-                          DropdownMenuItem(
-                            value: code,
-                            child: Text(
-                              MeterUiHelper.archiveReasonLabel(code),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setState(() => _reason = v);
-                      },
-                    ),
-                  ),
-                ],
+                ),
               ),
-              const MeterFieldHint(
-                'Дата акта замены и причина снятия старого прибора (старый ПУ автоматически уйдёт в архив)',
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _finalT1Ctrl,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+            );
+
+            final fieldGap = textScale >= 1.3 ? 14.0 : 10.0;
+
+            final reasonField = _buildReplaceField(
+              context: ctx,
+              useExternalLabel: reasonUseExternal,
+              label: 'Причина',
+              field: DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _reason,
+                isDense: false,
+                itemHeight: null,
                 decoration: InputDecoration(
-                  labelText: _tariffCount > 1
-                      ? 'Финальное показание Т1 старого ПУ'
-                      : 'Финальное показание старого ПУ',
-                  hintText: _meter.primaryResource?.lastKnownT1 != null
-                      ? 'Прошлое: ${MeterUiHelper.displayNumber(_meter.primaryResource!.lastKnownT1)}'
-                      : null,
-                  helperText: 'Конечная цифра снятого счётчика из акта демонтажа',
-                  helperMaxLines: 2,
+                  labelText: reasonUseExternal ? null : 'Причина',
+                  labelStyle: fieldLabelStyle,
                   border: const OutlineInputBorder(),
                   isDense: true,
                 ),
-              ),
-              if (_tariffCount >= 2) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('replace_final_t2_field'),
-                        controller: _finalT2Ctrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: 'Финальное Т2',
-                          hintText:
-                              _meter.primaryResource?.lastKnownT2 != null
-                                  ? MeterUiHelper.displayNumber(
-                                      _meter.primaryResource!.lastKnownT2,
-                                    )
-                                  : null,
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
+                items: [
+                  for (final code in MeterUiHelper.archiveReasonCodes)
+                    DropdownMenuItem(
+                      value: code,
+                      child: Text(MeterUiHelper.archiveReasonLabel(code)),
                     ),
-                    if (_tariffCount >= 3) ...[
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          key: const Key('replace_final_t3_field'),
-                          controller: _finalT3Ctrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          decoration: InputDecoration(
-                            labelText: 'Финальное Т3',
-                            hintText: widget
-                                        .meter.primaryResource?.lastKnownT3 !=
-                                    null
-                                ? MeterUiHelper.displayNumber(
-                                    _meter.primaryResource!.lastKnownT3,
-                                  )
-                                : null,
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-              const SizedBox(height: 12),
-              const Text(
-                'Новый прибор учёта',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _reason = v);
+                },
               ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _newSerialCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Заводской номер нового ПУ *',
-                  helperText: 'Номер нового счётчика из паспорта — привяжется к той же квартире и ресурсу',
-                  helperMaxLines: 2,
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
+            );
+
+            final multiTariffW = stackMultiTariff ? box.maxWidth : halfW;
+            final finalT2Field = buildReplaceTextField(
+              fieldKey: const Key('replace_final_t2_field'),
+              controller: _finalT2Ctrl,
+              label: 'Финальное Т2',
+              width: multiTariffW,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
               ),
-              const SizedBox(height: 8),
-              Row(
+              hintText: _meter.primaryResource?.lastKnownT2 != null
+                  ? MeterUiHelper.displayNumber(
+                      _meter.primaryResource!.lastKnownT2,
+                    )
+                  : null,
+            );
+
+            final finalT3Field = buildReplaceTextField(
+              fieldKey: const Key('replace_final_t3_field'),
+              controller: _finalT3Ctrl,
+              label: 'Финальное Т3',
+              width: multiTariffW,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              hintText: widget.meter.primaryResource?.lastKnownT3 != null
+                  ? MeterUiHelper.displayNumber(
+                      _meter.primaryResource!.lastKnownT3,
+                    )
+                  : null,
+            );
+
+            final brandField = buildReplaceTextField(
+              controller: _newBrandCtrl,
+              label: 'Марка *',
+              width: stackBrandModel ? box.maxWidth : halfW,
+            );
+
+            final modelField = buildReplaceTextField(
+              controller: _newModelCtrl,
+              label: 'Модель *',
+              width: stackBrandModel ? box.maxWidth : halfW,
+            );
+
+            final initT1Field = buildReplaceTextField(
+              controller: _initT1Ctrl,
+              label: initT1Label,
+              width: stackInitInterval ? box.maxWidth : initRowW,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+            );
+
+            final intervalField = buildReplaceTextField(
+              controller: _newIntervalCtrl,
+              label: intervalLabel,
+              width: stackInitInterval ? box.maxWidth : mpiColW,
+              keyboardType: TextInputType.number,
+            );
+
+            final initT2Field = buildReplaceTextField(
+              fieldKey: const Key('replace_init_t2_field'),
+              controller: _initT2Ctrl,
+              label: 'Начальное Т2',
+              width: multiTariffW,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+            );
+
+            final initT3Field = buildReplaceTextField(
+              fieldKey: const Key('replace_init_t3_field'),
+              controller: _initT3Ctrl,
+              label: 'Начальное Т3',
+              width: multiTariffW,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+            );
+
+            return SingleChildScrollView(
+              padding: EdgeInsets.only(top: scrollTopPadding, bottom: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _newBrandCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Марка *',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                  if (_blocked) _reviewBanner(),
+                  if (stackDateReason) ...[
+                    dateField,
+                    SizedBox(height: fieldGap),
+                    reasonField,
+                  ] else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: dateField),
+                        const SizedBox(width: 8),
+                        Expanded(child: reasonField),
+                      ],
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5, left: 2, right: 2),
+                    child: Text(
+                      'Дата акта замены и причина снятия старого прибора (старый ПУ автоматически уйдёт в архив)',
+                      softWrap: true,
+                      style: helperStyle,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  buildReplaceTextField(
+                    controller: _finalT1Ctrl,
+                    label: finalT1Label,
+                    width: box.maxWidth,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    hintText: _meter.primaryResource?.lastKnownT1 != null
+                        ? 'Прошлое: ${MeterUiHelper.displayNumber(_meter.primaryResource!.lastKnownT1)}'
+                        : null,
+                    helperText:
+                        'Конечная цифра снятого счётчика из акта демонтажа',
+                  ),
+                  if (_tariffCount >= 2) ...[
+                    const SizedBox(height: 10),
+                    if (stackMultiTariff) ...[
+                      finalT2Field,
+                      if (_tariffCount >= 3) ...[
+                        const SizedBox(height: 10),
+                        finalT3Field,
+                      ],
+                    ] else
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: finalT2Field),
+                          if (_tariffCount >= 3) ...[
+                            const SizedBox(width: 8),
+                            Expanded(child: finalT3Field),
+                          ],
+                        ],
+                      ),
+                  ],
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Новый прибор учёта',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 10),
+                  buildReplaceTextField(
+                    controller: _newSerialCtrl,
+                    label: newSerialLabel,
+                    width: box.maxWidth,
+                    helperText:
+                        'Номер нового счётчика из паспорта — привяжется к той же квартире и ресурсу',
+                  ),
+                  SizedBox(height: fieldGap),
+                  if (stackBrandModel) ...[
+                    brandField,
+                    SizedBox(height: fieldGap),
+                    modelField,
+                  ] else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: brandField),
+                        const SizedBox(width: 8),
+                        Expanded(child: modelField),
+                      ],
+                    ),
+                  SizedBox(height: fieldGap),
+                  if (stackInitInterval) ...[
+                    initT1Field,
+                    SizedBox(height: fieldGap),
+                    intervalField,
+                  ] else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: initT1Field),
+                        const SizedBox(width: 8),
+                        SizedBox(width: mpiColW, child: intervalField),
+                      ],
+                    ),
+                  if (_tariffCount >= 2) ...[
+                    const SizedBox(height: 10),
+                    if (stackMultiTariff) ...[
+                      initT2Field,
+                      if (_tariffCount >= 3) ...[
+                        const SizedBox(height: 10),
+                        initT3Field,
+                      ],
+                    ] else
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: initT2Field),
+                          if (_tariffCount >= 3) ...[
+                            const SizedBox(width: 8),
+                            Expanded(child: initT3Field),
+                          ],
+                        ],
+                      ),
+                  ],
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5, left: 2, right: 2),
+                    child: Text(
+                      'Начальные показания нового счётчика (обычно 0 или цифра из акта опломбирования) и его МПИ в годах',
+                      softWrap: true,
+                      style: helperStyle,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.orange(context).withAlpha(isDark ? 30 : 22),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: memoColor.withAlpha(isDark ? 110 : 85),
+                      ),
+                    ),
+                    child: Text(
+                      'Памятка по ГИС ЖКХ: кнопка «Заменить ПУ» закроет старый счётчик и создаст новый. '
+                      'Если у старого счётчика был номер ГИС, не забудьте затем вручную архивировать его в ЛК ГИС ЖКХ (появится во вкладке «ГИС: действия»).',
+                      softWrap: true,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.38,
+                        fontWeight: FontWeight.w500,
+                        color: memoColor,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _newModelCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Модель *',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                  if (_error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _error!,
+                      style: TextStyle(
+                        color: red,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _initT1Ctrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: InputDecoration(
-                        labelText: _tariffCount > 1
-                            ? 'Начальное Т1'
-                            : 'Начальное показание',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 110,
-                    child: TextField(
-                      controller: _newIntervalCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'МПИ (лет)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (_tariffCount >= 2) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('replace_init_t2_field'),
-                        controller: _initT2Ctrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: const InputDecoration(
-                          labelText: 'Начальное Т2',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    if (_tariffCount >= 3) ...[
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          key: const Key('replace_init_t3_field'),
-                          controller: _initT3Ctrl,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Начальное Т3',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-              const MeterFieldHint(
-                'Начальные показания нового счётчика (обычно 0 или цифра из акта опломбирования) и его МПИ в годах',
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: AppTheme.orange(context).withAlpha(20),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: AppTheme.orange(context).withAlpha(90),
-                  ),
-                ),
-                child: Text(
-                  'Памятка по ГИС ЖКХ: кнопка «Заменить ПУ» закроет старый счётчик и создаст новый. '
-                  'Если у старого счётчика был номер ГИС, не забудьте затем вручную архивировать его в ЛК ГИС ЖКХ (появится во вкладке «ГИС: действия»).',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    height: 1.32,
-                    color: AppTheme.orange(context),
-                  ),
-                ),
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: TextStyle(color: red, fontSize: 12.5),
-                ),
-              ],
-            ],
-          ),
+            );
+          },
         ),
       ),
       actions: [
         TextButton(
+          style: isUltraShort
+              ? TextButton.styleFrom(
+                  tapTargetSize: compactTapTarget,
+                  minimumSize: compactMinSize,
+                  padding: compactActionPad,
+                )
+              : null,
           onPressed: _submitting ? null : () => Navigator.of(context).pop(),
           child: const Text('Отмена'),
         ),
         FilledButton(
+          style: isUltraShort
+              ? FilledButton.styleFrom(
+                  tapTargetSize: compactTapTarget,
+                  minimumSize: compactMinSize,
+                  padding: compactActionPad,
+                )
+              : null,
           onPressed: _submitting || _blocked ? null : _submit,
           child: Text(_submitting ? 'Замена…' : 'Заменить ПУ'),
         ),
