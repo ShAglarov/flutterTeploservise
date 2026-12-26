@@ -285,14 +285,18 @@ class _UploadState extends ConsumerState<_Upload> {
                 onPressed: () => setState(() => stamp = day),
                 label: Text('Взять дату из имени файла · ${_date(day)}'),
               ),
-            if (rights.territories.isEmpty)
+            if (rights.territories.isEmpty) ...[
               _field(
                 city,
                 'Территория',
                 required: false,
                 hint: 'Вся республика',
-              )
-            else
+              ),
+              Text(
+                'Для всей республики оставьте поле пустым.',
+                style: _muted(context),
+              ),
+            ] else
               _dropdown('Территория', city.text, {
                 for (final t in rights.territories) t: t,
               }, (v) => setState(() => city.text = v)),
@@ -446,7 +450,7 @@ const _labels = {
   'older': 'Более старые',
   'changes': 'Изменений',
   'issues': 'Вопросов',
-  'houses': 'Затронуто домов',
+  'houses': 'Проверено домов',
   'unchanged': 'Без изменений',
   'rows': 'Исходных строк',
   'companies': 'УО в файле',
@@ -777,10 +781,20 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
         }, widget.rights);
       }
       if (!mounted || ref.read(registryServiceProvider) != service) return;
-      setState(() => outdated = false);
+      setState(() {
+        outdated = false;
+        busy = true;
+      });
       // Include edits made inside the existing comparison screen, and keep
       // the upload list and the detail card on the same step.
       ref.invalidate(registryPageProvider);
+      // The old card remains visible while Riverpod refreshes the preview.
+      // Keep its controls disabled until the new step is actually available.
+      await ref.read(
+        registryPageProvider(
+          registryRequest('/imports/${r['id']}/preview'),
+        ).future,
+      );
     } catch (e) {
       if (mounted) failed(e);
     } finally {
