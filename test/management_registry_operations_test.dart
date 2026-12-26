@@ -930,7 +930,7 @@ void main() {
       await t.tap(find.byType(CloseButton).last);
       await t.pumpAndSettle();
       await tap(t, 'История');
-      await tap(t, 'Сравнить версию 8 с предыдущей');
+      await tap(t, 'Что изменилось в реестре');
       final q = api.requests.last.queryParameters;
       expect(q['before'], 7);
       expect(q['after'], 8);

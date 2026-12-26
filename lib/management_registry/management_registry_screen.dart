@@ -25,6 +25,7 @@ import 'registry_service.dart';
 part 'registry_common.dart';
 part 'registry_cards.dart';
 part 'registry_company_card.dart';
+part 'registry_company_history.dart';
 part 'registry_edits.dart';
 part 'registry_imports.dart';
 part 'registry_address_check.dart';

@@ -1102,7 +1102,32 @@ void main() {
           ],
         },
       ],
+      'history_as_of': '2026-12-27',
       'history': [
+        for (var i = 0; i < 13; i++)
+          {
+            'revision': 8,
+            'kind': 'fact',
+            'house_id': 11 + i,
+            'address': 'Дербент, ул. Лазурная, ${14 + i}',
+            'territory_label': 'Дербент',
+            'basis': i == 1
+                ? 'temporary_order'
+                : i == 2
+                ? 'competition'
+                : 'license_registry',
+            'number': i == 1
+                ? '134-П'
+                : i == 2
+                ? '21'
+                : 'Л-100',
+            'document_date': '2023-02-01',
+            'start': '2023-03-15',
+            'effective_end': i < 6 ? null : '2025-06-20',
+            'period_status': i < 6 ? 'current' : 'ended',
+            'source': 'gji',
+            'created_at': '2026-12-08',
+          },
         {
           'revision': 8,
           'description': 'Обновлены реквизиты организации',
@@ -1180,8 +1205,14 @@ void main() {
       expect(find.text('Дербент, улица Учебная, д. 5'), findsOneWidget);
       await _capture(t, key, 'company_details_$suffix');
       await fixture.tap(t, 'История');
-      expect(find.text('Обновлены реквизиты организации'), findsOneWidget);
+      expect(find.text('Управляет · 6'), findsOneWidget);
+      expect(find.text('Завершено · 7'), findsOneWidget);
+      expect(find.text('Дербент, ул. Лазурная, 14'), findsOneWidget);
       await _capture(t, key, 'company_history_$suffix');
+      await fixture.tap(t, 'Обновления реестра');
+      expect(find.text('Обновлены реквизиты организации'), findsOneWidget);
+      await t.tap(find.byType(CloseButton).last);
+      await t.pumpAndSettle();
       await fixture.tap(t, 'Дома');
       expect(fixture.companyHouseSearch.hitTestable(), findsOneWidget);
       expect(t.takeException(), isNull);

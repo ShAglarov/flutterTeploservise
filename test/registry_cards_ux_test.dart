@@ -35,6 +35,8 @@ void main() {
               'revision': 8,
               'description': 'Управление домом',
               'house_id': i,
+              'address': 'Улица Садовая, ${i.toString().padLeft(2, '0')}',
+              'period_status': 'current',
               'basis': 'competition',
               'created_at': '2026-03-01',
               'source': 'admin',
@@ -82,17 +84,21 @@ void main() {
       await t.tap(find.text('История'));
       await t.pumpAndSettle();
       expect(find.text('Управление домом'), findsNothing);
-      expect(find.text('Сравнить версию 8 с предыдущей'), findsOneWidget);
-      await fixture.tap(t, 'Записи об управлении домами · 11');
-      expect(find.text('Управление домом'), findsNWidgets(10));
-      expect(find.text('Сравнить версию 8 с предыдущей'), findsOneWidget);
+      expect(find.text('Что изменилось в реестре'), findsNothing);
+      expect(find.text('Все · 11'), findsOneWidget);
+      expect(find.text('Управляет'), findsNWidgets(10));
       final next = find.byTooltip('Вперёд на страницу');
       await t.ensureVisible(next);
       await t.pumpAndSettle();
       await t.tap(next);
       await t.pumpAndSettle();
-      expect(find.text('Карточка дома № 11'), findsOneWidget);
-      expect(find.text('Управление домом'), findsOneWidget);
+      expect(find.text('Улица Садовая, 11'), findsOneWidget);
+      expect(find.textContaining('Карточка дома №'), findsNothing);
+      expect(find.text('Управляет'), findsOneWidget);
+      await fixture.tap(t, 'Обновления реестра');
+      expect(find.text('Что изменилось в реестре'), findsOneWidget);
+      await fixture.tap(t, 'Изменения по домам · 11');
+      expect(find.text('Улица Садовая, 01'), findsOneWidget);
       expect(api.requests.every((r) => r.method == 'GET'), isTrue);
       expect(t.takeException(), isNull);
     },
