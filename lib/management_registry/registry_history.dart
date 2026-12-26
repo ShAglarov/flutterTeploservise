@@ -179,7 +179,7 @@ class _RevisionHistoryState extends State<_RevisionHistory> {
           ].where((s) => s.isNotEmpty).join(' · '),
           style: _muted(context),
         ),
-        if (const {'merge', 'archive'}.contains(row['source']))
+        if (const {'merge', 'house_merge', 'archive'}.contains(row['source']))
           Consumer(
             builder: (context, ref, _) {
               final rights = ref.watch(registryAccessProvider).value;

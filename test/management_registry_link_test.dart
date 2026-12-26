@@ -41,12 +41,27 @@ void main() {
     bool allow = true,
     bool offline = false,
     int? current,
+    RegistryData? result,
     List<String> roles = const [],
     List<String> areas = const [],
     bool small = false,
   }) async {
     results = [];
     final api = fixture.fixture(roles: roles, areas: areas)
+      ..on(
+        'GET',
+        '$_prefix/houses',
+        (_) => FakeReply(
+          200,
+          fixture.page(
+            result ??
+                {
+                  ...fixture.house,
+                  'location_ids': [if (current == fixture.house['id']) 5],
+                },
+          ),
+        ),
+      )
       ..on('POST', _route, (_) => const FakeReply(200, {'location_id': 5}))
       ..on(
         'POST',
@@ -149,6 +164,50 @@ void main() {
       expect(write.extra[offlineSkipFallbackExtraKey], true);
       expect(write.extra[retrySkipExtraKey], true);
       expect(results, [true]);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'После объединения видна одна актуальная связь без повторной записи',
+    (t) async {
+      const address = 'г. Махачкала, ул. Камалова, 4 «а»';
+      final api = await open(
+        t,
+        small: true,
+        current: 12,
+        result: {
+          'id': 18,
+          'address': address,
+          'location_ids': [5],
+          'merged_count': 1,
+          'match_reason': 'Совпадают код ФИАС и полный адрес',
+          'status': 'unknown',
+        },
+      );
+      expect(find.text('Найден один дом'), findsOneWidget);
+      expect(find.byTooltip('Вперёд на страницу'), findsNothing);
+      expect(find.byTooltip('Назад на страницу'), findsNothing);
+      expect(find.textContaining('УК назначают отдельно'), findsOneWidget);
+      expect(find.textContaining('уже связан с вашей картой'), findsOneWidget);
+      expect(
+        find.textContaining('Совпадают код ФИАС и полный адрес'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'Варианты адреса объединены. История УК сохранена.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Действующая УК в реестре не указана'),
+        findsOneWidget,
+      );
+      await fixture.tap(t, address);
+      expect(find.text('Проверить связь'), findsNothing);
+      await fixture.tap(t, 'Снять связь');
+      expect(find.textContaining('Дом № 18 останется'), findsOneWidget);
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
       expect(t.takeException(), isNull);
     },
   );

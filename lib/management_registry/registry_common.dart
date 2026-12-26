@@ -48,6 +48,7 @@ String _source(dynamic value) => switch (value) {
   'manual' => 'Вручную',
   'revert' => 'Отмена выпуска',
   'merge' => 'Объединение УО',
+  'house_merge' => 'Объединение дублей домов',
   'archive' => 'Архивирование УО',
   _ => _text(value),
 };
