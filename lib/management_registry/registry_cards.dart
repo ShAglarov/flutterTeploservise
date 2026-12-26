@@ -68,7 +68,12 @@ Widget _houseBadges(
   );
 }
 
-Widget _companyBadges(BuildContext context, RegistryData r, bool canSeeLocal) {
+Widget _companyBadges(
+  BuildContext context,
+  RegistryData r,
+  bool canSeeLocal, {
+  String territory = '',
+}) {
   final counts = _map(r['counts']);
   final accent = AppTheme.accent(context);
   final licenseCount =
@@ -80,11 +85,25 @@ Widget _companyBadges(BuildContext context, RegistryData r, bool canSeeLocal) {
     children: [
       if (r['archived'] == true)
         _badge('Архив УО', Theme.of(context).colorScheme.onSurfaceVariant),
+      if (territory.isNotEmpty && _integer(counts['territory']) != null)
+        _badge('$territory · ${counts['territory']}', accent),
       if (_integer(counts['total']) != null)
-        _badge('Домов · ${counts['total']}', accent),
+        _badge(
+          territory.isNotEmpty
+              ? 'Домов по республике · ${counts['total']}'
+              : 'Домов · ${counts['total']}',
+          territory.isNotEmpty
+              ? Theme.of(context).colorScheme.onSurfaceVariant
+              : accent,
+        ),
       if (licenseCount != null) _badge('Лицензий · $licenseCount', accent),
       if (canSeeLocal && _integer(counts['mine']) != null)
-        _badge('На карте · ${counts['mine']}', Colors.teal),
+        _badge(
+          territory.isNotEmpty
+              ? 'Всего на карте · ${counts['mine']}'
+              : 'На карте · ${counts['mine']}',
+          Colors.teal,
+        ),
       if ((_integer(counts['basis_review']) ?? 0) > 0)
         _badge(
           'Основание уточняется · ${counts['basis_review']}',
@@ -140,17 +159,19 @@ class _RegistryRow extends StatelessWidget {
     required this.selected,
     required this.canSeeLocal,
     required this.onTap,
+    this.territory,
   });
   final _Section section;
   final RegistryData row;
   final bool selected;
   final bool canSeeLocal;
   final VoidCallback onTap;
+  final String? territory;
 
   List<Widget> _house(BuildContext context) {
     final h = row;
     final period = _map(h['selected_period']);
-    final territory = _text(h['territory']);
+    final houseTerritory = _text(h['territory']);
     final description = switch (h['status']) {
       'conflict' => 'В источниках указаны разные УК',
       'unknown' => 'На эту дату нет действующего назначения',
@@ -176,7 +197,7 @@ class _RegistryRow extends StatelessWidget {
       _rowMeta(
         context,
         _cardLine([
-          if (!_text(h['address']).contains(territory)) territory,
+          if (!_text(h['address']).contains(houseTerritory)) houseTerritory,
           _doc(h),
           if (h['auto_renew'] == true && h['start'] != null)
             'с ${_date(h['start'])}'
@@ -204,16 +225,21 @@ class _RegistryRow extends StatelessWidget {
 
   List<Widget> _company(BuildContext context) {
     final counts = _map(row['counts']);
+    final byBasis = [
+      for (final basis in _bases.entries)
+        if ((_integer(counts[basis.key]) ?? 0) > 0)
+          '${basis.value} · ${counts[basis.key]}',
+    ];
     return [
-      _companyBadges(context, row, canSeeLocal),
-      _rowMeta(
-        context,
-        _cardLine([
-          for (final basis in _bases.entries)
-            if ((_integer(counts[basis.key]) ?? 0) > 0)
-              '${basis.value} · ${counts[basis.key]}',
-        ]),
-      ),
+      _companyBadges(context, row, canSeeLocal, territory: _text(territory)),
+      if (byBasis.isNotEmpty)
+        _rowMeta(
+          context,
+          _cardLine([
+            if (_text(territory).isNotEmpty) 'По республике',
+            ...byBasis,
+          ]),
+        ),
       _rowMeta(
         context,
         _cardLine([
@@ -387,6 +413,7 @@ class _Detail extends ConsumerStatefulWidget {
     required this.rights,
     this.asOf,
     this.knownAt,
+    this.territory,
     this.editInitially = false,
     this.reviewRequest,
     this.issueId,
@@ -395,7 +422,7 @@ class _Detail extends ConsumerStatefulWidget {
   final _ReviewRequest? reviewRequest;
   final int id;
   final RegistryAccess rights;
-  final String? asOf, knownAt;
+  final String? asOf, knownAt, territory;
   final bool editInitially;
   final int? issueId;
   @override
@@ -425,6 +452,7 @@ class _DetailState extends ConsumerState<_Detail> {
             rights: widget.rights,
             asOf: widget.asOf,
             knownAt: widget.knownAt,
+            territory: widget.territory,
           );
         }
         if (widget.section == _Section.imports) {
@@ -486,6 +514,7 @@ class _DetailState extends ConsumerState<_Detail> {
                     companyId: assigned,
                     asOf: widget.asOf,
                     knownAt: widget.knownAt,
+                    territory: widget.territory,
                   ),
                   child: Row(
                     children: [
@@ -728,11 +757,12 @@ class _CompanyCard extends StatefulWidget {
     required this.canSeeLocal,
     this.asOf,
     this.knownAt,
+    this.territory,
   });
   final RegistryData row;
   final RegistryAccess rights;
   final bool canSeeLocal;
-  final String? asOf, knownAt;
+  final String? asOf, knownAt, territory;
   @override
   State<_CompanyCard> createState() => _CompanyCardState();
 }
@@ -747,6 +777,12 @@ class _CompanyCardState extends State<_CompanyCard> {
       widget.knownAt == null &&
       widget.rights.canEditCompanies &&
       widget.row['revision'] != null;
+
+  @override
+  void didUpdateWidget(covariant _CompanyCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.territory != oldWidget.territory) offset = 0;
+  }
 
   void _showHouses() {
     final heading = _housesHeading.currentContext;
@@ -831,18 +867,25 @@ class _CompanyCardState extends State<_CompanyCard> {
         .where((v) => v.isNotEmpty)
         .toSet();
     final selectedNumber = numbers.contains(license) ? license : '';
+    // The company and its totals are regional. Only its house list is filtered.
+    final city = _text(widget.territory);
     final filtered =
-        selectedNumber.isNotEmpty || state.isNotEmpty || basis.isNotEmpty;
+        city.isNotEmpty ||
+        selectedNumber.isNotEmpty ||
+        state.isNotEmpty ||
+        basis.isNotEmpty;
     final history = _items(r['history']);
     final overview = [
       _panel(
         _text(r['name'], 'Организация № ${r['id']}'),
         [
-          _companyBadges(context, r, widget.canSeeLocal),
+          _companyBadges(context, r, widget.canSeeLocal, territory: city),
           TextButton.icon(
             icon: const Icon(Icons.apartment_rounded, size: 18),
             onPressed: _showHouses,
-            label: const Text('К списку домов'),
+            label: Text(
+              city.isEmpty ? 'К списку домов' : 'К списку домов · $city',
+            ),
           ),
           if (r['full_name'] != null && r['full_name'] != r['name']) ...[
             SelectableText(_text(r['full_name']), style: _muted(context)),
@@ -879,6 +922,7 @@ class _CompanyCardState extends State<_CompanyCard> {
                 companyId: r['merged_into'],
                 asOf: widget.asOf,
                 knownAt: widget.knownAt,
+                territory: widget.territory,
               ),
               child: const Text('Открыть объединённую карточку'),
             ),
@@ -1008,6 +1052,10 @@ class _CompanyCardState extends State<_CompanyCard> {
       KeyedSubtree(
         key: _housesHeading,
         child: _panel('Дома в управлении', [
+          if (city.isNotEmpty) ...[
+            const Text('По всей республике', style: _strong),
+            _gap,
+          ],
           _values(context, {
             'Всего на дату просмотра': counts['total'],
             if (widget.canSeeLocal) 'На моей карте': counts['mine'],
@@ -1015,6 +1063,14 @@ class _CompanyCardState extends State<_CompanyCard> {
             if ((_integer(counts['basis_review']) ?? 0) > 0)
               'Основание уточняется': counts['basis_review'],
           }),
+          if (city.isNotEmpty) ...[
+            const Divider(),
+            _rowMeta(
+              context,
+              'Территория · $city',
+              icon: Icons.location_on_outlined,
+            ),
+          ],
           _filters([
             if (numbers.isNotEmpty)
               _dropdown(
@@ -1066,6 +1122,10 @@ class _CompanyCardState extends State<_CompanyCard> {
           _Load(
             request: registryRequest('/houses', {
               'company_id': r['id'],
+              if (city.isNotEmpty) ...{
+                'territory': city,
+                'territory_exact': true,
+              },
               'limit': 12,
               'offset': offset,
               'as_of': ?widget.asOf,
@@ -1082,7 +1142,9 @@ class _CompanyCardState extends State<_CompanyCard> {
                 children: [
                   if (filtered && response['total'] != null)
                     Text(
-                      'По выбранным условиям · ${response['total']}',
+                      city.isEmpty
+                          ? 'По выбранным условиям · ${response['total']}'
+                          : '$city · домов по фильтру · ${response['total']}',
                       style: _muted(
                         context,
                       ).copyWith(fontWeight: FontWeight.w600),
@@ -1106,6 +1168,7 @@ class _CompanyCardState extends State<_CompanyCard> {
                         houseId: h['id'],
                         asOf: widget.asOf,
                         knownAt: widget.knownAt,
+                        territory: widget.territory,
                       ),
                     ),
                     if (h != items.last) const Divider(height: 1),
@@ -1160,6 +1223,7 @@ class _CompanyCardState extends State<_CompanyCard> {
                 houseId: e['house_id'],
                 asOf: widget.asOf,
                 knownAt: widget.knownAt,
+                territory: widget.territory,
               ),
               child: Text('Открыть дом № ${e['house_id']}'),
             ),

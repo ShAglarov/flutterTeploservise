@@ -139,6 +139,16 @@ void main() {
     final api = fixture.fixture()
       ..on(
         'GET',
+        '$prefix/version',
+        (_) => const FakeReply(200, {
+          'revision': 8,
+          'territory_options': [
+            {'name': 'Каспийск', 'kind': 'city', 'count': 3},
+          ],
+        }),
+      )
+      ..on(
+        'GET',
         '$prefix/houses/export',
         (_) => const FakeReply(200, {'invalid': 'не Excel'}),
       );
@@ -146,9 +156,10 @@ void main() {
     await t.enterText(find.byType(TextField), 'Дербент');
     await t.pump(const Duration(milliseconds: 450));
     await t.pumpAndSettle();
+    await fixture.tap(t, 'Все города');
+    await fixture.tap(t, 'Каспийск');
     await t.tap(find.byTooltip('Фильтры'));
     await t.pumpAndSettle();
-    await t.enterText(find.byType(TextFormField).first, 'Каспийск');
     await fixture.tap(t, 'Все состояния');
     await fixture.tap(t, 'Запланировано управление');
     await fixture.tap(t, 'По адресу');
@@ -169,6 +180,7 @@ void main() {
     final filters = {
       'sort': 'end',
       'territory': 'Каспийск',
+      'territory_exact': true,
       'status': 'future',
       'mine': true,
       'q': 'Дербент',

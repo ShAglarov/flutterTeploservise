@@ -290,6 +290,88 @@ void main() {
     });
   }
 
+  for (final size in [
+    const Size(320, 568),
+    const Size(390, 844),
+    const Size(715, 872),
+    const Size(1360, 950),
+  ]) {
+    testWidgets('Фильтр города, поиск и смена территории на $size', (t) async {
+      final key = await open(
+        t,
+        size,
+        scale: size.width == 320 ? 1.3 : 1,
+        dark: size.width < 500,
+        configure: (api) {
+          api.on('GET', '$_prefix/houses', (request) {
+            final area = request.queryParameters['territory'];
+            return FakeReply(200, {
+              'items': [
+                for (var i = 1; i <= 12; i++)
+                  {
+                    ...fixture.house,
+                    'id': 10 + i,
+                    'territory': area ?? 'Дербент',
+                    'address': '${area ?? "Дербент"}, ул. Лазурная, ${i + 13}',
+                  },
+              ],
+              'total': area == 'Дербент' ? 12 : 42,
+              'revision': 8,
+            });
+          });
+          api.on(
+            'GET',
+            '$_prefix/version',
+            (_) => const FakeReply(200, {
+              'revision': 8,
+              'territory_options': [
+                {'kind': 'city', 'name': 'Буйнакск', 'count': 27},
+                {'kind': 'city', 'name': 'Дербент', 'count': 12},
+                {'kind': 'city', 'name': 'Каспийск', 'count': 30},
+                {'kind': 'city', 'name': 'Махачкала', 'count': 316},
+                {'kind': 'city', 'name': 'Южно-Сухокумск', 'count': 42},
+                {'kind': 'district', 'name': 'Дербентский район', 'count': 5},
+                {'kind': 'other', 'name': 'с. Джалган', 'count': 1},
+              ],
+            }),
+          );
+        },
+      );
+      final suffix = size.width.toInt();
+      await fixture.tap(t, 'Все города');
+      await _capture(t, key, 'city_picker_$suffix');
+      expect(t.takeException(), isNull);
+      await t.enterText(find.byType(TextField).last, 'дерб');
+      if (size.width < 500) {
+        t.view.viewInsets = const FakeViewPadding(bottom: 265);
+      }
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('Каспийск'), findsNothing);
+      await _capture(t, key, 'city_search_$suffix');
+      t.view.resetViewInsets();
+      await t.pumpAndSettle();
+      await fixture.tap(t, 'Дербент');
+      await _capture(t, key, 'city_chosen_$suffix');
+      expect(find.text('Дербент, ул. Лазурная, 14'), findsWidgets);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('registry-city')),
+          matching: find.text('Дербент'),
+        ),
+        findsOneWidget,
+      );
+      await t.tap(find.byKey(const ValueKey('registry-city')));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField).last, 'южно сух');
+      await t.pumpAndSettle();
+      await fixture.tap(t, 'Южно-Сухокумск');
+      expect(find.text('Южно-Сухокумск, ул. Лазурная, 14'), findsWidgets);
+      expect(t.takeException(), isNull);
+      expect(find.text('Южно-Сухокумск'), findsOneWidget);
+    });
+  }
+
   for (final size in [const Size(320, 568), const Size(740, 360)]) {
     testWidgets('Навигация по вкладкам с крупным шрифтом на $size', (t) async {
       final key = await open(t, size, scale: size.width == 320 ? 2 : 1.3);

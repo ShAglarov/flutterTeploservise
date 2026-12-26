@@ -336,6 +336,7 @@ Widget _page(BuildContext context, List<Widget> children) => ListView(
 );
 void _open(
   BuildContext context, {
+  String? territory,
   int? companyId,
   int? houseId,
   int? importId,
@@ -343,10 +344,18 @@ void _open(
   String? asOf,
   String? knownAt,
 }) {
+  final owner = territory == null
+      ? null
+      : ProviderScope.containerOf(
+          context,
+          listen: false,
+        ).read(registryServiceProvider);
   Navigator.push<void>(
     context,
     MaterialPageRoute(
       builder: (_) => ManagementRegistryScreen._detail(
+        territory: territory,
+        territoryOwner: owner,
         companyId: companyId,
         houseId: houseId,
         importId: importId,
@@ -364,7 +373,17 @@ class _Load extends ConsumerWidget {
   final Widget Function(RegistryData) builder;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final provider = registryPageProvider(request);
+    final directory =
+        request.route == '/houses' || request.route == '/organizations';
+    final provider = registryPageProvider(
+      directory
+          ? (
+              route: request.route,
+              parameters: request.parameters,
+              owner: ref.watch(registryServiceProvider),
+            )
+          : request,
+    );
     return ref
         .watch(provider)
         .when(

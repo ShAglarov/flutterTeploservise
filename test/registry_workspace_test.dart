@@ -21,6 +21,97 @@ Future<void> guide(WidgetTester t) async {
 
 void main() {
   testWidgets(
+    'Город сохраняется при смене вкладки, очистке фильтров и поиске с карты',
+    (t) async {
+      final api = fixture.fixture(roles: fixture.operator)
+        ..on(
+          'GET',
+          '$prefix/version',
+          (_) => const FakeReply(200, {
+            'revision': 8,
+            'territory_options': [
+              {'name': 'Дербент', 'kind': 'city', 'count': 100},
+              {'name': 'Каспийск', 'kind': 'city', 'count': 80},
+            ],
+          }),
+        )
+        ..on(
+          'GET',
+          homes,
+          (_) => const FakeReply(200, {
+            'total': 100,
+            'items': [fixture.house],
+          }),
+        );
+      await fixture.mount(t, api, width: 715);
+      await t.tap(find.byTooltip('Вперёд на страницу'));
+      await t.pumpAndSettle();
+      await fixture.tap(t, 'Все города');
+      await fixture.tap(t, 'Дербент');
+      Map<String, dynamic> params(String route) => api.requests
+          .lastWhere((r) => r.uri.path == '$prefix/$route')
+          .queryParameters;
+      expect(params('houses')['offset'], 0);
+      expect(params('houses')['territory'], 'Дербент');
+      await fixture.tap(t, 'Организации');
+      expect(params('organizations')['territory'], 'Дербент');
+      await fixture.tap(t, 'Загрузки');
+      expect(params('imports').containsKey('territory'), isFalse);
+      await fixture.tap(t, 'Дома');
+      await fixture.tap(t, 'Моя карта');
+      await t.tap(find.byTooltip('Фильтры'));
+      await t.pumpAndSettle();
+      await fixture.tap(t, 'Сбросить');
+      expect(params('houses')['territory'], 'Дербент');
+      expect(params('houses').containsKey('mine'), isFalse);
+      await guide(t);
+      await fixture.tap(t, 'Показать дома моей карты');
+      expect(params('houses')['mine'], true);
+      expect(params('houses')['territory'], 'Дербент');
+      await t.tap(find.byKey(const ValueKey('registry-city')));
+      await t.pumpAndSettle();
+      await fixture.tap(t, 'Каспийск');
+      expect(params('houses')['territory'], 'Каспийск');
+      expect(params('houses')['mine'], true);
+      expect(api.requests.every((r) => r.method == 'GET'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'Пустой городской список позволяет изменить город, отмена сохраняет выбор',
+    (t) async {
+      final api = fixture.fixture()
+        ..on(
+          'GET',
+          '$prefix/version',
+          (_) => const FakeReply(200, {
+            'revision': 8,
+            'territory_options': [
+              {'name': 'Дербент', 'kind': 'city', 'count': 1},
+            ],
+          }),
+        )
+        ..on(
+          'GET',
+          homes,
+          (r) => r.queryParameters.containsKey('territory')
+              ? const FakeReply(200, {'total': 0, 'items': []})
+              : FakeReply(200, fixture.page(fixture.house)),
+        );
+      await fixture.mount(t, api, width: 390);
+      await fixture.tap(t, 'Все города');
+      await fixture.tap(t, 'Дербент');
+      await fixture.tap(t, 'Выбрать другой город');
+      await t.tap(find.byType(CloseButton).last);
+      await t.pumpAndSettle();
+      expect(find.text('Дербент'), findsOneWidget);
+      await fixture.tap(t, 'Выбрать другой город');
+      await fixture.tap(t, 'Все города');
+      expect(find.text('ул. Лазурная, 14'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'Читатель без карты видит только доступные задачи и может найти УК',
     (t) async {
       final api = fixture.fixture();

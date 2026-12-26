@@ -127,11 +127,15 @@ final registryRevisionProvider = FutureProvider.autoDispose<RegistryData>((
   return ref.watch(registryServiceProvider).get('/version');
 });
 
-typedef RegistryRequest = ({String route, String parameters});
+typedef RegistryRequest = ({
+  String route,
+  String parameters,
+  RegistryService? owner,
+});
 RegistryRequest registryRequest(
   String route, [
   RegistryData query = const {},
-]) => (route: route, parameters: jsonEncode(query));
+]) => (route: route, parameters: jsonEncode(query), owner: null);
 
 final registryPageProvider = FutureProvider.autoDispose
     .family<RegistryData, RegistryRequest>((ref, request) async {
@@ -139,6 +143,11 @@ final registryPageProvider = FutureProvider.autoDispose
         throw StateError('Нет связи с сервером');
       }
       final service = ref.watch(registryServiceProvider);
+      // An old listener can recompute before its workspace is disposed.
+      // Never replay the previous user's directory filters in a new session.
+      if (request.owner != null && !identical(request.owner, service)) {
+        return const {};
+      }
       ref.watch(
         registryAccessProvider.select(
           (v) => (v.value?.version, v.value?.canWrite),

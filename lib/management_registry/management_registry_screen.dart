@@ -5,7 +5,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../database/offline_identity.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../screens/address_compare_screen.dart'
@@ -29,6 +31,7 @@ part 'registry_history.dart';
 part 'registry_curation.dart';
 part 'registry_monitor.dart';
 part 'registry_workspace.dart';
+part 'registry_city.dart';
 
 enum _Section {
   houses('Дома', Icons.apartment_rounded),
@@ -99,6 +102,8 @@ class ManagementRegistryScreen extends ConsumerWidget {
     int? companyId,
     this.editInitially = false,
   }) : _companyId = companyId,
+       _territory = null,
+       _territoryOwner = null,
        _reviewRequest = null,
        _knownAt = null,
        _importId = null,
@@ -106,6 +111,8 @@ class ManagementRegistryScreen extends ConsumerWidget {
        _asOf = null;
   const ManagementRegistryScreen._detail({
     this.houseId,
+    String? territory,
+    RegistryService? territoryOwner,
     int? companyId,
     int? importId,
     _ReviewRequest? reviewRequest,
@@ -113,6 +120,8 @@ class ManagementRegistryScreen extends ConsumerWidget {
     String? asOf,
     String? knownAt,
   }) : _companyId = companyId,
+       _territory = territory,
+       _territoryOwner = territoryOwner,
        _reviewRequest = reviewRequest,
        _importId = importId,
        _issueId = issueId,
@@ -124,7 +133,8 @@ class ManagementRegistryScreen extends ConsumerWidget {
   final _ReviewRequest? _reviewRequest;
   final bool editInitially;
   final int? _companyId, _importId, _issueId;
-  final String? _asOf, _knownAt;
+  final String? _asOf, _knownAt, _territory;
+  final RegistryService? _territoryOwner;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -148,6 +158,8 @@ class _WorkspaceState extends ConsumerState<_Workspace>
   Timer? debounce, refresh;
   String q = '';
   String? asOf, knownAt, basis, status, territory, legalForm;
+  String? _cityKey;
+  bool _restoringCity = false;
   String sort = 'address';
   int days = 30;
   String category = '', issueState = 'open';
@@ -174,7 +186,6 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     if (section.directory && knownAt != null)
       'Было известно на ${_date(knownAt)}',
     if (mine && local) 'На моей карте',
-    ?territory,
     ?states[status],
     if (section == _Section.houses && status == 'expiring')
       'Ближайшие дни · $days',
@@ -193,6 +204,15 @@ class _WorkspaceState extends ConsumerState<_Workspace>
         : _Section.houses;
     asOf = widget.screen._asOf;
     knownAt = widget.screen._knownAt;
+    if (widget.screen._territoryOwner == ref.read(registryServiceProvider)) {
+      territory = widget.screen._territory;
+    }
+    final identity = ref.read(offlineIdentityProvider);
+    if (directId == null && identity.user != null) {
+      _cityKey = 'management_registry_city_v1_${identity.folder}';
+      _restoringCity = true;
+      unawaited(_restoreCity(_cityKey!));
+    }
     refresh = Timer.periodic(const Duration(seconds: 45), (_) {
       if (mounted &&
           ModalRoute.of(context)?.isCurrent == true &&
@@ -240,7 +260,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       q = '';
       search.clear();
       if (!value.directory) {
-        basis = status = territory = null;
+        basis = status = null;
         legalForm = null;
         sort = 'address';
         mine = false;
@@ -275,7 +295,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       q = search.text.trim();
       category = '';
       issueState = 'open';
-      basis = status = territory = legalForm = knownAt = asOf = null;
+      basis = status = legalForm = knownAt = asOf = null;
       sort = 'address';
       days = 30;
       mine = onlyMine && local;
@@ -283,6 +303,59 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       selected = chosenRevision = null;
       offset = 0;
     });
+  }
+
+  Future<void> _restoreCity(String key) async {
+    String? saved;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      saved = prefs.getString(key)?.trim();
+    } catch (_) {
+      // The registry can still be used with browser storage disabled.
+      if (mounted) _toast(context, 'Не удалось прочитать сохранённый город.');
+    }
+    if (!mounted) return;
+    setState(() {
+      territory = saved == null || saved.isEmpty ? null : saved;
+      _restoringCity = false;
+    });
+  }
+
+  Future<void> _chooseCity() async {
+    searchFocus.unfocus();
+    final service = ref.read(registryServiceProvider);
+    final choice = await _dialog<String>(
+      context,
+      _RegistryCityPicker(current: territory),
+    );
+    // A dismissed dialog has no result. Only the explicit "all" option clears the city.
+    if (!mounted ||
+        choice == null ||
+        (territory ?? '') == choice ||
+        ref.read(registryServiceProvider) != service) {
+      return;
+    }
+    final key = _cityKey;
+    setState(() {
+      territory = choice.isEmpty ? null : choice;
+      offset = 0;
+      selected = null;
+    });
+    if (key == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = choice.isEmpty
+          ? await prefs.remove(key)
+          : await prefs.setString(key, choice);
+      if (!saved) throw StateError('City preference was not saved');
+    } catch (_) {
+      if (mounted) {
+        _toast(
+          context,
+          'Город выбран, но сохранить его для следующего входа не удалось.',
+        );
+      }
+    }
   }
 
   void _toggleMap() {
@@ -365,7 +438,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       }
       return;
     }
-    var city = territory ?? '', b = basis, s = status, m = mine;
+    var b = basis, s = status, m = mine;
     var form = legalForm ?? '', order = sort, knowledge = knownAt;
     var window = days;
     final result = await showDialog<bool>(
@@ -379,13 +452,11 @@ class _WorkspaceState extends ConsumerState<_Workspace>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  TextFormField(
-                    initialValue: city,
-                    onChanged: (v) => city = v,
-                    decoration: const InputDecoration(
-                      labelText: 'Город или муниципалитет',
+                  if (territory != null)
+                    Text(
+                      'Город или район · $territory. Сброс фильтров сохранит этот выбор.',
+                      style: _muted(context),
                     ),
-                  ),
                   _dropdown('Основание', b ?? '', {
                     '': 'Все основания',
                     ..._bases,
@@ -466,7 +537,6 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     );
     if (result != null && mounted) {
       setState(() {
-        territory = result && city.trim().isNotEmpty ? city.trim() : null;
         status = result && states.containsKey(s) ? s : null;
         basis = result && _bases.containsKey(b) ? b : null;
         mine = result && m;
@@ -490,6 +560,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       if (mine && local) 'mine': true,
       'basis': ?basis,
       'territory': ?territory,
+      if (territory != null) 'territory_exact': true,
       'status': ?status,
       if (section == _Section.houses && status == 'expiring') 'days': days,
       'as_of': ?asOf,
@@ -506,13 +577,10 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     filters['as_of'] ??=
         ref.read(registryRevisionProvider).value?['date'] ?? _today();
     try {
-      await _exportHouses(
-        context,
-        ref,
-        filters,
-        activeFilters,
-        () => setState(() => exporting = true),
-      );
+      await _exportHouses(context, ref, filters, [
+        ?territory,
+        ...activeFilters,
+      ], () => setState(() => exporting = true));
     } finally {
       if (mounted) setState(() => exporting = false);
     }
@@ -656,6 +724,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     if (directId != null) {
                       return _Detail(
                         section: section,
+                        territory: territory,
                         id: directId!,
                         reviewRequest: widget.screen._reviewRequest,
                         rights: rights,
@@ -665,6 +734,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                         issueId: widget.screen._issueId,
                       );
                     }
+                    if (_restoringCity) return _busy();
                     final version = snapshot.value;
                     final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
                     return LayoutBuilder(
@@ -699,7 +769,18 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                                     children: [
                                       if (!typing)
                                         _navigation(tabs, rights, version),
-                                      if (!typing && box.maxHeight >= 600)
+                                      if (!typing && section.directory)
+                                        _CityBar(
+                                          current: territory,
+                                          onPressed: _chooseCity,
+                                          hint: _hint(
+                                            context,
+                                            rights,
+                                            version,
+                                            wide,
+                                          ),
+                                        )
+                                      else if (!typing && box.maxHeight >= 600)
                                         _hint(context, rights, version, wide),
                                       _toolbar(
                                         permissions,
@@ -839,8 +920,8 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       child: LayoutBuilder(
         builder: (context, box) {
           final space = box.maxWidth / scale;
-          final labels = space >= 690;
-          final inlineAction = space >= 530;
+          final labels = space >= (canAdd ? 805 : 690);
+          final inlineAction = space >= (canAdd ? 655 : 530);
           final small = space < 460;
           final action = canAdd
               ? Tooltip(
@@ -1056,12 +1137,13 @@ class _WorkspaceState extends ConsumerState<_Workspace>
         final rows = _items(response['items']);
         final total = _integer(response['total']) ?? rows.length;
         if (rows.isEmpty) {
+          final inCity = section.directory && territory != null;
           final filtered =
               q.isNotEmpty ||
               activeFilters.isNotEmpty ||
               (section.directory && asOf != null);
           return _empty(
-            filtered
+            filtered || inCity
                 ? 'Совпадений нет'
                 : switch (section) {
                     _Section.houses => 'Домов пока нет',
@@ -1069,7 +1151,13 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     _Section.imports => 'Загрузок пока нет',
                     _Section.issues => 'Открытых вопросов нет',
                   },
-            filtered
+            inCity
+                ? (mine && local
+                      ? 'На вашей карте нет подходящих записей для «$territory». Снимите ограничение «Моя карта» или выберите другой город.'
+                      : filtered
+                      ? 'Для «$territory» таких записей нет. Измените запрос или выберите другой город.'
+                      : 'Для «$territory» пока нет записей. Выберите другой город или все города.')
+                : filtered
                 ? (mine && local && section.directory
                       ? 'Среди домов вашей карты таких записей нет. Попробуйте поиск по всей республике.'
                       : 'Попробуйте более короткий запрос или снимите ограничения.')
@@ -1082,7 +1170,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                       'Все открытые вопросы разобраны. Закрытые можно найти через фильтры.',
                     _ => 'Записи появятся после публикации реестра.',
                   },
-            icon: filtered ? Icons.search_off_rounded : section.icon,
+            icon: filtered || inCity ? Icons.search_off_rounded : section.icon,
             action: offset > 0
                 ? TextButton(
                     onPressed: () => setState(() => offset = 0),
@@ -1093,9 +1181,16 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     onPressed: mine && local ? _toggleMap : () => _startOver(),
                     child: Text(
                       mine && local
-                          ? 'Вся республика'
+                          ? (inCity
+                                ? 'Снять ограничение «Моя карта»'
+                                : 'Вся республика')
                           : 'Сбросить поиск и фильтры',
                     ),
+                  )
+                : inCity
+                ? OutlinedButton(
+                    onPressed: _chooseCity,
+                    child: const Text('Выбрать другой город'),
                   )
                 : null,
           );
@@ -1187,6 +1282,9 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     final row = rows[index];
                     final id = _integer(row['id'])!;
                     final card = _RegistryRow(
+                      territory: section == _Section.organizations
+                          ? territory
+                          : null,
                       canSeeLocal: local,
                       section: section,
                       row: row,
@@ -1206,6 +1304,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                                 ? id
                                 : null,
                             importId: section == _Section.imports ? id : null,
+                            territory: section.directory ? territory : null,
                             asOf: section.directory ? asOf : null,
                             knownAt: section.directory ? knownAt : null,
                           );
@@ -1265,8 +1364,15 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                       revision: current,
                     )
                   : _Detail(
-                      key: ValueKey((section, item['id'], asOf, knownAt)),
+                      key: ValueKey((
+                        section,
+                        item['id'],
+                        asOf,
+                        knownAt,
+                        territory,
+                      )),
                       section: section,
+                      territory: section.directory ? territory : null,
                       id: item['id'],
                       rights: rights,
                       asOf: section.directory ? asOf : null,
