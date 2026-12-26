@@ -81,9 +81,15 @@ void main() {
       }
       await t.tap(find.text('История'));
       await t.pumpAndSettle();
+      expect(find.text('Управление домом'), findsNothing);
+      expect(find.text('Сравнить версию 8 с предыдущей'), findsOneWidget);
+      await fixture.tap(t, 'Записи об управлении домами · 11');
       expect(find.text('Управление домом'), findsNWidgets(10));
       expect(find.text('Сравнить версию 8 с предыдущей'), findsOneWidget);
-      await t.tap(find.byTooltip('Вперёд на страницу'));
+      final next = find.byTooltip('Вперёд на страницу');
+      await t.ensureVisible(next);
+      await t.pumpAndSettle();
+      await t.tap(next);
       await t.pumpAndSettle();
       expect(find.text('Карточка дома № 11'), findsOneWidget);
       expect(find.text('Управление домом'), findsOneWidget);

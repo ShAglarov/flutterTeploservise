@@ -2,7 +2,7 @@ part of 'management_registry_screen.dart';
 
 enum _CompanyTab {
   houses('Дома', Icons.apartment_rounded),
-  licenses('Лицензии', Icons.workspace_premium_outlined),
+  licenses('Лицензии', Icons.description_outlined),
   profile('Реквизиты', Icons.badge_outlined),
   history('История', Icons.history_rounded);
 
@@ -632,13 +632,14 @@ class _CompanyCardState extends State<_CompanyCard> {
 
   Widget _history(BuildContext context) {
     final history = _items(widget.row['history']);
-    // One import can change hundreds of houses at once. Keep the pager
-    // bounded and show the source and comparison once per release on a page.
-    final groups = <int?, List<RegistryData>>{};
-    final start = historyOffset >= history.length ? 0 : historyOffset;
-    for (final e in history.skip(start).take(10)) {
-      (groups[_integer(e['revision'])] ??= []).add(e);
+    // Page releases, not rows. Hundreds of assignments in one file
+    // should not obscure the next change of company details.
+    final grouped = <int?, List<RegistryData>>{};
+    for (final e in history) {
+      (grouped[_integer(e['revision'])] ??= []).add(e);
     }
+    final start = historyOffset >= grouped.length ? 0 : historyOffset;
+    final page = grouped.values.skip(start).take(10).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -646,15 +647,15 @@ class _CompanyCardState extends State<_CompanyCard> {
         _gap,
         if (history.isEmpty)
           Text('Изменения не зарегистрированы.', style: _muted(context)),
-        if (history.length > 10)
+        if (grouped.length > 10)
           _Pager(
-            total: history.length,
+            total: grouped.length,
             offset: start,
             limit: 10,
             onPage: (o) => setState(() => historyOffset = o),
           ),
-        for (final entries in groups.values) ...[
-          if (entries != groups.values.first) const Divider(height: 32),
+        for (final entries in page) ...[
+          if (entries != page.first) const Divider(height: 32),
           _release(context, entries),
         ],
       ],
@@ -664,6 +665,17 @@ class _CompanyCardState extends State<_CompanyCard> {
   Widget _release(BuildContext context, List<RegistryData> entries) {
     final r = widget.row;
     final head = entries.first;
+    final changes = <String, List<RegistryData>>{};
+    for (final e in entries) {
+      final kind = e['house_id'] != null
+          ? 'Записи об управлении домами'
+          : switch (e['description']) {
+              'Лицензия' => 'Изменения лицензий',
+              'Сводка' => 'Сводки по территориям',
+              _ => _text(e['description'], 'Изменения'),
+            };
+      (changes[kind] ??= []).add(e);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -674,35 +686,16 @@ class _CompanyCardState extends State<_CompanyCard> {
           ]),
           style: _strong.copyWith(color: _accentText(context)),
         ),
-        for (final e in entries) ...[
-          const SizedBox(height: 12),
-          Text(switch (e['description']) {
-            'Реквизиты УО' => 'Реквизиты организации',
-            _ => _text(e['description'], 'Версия ${e['revision']}'),
-          }, style: _strong),
-          _rowMeta(
-            context,
-            _cardLine([
-              _text(_bases[e['basis']]),
-              _doc(e),
-              _period(e),
-              if (_text(e['as_of']).isNotEmpty)
-                'Сведения на ${_date(e['as_of'])}',
-              _text(e['reason']),
-            ]),
-          ),
-          if (e['house_id'] != null)
-            TextButton(
-              onPressed: () => _open(
-                context,
-                houseId: e['house_id'],
-                asOf: widget.asOf,
-                knownAt: widget.knownAt,
-                territory: widget.territory,
-              ),
-              child: Text('Карточка дома № ${e['house_id']}'),
+        for (final group in changes.entries)
+          if (group.value.length == 1)
+            _event(context, group.value.single)
+          else
+            _ChangeGroup(
+              key: ValueKey((head['revision'], group.key)),
+              title: group.key,
+              rows: group.value,
+              buildRow: _event,
             ),
-        ],
         if ((_integer(head['revision']) ?? 0) > 0)
           TextButton.icon(
             onPressed: () => _dialog<void>(
@@ -719,6 +712,38 @@ class _CompanyCardState extends State<_CompanyCard> {
       ],
     );
   }
+
+  Widget _event(BuildContext context, RegistryData e) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const SizedBox(height: 12),
+      Text(switch (e['description']) {
+        'Реквизиты УО' => 'Реквизиты организации',
+        _ => _text(e['description'], 'Версия ${e['revision']}'),
+      }, style: _strong),
+      _rowMeta(
+        context,
+        _cardLine([
+          _text(_bases[e['basis']]),
+          _doc(e),
+          _period(e),
+          if (_text(e['as_of']).isNotEmpty) 'Сведения на ${_date(e['as_of'])}',
+          _text(e['reason']),
+        ]),
+      ),
+      if (e['house_id'] != null)
+        TextButton(
+          onPressed: () => _open(
+            context,
+            houseId: e['house_id'],
+            asOf: widget.asOf,
+            knownAt: widget.knownAt,
+            territory: widget.territory,
+          ),
+          child: Text('Карточка дома № ${e['house_id']}'),
+        ),
+    ],
+  );
 
   static const _statuses = {
     '': 'Действующие дома',
@@ -1131,6 +1156,49 @@ class _CompanyCardState extends State<_CompanyCard> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ChangeGroup extends StatefulWidget {
+  const _ChangeGroup({
+    super.key,
+    required this.title,
+    required this.rows,
+    required this.buildRow,
+  });
+  final String title;
+  final List<RegistryData> rows;
+  final Widget Function(BuildContext, RegistryData) buildRow;
+
+  @override
+  State<_ChangeGroup> createState() => _ChangeGroupState();
+}
+
+class _ChangeGroupState extends State<_ChangeGroup> {
+  int offset = 0;
+  static const limit = 10;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = widget.rows;
+    final start = offset >= rows.length ? 0 : offset;
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      title: Text('${widget.title} · ${rows.length}', style: _strong),
+      children: [
+        if (rows.length > limit)
+          _Pager(
+            offset: start,
+            limit: limit,
+            total: rows.length,
+            label: 'Записи',
+            onPage: (value) => setState(() => offset = value),
+          ),
+        for (final row in rows.skip(start).take(limit))
+          widget.buildRow(context, row),
+      ],
     );
   }
 }
