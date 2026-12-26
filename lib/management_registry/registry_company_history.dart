@@ -64,6 +64,310 @@ String _historyAddress(RegistryData row) {
       : address;
 }
 
+bool _hasNextCompany(RegistryData row) =>
+    _periodState(row) == 'ended' &&
+    const {'transfer', 'gap'}.contains(_map(row['successor'])['status']);
+
+// One chronological line per effective interval. Never extend a document
+// through a gap, and never describe a disputed day as a handover.
+Widget _managementSteps(
+  BuildContext context,
+  List<RegistryData> chain,
+  _CompanyCard company,
+) {
+  final day = _date(company.row['history_as_of'] ?? company.asOf);
+  final today = company.asOf == null && company.knownAt == null;
+  final accent = _accentText(context);
+  final muted = _muted(context);
+  final ownId = _integer(company.row['id']);
+
+  Widget step(int index) {
+    final item = chain[index];
+    final previous = index == 0 ? null : chain[index - 1];
+    final last = index == chain.length - 1;
+    final id = _integer(item['company_id']);
+    final known = id != null;
+    final other = known && id != ownId;
+    final conflict = item['status'] == 'conflict';
+    final warning = conflict || item['missing'] == true;
+    final active = last && known;
+    final start = _date(item['start']);
+    final end = _date(item['end'], end: true);
+    final name = _text(item['company_name'], 'Название УК не указано');
+    final priorId = _integer(previous?['company_id']);
+    final label = switch (item['status']) {
+      'conflict' => 'Указаны разные УК',
+      'unknown' =>
+        last
+            ? 'Следующая УК в реестре не указана'
+            : 'В реестре нет данных об УК',
+      _ when index == 0 => '',
+      _ when priorId == id => 'Продолжила управление',
+      _ when priorId == null => 'Далее в реестре —',
+      _ => 'Управление перешло к',
+    };
+    final evidence = [
+      if (item['status'] == 'basis_review') 'Основание уточняется',
+      if (item['basis'] != null) _historyDocument(item),
+      if (item['prolonged'] == true) 'Временное управление продлено',
+      if (item['missing'] == true) 'Нет подтверждения в последней выгрузке',
+      if (conflict)
+        _items(item['companies']).map((c) => _text(c['name'])).join(' / '),
+    ];
+    final color = warning
+        ? AppTheme.orange(context)
+        : active
+        ? Theme.of(context).brightness == Brightness.dark
+              ? Colors.tealAccent
+              : Colors.teal.shade800
+        : other
+        ? accent
+        : muted.color;
+    final body = Padding(
+      padding: EdgeInsets.only(top: 6, bottom: last ? 1 : 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            warning
+                ? Icons.warning_amber_rounded
+                : active
+                ? Icons.check_circle_rounded
+                : index == 0
+                ? Icons.apartment_rounded
+                : Icons.arrow_downward_rounded,
+            color: color,
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 3,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (label.isNotEmpty)
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.35,
+                          color: known ? null : color,
+                        ),
+                      ),
+                    if (known)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              name,
+                              style: _strong.copyWith(
+                                fontSize: 14,
+                                color: other ? accent : null,
+                              ),
+                            ),
+                          ),
+                          if (other) ...[
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.open_in_new_rounded,
+                              size: 14,
+                              color: accent,
+                            ),
+                          ],
+                        ],
+                      ),
+                    if (active)
+                      _badge(
+                        today ? 'Управляет сегодня' : 'Управляет на $day',
+                        Colors.teal,
+                      ),
+                  ],
+                ),
+                _rowMeta(
+                  context,
+                  _cardLine([
+                    [
+                      if (start.isNotEmpty)
+                        known && !last ? 'Управляла с $start' : 'С $start',
+                      if (end.isNotEmpty) 'по $end',
+                    ].join(' '),
+                    ...evidence,
+                  ]),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!other) return body;
+    return Semantics(
+      button: true,
+      container: true,
+      child: Tooltip(
+        message: 'Открыть организацию «$name»',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => _open(
+            context,
+            companyId: id,
+            asOf: company.asOf,
+            knownAt: company.knownAt,
+            territory: company.territory,
+          ),
+          child: body,
+        ),
+      ),
+    );
+  }
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [for (var i = 0; i < chain.length; i++) step(i)],
+  );
+}
+
+// Only a confirmed registry house can establish a succession. A second
+// address card is a link for comparison, never a link to a presumed successor.
+Widget _succession(
+  BuildContext context,
+  RegistryData event,
+  _CompanyCard card,
+) {
+  final next = _map(event['successor']);
+  if (_periodState(event) != 'ended' || next.isEmpty) {
+    return const SizedBox.shrink();
+  }
+  final status = next['status'];
+  final hint = status == 'unknown'
+      ? _map(event['address_hint'])
+      : <String, dynamic>{};
+  final candidate = hint.isNotEmpty;
+  final target = candidate ? hint : next;
+  final start = _date(target['start']);
+  final name = _text(target['company_name']);
+  final id = _integer(target[candidate ? 'house_id' : 'company_id']);
+  if (status == 'conflict') {
+    return _rowMeta(
+      context,
+      'На $start указаны разные УК. Нужна проверка.',
+      icon: Icons.warning_amber_rounded,
+    );
+  }
+  if (status == 'same') {
+    final boundary = _text(event['effective_end'] ?? event['end']);
+    return _rowMeta(
+      context,
+      _text(next['start']).compareTo(boundary) > 0
+          ? 'С $start снова указана эта же организация'
+          : 'Эта же организация продолжила управление',
+      icon: Icons.subdirectory_arrow_right_rounded,
+    );
+  }
+  if (name.isEmpty || start.isEmpty || id == null) {
+    return _rowMeta(
+      context,
+      'Следующая УК в реестре не указана',
+      icon: Icons.subdirectory_arrow_right_rounded,
+    );
+  }
+  final label = switch (status) {
+    'transfer' => 'С $start управление перешло к',
+    'gap' => 'Следующая запись с $start —',
+    'overlap' => 'С $start также указана',
+    _ => 'В другой карточке с $start —',
+  };
+  final note = _cardLine([
+    if (status == 'gap') 'Между записями есть перерыв в данных.',
+    if (candidate) 'Адрес совпадает. Переход не подтверждён.',
+    if (status == 'overlap')
+      'Периоды пересекаются. Дата перехода требует проверки.',
+    if (next['basis_review'] == true) 'Основание уточняется',
+    if (next['missing'] == true) 'Нет подтверждения в последней выгрузке',
+  ]);
+  final accent = _accentText(context);
+  final warning = candidate || status == 'overlap';
+  return Semantics(
+    container: true,
+    button: true,
+    child: Tooltip(
+      message: candidate
+          ? 'Сверить адрес в другой карточке дома'
+          : 'Открыть организацию «$name»',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () => _open(
+          context,
+          houseId: candidate ? id : null,
+          companyId: candidate ? null : id,
+          asOf: card.asOf,
+          knownAt: card.knownAt,
+          territory: card.territory,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                warning
+                    ? Icons.warning_amber_rounded
+                    : Icons.subdirectory_arrow_right_rounded,
+                size: 18,
+                color: warning ? AppTheme.orange(context) : accent,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 2,
+                      children: [
+                        Text(
+                          label,
+                          style: const TextStyle(fontSize: 14, height: 1.35),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                name,
+                                style: _strong.copyWith(
+                                  fontSize: 14,
+                                  color: accent,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.open_in_new_rounded,
+                              size: 14,
+                              color: accent,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    if (note.isNotEmpty) _rowMeta(context, note),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 int _compareEvents(RegistryData a, RegistryData b) {
   final priority = _periodLabels.keys.toList();
   final order = priority
@@ -122,36 +426,60 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
     final facts = history
         .where((r) => _integer(r['house_id']) != null)
         .toList();
-    final journal = _CompanyUpdates(row: card.row, openHouse: widget.openHouse);
+    final journal = _CompanyUpdates(company: card, openHouse: widget.openHouse);
     if (facts.isEmpty) return journal;
     final city = _text(card.territory);
     final scoped =
         city.isNotEmpty && facts.any((e) => e.containsKey('territory_label'));
     final date = _date(card.row['history_as_of'] ?? card.asOf);
     final groups = <int, List<RegistryData>>{};
+    final chains = <int, List<RegistryData>>{};
     for (final event in facts) {
       if (scoped && !_regional && event['territory_label'] != city) continue;
-      (groups[_integer(event['house_id'])!] ??= []).add(event);
+      final id = _integer(event['house_id'])!;
+      (groups[id] ??= []).add(event);
+      if (event['management_chain'] != null) {
+        chains[id] = _items(event['management_chain']);
+      }
     }
+    List<RegistryData> chainFor(List<RegistryData> rows) =>
+        chains[_integer(rows.first['house_id'])] ?? const [];
+    bool hasNext(List<RegistryData> rows) =>
+        _hasNextCompany(rows.first) ||
+        chainFor(rows).any(
+          (s) => s['company_id'] != null && s['company_id'] != card.row['id'],
+        );
     final counts = <String, int>{};
     for (final group in groups.values) {
       group.sort(_compareEvents);
       counts.update(_periodState(group.first), (v) => v + 1, ifAbsent: () => 1);
+      if (hasNext(group)) {
+        counts.update('next', (v) => v + 1, ifAbsent: () => 1);
+      }
     }
     final status = counts.containsKey(_status) ? _status : '';
     final terms = _normalize(_search.text).split(' ');
     final result =
         groups.values.where((group) {
-          if (status.isNotEmpty && _periodState(group.first) != status) {
+          if (status == 'next'
+              ? !hasNext(group)
+              : status.isNotEmpty && _periodState(group.first) != status) {
             return false;
           }
           final haystack = _normalize(_historyAddress(group.first));
           // A search for house 3 should not also return 13 and 30.
-          return terms.every(
+          bool matches(String text) => terms.every(
             (term) => int.tryParse(term) != null
-                ? haystack.split(' ').contains(term)
-                : haystack.contains(term),
+                ? text.split(' ').contains(term)
+                : text.contains(term),
           );
+          return matches(haystack) ||
+              (terms.any((term) => int.tryParse(term) == null) &&
+                  [_map(group.first['successor']), ...chainFor(group)].any(
+                    (s) =>
+                        s['company_id'] != card.row['id'] &&
+                        matches(_normalize(_text(s['company_name']))),
+                  ));
         }).toList()..sort((a, b) {
           final x = _periodState(a.first), y = _periodState(b.first);
           if (x != y) return _compareEvents(a.first, b.first);
@@ -163,6 +491,8 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
       for (final label in _periodLabels.entries)
         if (counts.containsKey(label.key))
           label.key: '${label.value} · ${counts[label.key]}',
+      if (counts.containsKey('next'))
+        'next': 'Известна следующая УК · ${counts['next']}',
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -236,7 +566,7 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
           textInputAction: TextInputAction.search,
           onChanged: (_) => setState(() => _offset = 0),
           decoration: InputDecoration(
-            hintText: 'Улица или номер дома',
+            hintText: 'Адрес или название УК',
             hintMaxLines: 1,
             isDense: true,
             prefixIcon: const Icon(Icons.search_rounded, size: 21),
@@ -255,7 +585,7 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
           Text(
             groups.isEmpty
                 ? 'В этом городе нет записей. Выберите «Все города».'
-                : 'Адрес не найден. Попробуйте другую улицу или смените фильтр.',
+                : 'Ничего не найдено. Проверьте адрес, название УК или смените фильтр.',
             style: _muted(context),
           ),
         ] else ...[
@@ -268,14 +598,18 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
           ),
           for (final rows in result.skip(offset).take(_limit)) ...[
             const Divider(height: 1),
-            _house(context, rows),
+            _house(context, rows, chainFor(rows)),
           ],
         ],
       ],
     );
   }
 
-  Widget _house(BuildContext context, List<RegistryData> rows) {
+  Widget _house(
+    BuildContext context,
+    List<RegistryData> rows,
+    List<RegistryData> chain,
+  ) {
     final event = rows.first;
     final id = _integer(event['house_id'])!;
     final state = _periodState(event);
@@ -311,6 +645,11 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
                       children: [
                         LayoutBuilder(
                           builder: (context, box) {
+                            // The chronology already identifies the current manager.
+                            // An additional "ended" badge here could refer to the house.
+                            if (chain.length > 1 && state != 'future') {
+                              return address;
+                            }
                             if (box.maxWidth <
                                 430 *
                                     MediaQuery.textScalerOf(context).scale(1)) {
@@ -337,18 +676,32 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
                             );
                           },
                         ),
-                        if (dates.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 5),
-                            child: Text(
-                              dates,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                height: 1.35,
+                        if (chain.length > 1) ...[
+                          _managementSteps(context, chain, widget.company),
+                          if (state == 'future')
+                            _rowMeta(
+                              context,
+                              _cardLine([dates, _historyDocument(event)]),
+                            ),
+                          for (final row in rows)
+                            if (row['address_hint'] != null &&
+                                row['effective_end'] == chain.last['start'])
+                              _succession(context, row, widget.company),
+                        ] else ...[
+                          if (dates.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 5),
+                              child: Text(
+                                dates,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  height: 1.35,
+                                ),
                               ),
                             ),
-                          ),
-                        _rowMeta(context, _historyDocument(event)),
+                          _rowMeta(context, _historyDocument(event)),
+                          _succession(context, event, widget.company),
+                        ],
                       ],
                     ),
                   ),
@@ -369,14 +722,18 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
             key: ValueKey(id),
             title: 'Все записи по этому дому',
             rows: rows,
-            buildRow: (ctx, e) => _factDetail(ctx, e),
+            buildRow: (ctx, e) => _factDetail(ctx, e, widget.company),
           ),
       ],
     );
   }
 }
 
-Widget _factDetail(BuildContext context, RegistryData event) {
+Widget _factDetail(
+  BuildContext context,
+  RegistryData event,
+  _CompanyCard company,
+) {
   final date = _publicationTime(event['created_at'] ?? event['published_at']);
   return Padding(
     padding: const EdgeInsets.only(bottom: 12),
@@ -391,6 +748,7 @@ Widget _factDetail(BuildContext context, RegistryData event) {
           style: _strong,
         ),
         _rowMeta(context, _historyDocument(event)),
+        _succession(context, event, company),
         if (date.isNotEmpty) _rowMeta(context, 'Опубликовано $date'),
         if (_text(event['as_of']).isNotEmpty)
           _rowMeta(context, 'Сведения на ${_date(event['as_of'])}'),
@@ -400,8 +758,9 @@ Widget _factDetail(BuildContext context, RegistryData event) {
 }
 
 class _CompanyUpdates extends StatefulWidget {
-  const _CompanyUpdates({required this.row, required this.openHouse});
-  final RegistryData row;
+  const _CompanyUpdates({required this.company, required this.openHouse});
+  final _CompanyCard company;
+  RegistryData get row => company.row;
   final ValueChanged<int> openHouse;
   @override
   State<_CompanyUpdates> createState() => _CompanyUpdatesState();
@@ -528,7 +887,7 @@ class _CompanyUpdatesState extends State<_CompanyUpdates> {
             )
           else
             Text(_historyAddress(e), style: _strong),
-          _factDetail(context, e),
+          _factDetail(context, e, widget.company),
         ],
       );
     }

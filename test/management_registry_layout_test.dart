@@ -1279,6 +1279,85 @@ void main() {
             'start': '2023-03-15',
             'effective_end': i < 6 ? null : '2025-06-20',
             'period_status': i < 6 ? 'current' : 'ended',
+            if (i == 6 || i == 7)
+              'management_chain': [
+                {
+                  'company_id': 7,
+                  'company_name': companyName,
+                  'status': 'confirmed',
+                  'start': '2023-03-15',
+                  'end': '2025-06-20',
+                  'basis': 'license_registry',
+                  'number': 'Л-100',
+                  'document_date': '2023-02-01',
+                },
+                if (i == 6) ...[
+                  {
+                    'company_id': 81,
+                    'company_name': 'ООО «Маяк Каспия»',
+                    'status': 'confirmed',
+                    'start': '2025-06-20',
+                    'end': '2026-03-01',
+                    'basis': 'competition',
+                    'number': '13',
+                    'document_date': '2025-06-18',
+                  },
+                  {
+                    'company_id': 85,
+                    'company_name': 'ООО «Наш двор»',
+                    'status': 'confirmed',
+                    'start': '2026-03-01',
+                    'basis': 'license_registry',
+                    'number': 'Л-105',
+                    'document_date': '2020-06-02',
+                  },
+                ] else ...[
+                  {
+                    'status': 'unknown',
+                    'start': '2025-06-20',
+                    'end': '2025-08-03',
+                  },
+                  {
+                    'company_id': 82,
+                    'company_name': 'ООО «Комфортная городская среда»',
+                    'status': 'confirmed',
+                    'start': '2025-08-03',
+                    'basis': 'temporary_order',
+                    'number': '24-П',
+                    'document_date': '2025-08-02',
+                    'prolonged': true,
+                  },
+                ],
+              ],
+            if (i >= 6)
+              'successor': switch (i) {
+                6 => {
+                  'status': 'transfer',
+                  'company_id': 81,
+                  'company_name': 'ООО «Маяк Каспия»',
+                  'start': '2025-06-20',
+                },
+                7 => {
+                  'status': 'gap',
+                  'company_id': 82,
+                  'company_name': 'ООО «Комфортная городская среда»',
+                  'start': '2025-08-03',
+                },
+                8 => {
+                  'status': 'overlap',
+                  'company_id': 83,
+                  'company_name': 'ООО «Солнечный двор»',
+                  'start': '2025-05-01',
+                },
+                9 => {'status': 'conflict', 'start': '2025-06-20'},
+                _ => {'status': 'unknown'},
+              },
+            if (i == 10)
+              'address_hint': {
+                'house_id': 120,
+                'company_name': 'ООО «Морской квартал»',
+                'start': '2026-09-02',
+              },
             'source': 'gji',
             'created_at': '2026-12-08',
           },
@@ -1363,6 +1442,29 @@ void main() {
       expect(find.text('Завершено · 7'), findsOneWidget);
       expect(find.text('Дербент, ул. Лазурная, 14'), findsOneWidget);
       await _capture(t, key, 'company_history_$suffix');
+      await fixture.tap(t, 'Завершено · 7');
+      expect(find.text('Известна следующая УК · 2'), findsOneWidget);
+      expect(find.text('Управление перешло к'), findsNWidgets(2));
+      expect(find.text('Управляет сегодня'), findsNWidgets(2));
+      expect(find.text('В реестре нет данных об УК'), findsOneWidget);
+      expect(
+        find.textContaining('Управляла с 20.06.2025 по 28.02.2026'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('С 01.03.2026 · Лицензия'), findsOneWidget);
+      expect(
+        find.textContaining('Временное управление продлено'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Периоды пересекаются'), findsOneWidget);
+      expect(find.textContaining('Переход не подтверждён'), findsOneWidget);
+      expect(find.text('Следующая УК в реестре не указана'), findsNWidgets(2));
+      await Scrollable.ensureVisible(
+        t.element(find.text('Дербент, ул. Лазурная, 20')),
+        alignment: .14,
+      );
+      await t.pumpAndSettle();
+      await _capture(t, key, 'company_successors_$suffix');
       await fixture.tap(t, 'Обновления реестра');
       expect(find.text('Обновлены реквизиты организации'), findsOneWidget);
       await t.tap(find.byType(CloseButton).last);
