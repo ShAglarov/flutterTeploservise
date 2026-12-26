@@ -888,7 +888,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       return Scaffold(
         appBar: AppBar(
           centerTitle: isWideHeader,
-          titleSpacing: isWideHeader ? null : 0,
+          titleSpacing: isWideHeader
+              ? null
+              : (ModalRoute.of(context)?.canPop == true ? 4 : 16),
           title: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1917,9 +1919,15 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     final width = MediaQuery.sizeOf(context).width;
     final scaledSize = MediaQuery.textScalerOf(context).scale(13);
     final compact = width < 440 || scaledSize > 15;
-    final stackButtons = width < 400 && scaledSize > 15;
-    final padding = compact ? const EdgeInsets.symmetric(horizontal: 4, vertical: 8) : null;
-    final labelStyle = compact ? const TextStyle(fontSize: 13, fontWeight: FontWeight.w600) : null;
+    final stackButtons = width < 360 || (width < 400 && scaledSize > 15);
+    final padding = stackButtons
+        ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10)
+        : (compact
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 10)
+            : const EdgeInsets.symmetric(horizontal: 14, vertical: 12));
+    final labelStyle = compact
+        ? const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)
+        : null;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final paymentButtons = [
       FilledButton.icon(
@@ -1930,9 +1938,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         style: FilledButton.styleFrom(
           backgroundColor: dark ? AppTheme.green(context) : const Color(0xFF007436),
           foregroundColor: dark ? Colors.black : Colors.white,
+          minimumSize: const Size(0, 44),
           padding: padding,
+          tapTargetSize: stackButtons ? MaterialTapTargetSize.shrinkWrap : null,
         ),
-        icon: compact ? null : const Icon(Icons.payments_rounded, size: 18),
+        icon: (!compact || stackButtons)
+            ? const Icon(Icons.payments_rounded, size: 18)
+            : null,
         label: Text('Принять оплату', textAlign: TextAlign.center, style: labelStyle),
       ),
       OutlinedButton(
@@ -1941,13 +1953,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           paySubMode: CashierPaySubMode.byService,
         ),
         style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 44),
           padding: padding,
+          tapTargetSize: stackButtons ? MaterialTapTargetSize.shrinkWrap : null,
           foregroundColor: dark ? const Color(0xFF70B7FF) : const Color(0xFF005CBF),
         ),
         child: Text('Оплата по услуге', textAlign: TextAlign.center, style: labelStyle),
       ),
     ];
     final colors = Theme.of(context).colorScheme;
+    final receiptColor = dark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF3A3A42);
     return DecoratedBox(
       key: const Key('cashier_mobile_bottom_bar'),
       decoration: BoxDecoration(
@@ -1963,7 +1980,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       ),
       child: SafeArea(
         top: false,
-        minimum: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+        minimum: EdgeInsets.fromLTRB(12, stackButtons ? 8 : 10, 12, 8),
         child: Row(
           children: [
             if (canCreate)
@@ -1972,7 +1989,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                     ? Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
-                        spacing: 4,
+                        spacing: 8,
                         children: paymentButtons,
                       )
                     : Row(
@@ -1990,15 +2007,15 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   label: const Text('Корректировка'),
                 ),
               ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 8),
             Tooltip(
               message: 'Выдать чек об оплате',
               child: TextButton(
                 key: const Key('cashier_mobile_receipt_btn'),
                 style: TextButton.styleFrom(
-                  minimumSize: const Size(48, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                  foregroundColor: colors.onSurfaceVariant,
+                  minimumSize: const Size(52, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  foregroundColor: receiptColor,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
                 onPressed: () => _openReceiptDialog(),
@@ -2006,6 +2023,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(Icons.receipt_long_outlined, size: 20),
+                    SizedBox(height: 2),
                     Text('Чек', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                   ],
                 ),

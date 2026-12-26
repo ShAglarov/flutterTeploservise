@@ -254,20 +254,7 @@ class _ResourceRulesScreenState extends ConsumerState<ResourceRulesScreen>
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-          ? Center(
-              child: SingleChildScrollView(
-                child: IosEmptyState(
-                  icon: Icons.error_outline,
-                  iconColor: AppTheme.red(context),
-                  title: 'Не удалось получить правила',
-                  subtitle: _error!,
-                  action: TextButton(
-                    onPressed: _load,
-                    child: const Text('Повторить'),
-                  ),
-                ),
-              ),
-            )
+          ? _buildErrorState(context, offline: offline)
           : split
           ? Row(
               children: [
@@ -283,6 +270,87 @@ class _ResourceRulesScreenState extends ConsumerState<ResourceRulesScreen>
               ],
             )
           : history,
+    );
+  }
+
+  Widget _buildErrorState(BuildContext context, {required bool offline}) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final bodyColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+    final iconColor = offline ? AppTheme.orange(context) : AppTheme.red(context);
+    final icon = offline ? Icons.cloud_off_rounded : Icons.error_outline_rounded;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxHeight < 360;
+        return SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: compact ? 12 : 24,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - (compact ? 24 : 48))
+                  .clamp(0.0, double.infinity),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: IosGlassCard(
+                  padding: EdgeInsets.all(compact ? 16 : 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IosSquircleIcon(
+                        icon: icon,
+                        color: iconColor,
+                        size: compact ? 46 : 56,
+                      ),
+                      SizedBox(height: compact ? 12 : 16),
+                      Text(
+                        'Не удалось получить правила',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: compact ? 16 : 18,
+                          fontWeight: FontWeight.w700,
+                          height: 1.25,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      SizedBox(height: compact ? 6 : 10),
+                      Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.45,
+                          color: bodyColor,
+                        ),
+                      ),
+                      SizedBox(height: compact ? 14 : 20),
+                      FilledButton.icon(
+                        onPressed: _load,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(160, 44),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 10,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

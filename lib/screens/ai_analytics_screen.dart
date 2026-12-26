@@ -126,8 +126,17 @@ class AiAnalyticsScreen extends ConsumerWidget {
         ],
       ),
       body: offline
-          ? const Center(
-              child: Text('Для аналитики нужно подключение к серверу.'),
+          ? LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: IosEmptyState(
+                    icon: Icons.cloud_off_rounded,
+                    iconColor: AppTheme.orange(context),
+                    title: 'Для аналитики нужно подключение к серверу.',
+                  ),
+                ),
+              ),
             )
           : ref
                 .watch(provider)

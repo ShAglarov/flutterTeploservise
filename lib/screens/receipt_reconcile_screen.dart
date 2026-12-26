@@ -608,6 +608,20 @@ class _ReceiptReconcileScreenState
     }).toList();
   }
 
+  static Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  Widget _scrollableState(Widget child) => LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(child: child),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
@@ -615,11 +629,22 @@ class _ReceiptReconcileScreenState
     final canScan = perms.hasPermission(PermissionKey.receiptReconcileScan);
     final canApply = perms.hasPermission(PermissionKey.receiptReconcileApply);
     final canUndo = perms.hasPermission(PermissionKey.receiptReconcileUndo);
+    final narrowBar = MediaQuery.sizeOf(context).width < 460;
+    final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final secondaryColor = _secondaryTextColor(context);
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: MediaQuery.sizeOf(context).width < 420 ? 4 : null,
-        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('Сверка по чекам')),
+        centerTitle: narrowBar ? false : null,
+        titleSpacing: narrowBar ? (hasBack ? 0 : 12) : null,
+        title: Padding(
+          padding: EdgeInsets.only(right: narrowBar ? 10 : 0),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: narrowBar ? Alignment.centerLeft : Alignment.center,
+            child: const Text('Сверка по чекам'),
+          ),
+        ),
         actions: [
           if (canRead)
             IconButton(
@@ -640,6 +665,7 @@ class _ReceiptReconcileScreenState
         ],
         bottom: TabBar(
           controller: _tabController,
+          unselectedLabelColor: secondaryColor,
           labelPadding: const EdgeInsets.symmetric(horizontal: 6),
           tabs: const [
             Tab(
@@ -656,12 +682,15 @@ class _ReceiptReconcileScreenState
         ),
       ),
       body: (!canRead && !canScan)
-          ? IosEmptyState(
-              icon: Icons.lock_outline_rounded,
-              iconColor: AppTheme.orange(context),
-              title: 'Нет доступа к сверке по чекам',
-              subtitle:
-                  'Для работы с разделом требуется право «receipt_reconcile.read» или «receipt_reconcile.scan».',
+          ? _scrollableState(
+              IosEmptyState(
+                icon: Icons.lock_outline_rounded,
+                iconColor: AppTheme.orange(context),
+                title: 'Нет доступа к сверке по чекам',
+                subtitle:
+                    'Для работы с разделом требуется право «receipt_reconcile.read» или «receipt_reconcile.scan».',
+                subtitleColor: secondaryColor,
+              ),
             )
           : TabBarView(
               controller: _tabController,
@@ -697,6 +726,7 @@ class _ReceiptReconcileScreenState
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     final isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
     final canDrop = isRouteCurrent &&
         _tabController.index == 0 &&
@@ -725,7 +755,7 @@ class _ReceiptReconcileScreenState
             padding: const EdgeInsets.all(16),
             children: [
               Container(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: isDark ? AppTheme.secondaryDarkBackground : Colors.white,
                   borderRadius: BorderRadius.circular(16),
@@ -743,26 +773,57 @@ class _ReceiptReconcileScreenState
                       'Перетащите чеки мышкой или выберите файлы',
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 5),
                     Text(
                       'Поддерживаются JPG, PNG, WEBP и PDF до 25 МБ — можно перетащить сразу много файлов или целую папку (macOS / Windows / Web). '
                       'Каждый чек пройдёт QR/OCR-распознавание, математическую проверку и Diff-превью.',
                       style: TextStyle(
                         fontSize: 12.5,
-                        color: cs.onSurface.withAlpha(165),
+                        height: 1.3,
+                        color: secondaryColor,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Заметка к пакету (необязательно)',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: secondaryColor,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Semantics(
+                      label: 'Заметка к пакету (необязательно)',
+                      child: TextField(
+                        controller: _batchNoteCtrl,
+                        enabled: canScan && !_uploadingBatch && !_readingDroppedFiles,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(
+                              color: isDark
+                                  ? Colors.white.withAlpha(38)
+                                  : cs.outline,
+                            ),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(
+                              color: isDark
+                                  ? Colors.white.withAlpha(38)
+                                  : cs.outline,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 10),
-                    TextField(
-                      controller: _batchNoteCtrl,
-                      enabled: canScan && !_uploadingBatch && !_readingDroppedFiles,
-                      decoration: const InputDecoration(
-                        labelText: 'Заметка к пакету (необязательно)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
                     if (_uploadingBatch || _readingDroppedFiles) ...[
                       LinearProgressIndicator(
                         value: _readingDroppedFiles ? null : _uploadProgress,
@@ -806,8 +867,8 @@ class _ReceiptReconcileScreenState
                             duration: const Duration(milliseconds: 160),
                             width: double.infinity,
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 18,
+                              horizontal: 12,
+                              vertical: 16,
                             ),
                             decoration: BoxDecoration(
                               color: highlightDrop
@@ -853,24 +914,32 @@ class _ReceiptReconcileScreenState
                                             : cs.onSurface.withAlpha(125)),
                                   ),
                                 ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 6),
                                 Text(
                                   'Если файлов больше 50 — они автоматически разобьются на пачки',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
-                                    fontSize: 12,
-                                    color: cs.onSurface.withAlpha(155),
+                                    fontSize: 12.5,
+                                    height: 1.35,
+                                    color: secondaryColor,
                                   ),
                                 ),
                                 const SizedBox(height: 12),
                                 FilledButton.icon(
                                   key: const Key('reconcile_batch_upload_btn'),
                                   onPressed: canDrop ? _uploadBatchFiles : null,
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 12,
+                                    ),
+                                  ),
                                   icon: const Icon(Icons.upload_file_rounded, size: 18),
                                   label: Text(
                                     canScan
-                                        ? 'Выбрать чеки (фото / PDF)'
+                                        ? 'Выбрать чеки (фото\u00A0/\u00A0PDF)'
                                         : 'Нет права «receipt_reconcile.scan»',
+                                    textAlign: TextAlign.center,
                                   ),
                                 ),
                               ],
@@ -1053,12 +1122,16 @@ class _ReceiptReconcileScreenState
     required bool canRead,
     required bool canUndo,
   }) {
+    final secondaryColor = _secondaryTextColor(context);
     if (!canRead) {
-      return IosEmptyState(
-        icon: Icons.lock_outline_rounded,
-        iconColor: AppTheme.orange(context),
-        title: 'Нет доступа к истории сверок',
-        subtitle: 'Требуется право «receipt_reconcile.read».',
+      return _scrollableState(
+        IosEmptyState(
+          icon: Icons.lock_outline_rounded,
+          iconColor: AppTheme.orange(context),
+          title: 'Нет доступа к истории сверок',
+          subtitle: 'Требуется право «receipt_reconcile.read».',
+          subtitleColor: secondaryColor,
+        ),
       );
     }
 
@@ -1155,6 +1228,7 @@ class _ReceiptReconcileScreenState
                 iconColor: AppTheme.red(context),
                 title: 'Не удалось загрузить историю',
                 subtitle: _historyError!,
+                subtitleColor: secondaryColor,
                 action: FilledButton.icon(
                   onPressed: _loadHistory,
                   icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -1169,6 +1243,7 @@ class _ReceiptReconcileScreenState
                     subtitle: _historyItems.isEmpty
                         ? 'Загрузите первый скан на вкладке «Новая сверка».'
                         : 'Попробуйте сбросить фильтр или строку поиска.',
+                    subtitleColor: secondaryColor,
                   )
                 : RefreshIndicator(
                     onRefresh: _loadHistory,

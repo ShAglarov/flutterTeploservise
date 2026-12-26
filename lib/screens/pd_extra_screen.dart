@@ -129,6 +129,22 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         _ => AppTheme.accent(context),
       };
 
+  Color _readableKindColor(BuildContext context, String kind) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) return _kindColor(context, kind);
+    return switch (kind) {
+      'penalties' => const Color(0xFFC62828),
+      'debts' => const Color(0xFFB25000),
+      'energy' => const Color(0xFF4338CA),
+      _ => const Color(0xFF0059C9),
+    };
+  }
+
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF42424A);
+  }
+
   bool _closedOnDelete = false;
 
   @override
@@ -255,30 +271,68 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     if (!permissions.hasPermission(PermissionKey.accountRead)) {
       return Scaffold(
         appBar: AppBar(title: const Text('Дополнительные сведения ПД')),
-        body: const Center(child: Text('Нет доступа к сведениям ПД')),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(16),
+            child: Text(
+              'Нет доступа к сведениям ПД',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
       );
     }
     final offline = ref.watch(isOfflineProvider);
     final canEdit = permissions.hasPermission(PermissionKey.accountUpdate) &&
         ref.watch(writeAccessProvider);
     final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final isCompactHeader = screenWidth < 460 || textScale > 1.15;
+    final canPop = Navigator.canPop(context);
+    final infoText = _isDebtDoc
+        ? 'Долговой ПД принимает задолженность за 36 предыдущих месяцев. '
+            'Пени и составляющие стоимости электроэнергии не выгружаются.'
+        : 'ДПД доступен для долгового документа. '
+            'Составляющие стоимости электроэнергии доступны для ЛС РСО '
+            'с начислениями за электроснабжение.';
+
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Дополнительные сведения ПД'),
-            Text(
-              widget.documentTitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w400,
-                color: cs.onSurface.withAlpha(140),
+        centerTitle: !isCompactHeader,
+        titleSpacing: isCompactHeader ? (canPop ? 4 : 16) : null,
+        toolbarHeight: isCompactHeader
+            ? (textScale > 1.15 ? kToolbarHeight + 26 : kToolbarHeight + 12)
+            : null,
+        title: Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: isCompactHeader
+                ? CrossAxisAlignment.start
+                : CrossAxisAlignment.center,
+            children: [
+              Text(
+                'Дополнительные сведения ПД',
+                maxLines: isCompactHeader ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: isCompactHeader ? const TextStyle(height: 1.15) : null,
               ),
-            ),
-          ],
+              const SizedBox(height: 2),
+              Text(
+                widget.documentTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  height: 1.2,
+                  color: secondaryColor,
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           Padding(
@@ -294,16 +348,75 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Ошибка загрузки',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
-                  ),
+              ? LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isShort = constraints.maxHeight < 340;
+                    final retryBtn = FilledButton.icon(
+                      onPressed: _load,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Повторить'),
+                    );
+                    return SingleChildScrollView(
+                      child: ConstrainedBox(
+                        constraints:
+                            BoxConstraints(minHeight: constraints.maxHeight),
+                        child: isShort
+                            ? Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 20,
+                                    vertical: 12,
+                                  ),
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 460),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IosSquircleIcon(
+                                          icon: Icons.error_outline_rounded,
+                                          color: AppTheme.red(context),
+                                          size: 40,
+                                          iconSize: 22,
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          'Ошибка загрузки',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: cs.onSurface,
+                                            fontSize: 16.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          _error!,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: secondaryColor,
+                                            fontSize: 13,
+                                            height: 1.32,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        retryBtn,
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : IosEmptyState(
+                                icon: Icons.error_outline_rounded,
+                                iconColor: AppTheme.red(context),
+                                title: 'Ошибка загрузки',
+                                subtitle: _error!,
+                                subtitleColor: secondaryColor,
+                                action: retryBtn,
+                              ),
+                      ),
+                    );
+                  },
                 )
               : RefreshIndicator(
                   onRefresh: _load,
@@ -312,79 +425,141 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [
-                          if (!_isDebtDoc) _reasonCard(canEdit && !offline, offline),
+                          if (!_isDebtDoc)
+                            _reasonCard(canEdit && !offline, offline),
                           IosGlassCard(
-                              tintColor: AppTheme.accent(context),
-                              margin: const EdgeInsets.only(bottom: 16),
-                              padding: const EdgeInsets.all(14),
-                              child: Row(
-                                children: [
-                                  IosSquircleIcon(
-                                    icon: Icons.info_outline_rounded,
-                                    color: AppTheme.accent(context),
-                                    size: 32,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Text(
-                                      _isDebtDoc
-                                          ? 'Долговой ПД принимает задолженность за 36 предыдущих месяцев. '
-                                            'Пени и составляющие стоимости электроэнергии не выгружаются.'
-                                          : 'ДПД доступен для долгового документа. '
-                                            'Составляющие стоимости электроэнергии доступны для ЛС РСО '
-                                            'с начислениями за электроснабжение.',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        height: 1.35,
-                                        color: cs.onSurface.withAlpha(200),
+                            tintColor: AppTheme.accent(context),
+                            margin: const EdgeInsets.only(bottom: 16),
+                            padding: const EdgeInsets.all(14),
+                            child: screenWidth < 480
+                                ? Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      IosSquircleIcon(
+                                        icon: Icons.info_outline_rounded,
+                                        color: AppTheme.accent(context),
+                                        size: 28,
+                                        iconSize: 16,
                                       ),
-                                    ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        infoText,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          height: 1.38,
+                                          color: cs.onSurface,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      IosSquircleIcon(
+                                        icon: Icons.info_outline_rounded,
+                                        color: AppTheme.accent(context),
+                                        size: 32,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          infoText,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            height: 1.38,
+                                            color: cs.onSurface,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ],
-                              ),
-                            ),
+                          ),
                           for (final kind in _kinds) ...[
                             _header(kind),
                             const SizedBox(height: 8),
                             if (!_allowed(kind))
-                              Text('Эти записи несовместимы с ПД. Удалите их перед выгрузкой.',
-                                  style: TextStyle(color: AppTheme.red(context))),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Text(
+                                  'Эти записи несовместимы с ПД. Удалите их перед выгрузкой.',
+                                  style: TextStyle(
+                                    color: _readableKindColor(
+                                      context,
+                                      'penalties',
+                                    ),
+                                    fontSize: 13,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
                             if (kind == 'requisites')
-                              Text(_isDebtDoc
-                                  ? 'Если получателей несколько, укажите номер реквизита в каждой строке ДПД.'
-                                  : 'При нескольких получателях укажите номер реквизита для каждой '
-                                    'неустойки и взноса. Приложение может направить текущие услуги '
-                                    'одному получателю. Для передачи долга или аванса по нескольким '
-                                    'реквизитам нужна форма 13.1.0.1 или новее.'),
-                            const SizedBox(height: 8),
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Text(
+                                  _isDebtDoc
+                                      ? 'Если получателей несколько, укажите номер реквизита в каждой строке ДПД.'
+                                      : 'При нескольких получателях укажите номер реквизита для каждой '
+                                          'неустойки и взноса. Приложение может направить текущие услуги '
+                                          'одному получателю. Для передачи долга или аванса по нескольким '
+                                          'реквизитам нужна форма 13.1.0.1 или новее.',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.38,
+                                    color: secondaryColor,
+                                  ),
+                                ),
+                              ),
                             if (_missing.containsKey(kind))
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 16),
-                                child: Text(_missing[kind]!),
+                                child: Text(
+                                  _missing[kind]!,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.35,
+                                    color: secondaryColor,
+                                  ),
+                                ),
                               )
                             else if ((_rows[kind] ?? []).isEmpty)
                               IosGlassCard(
                                 margin: const EdgeInsets.only(bottom: 8),
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 16, vertical: 14),
+                                  horizontal: 16,
+                                  vertical: 14,
+                                ),
                                 child: Text(
                                   'Записей нет',
                                   style: TextStyle(
                                     fontSize: 13.5,
-                                    color: cs.onSurface.withAlpha(125),
+                                    color: secondaryColor,
                                   ),
                                 ),
                               )
                             else
-                              ...(_rows[kind] ?? [])
-                                  .map((r) => _tile(kind, r, canEdit: canEdit, offline: offline)),
-                            if (canEdit && _allowed(kind) && !_missing.containsKey(kind))
+                              ...(_rows[kind] ?? []).map(
+                                (r) => _tile(
+                                  kind,
+                                  r,
+                                  canEdit: canEdit,
+                                  offline: offline,
+                                ),
+                              ),
+                            if (canEdit &&
+                                _allowed(kind) &&
+                                !_missing.containsKey(kind))
                               Padding(
-                                padding: const EdgeInsets.only(top: 4, bottom: 18),
+                                padding:
+                                    const EdgeInsets.only(top: 4, bottom: 18),
                                 child: Align(
                                   alignment: Alignment.centerLeft,
                                   child: OutlinedButton.icon(
-                                    icon: const Icon(Icons.add_rounded, size: 18),
+                                    icon: const Icon(
+                                      Icons.add_rounded,
+                                      size: 18,
+                                    ),
                                     label: const Text('Добавить'),
                                     onPressed: () => _edit(kind),
                                   ),
@@ -404,21 +579,35 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     final known = _document.containsKey(_reasonKey);
     final version = serverVersionOf(_document);
     final editable = canEdit && known && version != null;
+    final secondaryColor = _secondaryTextColor(context);
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 16),
       child: ListTile(
-        title: const Text(_reasonTitle, style: TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text([
-          if (!known)
-            'Обновите документ при подключении к серверу.'
-          else if (reason.isEmpty)
-            _reasonHint
-          else
-            reason,
-          if (offline && known) 'Без сети доступен только просмотр.',
-          if (canEdit && known && version == null)
-            'Для изменения обновите документ.',
-        ].join('\n')),
+        title: const Text(
+          _reasonTitle,
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            [
+              if (!known)
+                'Обновите документ при подключении к серверу.'
+              else if (reason.isEmpty)
+                _reasonHint
+              else
+                reason,
+              if (offline && known) 'Без сети доступен только просмотр.',
+              if (canEdit && known && version == null)
+                'Для изменения обновите документ.',
+            ].join('\n'),
+            style: TextStyle(
+              color: secondaryColor,
+              fontSize: 13,
+              height: 1.35,
+            ),
+          ),
+        ),
         trailing: editable ? const Icon(Icons.edit_outlined) : null,
         onTap: editable ? () => _editReason(reason, version) : null,
       ),
@@ -446,11 +635,13 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
 
   Widget _header(String kind) {
     final cs = Theme.of(context).colorScheme;
-    final color = _kindColor(context, kind);
+    final iconColor = _kindColor(context, kind);
+    final badgeColor = _readableKindColor(context, kind);
     final count = (_rows[kind] ?? []).length;
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        IosSquircleIcon(icon: _icons[kind]!, color: color, size: 30),
+        IosSquircleIcon(icon: _icons[kind]!, color: iconColor, size: 30),
         const SizedBox(width: 10),
         Expanded(
           child: Text(
@@ -459,11 +650,13 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
               fontSize: 15.5,
               fontWeight: FontWeight.w700,
               letterSpacing: -0.2,
+              height: 1.25,
               color: cs.onSurface,
             ),
           ),
         ),
-        IosStatusPill(label: '$count', color: color),
+        const SizedBox(width: 8),
+        IosStatusPill(label: '$count', color: badgeColor),
       ],
     );
   }
@@ -523,7 +716,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                     subtitle.join(' · '),
                     style: TextStyle(
                       fontSize: 12.5,
-                      color: cs.onSurface.withAlpha(140),
+                      color: _secondaryTextColor(context),
                     ),
                   ),
                 ],
@@ -537,13 +730,16 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
               style: TextStyle(
                 fontWeight: FontWeight.w700,
                 fontSize: 14.5,
-                color: _kindColor(context, kind),
+                color: _readableKindColor(context, kind),
               ),
             ),
           ],
           if (canEdit && (_allowed(kind) || (!offline && !pending && (row.id ?? 0) > 0)))
             PopupMenuButton<String>(
-              icon: Icon(Icons.more_horiz_rounded, color: cs.onSurface.withAlpha(150)),
+              icon: Icon(
+                Icons.more_horiz_rounded,
+                color: _secondaryTextColor(context),
+              ),
               onSelected: (value) {
                 if (value == 'edit') _edit(kind, row);
                 if (value == 'delete') _delete(kind, row);

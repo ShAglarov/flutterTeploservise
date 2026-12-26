@@ -1187,13 +1187,57 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     );
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  Color _mintActionColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF2CE0D7)
+          : const Color(0xFF006B66);
+
+  Color _dangerActionColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFFF6961)
+          : const Color(0xFFC81E1E);
+
+  Color _warningActionColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? AppTheme.orange(context)
+          : const Color(0xFFB25000);
+
+  Color _indigoActionColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF9391FF)
+          : const Color(0xFF4340C4);
+
+  ButtonStyle _outlinedActionStyle(BuildContext context, Color fg) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    return OutlinedButton.styleFrom(
+      foregroundColor: fg,
+      backgroundColor: dark ? fg.withAlpha(16) : cs.surface.withAlpha(200),
+      minimumSize: const Size(double.infinity, 48),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      side: BorderSide(
+        color: fg.withAlpha(dark ? 175 : 155),
+        width: 1.1,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final red = AppTheme.red(context);
+    final red = _dangerActionColor(context);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Начисления'),
+        title: const Text(
+          'Начисления',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: const [AccountantHelpButton(AccountantTopic.billing)],
       ),
       body: Center(
@@ -1242,8 +1286,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                           0;
                   final isFullyClosed = isSelectedClosed &&
                       (docsCount == 0 || closedDocsCount >= docsCount);
-                  final orange = AppTheme.orange(context);
-                  final indigo = AppTheme.systemIndigo;
+                  final orange = _warningActionColor(context);
+                  final indigo = _indigoActionColor(context);
+                  final mint = _mintActionColor(context);
+                  final secondary = _secondaryTextColor(context);
 
                   return <Widget>[
                     if (!offline) ...[
@@ -1255,33 +1301,64 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                             const Text('Готовность приборов учёта',
                                 style: TextStyle(fontWeight: FontWeight.w600)),
                             const SizedBox(height: 4),
-                            Text(_readingsChangedFor == jsonEncode(_selection)
-                                ? (_currentPreview != null || docsCount > 0
-                                    ? 'Показания изменились после расчёта. Обновите предпросмотр.'
-                                    : 'Данные приборов обновлены. Проверьте расчёт.')
-                                : _currentPreview?.readinessText ??
-                                    'Проверьте заполнение ИПУ и ОДПУ до записи в документы.'),
-                            const SizedBox(height: 8),
+                            Text(
+                              _readingsChangedFor == jsonEncode(_selection)
+                                  ? (_currentPreview != null || docsCount > 0
+                                      ? 'Показания изменились после расчёта. Обновите предпросмотр.'
+                                      : 'Данные приборов обновлены. Проверьте расчёт.')
+                                  : _currentPreview?.readinessText ??
+                                      'Проверьте заполнение ИПУ и ОДПУ до записи в документы.',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.38,
+                                color: secondary,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
                             OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(double.infinity, 44),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 10),
+                              ),
                               onPressed: busy ? null : _openReadiness,
                               icon: const Icon(Icons.fact_check_outlined),
-                              label: const Text('Готовность месяца'),
+                              label: const Text(
+                                'Готовность месяца',
+                                textAlign: TextAlign.center,
+                              ),
                             ),
+                            const SizedBox(height: 8),
                             OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(double.infinity, 44),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 10),
+                              ),
                               onPressed: busy || (!_selectAll && _selectedServices.isEmpty)
                                   ? null : _openPreview,
                               icon: const Icon(Icons.preview_outlined),
-                              label: const Text('Предпросмотр расчёта'),
+                              label: const Text(
+                                'Предпросмотр расчёта',
+                                textAlign: TextAlign.center,
+                              ),
                             ),
                           ],
                         ),
                       ),
                       const SizedBox(height: 12),
                     ],
-                    SizedBox(
-                      width: double.infinity,
-                      height: 52,
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: double.infinity,
+                        minHeight: 52,
+                      ),
                       child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(double.infinity, 52),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 12),
+                        ),
                         onPressed: busy ? null : _runMassCharge,
                         icon: _isCharging || _checkingCharge
                             ? const SizedBox(
@@ -1297,16 +1374,22 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                               : _checkingCharge ? 'Сверка сумм…'
                               : offline ? 'Предпросмотр начисления без сети'
                               : 'Запустить начисление (${_formatPeriod(_selectedDate)})',
+                          textAlign: TextAlign.center,
                           style: const TextStyle(
-                              fontSize: 15.5, fontWeight: FontWeight.w600),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                          ),
                         ),
                       ),
                     ),
                     if (!isFullyClosed) ...[
                       const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 48,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minWidth: double.infinity,
+                          minHeight: 48,
+                        ),
                         child: OutlinedButton.icon(
                           onPressed: busy ? null : _closePeriod,
                           icon: _isClosingPeriod || _checkingPeriod
@@ -1322,22 +1405,22 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                                 ? 'Закрытие периода...'
                                 : offline ? 'Запланировать закрытие периода'
                                 : 'Закрыть период (${_formatPeriod(_selectedDate)})',
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
-                                fontSize: 14, fontWeight: FontWeight.w600),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                            ),
                           ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppTheme.systemMint,
-                            side: BorderSide(
-                                color: AppTheme.systemMint.withAlpha(150)),
-                          ),
+                          style: _outlinedActionStyle(context, mint),
                         ),
                       ),
                     ],
                     if (isSelectedClosed) ...[
                       const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 48,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(
+                            minWidth: double.infinity, minHeight: 48),
                         child: OutlinedButton.icon(
                           onPressed: busy ? null : _undoClosePeriod,
                           icon: _isUndoingClose
@@ -1352,20 +1435,21 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                             _isUndoingClose
                                 ? 'Отмена закрытия...'
                                 : 'Отменить закрытие периода (${_formatPeriod(_selectedDate)})',
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
-                                fontSize: 14, fontWeight: FontWeight.w600),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                            ),
                           ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: orange,
-                            side: BorderSide(color: orange.withAlpha(160)),
-                          ),
+                          style: _outlinedActionStyle(context, orange),
                         ),
                       ),
                     ],
                     const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 48,
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                          minWidth: double.infinity, minHeight: 48),
                       child: OutlinedButton.icon(
                         onPressed: busy ? null : _undoMassCharge,
                         icon: _isUndoing
@@ -1380,20 +1464,21 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                           _isUndoing
                               ? 'Отмена...'
                               : 'Отменить начисление (${_formatPeriod(_selectedDate)})',
+                          textAlign: TextAlign.center,
                           style: const TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w600),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                          ),
                         ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: red,
-                          side: BorderSide(color: red.withAlpha(150)),
-                        ),
+                        style: _outlinedActionStyle(context, red),
                       ),
                     ),
                     if (!isSelectedBackfillOnly) ...[
                       const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 48,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(
+                            minWidth: double.infinity, minHeight: 48),
                         child: OutlinedButton.icon(
                           key: const Key('billing_backfill_debt_btn'),
                           onPressed: busy ? null : _openDebtBackfillDialog,
@@ -1402,23 +1487,22 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                             openingDebtAccs > 0
                                 ? 'Распределить долг по месяцам (${_formatPeriod(_selectedDate)} · $openingDebtAccs ЛС)'
                                 : 'Распределить входящий долг по месяцам (${_formatPeriod(_selectedDate)})',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
-                                fontSize: 13.5, fontWeight: FontWeight.w600),
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                            ),
                           ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: indigo,
-                            side: BorderSide(color: indigo.withAlpha(155)),
-                          ),
+                          style: _outlinedActionStyle(context, indigo),
                         ),
                       ),
                     ],
                     if (hasDebtBackfill) ...[
                       const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 46,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(
+                            minWidth: double.infinity, minHeight: 48),
                         child: OutlinedButton.icon(
                           key: const Key('billing_undo_backfill_btn'),
                           onPressed: busy ? null : _undoDebtBackfill,
@@ -1434,13 +1518,14 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                             _isUndoingBackfill
                                 ? 'Отмена разбивки...'
                                 : 'Отменить разбивку долга ($bfDocsCount расч. ПД)',
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
-                                fontSize: 13.5, fontWeight: FontWeight.w600),
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                            ),
                           ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: orange,
-                            side: BorderSide(color: orange.withAlpha(155)),
-                          ),
+                          style: _outlinedActionStyle(context, orange),
                         ),
                       ),
                     ],
@@ -1512,9 +1597,18 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   }
 
   Widget _buildParamsCard(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondary = _secondaryTextColor(context);
+    final compactModeTile = MediaQuery.sizeOf(context).width < 430;
+    final modeIcon = IosSquircleIcon(
+      icon: _copyPrevious
+          ? Icons.content_copy_rounded
+          : Icons.calculate_rounded,
+      color: _copyPrevious ? AppTheme.systemPurple : accent,
+      size: compactModeTile ? 28 : 32,
+      iconSize: compactModeTile ? 16 : null,
+    );
 
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
@@ -1574,28 +1668,53 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                   : AppTheme.subtleFill(context),
             ),
             child: SwitchListTile.adaptive(
-              title: Text(
-                _copyPrevious ? 'Как прошлый месяц' : 'По тарифам',
-                style:
-                    const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
               ),
-              subtitle: Text(
-                _copyPrevious
-                    ? 'Копирование только услуг с плоской ставкой'
-                    : 'Показания, нормативы и действующие тарифы',
-                style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(140)),
+              horizontalTitleGap: compactModeTile ? 8 : null,
+              title: compactModeTile
+                  ? Row(
+                      children: [
+                        modeIcon,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _copyPrevious ? 'Как прошлый месяц' : 'По тарифам',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : Text(
+                      _copyPrevious ? 'Как прошлый месяц' : 'По тарифам',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14.5,
+                      ),
+                    ),
+              subtitle: Padding(
+                padding: EdgeInsets.only(top: compactModeTile ? 6 : 2),
+                child: Text(
+                  _copyPrevious
+                      ? 'Копирование только услуг с плоской ставкой'
+                      : 'Показания, нормативы и действующие тарифы',
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.35,
+                    color: secondary,
+                  ),
+                ),
               ),
-              secondary: IosSquircleIcon(
-                icon: _copyPrevious
-                    ? Icons.content_copy_rounded
-                    : Icons.calculate_rounded,
-                color: _copyPrevious ? AppTheme.systemPurple : accent,
-                size: 32,
-              ),
+              secondary: compactModeTile ? null : modeIcon,
               value: _copyPrevious,
               onChanged: (v) => setState(() => _copyPrevious = v),
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: compactModeTile ? 4 : 2,
+              ),
             ),
           ),
         ],
@@ -1604,25 +1723,38 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   }
 
   Widget _buildServicesCard(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
     return IosGlassCard(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       child: Column(
         children: [
           SwitchListTile.adaptive(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            horizontalTitleGap: 8,
             title: const Text('Все услуги',
                 style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
-            subtitle: Text(
-              _selectAll
-                  ? 'Начисление по всем ${serviceLabels.length} услугам'
-                  : 'Выберите конкретные услуги',
-              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(140)),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                _selectAll
+                    ? 'Начисление по всем ${serviceLabels.length} услугам'
+                    : 'Выберите конкретные услуги',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.35,
+                  color: secondary,
+                ),
+              ),
             ),
             value: _selectAll,
             onChanged: (v) => setState(() {
               _selectAll = v;
               if (v) _selectedServices.clear();
             }),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
           ),
           if (!_selectAll) ...[
             Divider(
@@ -2127,8 +2259,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   }
 
   Widget _buildPeriodsHeader(BuildContext context) {
-    final red = AppTheme.red(context);
-    final indigo = AppTheme.systemIndigo;
+    final red = _dangerActionColor(context);
+    final indigo = _indigoActionColor(context);
     final busy = _isCharging ||
         _isUndoing ||
         _isClosingPeriod ||
@@ -2261,9 +2393,11 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   Widget _buildDeleteModeBar(BuildContext context) {
     final red = AppTheme.red(context);
     final count = _periodsToDelete.length;
-    return SizedBox(
-      width: double.infinity,
-      height: 46,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(
+        minWidth: double.infinity,
+        minHeight: 48,
+      ),
       child: FilledButton.icon(
         onPressed: (count == 0 || _isDeletingPeriods)
             ? null
@@ -2282,9 +2416,16 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
               : count == 0
                   ? 'Отметьте месяцы для удаления'
                   : 'Удалить выбранные месяцы ($count)',
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            height: 1.25,
+          ),
         ),
         style: FilledButton.styleFrom(
+          minimumSize: const Size(double.infinity, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           backgroundColor: red,
           disabledBackgroundColor: red.withAlpha(70),
         ),
@@ -2298,6 +2439,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
+    final secondary = _secondaryTextColor(context);
+    final badgeMint = _mintActionColor(context);
+    final badgeOrange = _warningActionColor(context);
+    final badgeIndigo = _indigoActionColor(context);
     if (_loadingPeriods) {
       return const IosGlassCard(
         padding: EdgeInsets.all(24),
@@ -2310,7 +2455,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         child: Center(
           child: Text(
             'Нет данных о периодах',
-            style: TextStyle(color: cs.onSurface.withAlpha(130)),
+            style: TextStyle(color: secondary),
           ),
         ),
       );
@@ -2362,31 +2507,31 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
           statusBadge = Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
             decoration: BoxDecoration(
-              color: indigo.withAlpha(26),
+              color: badgeIndigo.withAlpha(26),
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: indigo.withAlpha(110),
+                color: badgeIndigo.withAlpha(110),
                 width: 0.8,
               ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.auto_fix_high_rounded, size: 12.5, color: indigo),
+                Icon(Icons.auto_fix_high_rounded, size: 12.5, color: badgeIndigo),
                 const SizedBox(width: 4),
                 Text(
                   'Расчётный',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
-                    color: indigo,
+                    color: badgeIndigo,
                   ),
                 ),
               ],
             ),
           );
         } else if (hasClosedFlag) {
-          final badgeColor = isClosed ? AppTheme.systemMint : orange;
+          final badgeColor = isClosed ? badgeMint : badgeOrange;
           final badgeText = isPartiallyClosed
               ? 'Закрыт ($closedDocsCount/$docsCount)'
               : (isClosed ? 'Закрыт' : 'Открыт');

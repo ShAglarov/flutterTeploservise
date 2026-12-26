@@ -288,10 +288,18 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   @override
   Widget build(BuildContext context) {
     final usersAsync = ref.watch(actionLogUsersProvider);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
+    final narrowSearch = MediaQuery.sizeOf(context).width / textScale < 380;
 
     return Scaffold(
       appBar: AppBar(
-        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('Аудит операций')),
+        title: const Text(
+          'Аудит операций',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           if (_flushing)
             const Padding(
@@ -321,7 +329,12 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                 child: IosSearchBar(
                   controller: _searchController,
-                  hintText: 'ЛС, сотрудник, причина или адрес',
+                  hintText: narrowSearch
+                      ? 'ЛС, автор, причина, адрес'
+                      : 'ЛС, сотрудник, причина, адрес',
+                  hintColor: dark
+                      ? const Color(0xFFA8A8B0)
+                      : const Color(0xFF5A5A64),
                   onChanged: (text) {
                     ++_loadRequestId;
                     setState(() => _searchQuery = text.trim());
@@ -347,15 +360,19 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
                 child: _isInitialLoading
                     ? const Center(child: CircularProgressIndicator())
                     : _loadError != null && _allLogs.isEmpty
-                        ? IosEmptyState(
-                            icon: Icons.error_outline_rounded,
-                            iconColor: AppTheme.red(context),
-                            title: 'Ошибка загрузки',
-                            subtitle: _loadError!,
-                            action: FilledButton.icon(
-                              onPressed: _resetAndLoad,
-                              icon: const Icon(Icons.refresh_rounded, size: 18),
-                              label: const Text('Повторить'),
+                        ? Center(
+                            child: SingleChildScrollView(
+                              child: IosEmptyState(
+                                icon: Icons.error_outline_rounded,
+                                iconColor: AppTheme.red(context),
+                                title: 'Ошибка загрузки',
+                                subtitle: _loadError!,
+                                action: FilledButton.icon(
+                                  onPressed: _resetAndLoad,
+                                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                                  label: const Text('Повторить'),
+                                ),
+                              ),
                             ),
                           )
                         : _buildLogList(usersAsync.asData?.value ?? const []),
@@ -368,91 +385,113 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   }
 
   Widget _buildFilterBar(AsyncValue<List<ActionLogUser>> usersAsync) {
-    final filters = [
-      _buildDropdown<String>(
-        value: _selectedPeriod,
-        items: _periodOptions.map((o) {
-          return DropdownMenuItem<String>(
-            value: o.value ?? 'all',
-            child: Text(o.label, style: const TextStyle(fontSize: 13)),
-          );
-        }).toList(),
-        onChanged: (v) {
-          _selectedPeriod = v ?? 'all';
-          _resetAndLoad();
-        },
-        hint: 'Период',
-      ),
-      _buildDropdown<String?>(
-        value: _selectedCategory,
-        items: _categoryOptions.map((o) {
-          return DropdownMenuItem<String?>(
-            value: o.value,
-            child: Text(o.label, style: const TextStyle(fontSize: 13)),
-          );
-        }).toList(),
-        onChanged: (v) {
-          _selectedCategory = v;
-          _resetAndLoad();
-        },
-        hint: 'Категория',
-      ),
-      _buildDropdown<String?>(
-        value: _selectedActionType,
-        items: _actionOptions.map((o) {
-          return DropdownMenuItem<String?>(
-            value: o.value,
-            child: Text(o.label, style: const TextStyle(fontSize: 13)),
-          );
-        }).toList(),
-        onChanged: (v) {
-          _selectedActionType = v;
-          _resetAndLoad();
-        },
-        hint: 'Действие',
-      ),
-      usersAsync.whenOrNull(
-            data: (users) {
-              final items = <DropdownMenuItem<int?>>[
-                const DropdownMenuItem<int?>(
-                  value: null,
-                  child: Text('Все пользователи',
-                      style: TextStyle(fontSize: 13)),
-                ),
-                if (_selectedUserId != null && !users.any((u) => u.id == _selectedUserId))
-                  DropdownMenuItem<int?>(
-                    value: _selectedUserId,
-                    child: Text('Сотрудник #$_selectedUserId', style: const TextStyle(fontSize: 13)),
-                  ),
-                ...users.map((u) => DropdownMenuItem<int?>(
-                      value: u.id,
-                      child: Text(u.displayName,
-                          style: const TextStyle(fontSize: 13)),
-                    )),
-              ];
-              return _buildDropdown<int?>(
-                value: _selectedUserId,
-                items: items,
-                onChanged: (v) {
-                  _selectedUserId = v;
-                  _resetAndLoad();
-                },
-                hint: 'Пользователь',
-              );
-            },
-          ) ??
-          const SizedBox.shrink(),
-    ];
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
       child: LayoutBuilder(builder: (context, constraints) {
-        final columns = constraints.maxWidth < 680 ? 2 : 4;
-        final width = (constraints.maxWidth - 8 * (columns - 1)) / columns;
+        final narrow = constraints.maxWidth < 680;
+        final singleColumn =
+            narrow && textScale > 1.15 && constraints.maxWidth < 380;
+        final halfWidth = (constraints.maxWidth - 8) / 2;
+        final userDropdown = usersAsync.whenOrNull(
+          data: (users) {
+            final items = <DropdownMenuItem<int?>>[
+              const DropdownMenuItem<int?>(
+                value: null,
+                child: Text('Все пользователи',
+                    style: TextStyle(fontSize: 13.5)),
+              ),
+              if (_selectedUserId != null && !users.any((u) => u.id == _selectedUserId))
+                DropdownMenuItem<int?>(
+                  value: _selectedUserId,
+                  child: Text('Сотрудник #$_selectedUserId',
+                      style: const TextStyle(fontSize: 13.5)),
+                ),
+              ...users.map((u) => DropdownMenuItem<int?>(
+                    value: u.id,
+                    child: Text(u.displayName,
+                        style: const TextStyle(fontSize: 13.5)),
+                  )),
+            ];
+            return _buildDropdown<int?>(
+              value: _selectedUserId,
+              items: items,
+              onChanged: (v) {
+                _selectedUserId = v;
+                _resetAndLoad();
+              },
+              hint: 'Пользователь',
+            );
+          },
+        );
+        final filterCount = userDropdown != null ? 4 : 3;
+        final baseWidth = narrow
+            ? (singleColumn ? constraints.maxWidth : halfWidth)
+            : (constraints.maxWidth - 8 * (filterCount - 1)) / filterCount;
+        final actionWidth =
+            narrow && !singleColumn && userDropdown == null
+                ? constraints.maxWidth
+                : baseWidth;
+
         return Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final filter in filters) SizedBox(width: width, child: filter),
+            SizedBox(
+              width: baseWidth,
+              child: _buildDropdown<String>(
+                value: _selectedPeriod,
+                isActiveOverride: _selectedPeriod != 'all',
+                items: _periodOptions.map((o) {
+                  return DropdownMenuItem<String>(
+                    value: o.value ?? 'all',
+                    child: Text(o.label, style: const TextStyle(fontSize: 13.5)),
+                  );
+                }).toList(),
+                onChanged: (v) {
+                  _selectedPeriod = v ?? 'all';
+                  _resetAndLoad();
+                },
+                hint: 'Период',
+              ),
+            ),
+            SizedBox(
+              width: baseWidth,
+              child: _buildDropdown<String?>(
+                value: _selectedCategory,
+                items: _categoryOptions.map((o) {
+                  return DropdownMenuItem<String?>(
+                    value: o.value,
+                    child: Text(o.label, style: const TextStyle(fontSize: 13.5)),
+                  );
+                }).toList(),
+                onChanged: (v) {
+                  _selectedCategory = v;
+                  _resetAndLoad();
+                },
+                hint: 'Категория',
+              ),
+            ),
+            SizedBox(
+              width: actionWidth,
+              child: _buildDropdown<String?>(
+                value: _selectedActionType,
+                items: _actionOptions.map((o) {
+                  return DropdownMenuItem<String?>(
+                    value: o.value,
+                    child: Text(o.label, style: const TextStyle(fontSize: 13.5)),
+                  );
+                }).toList(),
+                onChanged: (v) {
+                  _selectedActionType = v;
+                  _resetAndLoad();
+                },
+                hint: 'Действие',
+              ),
+            ),
+            if (userDropdown != null)
+              SizedBox(width: baseWidth, child: userDropdown),
           ],
         );
       }),
@@ -464,22 +503,43 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
     required List<DropdownMenuItem<T>> items,
     required ValueChanged<T?> onChanged,
     required String hint,
+    bool? isActiveOverride,
   }) {
+    final isActive = isActiveOverride ?? (value != null);
+    final accent = AppTheme.accent(context);
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final baseStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
+          color: cs.onSurface,
+        ) ??
+        TextStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
+          color: cs.onSurface,
+        );
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      constraints: const BoxConstraints(minHeight: 44),
       decoration: BoxDecoration(
-        color: cs.surface,
+        color: isActive ? accent.withAlpha(26) : cs.surface,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-            color: AppTheme.glassBorder(context),
-            width: AppTheme.cardBorderWidth),
+          color: isActive ? accent.withAlpha(110) : AppTheme.glassBorder(context),
+          width: 0.85,
+        ),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
           value: value,
           items: items,
           isExpanded: true,
+          iconSize: 20,
+          iconEnabledColor: dark
+              ? const Color(0xFFC7C7CC)
+              : const Color(0xFF48484F),
+          padding: const EdgeInsets.only(left: 12, right: 8),
+          borderRadius: BorderRadius.circular(14),
           itemHeight: null,
           selectedItemBuilder: (context) => [
             for (final item in items)
@@ -494,12 +554,13 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
           ],
           onChanged: onChanged,
           dropdownColor: cs.surface,
-          isDense: true,
-          hint: Text(hint,
-              style:
-                  TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(140))),
-          style: TextStyle(
-              fontSize: 13, fontWeight: FontWeight.w500, color: cs.onSurface),
+          hint: Text(
+            hint,
+            style: baseStyle.copyWith(
+              color: dark ? const Color(0xFFC7C7CC) : const Color(0xFF48484F),
+            ),
+          ),
+          style: baseStyle,
         ),
       ),
     );
@@ -508,12 +569,16 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   Widget _buildLogList(List<ActionLogUser> users) {
     final directory = {for (final user in users) user.id: user.displayName};
     if (_allLogs.isEmpty) {
-      return IosEmptyState(
-        icon: Icons.history_edu_rounded,
-        iconColor: AppTheme.systemIndigo,
-        title: 'Нет записей аудита',
-        subtitle:
-            'Операции с лицевыми счетами и платёжными документами будут отображаться здесь',
+      return const Center(
+        child: SingleChildScrollView(
+          child: IosEmptyState(
+            icon: Icons.history_edu_rounded,
+            iconColor: AppTheme.systemIndigo,
+            title: 'Нет записей аудита',
+            subtitle:
+                'Операции с лицевыми счетами и платёжными документами будут отображаться здесь',
+          ),
+        ),
       );
     }
 

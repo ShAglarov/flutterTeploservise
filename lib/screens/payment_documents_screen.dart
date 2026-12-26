@@ -2175,472 +2175,726 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     // Выше был запрос реквизитов — экран мог закрыться за это время.
     if (!mounted) return null;
 
+    const rateModes = <(String, String)>[
+      ('JKU', 'на дату оплаты, для остатка на дату расчёта'),
+      ('PDS', 'по периодам действия ставки'),
+      ('DNO', 'на день наступления обязательств'),
+      ('KP', 'на конец периода'),
+      ('DPIS', 'на день подачи иска в суд (сегодня)'),
+      ('UD', 'на указанную дату'),
+    ];
+
+    Future<void> pickCourtDate(
+      BuildContext dialogCtx,
+      StateSetter setDialog,
+      TextEditingController ctrl,
+    ) async {
+      final firstDate = DateTime(1000, 1, 1);
+      final lastDate = DateTime(9999, 12, 31);
+      DateTime initialDate = parseRuDate(ctrl.text) ?? DateTime.now();
+      if (initialDate.isBefore(firstDate)) initialDate = firstDate;
+      if (initialDate.isAfter(lastDate)) initialDate = lastDate;
+      final picked = await showDatePicker(
+        context: dialogCtx,
+        initialDate: initialDate,
+        firstDate: firstDate,
+        lastDate: lastDate,
+      );
+      if (picked != null && dialogCtx.mounted) {
+        setDialog(() {
+          ctrl.text = formatRuDate(picked);
+        });
+      }
+    }
+
     return showDialog<Map<String, String>>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Заявление о вынесении судебного приказа'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
+        builder: (ctx, setDialogState) {
+          final theme = Theme.of(ctx);
+          final isDark = theme.brightness == Brightness.dark;
+          final secondaryText =
+              isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+          final hintColor =
+              isDark ? const Color(0xFFA8A8B0) : const Color(0xFF5A5A64);
+          final media = MediaQuery.of(ctx);
+          final compactDialog = media.size.width < 460 || media.size.height < 420;
+          final textScale = media.textScaler.scale(14) / 14.0;
+
+          Widget fieldLabel(String text, {bool enabled = true}) => Padding(
+                padding: const EdgeInsets.only(bottom: 5),
+                child: Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.25,
+                    color: enabled
+                        ? theme.colorScheme.onSurface
+                        : secondaryText,
+                  ),
+                ),
+              );
+
+          Widget buildDateField({
+            required Key fieldKey,
+            required Key clearKey,
+            required String label,
+            required TextEditingController controller,
+            required String calendarTooltip,
+            String hintText = 'ДД.ММ.ГГГГ',
+            String? helperText,
+            bool enabled = true,
+          }) {
+            final hasValue = controller.text.trim().isNotEmpty;
+            final iconConstraints = compactDialog
+                ? const BoxConstraints(minWidth: 38, minHeight: 40)
+                : const BoxConstraints(minWidth: 44, minHeight: 44);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                fieldLabel(label, enabled: enabled),
+                TextField(
+                  key: fieldKey,
+                  controller: controller,
+                  enabled: enabled,
+                  readOnly: true,
+                  onTap: enabled
+                      ? () => pickCourtDate(ctx, setDialogState, controller)
+                      : null,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: hintText,
+                    hintStyle: TextStyle(color: hintColor),
+                    helperText: helperText,
+                    helperMaxLines: 2,
+                    helperStyle: TextStyle(color: secondaryText),
+                    suffixIcon: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (enabled && hasValue)
+                          IconButton(
+                            key: clearKey,
+                            tooltip: 'Очистить дату',
+                            constraints: iconConstraints,
+                            padding: compactDialog ? EdgeInsets.zero : null,
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                            onPressed: () =>
+                                setDialogState(() => controller.clear()),
+                          ),
+                        IconButton(
+                          tooltip: calendarTooltip,
+                          constraints: iconConstraints,
+                          padding: compactDialog ? EdgeInsets.zero : null,
+                          icon: const Icon(
+                            Icons.calendar_today_rounded,
+                            size: 18,
+                          ),
+                          onPressed: enabled
+                              ? () =>
+                                  pickCourtDate(ctx, setDialogState, controller)
+                              : null,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+          }
+
+          Widget fieldPair(Widget first, Widget second, {required bool stack}) {
+            if (stack) {
+              return Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (personal) ...[
-                    Text(
-                      [
-                        'Л/С ${widget.accountNumber ?? widget.accountId}',
-                        if ((widget.fio ?? '').isNotEmpty) widget.fio!,
-                      ].join(' · '),
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'В расчёт войдут платежи по этому счёту. Копии заявления и приложений направьте должнику отдельно. '
-                      'Формирование документа не отмечает подачу в суд.',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    margin: const EdgeInsets.only(bottom: 10),
-                    decoration: BoxDecoration(
-                      color: AppTheme.accent(ctx).withAlpha(20),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppTheme.accent(ctx).withAlpha(70)),
-                    ),
-                    child: const Text(
-                      'Паспорт, СНИЛС, ИНН, дата/место рождения, прописка и доля собственности '
-                      'подтягиваются из досье жильца автоматически (приоритет — подтверждённые; '
-                      'непроверенные анкеты подсвечены в списке пометкой «Анкета не проверена»).',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                  const Text('Взыскатель', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                  const SizedBox(height: 8),
-                  if (allRequisites.length > 1) ...[
-                    DropdownButtonFormField<int>(
-                      initialValue: selectedReqId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Выбрать организацию',
-                        isDense: true,
-                        prefixIcon: Icon(Icons.business_rounded, size: 18),
-                      ),
-                      items: allRequisites.map((r) => DropdownMenuItem<int>(
-                        value: r['id'] as int,
-                        child: Text(
-                          (r['org_name'] as String?) ?? '—',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      )).toList(),
-                      onChanged: (id) {
-                        if (id == null) return;
-                        final r = allRequisites.firstWhere((e) => e['id'] == id, orElse: () => {});
-                        if (r.isNotEmpty) fillFromRequisites(r, setDialogState);
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  TextField(controller: orgNameCtrl, decoration: const InputDecoration(labelText: 'Название (по ЕГРЮЛ)', isDense: true)),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(child: TextField(controller: orgInnCtrl, decoration: const InputDecoration(labelText: 'ИНН', isDense: true))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: orgOgrnCtrl, decoration: const InputDecoration(labelText: 'ОГРН', isDense: true))),
-                  ]),
-                  const SizedBox(height: 8),
-                  TextField(controller: orgAddressCtrl, decoration: const InputDecoration(labelText: 'Юр. адрес', isDense: true)),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(child: TextField(controller: bankNameCtrl, decoration: const InputDecoration(labelText: 'Банк', isDense: true))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: bikCtrl, decoration: const InputDecoration(labelText: 'БИК', isDense: true))),
-                  ]),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(child: TextField(controller: bankAccountCtrl, decoration: const InputDecoration(labelText: 'Р/с', isDense: true))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: corrAccountCtrl, decoration: const InputDecoration(labelText: 'К/с', isDense: true))),
-                  ]),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(child: TextField(controller: directorTitleCtrl, decoration: const InputDecoration(labelText: 'Должность', isDense: true))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: directorNameCtrl, decoration: const InputDecoration(labelText: 'ФИО руководителя', isDense: true))),
-                  ]),
-
-                  const SizedBox(height: 16),
-                  const Text('Суд', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: courtNameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Судебный участок',
-                      hintText: 'Напр.: судебного участка № ...',
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: courtAddressCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Адрес суда',
-                      hintText: 'Город, улица, дом суда',
-                      isDense: true,
-                    ),
-                  ),
-
-                  const SizedBox(height: 16),
-                  const Text('Параметры расчёта', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(
-                      child: TextField(
-                        controller: contractDateCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Дата договора',
-                          hintText: 'дд.мм.гггг (опционально)',
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: tariffCtrl, decoration: const InputDecoration(labelText: 'Содержание, ₽/м²', hintText: 'Необязательно', isDense: true), keyboardType: const TextInputType.numberWithOptions(decimal: true))),
-                  ]),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(child: TextField(controller: periodFromCtrl, decoration: const InputDecoration(labelText: 'Период с', hintText: 'дд.мм.гггг', isDense: true))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: periodToCtrl, decoration: const InputDecoration(labelText: 'Период по', hintText: 'дд.мм.гггг', isDense: true))),
-                  ]),
-                  const SizedBox(height: 8),
-                  Row(children: [
-                    Expanded(
-                      child: TextField(
-                        controller: representativeCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Представитель (опц.)',
-                          hintText: 'Пусто — подпись руководителя',
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: cityCtrl, decoration: const InputDecoration(labelText: 'Город', isDense: true))),
-                  ]),
-
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Проверьте, что срок оплаты за последний месяц уже истёк. С марта 2026 года срок оплаты по общему правилу наступает 15-го числа следующего месяца.',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text('Расчёт пени', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                  const SizedBox(height: 6),
-                  SwitchListTile.adaptive(
-                    key: const ValueKey('court_order_jku_preset_switch'),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'По ст. 155 ч. 14 ЖК РФ (льгота 30 дн., 1/300 → 1/130, кап ставки ЦБ 9,5%, помесячный расчёт)',
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: const Text(
-                      'Ставка на дату оплаты, для остатка на дату расчёта. Учитываются моратории.',
-                      style: TextStyle(fontSize: 11.5),
-                    ),
-                    value: useJkuPreset,
-                    onChanged: (v) => setDialogState(() {
-                      useJkuPreset = v;
-                      if (v) {
-                        penaltyFraction = '1/300';
-                        penaltyRateMode = 'JKU';
-                        penaltyGrace = true;
-                        penaltyJkuProgressive = true;
-                        penaltyCap95 = true;
-                        penaltyMoratorium = true;
-                        useMonthlyJkuPenalties = true;
-                        penaltyStartCtrl.clear();
-                      } else {
-                        penaltyRateMode = 'PDS';
-                        penaltyMoratorium = false;
-                        penaltyGrace = false;
-                        penaltyJkuProgressive = false;
-                        penaltyCap95 = false;
-                        useMonthlyJkuPenalties = false;
-                      }
-                    }),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: penaltyFraction,
-                        decoration: const InputDecoration(
-                          labelText: 'Доля от ставки ЦБ',
-                          isDense: true,
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: '1/300', child: Text('1/300')),
-                          DropdownMenuItem(value: '1/130', child: Text('1/130')),
-                          DropdownMenuItem(value: '1/150', child: Text('1/150')),
-                        ],
-                        onChanged: (v) => setDialogState(() {
-                          penaltyFraction = v ?? '1/300';
-                          syncPresetFlag();
-                        }),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: penaltyStartCtrl,
-                        enabled: !useMonthlyJkuPenalties,
-                        decoration: InputDecoration(
-                          labelText: 'Начало просрочки',
-                          hintText: useMonthlyJkuPenalties ? 'По каждому месяцу' : 'Как период с',
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                  ]),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<String>(
-                    initialValue: penaltyRateMode,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Применять процентную ставку',
-                      isDense: true,
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'JKU', child: Text('на дату оплаты, для остатка на дату расчёта')),
-                      DropdownMenuItem(value: 'PDS', child: Text('по периодам действия ставки')),
-                      DropdownMenuItem(value: 'DNO', child: Text('на день наступления обязательств')),
-                      DropdownMenuItem(value: 'KP', child: Text('на конец периода')),
-                      DropdownMenuItem(value: 'DPIS', child: Text('на день подачи иска в суд (сегодня)')),
-                      DropdownMenuItem(value: 'UD', child: Text('на указанную дату')),
-                    ],
-                    onChanged: (v) => setDialogState(() {
-                      penaltyRateMode = v ?? 'JKU';
-                      syncPresetFlag();
-                    }),
-                  ),
-                  if (penaltyRateMode == 'UD') ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: penaltyRateDateCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Дата ставки (дд.мм.гггг)',
-                        isDense: true,
-                      ),
-                    ),
-                  ],
-                  SwitchListTile.adaptive(
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('С 91-го дня считать по 1/130 (ч. 14 ст. 155 ЖК РФ)',
-                        style: TextStyle(fontSize: 13)),
-                    value: penaltyJkuProgressive,
-                    onChanged: (v) => setDialogState(() {
-                      penaltyJkuProgressive = v;
-                      syncPresetFlag();
-                    }),
-                  ),
-                  SwitchListTile.adaptive(
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('Первые 30 дней без пени (ч. 14 ст. 155 ЖК РФ)',
-                        style: TextStyle(fontSize: 13)),
-                    value: penaltyGrace,
-                    onChanged: (v) => setDialogState(() {
-                      penaltyGrace = v;
-                      syncPresetFlag();
-                    }),
-                  ),
-                  SwitchListTile.adaptive(
-                    key: const ValueKey('court_order_cap_95_switch'),
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('Ограничить ставку ЦБ до 9,5% (ПП РФ № 474 / № 329)',
-                        style: TextStyle(fontSize: 13)),
-                    value: penaltyCap95,
-                    onChanged: (v) => setDialogState(() {
-                      penaltyCap95 = v;
-                      syncPresetFlag();
-                    }),
-                  ),
-                  SwitchListTile.adaptive(
-                    key: const ValueKey('court_order_monthly_jku_switch'),
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('Помесячный расчёт пеней с учётом срока оплаты каждого месяца',
-                        style: TextStyle(fontSize: 13)),
-                    value: useMonthlyJkuPenalties,
-                    onChanged: (v) => setDialogState(() {
-                      useMonthlyJkuPenalties = v;
-                      if (v) penaltyStartCtrl.clear();
-                      syncPresetFlag();
-                    }),
-                  ),
-                  SwitchListTile.adaptive(
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('Не начислять пени в периоды мораториев (ПП РФ № 424/2020, № 497/2022)',
-                        style: TextStyle(fontSize: 13)),
-                    value: penaltyMoratorium,
-                    onChanged: (v) => setDialogState(() {
-                      penaltyMoratorium = v;
-                      syncPresetFlag();
-                    }),
-                  ),
-
-                  const SizedBox(height: 8),
-                  const Text('Частичная оплата задолженности',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                  SwitchListTile.adaptive(
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('Брать из базы автоматически', style: TextStyle(fontSize: 13)),
-                    subtitle: const Text('Оплаты из кассы и банковских реестров по каждому ЛС',
-                        style: TextStyle(fontSize: 11.5)),
-                    value: partialAuto,
-                    onChanged: (v) => setDialogState(() => partialAuto = v),
-                  ),
-                  if (!partialAuto) ...[
-                    const Text(
-                      'Ручная оплата уменьшит долг одного лицевого счёта. Введите только платёж, который ещё не учтён в ведомости.',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                    Row(children: [
-                      Expanded(
-                        child: TextField(
-                          controller: partialDateCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Дата оплаты',
-                            hintText: 'дд.мм.гггг',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: partialAmountCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(
-                            labelText: 'Сумма ₽',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ]),
-                  ],
-
-                  const SizedBox(height: 16),
-                  const Text('Формат выгрузки', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                  const SizedBox(height: 8),
-                  IosSegmentedControl<String>(
-                    segments: const {
-                      'zip': 'ZIP (отдельные)',
-                      'single': 'Один DOCX',
-                    },
-                    selected: outputFormat,
-                    onChanged: (v) => setDialogState(() => outputFormat = v),
-                  ),
-
-                  const SizedBox(height: 16),
-                  const Text('Фильтры', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                  SwitchListTile.adaptive(
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('Исключить с обещаниями', style: TextStyle(fontSize: 13)),
-                    value: excludePromises,
-                    onChanged: (v) => setDialogState(() => excludePromises = v),
-                  ),
-                  SwitchListTile.adaptive(
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    key: const ValueKey('court_order_exclude_payers'),
-                    title: const Text('Исключить платящих', style: TextStyle(fontSize: 13)),
-                    subtitle: const Text('Если оплата была минимум в двух из трёх последних месяцев, счёт будет исключён целиком.'),
-                    value: excludePayers,
-                    onChanged: (v) => setDialogState(() => excludePayers = v),
-                  ),
-                  SwitchListTile.adaptive(
-                    key: const ValueKey('court_order_exclude_court_decisions'),
-                    dense: true, contentPadding: EdgeInsets.zero,
-                    title: const Text('Исключить с активным судебным решением', style: TextStyle(fontSize: 13)),
-                    value: excludeCourtDecisions,
-                    onChanged: (v) => setDialogState(() => excludeCourtDecisions = v),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: excludeFioCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Исключить ФИО (через запятую)',
-                      isDense: true,
-                    ),
-                  ),
+                  first,
+                  const SizedBox(height: 10),
+                  second,
                 ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: first),
+                const SizedBox(width: 10),
+                Expanded(child: second),
+              ],
+            );
+          }
+
+          return AlertDialog(
+            insetPadding: EdgeInsets.symmetric(
+              horizontal: compactDialog ? 16 : 24,
+              vertical: compactDialog ? 12 : 20,
+            ),
+            titlePadding: EdgeInsets.fromLTRB(
+              compactDialog ? 16 : 24,
+              compactDialog ? 16 : 20,
+              compactDialog ? 16 : 24,
+              8,
+            ),
+            contentPadding: EdgeInsets.fromLTRB(
+              compactDialog ? 16 : 24,
+              8,
+              compactDialog ? 16 : 24,
+              8,
+            ),
+            title: const Text('Заявление о вынесении судебного приказа'),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: SizedBox(
+                width: double.maxFinite,
+                child: LayoutBuilder(
+                  builder: (ctx, constraints) {
+                    final stackPairs =
+                        constraints.maxWidth < 460 * textScale;
+                    return SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (personal) ...[
+                            Text(
+                              [
+                                'Л/С ${widget.accountNumber ?? widget.accountId}',
+                                if ((widget.fio ?? '').isNotEmpty) widget.fio!,
+                              ].join(' · '),
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'В расчёт войдут платежи по этому счёту. Копии заявления и приложений направьте должнику отдельно. '
+                              'Формирование документа не отмечает подачу в суд.',
+                              style: TextStyle(fontSize: 12, color: secondaryText),
+                            ),
+                            const SizedBox(height: 10),
+                          ],
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            margin: const EdgeInsets.only(bottom: 10),
+                            decoration: BoxDecoration(
+                              color: AppTheme.accent(ctx).withAlpha(20),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: AppTheme.accent(ctx).withAlpha(70)),
+                            ),
+                            child: const Text(
+                              'Паспорт, СНИЛС, ИНН, дата/место рождения, прописка и доля собственности '
+                              'подтягиваются из досье жильца автоматически (приоритет — подтверждённые; '
+                              'непроверенные анкеты подсвечены в списке пометкой «Анкета не проверена»).',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          const Text('Взыскатель', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                          const SizedBox(height: 8),
+                          if (allRequisites.length > 1) ...[
+                            DropdownButtonFormField<int>(
+                              initialValue: selectedReqId,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Выбрать организацию',
+                                isDense: true,
+                                prefixIcon: Icon(Icons.business_rounded, size: 18),
+                              ),
+                              items: allRequisites.map((r) => DropdownMenuItem<int>(
+                                value: r['id'] as int,
+                                child: Text(
+                                  (r['org_name'] as String?) ?? '—',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              )).toList(),
+                              onChanged: (id) {
+                                if (id == null) return;
+                                final r = allRequisites.firstWhere((e) => e['id'] == id, orElse: () => {});
+                                if (r.isNotEmpty) fillFromRequisites(r, setDialogState);
+                              },
+                            ),
+                            const SizedBox(height: 10),
+                          ],
+                          TextField(controller: orgNameCtrl, decoration: const InputDecoration(labelText: 'Название (по ЕГРЮЛ)', isDense: true)),
+                          const SizedBox(height: 10),
+                          fieldPair(
+                            TextField(controller: orgInnCtrl, decoration: const InputDecoration(labelText: 'ИНН', isDense: true)),
+                            TextField(controller: orgOgrnCtrl, decoration: const InputDecoration(labelText: 'ОГРН', isDense: true)),
+                            stack: stackPairs,
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(controller: orgAddressCtrl, decoration: const InputDecoration(labelText: 'Юр. адрес', isDense: true)),
+                          const SizedBox(height: 10),
+                          fieldPair(
+                            TextField(controller: bankNameCtrl, decoration: const InputDecoration(labelText: 'Банк', isDense: true)),
+                            TextField(controller: bikCtrl, decoration: const InputDecoration(labelText: 'БИК', isDense: true)),
+                            stack: stackPairs,
+                          ),
+                          const SizedBox(height: 10),
+                          fieldPair(
+                            TextField(controller: bankAccountCtrl, decoration: const InputDecoration(labelText: 'Р/с', isDense: true)),
+                            TextField(controller: corrAccountCtrl, decoration: const InputDecoration(labelText: 'К/с', isDense: true)),
+                            stack: stackPairs,
+                          ),
+                          const SizedBox(height: 10),
+                          fieldPair(
+                            TextField(controller: directorTitleCtrl, decoration: const InputDecoration(labelText: 'Должность', isDense: true)),
+                            TextField(controller: directorNameCtrl, decoration: const InputDecoration(labelText: 'ФИО руководителя', isDense: true)),
+                            stack: stackPairs,
+                          ),
+
+                          const SizedBox(height: 16),
+                          const Text('Суд', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: courtNameCtrl,
+                            decoration: InputDecoration(
+                              labelText: 'Судебный участок',
+                              hintText: 'Напр.: судебного участка № ...',
+                              hintStyle: TextStyle(color: hintColor),
+                              isDense: true,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: courtAddressCtrl,
+                            decoration: InputDecoration(
+                              labelText: 'Адрес суда',
+                              hintText: 'Город, улица, дом суда',
+                              hintStyle: TextStyle(color: hintColor),
+                              isDense: true,
+                            ),
+                          ),
+
+                          const SizedBox(height: 16),
+                          const Text('Параметры расчёта', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                          const SizedBox(height: 8),
+                          fieldPair(
+                            buildDateField(
+                              fieldKey: const ValueKey('court_order_contract_date_field'),
+                              clearKey: const ValueKey('court_order_contract_date_clear_btn'),
+                              label: 'Дата договора',
+                              controller: contractDateCtrl,
+                              calendarTooltip: 'Выбрать дату договора',
+                              helperText: 'Опционально',
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                fieldLabel('Содержание, ₽/м²'),
+                                TextField(
+                                  controller: tariffCtrl,
+                                  decoration: InputDecoration(
+                                    hintText: 'Необязательно',
+                                    hintStyle: TextStyle(color: hintColor),
+                                    isDense: true,
+                                  ),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                ),
+                              ],
+                            ),
+                            stack: stackPairs,
+                          ),
+                          const SizedBox(height: 10),
+                          fieldPair(
+                            buildDateField(
+                              fieldKey: const ValueKey('court_order_period_from_field'),
+                              clearKey: const ValueKey('court_order_period_from_clear_btn'),
+                              label: 'Период с',
+                              controller: periodFromCtrl,
+                              calendarTooltip: 'Выбрать дату начала периода',
+                            ),
+                            buildDateField(
+                              fieldKey: const ValueKey('court_order_period_to_field'),
+                              clearKey: const ValueKey('court_order_period_to_clear_btn'),
+                              label: 'Период по',
+                              controller: periodToCtrl,
+                              calendarTooltip: 'Выбрать дату окончания периода',
+                            ),
+                            stack: stackPairs,
+                          ),
+                          const SizedBox(height: 10),
+                          fieldPair(
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                fieldLabel('Представитель (опц.)'),
+                                TextField(
+                                  controller: representativeCtrl,
+                                  decoration: InputDecoration(
+                                    helperText: 'Пусто — подпись руководителя',
+                                    helperMaxLines: 2,
+                                    helperStyle: TextStyle(color: secondaryText),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                fieldLabel('Город'),
+                                TextField(
+                                  controller: cityCtrl,
+                                  decoration: const InputDecoration(isDense: true),
+                                ),
+                              ],
+                            ),
+                            stack: stackPairs,
+                          ),
+
+                          const SizedBox(height: 16),
+                          Text(
+                            'Проверьте, что срок оплаты за последний месяц уже истёк. С марта 2026 года срок оплаты по общему правилу наступает 15-го числа следующего месяца.',
+                            style: TextStyle(fontSize: 12, color: secondaryText),
+                          ),
+                          const SizedBox(height: 12),
+                          const Text('Расчёт пени', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                          const SizedBox(height: 6),
+                          SwitchListTile.adaptive(
+                            key: const ValueKey('court_order_jku_preset_switch'),
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              'По ст. 155 ч. 14 ЖК РФ (льгота 30 дн., 1/300 → 1/130, кап ставки ЦБ 9,5%, помесячный расчёт)',
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              'Ставка на дату оплаты, для остатка на дату расчёта. Учитываются моратории.',
+                              style: TextStyle(fontSize: 11.5, color: secondaryText),
+                            ),
+                            value: useJkuPreset,
+                            onChanged: (v) => setDialogState(() {
+                              useJkuPreset = v;
+                              if (v) {
+                                penaltyFraction = '1/300';
+                                penaltyRateMode = 'JKU';
+                                penaltyGrace = true;
+                                penaltyJkuProgressive = true;
+                                penaltyCap95 = true;
+                                penaltyMoratorium = true;
+                                useMonthlyJkuPenalties = true;
+                                penaltyStartCtrl.clear();
+                              } else {
+                                penaltyRateMode = 'PDS';
+                                penaltyMoratorium = false;
+                                penaltyGrace = false;
+                                penaltyJkuProgressive = false;
+                                penaltyCap95 = false;
+                                useMonthlyJkuPenalties = false;
+                              }
+                            }),
+                          ),
+                          const SizedBox(height: 8),
+                          fieldPair(
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                fieldLabel('Доля от ставки ЦБ'),
+                                DropdownButtonFormField<String>(
+                                  key: const ValueKey('court_order_penalty_fraction_field'),
+                                  initialValue: penaltyFraction,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    isDense: true,
+                                  ),
+                                  items: const [
+                                    DropdownMenuItem(value: '1/300', child: Text('1/300')),
+                                    DropdownMenuItem(value: '1/130', child: Text('1/130')),
+                                    DropdownMenuItem(value: '1/150', child: Text('1/150')),
+                                  ],
+                                  onChanged: (v) => setDialogState(() {
+                                    penaltyFraction = v ?? '1/300';
+                                    syncPresetFlag();
+                                  }),
+                                ),
+                              ],
+                            ),
+                            buildDateField(
+                              fieldKey: const ValueKey('court_order_penalty_start_field'),
+                              clearKey: const ValueKey('court_order_penalty_start_clear_btn'),
+                              label: 'Начало просрочки',
+                              controller: penaltyStartCtrl,
+                              calendarTooltip: 'Выбрать дату начала просрочки',
+                              enabled: !useMonthlyJkuPenalties,
+                              hintText: useMonthlyJkuPenalties
+                                  ? 'По каждому месяцу'
+                                  : 'ДД.ММ.ГГГГ',
+                              helperText: useMonthlyJkuPenalties
+                                  ? null
+                                  : 'Пусто — как период с',
+                            ),
+                            stack: stackPairs,
+                          ),
+                          const SizedBox(height: 10),
+                          fieldLabel('Применять процентную ставку'),
+                          DropdownButtonFormField<String>(
+                            key: const ValueKey('court_order_penalty_rate_mode_field'),
+                            initialValue: penaltyRateMode,
+                            isExpanded: true,
+                            isDense: false,
+                            itemHeight: null,
+                            decoration: const InputDecoration(
+                              isDense: true,
+                            ),
+                            selectedItemBuilder: (c) => rateModes
+                                .map(
+                                  (m) => Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: m.$1 == penaltyRateMode
+                                        ? Text(
+                                            m.$2,
+                                            softWrap: true,
+                                            style: const TextStyle(height: 1.25),
+                                          )
+                                        : const SizedBox.shrink(),
+                                  ),
+                                )
+                                .toList(),
+                            items: rateModes
+                                .map(
+                                  (m) => DropdownMenuItem<String>(
+                                    value: m.$1,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 6,
+                                      ),
+                                      child: Text(m.$2, softWrap: true),
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) => setDialogState(() {
+                              penaltyRateMode = v ?? 'JKU';
+                              syncPresetFlag();
+                            }),
+                          ),
+                          if (penaltyRateMode == 'UD') ...[
+                            const SizedBox(height: 10),
+                            buildDateField(
+                              fieldKey: const ValueKey('court_order_penalty_rate_date_field'),
+                              clearKey: const ValueKey('court_order_penalty_rate_date_clear_btn'),
+                              label: 'Дата ставки',
+                              controller: penaltyRateDateCtrl,
+                              calendarTooltip: 'Выбрать дату ставки',
+                            ),
+                          ],
+                          const SizedBox(height: 4),
+                          SwitchListTile.adaptive(
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            title: const Text('С 91-го дня считать по 1/130 (ч. 14 ст. 155 ЖК РФ)',
+                                style: TextStyle(fontSize: 13)),
+                            value: penaltyJkuProgressive,
+                            onChanged: (v) => setDialogState(() {
+                              penaltyJkuProgressive = v;
+                              syncPresetFlag();
+                            }),
+                          ),
+                          SwitchListTile.adaptive(
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            title: const Text('Первые 30 дней без пени (ч. 14 ст. 155 ЖК РФ)',
+                                style: TextStyle(fontSize: 13)),
+                            value: penaltyGrace,
+                            onChanged: (v) => setDialogState(() {
+                              penaltyGrace = v;
+                              syncPresetFlag();
+                            }),
+                          ),
+                          SwitchListTile.adaptive(
+                            key: const ValueKey('court_order_cap_95_switch'),
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            title: const Text('Ограничить ставку ЦБ до 9,5% (ПП РФ № 474 / № 329)',
+                                style: TextStyle(fontSize: 13)),
+                            value: penaltyCap95,
+                            onChanged: (v) => setDialogState(() {
+                              penaltyCap95 = v;
+                              syncPresetFlag();
+                            }),
+                          ),
+                          SwitchListTile.adaptive(
+                            key: const ValueKey('court_order_monthly_jku_switch'),
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            title: const Text('Помесячный расчёт пеней с учётом срока оплаты каждого месяца',
+                                style: TextStyle(fontSize: 13)),
+                            value: useMonthlyJkuPenalties,
+                            onChanged: (v) => setDialogState(() {
+                              useMonthlyJkuPenalties = v;
+                              if (v) penaltyStartCtrl.clear();
+                              syncPresetFlag();
+                            }),
+                          ),
+                          SwitchListTile.adaptive(
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            title: const Text('Не начислять пени в периоды мораториев (ПП РФ № 424/2020, № 497/2022)',
+                                style: TextStyle(fontSize: 13)),
+                            value: penaltyMoratorium,
+                            onChanged: (v) => setDialogState(() {
+                              penaltyMoratorium = v;
+                              syncPresetFlag();
+                            }),
+                          ),
+
+                          const SizedBox(height: 8),
+                          const Text('Частичная оплата задолженности',
+                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                          SwitchListTile.adaptive(
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            title: const Text('Брать из базы автоматически', style: TextStyle(fontSize: 13)),
+                            subtitle: Text('Оплаты из кассы и банковских реестров по каждому ЛС',
+                                style: TextStyle(fontSize: 11.5, color: secondaryText)),
+                            value: partialAuto,
+                            onChanged: (v) => setDialogState(() => partialAuto = v),
+                          ),
+                          if (!partialAuto) ...[
+                            Text(
+                              'Ручная оплата уменьшит долг одного лицевого счёта. Введите только платёж, который ещё не учтён в ведомости.',
+                              style: TextStyle(fontSize: 12, color: secondaryText),
+                            ),
+                            const SizedBox(height: 8),
+                            fieldPair(
+                              buildDateField(
+                                fieldKey: const ValueKey('court_order_partial_date_field'),
+                                clearKey: const ValueKey('court_order_partial_date_clear_btn'),
+                                label: 'Дата оплаты',
+                                controller: partialDateCtrl,
+                                calendarTooltip: 'Выбрать дату оплаты',
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  fieldLabel('Сумма ₽'),
+                                  TextField(
+                                    controller: partialAmountCtrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    decoration: const InputDecoration(
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              stack: stackPairs,
+                            ),
+                          ],
+
+                          const SizedBox(height: 16),
+                          const Text('Формат выгрузки', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                          const SizedBox(height: 8),
+                          IosSegmentedControl<String>(
+                            segments: const {
+                              'zip': 'ZIP (отдельные)',
+                              'single': 'Один DOCX',
+                            },
+                            selected: outputFormat,
+                            onChanged: (v) => setDialogState(() => outputFormat = v),
+                          ),
+
+                          const SizedBox(height: 16),
+                          const Text('Фильтры', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                          SwitchListTile.adaptive(
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            title: const Text('Исключить с обещаниями', style: TextStyle(fontSize: 13)),
+                            value: excludePromises,
+                            onChanged: (v) => setDialogState(() => excludePromises = v),
+                          ),
+                          SwitchListTile.adaptive(
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            key: const ValueKey('court_order_exclude_payers'),
+                            title: const Text('Исключить платящих', style: TextStyle(fontSize: 13)),
+                            subtitle: Text(
+                              'Если оплата была минимум в двух из трёх последних месяцев, счёт будет исключён целиком.',
+                              style: TextStyle(color: secondaryText),
+                            ),
+                            value: excludePayers,
+                            onChanged: (v) => setDialogState(() => excludePayers = v),
+                          ),
+                          SwitchListTile.adaptive(
+                            key: const ValueKey('court_order_exclude_court_decisions'),
+                            dense: true, contentPadding: EdgeInsets.zero,
+                            title: const Text('Исключить с активным судебным решением', style: TextStyle(fontSize: 13)),
+                            value: excludeCourtDecisions,
+                            onChanged: (v) => setDialogState(() => excludeCourtDecisions = v),
+                          ),
+                          const SizedBox(height: 8),
+                          fieldLabel('Исключить ФИО (через запятую)'),
+                          TextField(
+                            controller: excludeFioCtrl,
+                            decoration: const InputDecoration(
+                              isDense: true,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-            FilledButton.icon(
-              icon: const Icon(Icons.balance),
-              label: const Text('Сформировать'),
-              onPressed: () {
-                final cleanTariff =
-                    sanitizeExportField(tariffCtrl.text).replaceAll(',', '.');
-                final cleanExcludeFio = sanitizeExportField(excludeFioCtrl.text);
-                final cleanRateDate = sanitizeExportField(penaltyRateDateCtrl.text);
-                final cleanPenaltyStart = sanitizeExportField(penaltyStartCtrl.text);
-                final cleanPartialDate = sanitizeExportField(partialDateCtrl.text);
-                final cleanPartialAmount =
-                    sanitizeExportField(partialAmountCtrl.text).replaceAll(',', '.');
-                _submitLegalExport(ctx, {
-                  'org_name': sanitizeExportField(orgNameCtrl.text),
-                  'director_title': sanitizeExportField(directorTitleCtrl.text),
-                  'director_name': sanitizeExportField(directorNameCtrl.text),
-                  'city': sanitizeExportField(cityCtrl.text),
-                  'org_address': sanitizeExportField(orgAddressCtrl.text),
-                  'org_inn': sanitizeExportField(orgInnCtrl.text),
-                  'org_ogrn': sanitizeExportField(orgOgrnCtrl.text),
-                  'court_name': sanitizeExportField(courtNameCtrl.text),
-                  'court_address': sanitizeExportField(courtAddressCtrl.text),
-                  'contract_date': sanitizeExportField(contractDateCtrl.text),
-                  'tariff_per_sqm': cleanTariff.isNotEmpty ? cleanTariff : '0',
-                  'period_from': sanitizeExportField(periodFromCtrl.text),
-                  'period_to': sanitizeExportField(periodToCtrl.text),
-                  'representative_name': sanitizeExportField(representativeCtrl.text),
-                  'bank_name': sanitizeExportField(bankNameCtrl.text),
-                  'bik': sanitizeExportField(bikCtrl.text),
-                  'bank_account': sanitizeExportField(bankAccountCtrl.text),
-                  'corr_account': sanitizeExportField(corrAccountCtrl.text),
-                  'output_format': outputFormat,
-                  'exclude_promises': excludePromises.toString(),
-                  'exclude_payers': excludePayers.toString(),
-                  'exclude_court_decisions': excludeCourtDecisions.toString(),
-                  if (cleanExcludeFio.isNotEmpty)
-                    'exclude_fio': cleanExcludeFio,
-                  // Настройки расчёта пени
-                  'penalty_fraction': penaltyFraction,
-                  'penalty_rate_mode': penaltyRateMode,
-                  if (penaltyRateMode == 'UD' && cleanRateDate.isNotEmpty)
-                    'penalty_rate_date': cleanRateDate,
-                  if (!useMonthlyJkuPenalties && cleanPenaltyStart.isNotEmpty)
-                    'penalty_start': cleanPenaltyStart,
-                  'penalty_grace_days': penaltyGrace ? '30' : '0',
-                  'penalty_jku_progressive': penaltyJkuProgressive.toString(),
-                  'penalty_cap_9_5': penaltyCap95.toString(),
-                  'use_monthly_jku_penalties': useMonthlyJkuPenalties.toString(),
-                  'penalty_moratorium': penaltyMoratorium.toString(),
-                  'partial_payment_auto': partialAuto.toString(),
-                  if (!partialAuto && cleanPartialDate.isNotEmpty)
-                    'partial_payment_date': cleanPartialDate,
-                  if (!partialAuto && cleanPartialAmount.isNotEmpty)
-                    'partial_payment_amount': cleanPartialAmount,
-                });
-              },
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+              FilledButton.icon(
+                icon: const Icon(Icons.balance),
+                label: const Text('Сформировать'),
+                onPressed: () {
+                  final cleanTariff =
+                      sanitizeExportField(tariffCtrl.text).replaceAll(',', '.');
+                  final cleanExcludeFio = sanitizeExportField(excludeFioCtrl.text);
+                  final cleanRateDate = sanitizeExportField(penaltyRateDateCtrl.text);
+                  final cleanPenaltyStart = sanitizeExportField(penaltyStartCtrl.text);
+                  final cleanPartialDate = sanitizeExportField(partialDateCtrl.text);
+                  final cleanPartialAmount =
+                      sanitizeExportField(partialAmountCtrl.text).replaceAll(',', '.');
+                  _submitLegalExport(ctx, {
+                    'org_name': sanitizeExportField(orgNameCtrl.text),
+                    'director_title': sanitizeExportField(directorTitleCtrl.text),
+                    'director_name': sanitizeExportField(directorNameCtrl.text),
+                    'city': sanitizeExportField(cityCtrl.text),
+                    'org_address': sanitizeExportField(orgAddressCtrl.text),
+                    'org_inn': sanitizeExportField(orgInnCtrl.text),
+                    'org_ogrn': sanitizeExportField(orgOgrnCtrl.text),
+                    'court_name': sanitizeExportField(courtNameCtrl.text),
+                    'court_address': sanitizeExportField(courtAddressCtrl.text),
+                    'contract_date': sanitizeExportField(contractDateCtrl.text),
+                    'tariff_per_sqm': cleanTariff.isNotEmpty ? cleanTariff : '0',
+                    'period_from': sanitizeExportField(periodFromCtrl.text),
+                    'period_to': sanitizeExportField(periodToCtrl.text),
+                    'representative_name': sanitizeExportField(representativeCtrl.text),
+                    'bank_name': sanitizeExportField(bankNameCtrl.text),
+                    'bik': sanitizeExportField(bikCtrl.text),
+                    'bank_account': sanitizeExportField(bankAccountCtrl.text),
+                    'corr_account': sanitizeExportField(corrAccountCtrl.text),
+                    'output_format': outputFormat,
+                    'exclude_promises': excludePromises.toString(),
+                    'exclude_payers': excludePayers.toString(),
+                    'exclude_court_decisions': excludeCourtDecisions.toString(),
+                    if (cleanExcludeFio.isNotEmpty)
+                      'exclude_fio': cleanExcludeFio,
+                    // Настройки расчёта пени
+                    'penalty_fraction': penaltyFraction,
+                    'penalty_rate_mode': penaltyRateMode,
+                    if (penaltyRateMode == 'UD' && cleanRateDate.isNotEmpty)
+                      'penalty_rate_date': cleanRateDate,
+                    if (!useMonthlyJkuPenalties && cleanPenaltyStart.isNotEmpty)
+                      'penalty_start': cleanPenaltyStart,
+                    'penalty_grace_days': penaltyGrace ? '30' : '0',
+                    'penalty_jku_progressive': penaltyJkuProgressive.toString(),
+                    'penalty_cap_9_5': penaltyCap95.toString(),
+                    'use_monthly_jku_penalties': useMonthlyJkuPenalties.toString(),
+                    'penalty_moratorium': penaltyMoratorium.toString(),
+                    'partial_payment_auto': partialAuto.toString(),
+                    if (!partialAuto && cleanPartialDate.isNotEmpty)
+                      'partial_payment_date': cleanPartialDate,
+                    if (!partialAuto && cleanPartialAmount.isNotEmpty)
+                      'partial_payment_amount': cleanPartialAmount,
+                  });
+                },
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2704,6 +2958,16 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     if (mounted) _loadDocuments();
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  Color _readableTone(BuildContext context, Color color) {
+    if (Theme.of(context).brightness == Brightness.dark) return color;
+    return Color.lerp(color, Colors.black, 0.42)!;
+  }
+
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
@@ -2718,13 +2982,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final isWideScreen = screenWidth >= 900;
 
     final showShortcuts = screenWidth >= 1200;
+    final narrowBar = screenWidth < 460;
+    final barBtnSize = narrowBar ? 32.0 : 34.0;
+    final barGap = narrowBar ? 4.0 : 6.0;
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: screenWidth < 420 ? 4 : null,
-        title: const FittedBox(
+        centerTitle: narrowBar ? false : null,
+        titleSpacing: narrowBar ? 8 : null,
+        title: FittedBox(
           fit: BoxFit.scaleDown,
-          child: Text('Платежные документы'),
+          alignment: narrowBar ? Alignment.centerLeft : Alignment.center,
+          child: const Text('Платежные документы'),
         ),
         actions: [
           if (isWideScreen) const CashierOutboxHeaderChip(),
@@ -2769,11 +3038,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             IosCircleIconButton(
               icon: Icons.add_rounded,
               tooltip: 'Создать платёжный документ',
-              size: 34,
+              size: barBtnSize,
               iconSize: 18,
               onPressed: _showCreateDocumentDialog,
             ),
-            const SizedBox(width: 6),
+            SizedBox(width: barGap),
           ],
           // Экспорт (+ живой счётчик скачанных байт при больших потоковых выгрузках)
           if (isWideScreen && _isExporting && _exportReceivedBytes > 0) ...[
@@ -2802,16 +3071,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
-            size: 34,
+            size: barBtnSize,
             iconSize: 18,
             onPressed: _loadDocuments,
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: barGap),
           if (screenWidth < 720)
             IosCircleIconButton(
               key: const Key('payment_docs_more_btn'),
               icon: Icons.more_horiz_rounded,
               tooltip: 'Ещё',
+              size: barBtnSize,
+              iconSize: 18,
               onPressed: _openMobileActions,
             )
           else
@@ -2822,7 +3093,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               onSelected: _selectDocumentAction,
               itemBuilder: (ctx) => documentPopup(ctx, documentActions(perms, mobile: false)),
             ),
-          const SizedBox(width: 12),
+          SizedBox(width: narrowBar ? 8 : 12),
         ],
       ),
       body: LayoutBuilder(builder: (context, constraints) {
@@ -2909,6 +3180,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               child: IosSearchBar(
                 controller: _searchController,
                 hintText: 'ФИО, ЛС или адрес',
+                hintColor: _secondaryTextColor(context),
                 height: isWide ? 42 : 40,
                 onChanged: (_) {
                   setState(() {});
@@ -2949,6 +3221,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         iconColor: AppTheme.red(context),
                         title: 'Не удалось загрузить документы',
                         subtitle: _error!,
+                        subtitleColor: _secondaryTextColor(context),
                         action: FilledButton.icon(
                           icon: const Icon(Icons.refresh_rounded, size: 18),
                           label: const Text('Повторить'),
@@ -2961,6 +3234,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         iconColor: AppTheme.accent(context),
                         title: 'Документы не найдены',
                         subtitle: 'Попробуйте изменить поисковый запрос или фильтры',
+                        subtitleColor: _secondaryTextColor(context),
                         action: _hasActiveFilters()
                             ? OutlinedButton.icon(
                                 onPressed: _clearFilters,
@@ -3106,7 +3380,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             style: TextStyle(
               fontSize: 12,
               fontFeatures: const [FontFeature.tabularFigures()],
-              color: cs.onSurface.withAlpha(125),
+              color: _secondaryTextColor(context),
             ),
           ),
           if (_showScrollToTop) ...[
@@ -3125,12 +3399,22 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   Widget _buildFilterChips(double horizontalPad) {
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
+    final compact = MediaQuery.sizeOf(context).width < 420;
+    final chipGap = compact ? 4.0 : 6.0;
+    final chipDensity = compact ? const VisualDensity(horizontal: -2, vertical: 0) : null;
+    final chipPad = compact ? const EdgeInsets.symmetric(horizontal: 4, vertical: 2) : null;
+    final labelPad = compact ? const EdgeInsets.only(left: 1, right: 3) : null;
+    final chipIconSize = compact ? 15.0 : 16.0;
+    final chipTextStyle = compact ? const TextStyle(fontSize: 12) : null;
     return FilterStrip(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       scrollKey: const PageStorageKey('payment_docs_filters'),
       edgesKey: const Key('payment_docs_filter_edges'),
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 4),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 12 : horizontalPad,
+          vertical: 4,
+        ),
         child: Row(
         children: [
           _buildFilterChip(
@@ -3138,40 +3422,51 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             icon: Icons.calendar_month_rounded,
             isSelected: _selectedPeriod != null,
             onTap: _showPeriodPicker,
+            compact: compact,
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: chipGap),
           _buildFilterChip(
             label: _selectedLocationName ?? 'Дом',
             icon: Icons.home_rounded,
             isSelected: _selectedLocationId != null,
             onTap: _showLocationPicker,
+            compact: compact,
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: chipGap),
           FilterChip(
-            label: const Text('Должники'),
-            avatar: Icon(Icons.warning_amber_rounded, size: 16, color: _hasDebt ? red : null),
+            label: Text('Должники', style: chipTextStyle),
+            avatar: Icon(Icons.warning_amber_rounded, size: chipIconSize, color: _hasDebt ? red : null),
             selected: _hasDebt,
+            visualDensity: chipDensity,
+            padding: chipPad,
+            labelPadding: labelPad,
             onSelected: (v) { setState(() { _hasDebt = v; _hasOverpayment = false; }); _loadDocuments(); },
             selectedColor: red.withAlpha(45),
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: chipGap),
           FilterChip(
-            label: const Text('Переплата'),
-            avatar: Icon(Icons.check_circle_outline_rounded, size: 16, color: _hasOverpayment ? green : null),
+            label: Text('Переплата', style: chipTextStyle),
+            avatar: Icon(Icons.check_circle_outline_rounded, size: chipIconSize, color: _hasOverpayment ? green : null),
             selected: _hasOverpayment,
+            visualDensity: chipDensity,
+            padding: chipPad,
+            labelPadding: labelPad,
             onSelected: (v) { setState(() { _hasOverpayment = v; _hasDebt = false; }); _loadDocuments(); },
             selectedColor: green.withAlpha(45),
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: chipGap),
           FilterChip(
             key: const ValueKey('pd_filter_court_decision'),
-            label: const Text('Судебное решение'),
-            avatar: Icon(Icons.gavel_rounded, size: 16, color: _hasCourtDecision ? red : null),
+            label: Text('Судебное решение', style: chipTextStyle),
+            avatar: Icon(Icons.gavel_rounded, size: chipIconSize, color: _hasCourtDecision ? red : null),
             selected: _hasCourtDecision,
+            visualDensity: chipDensity,
+            padding: chipPad,
+            labelPadding: labelPad,
             onSelected: (v) { setState(() => _hasCourtDecision = v); _loadDocuments(); },
             selectedColor: red.withAlpha(45),
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: chipGap),
           _buildFilterChip(
             label: _minDebt != null || _maxDebt != null
                 ? '${_minDebt?.toStringAsFixed(0) ?? '0'} - ${_maxDebt?.toStringAsFixed(0) ?? '∞'} ₽'
@@ -3179,6 +3474,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             icon: Icons.currency_ruble_rounded,
             isSelected: _minDebt != null || _maxDebt != null,
             onTap: _showDebtRangePicker,
+            compact: compact,
           ),
           if (_hasActiveFilters()) ...[
             const SizedBox(width: 8),
@@ -3194,19 +3490,28 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     );
   }
 
-  Widget _buildFilterChip({required String label, required IconData icon, required bool isSelected, required VoidCallback onTap}) {
+  Widget _buildFilterChip({
+    required String label,
+    required IconData icon,
+    required bool isSelected,
+    required VoidCallback onTap,
+    bool compact = false,
+  }) {
     final accent = AppTheme.accent(context);
     return ActionChip(
       onPressed: onTap,
+      visualDensity: compact ? const VisualDensity(horizontal: -2, vertical: 0) : null,
+      padding: compact ? const EdgeInsets.symmetric(horizontal: 4, vertical: 2) : null,
+      labelPadding: compact ? const EdgeInsets.only(left: 1, right: 3) : null,
       label: Text(
         label,
         style: TextStyle(
-          fontSize: 12.5,
+          fontSize: compact ? 12 : 12.5,
           fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
           color: isSelected ? Colors.white : null,
         ),
       ),
-      avatar: Icon(icon, size: 16, color: isSelected ? Colors.white : accent),
+      avatar: Icon(icon, size: compact ? 15 : 16, color: isSelected ? Colors.white : accent),
       backgroundColor: isSelected ? accent : null,
       side: isSelected ? BorderSide(color: accent) : null,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -3262,7 +3567,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Widget _statCard(String label, double value, Color color, IconData icon, {bool isCount = false}) {
-    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final amountColor = _readableTone(context, color);
     return IosGlassCard(
       tintColor: color,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -3270,13 +3576,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         IosSquircleIcon(icon: icon, color: color, size: 36),
         const SizedBox(width: 10),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140))),
+          Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: secondaryColor)),
           const SizedBox(height: 2),
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
               isCount ? '${value.toInt()}' : formatRubForUi(value),
-              style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: color),
+              style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: amountColor),
             ),
           ),
         ])),
@@ -3285,7 +3591,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Widget _buildStatItem(String label, double value, Color color, {bool isCount = false}) {
-    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final amountColor = _readableTone(context, color);
     return Expanded(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -3294,11 +3601,22 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(label, style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(135))),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: secondaryColor,
+                ),
+              ),
               const SizedBox(height: 2),
               Text(
                 isCount ? '${value.toInt()}' : formatRubForUi(value),
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: color),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: amountColor,
+                ),
               ),
             ],
           ),
@@ -3513,7 +3831,12 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final effectiveRecalc = rawRecalc + pendingDocRecalc;
     final isDebt = totalDebtEnd > 0.01;
     final isOverpaid = totalDebtEnd < -0.01;
-    final debtColor = isDebt ? red : isOverpaid ? green : cs.onSurface.withAlpha(135);
+    final secondaryColor = _secondaryTextColor(context);
+    final debtColor = isDebt
+        ? _readableTone(context, red)
+        : isOverpaid
+            ? _readableTone(context, green)
+            : secondaryColor;
     final docAccountId = (doc['account_id'] as num?)?.toInt();
     final legalCase = LegalCaseSummary.tryFromDynamic(doc['legal_case']);
     final hasCourtDecision = doc['has_court_decision'] == true;
@@ -3546,7 +3869,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     );
     final addressStyle = TextStyle(
       fontSize: isWide ? 12.5 : 11.5,
-      color: cs.onSurface.withAlpha(145),
+      color: secondaryColor,
     );
 
     return IosGlassCard(
@@ -3705,14 +4028,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   Widget _miniTag(String label, dynamic value, Color color, {bool showSign = false}) {
     final val = (value as num?)?.toDouble() ?? 0;
+    final readable = _readableTone(context, color);
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      Container(width: 6, height: 6, decoration: BoxDecoration(color: color.withAlpha(170), shape: BoxShape.circle)),
+      Container(width: 6, height: 6, decoration: BoxDecoration(color: readable.withAlpha(210), shape: BoxShape.circle)),
       const SizedBox(width: 4),
       Flexible(
         child: MoneyLabel(
           formatRubForUi(val, showSign: showSign),
           label: '$label:',
-          style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w500),
+          style: TextStyle(fontSize: 11.5, color: readable, fontWeight: FontWeight.w600),
         ),
       ),
     ]);

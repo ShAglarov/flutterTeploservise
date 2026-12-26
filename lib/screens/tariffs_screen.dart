@@ -38,8 +38,14 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
   String? _error;
   String? _selectedService;
   bool _showInactive = false;
+  final ScrollController _filterScrollCtrl = ScrollController();
 
   Map<String, String> _extraServices = {};
+
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
 
   static const serviceLabels = basicBillingServices;
 
@@ -115,6 +121,12 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     );
   }
 
+  @override
+  void dispose() {
+    _filterScrollCtrl.dispose();
+    super.dispose();
+  }
+
   int _loadVersion = 0;
   Future<void> _load({bool silent = false}) async {
     final version = ++_loadVersion;
@@ -162,36 +174,58 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 440;
+    final canPop = Navigator.of(context).canPop();
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final tightHeader = compact && canPop && textScale > 1.15;
+    final btnSize = tightHeader ? 34.0 : 36.0;
+    final btnIconSize = tightHeader ? 18.0 : 19.0;
+    final gap = tightHeader ? 6.0 : 8.0;
+
     return Scaffold(
       appBar: AppBar(
+        centerTitle: compact ? false : null,
+        leadingWidth: compact && canPop ? 44 : null,
+        titleSpacing: compact
+            ? (canPop ? (tightHeader ? 2 : 4) : 16)
+            : null,
         title: const Text('Тарифы'),
         actions: [
           const AccountantHelpButton(AccountantTopic.tariffs),
+          if (!tightHeader) const SizedBox(width: 2),
           IosCircleIconButton(
             icon: Icons.speed_outlined,
             tooltip: 'Ресурсные тарифы и нормативы',
+            size: btnSize,
+            iconSize: btnIconSize,
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(
               builder: (_) => const ResourceRulesScreen(),
             )),
           ),
+          SizedBox(width: gap),
           IosCircleIconButton(
             icon: _showInactive
                 ? Icons.visibility_rounded
                 : Icons.visibility_off_rounded,
             tooltip:
                 _showInactive ? 'Скрыть неактивные' : 'Показать неактивные',
+            size: btnSize,
+            iconSize: btnIconSize,
             onPressed: () {
               setState(() => _showInactive = !_showInactive);
               _load();
             },
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: gap),
           IosCircleIconButton(
             icon: Icons.add_rounded,
             tooltip: 'Новый тариф',
+            size: btnSize,
+            iconSize: btnIconSize,
             onPressed: () => _editTariff(null),
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: tightHeader ? 8 : (compact ? 12 : 16)),
         ],
       ),
       body: Center(
@@ -208,29 +242,47 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
   }
 
   Widget _buildServiceFilter(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     return SizedBox(
-      height: 52,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        children: [
-          _buildFilterChip(context, null, 'Все', Icons.grid_view_rounded),
-          const SizedBox(width: 6),
-          ..._allServices.entries.map((e) => Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: _buildFilterChip(context, e.key, e.value, _iconFor(e.key)),
-              )),
-        ],
+      width: double.infinity,
+      child: RawScrollbar(
+        controller: _filterScrollCtrl,
+        thumbVisibility: true,
+        trackVisibility: true,
+        thickness: 3,
+        radius: const Radius.circular(3),
+        trackRadius: const Radius.circular(3),
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
+        thumbColor: onSurface.withAlpha(isDark ? 115 : 100),
+        trackColor: onSurface.withAlpha(isDark ? 28 : 22),
+        trackBorderColor: Colors.transparent,
+        child: SingleChildScrollView(
+          controller: _filterScrollCtrl,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+          child: Row(
+            children: [
+              _buildFilterChip(context, null, 'Все', Icons.grid_view_rounded),
+              for (final e in _allServices.entries) ...[
+                const SizedBox(width: 8),
+                _buildFilterChip(context, e.key, e.value, _iconFor(e.key)),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildFilterChip(
       BuildContext context, String? service, String label, IconData icon) {
-    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final isSelected = _selectedService == service;
     final color =
         service != null ? _colorFor(context, service) : AppTheme.accent(context);
+    final unselectedLabel =
+        isDark ? const Color(0xFFE5E5EA) : const Color(0xFF2C2C32);
 
     return FilterChip(
       selected: isSelected,
@@ -243,18 +295,24 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
           Text(
             label,
             style: TextStyle(
-              fontSize: 12.5,
+              fontSize: 13,
               fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-              color: isSelected ? Colors.white : cs.onSurface.withAlpha(200),
+              color: isSelected ? Colors.white : unselectedLabel,
             ),
           ),
         ],
       ),
       selectedColor: color,
-      backgroundColor: AppTheme.subtleFill(context),
+      backgroundColor: isDark
+          ? Colors.white.withAlpha(14)
+          : Colors.white.withAlpha(235),
       side: BorderSide(
-        color: isSelected ? color : AppTheme.glassBorder(context),
-        width: 0.75,
+        color: isSelected
+            ? color
+            : (isDark
+                ? Colors.white.withAlpha(38)
+                : Colors.black.withAlpha(34)),
+        width: 0.85,
       ),
       onSelected: (_) {
         setState(() => _selectedService = isSelected ? null : service);
@@ -264,6 +322,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
   }
 
   Widget _buildBody(BuildContext context) {
+    final secondaryColor = _secondaryTextColor(context);
     if (_isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -273,6 +332,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         iconColor: AppTheme.red(context),
         title: 'Ошибка загрузки',
         subtitle: _error!,
+        subtitleColor: secondaryColor,
         action: FilledButton.icon(
           onPressed: _load,
           icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -288,6 +348,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             ? 'Нет тарифов для ${_allServices[_selectedService]}'
             : 'Нет тарифов',
         subtitle: 'Добавьте тариф для расчёта начислений по услугам',
+        subtitleColor: secondaryColor,
         action: FilledButton.icon(
           onPressed: () => _editTariff(null),
           icon: const Icon(Icons.add_rounded, size: 18),
@@ -413,14 +474,14 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                   Row(
                     children: [
                       Icon(Icons.home_outlined,
-                          size: 14, color: cs.onSurface.withAlpha(135)),
+                          size: 14, color: _secondaryTextColor(context)),
                       const SizedBox(width: 5),
                       Flexible(
                         child: Text(
                           locationName,
                           style: TextStyle(
                             fontSize: 12.5,
-                            color: cs.onSurface.withAlpha(155),
+                            color: _secondaryTextColor(context),
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -433,7 +494,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                       Icon(
                         Icons.calendar_today_rounded,
                         size: 13,
-                        color: cs.onSurface.withAlpha(135),
+                        color: _secondaryTextColor(context),
                       ),
                       const SizedBox(width: 5),
                       Flexible(
@@ -443,7 +504,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                               : 'с $effectiveFrom',
                           style: TextStyle(
                             fontSize: 12,
-                            color: cs.onSurface.withAlpha(140),
+                            color: _secondaryTextColor(context),
                           ),
                         ),
                       ),
@@ -570,12 +631,14 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         ),
     };
     final noteCtrl = TextEditingController(text: existing?['note'] ?? '');
-    final fromCtrl = TextEditingController(
+    final fromCtrl = _IsoDisplayDateController(
       text:
           existing?['effective_from'] ??
           DateTime.now().toIso8601String().substring(0, 10),
     );
-    final toCtrl = TextEditingController(text: existing?['effective_to'] ?? '');
+    final toCtrl = _IsoDisplayDateController(
+      text: existing?['effective_to'] ?? '',
+    );
 
     int? selectedLocationId = existing?['location_id'] as int?;
     String selectedLocationName =
@@ -988,10 +1051,20 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                     const SizedBox(height: 14),
                     LayoutBuilder(
                       builder: (ctx, constraints) {
+                        final theme = Theme.of(ctx);
+                        final isDark = theme.brightness == Brightness.dark;
+                        final secondaryText = isDark
+                            ? const Color(0xFFC7C7CC)
+                            : const Color(0xFF484850);
+                        final hintColor = isDark
+                            ? const Color(0xFFA8A8B0)
+                            : const Color(0xFF5A5A64);
                         final full = constraints.maxWidth;
                         final width = full < 450 ? full : (full - 10) / 2;
-                        // Оставляем место для всех десяти символов и кнопки очистки.
-                        final showIcons = width >= 280;
+                        final compactIcons = width < 280;
+                        final iconConstraints = compactIcons
+                            ? const BoxConstraints(minWidth: 36, minHeight: 40)
+                            : const BoxConstraints(minWidth: 44, minHeight: 44);
                         return Wrap(
                           spacing: 10,
                           runSpacing: 14,
@@ -1003,13 +1076,32 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                                 style: const TextStyle(fontSize: 15),
                                 decoration: InputDecoration(
                                   labelText: 'Действует с',
+                                  labelStyle: TextStyle(color: secondaryText),
+                                  floatingLabelBehavior:
+                                      FloatingLabelBehavior.always,
                                   isDense: true,
-                                  prefixIcon: showIcons
-                                      ? const Icon(Icons.event_rounded, size: 18)
-                                      : null,
-                                  hintText: 'ГГГГ-ММ-ДД',
+                                  hintText: 'ДД.ММ.ГГГГ',
+                                  hintStyle: TextStyle(color: hintColor),
+                                  suffixIcon: IconButton(
+                                    tooltip: 'Выбрать дату начала',
+                                    constraints: iconConstraints,
+                                    padding: compactIcons
+                                        ? EdgeInsets.zero
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.calendar_today_rounded,
+                                      size: 18,
+                                    ),
+                                    onPressed: () async {
+                                      await _pickDate(ctx, fromCtrl);
+                                      if (ctx.mounted) setDialogState(() {});
+                                    },
+                                  ),
                                 ),
-                                onTap: () => _pickDate(ctx, fromCtrl),
+                                onTap: () async {
+                                  await _pickDate(ctx, fromCtrl);
+                                  if (ctx.mounted) setDialogState(() {});
+                                },
                                 readOnly: true,
                               ),
                             ),
@@ -1022,14 +1114,26 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                                     validateBillingDates(fromCtrl.text, v),
                                 decoration: InputDecoration(
                                   labelText: 'Действует до',
+                                  labelStyle: TextStyle(color: secondaryText),
+                                  floatingLabelBehavior:
+                                      FloatingLabelBehavior.always,
                                   errorMaxLines: 3,
                                   isDense: true,
-                                  prefixIcon: showIcons
-                                      ? const Icon(Icons.event_busy_rounded, size: 18)
-                                      : null,
-                                  hintText: 'Бессрочно',
-                                  suffixIcon: toCtrl.text.isNotEmpty
-                                      ? IconButton(
+                                  hintText: 'ДД.ММ.ГГГГ',
+                                  hintStyle: TextStyle(color: hintColor),
+                                  helperText: 'Пусто — бессрочно',
+                                  helperMaxLines: 2,
+                                  helperStyle: TextStyle(color: secondaryText),
+                                  suffixIcon: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (toCtrl.text.isNotEmpty)
+                                        IconButton(
+                                          tooltip: 'Очистить дату окончания',
+                                          constraints: iconConstraints,
+                                          padding: compactIcons
+                                              ? EdgeInsets.zero
+                                              : null,
                                           icon: const Icon(
                                             Icons.clear_rounded,
                                             size: 17,
@@ -1037,8 +1141,26 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                                           onPressed: () => setDialogState(
                                             () => toCtrl.clear(),
                                           ),
-                                        )
-                                      : null,
+                                        ),
+                                      IconButton(
+                                        tooltip: 'Выбрать дату окончания',
+                                        constraints: iconConstraints,
+                                        padding: compactIcons
+                                            ? EdgeInsets.zero
+                                            : null,
+                                        icon: const Icon(
+                                          Icons.calendar_today_rounded,
+                                          size: 18,
+                                        ),
+                                        onPressed: () async {
+                                          await _pickDate(ctx, toCtrl);
+                                          if (ctx.mounted) {
+                                            setDialogState(() {});
+                                          }
+                                        },
+                                      ),
+                                    ],
+                                  ),
                                 ),
                                 onTap: () async {
                                   await _pickDate(ctx, toCtrl);
@@ -1091,12 +1213,16 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
   }
 
   Future<void> _pickDate(BuildContext ctx, TextEditingController ctrl) async {
-    final initial = DateTime.tryParse(ctrl.text) ?? DateTime.now();
+    final firstDate = DateTime(2000);
+    final lastDate = DateTime(2100);
+    DateTime initial = DateTime.tryParse(ctrl.text) ?? DateTime.now();
+    if (initial.isBefore(firstDate)) initial = firstDate;
+    if (initial.isAfter(lastDate)) initial = lastDate;
     final picked = await showDatePicker(
       context: ctx,
       initialDate: initial,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
     if (ctx.mounted && picked != null) {
       ctrl.text = picked.toIso8601String().substring(0, 10);
@@ -1297,5 +1423,25 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         );
       }
     }
+  }
+}
+
+/// Отображает ISO-дату (YYYY-MM-DD) как ДД.ММ.ГГГГ, не меняя хранимое значение.
+class _IsoDisplayDateController extends TextEditingController {
+  _IsoDisplayDateController({super.text});
+
+  static String formatDisplay(String raw) {
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(raw);
+    if (m == null) return raw;
+    return '${m.group(3)}.${m.group(2)}.${m.group(1)}';
+  }
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    return TextSpan(style: style, text: formatDisplay(text));
   }
 }

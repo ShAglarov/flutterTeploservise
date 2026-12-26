@@ -231,6 +231,15 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   @override
   Widget build(BuildContext context) {
     final accent = AppTheme.accent(context);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
+    final searchHeight = textScale > 1.15
+        ? (44.0 * textScale.clamp(1.0, 1.35)).ceilToDouble()
+        : 44.0;
+    final searchHint = screenW < 420 || textScale > 1.15
+        ? 'ФИО, Л/С, адрес'
+        : 'ФИО, Л/С или адрес';
     final filtered = _statusFilter != null || _searchQuery.isNotEmpty;
     return Scaffold(
       appBar: AppBar(
@@ -266,13 +275,14 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                   MediaQuery.sizeOf(context).height >= 450)
                 _buildStatsBar(context),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
                 child: Row(
                   children: [
                     Expanded(
                       child: IosSearchBar(
                         controller: _searchController,
-                        hintText: 'Поиск по ФИО, Л/С или адресу…',
+                        hintText: searchHint,
+                        height: searchHeight,
                         onChanged: (_) {
                           setState(() {});
                           ++_loadVersion;
@@ -286,7 +296,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                         onClear: _applySearch,
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 4),
                     PopupMenuButton<String>(
                       tooltip: 'Фильтр по статусу',
                       icon: Icon(
@@ -351,41 +361,57 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                 child: _isLoading
                     ? const Center(child: CircularProgressIndicator())
                     : _error != null
-                    ? IosEmptyState(
-                        icon: Icons.error_outline_rounded,
-                        iconColor: AppTheme.red(context),
-                        title: 'Ошибка загрузки',
-                        subtitle: _error!,
-                        action: FilledButton.icon(
-                          onPressed: _load,
-                          icon: const Icon(Icons.refresh_rounded, size: 18),
-                          label: const Text('Повторить'),
+                    ? LayoutBuilder(
+                        builder: (context, constraints) => SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: IosEmptyState(
+                              icon: Icons.error_outline_rounded,
+                              iconColor: AppTheme.red(context),
+                              title: 'Ошибка загрузки',
+                              subtitle: _error!,
+                              action: FilledButton.icon(
+                                onPressed: _load,
+                                icon: const Icon(Icons.refresh_rounded, size: 18),
+                                label: const Text('Повторить'),
+                              ),
+                            ),
+                          ),
                         ),
                       )
                     : _items.isEmpty
-                    ? SingleChildScrollView(
-                        child: filtered
-                            ? IosEmptyState(
-                                icon: Icons.search_off_rounded,
-                                title: 'Субсидии не найдены',
-                                subtitle: 'Измените запрос или статус',
-                                action: TextButton(
-                                  onPressed: _resetFilters,
-                                  child: const Text('Сбросить фильтры'),
-                                ),
-                              )
-                            : IosEmptyState(
-                                icon: Icons.monetization_on_rounded,
-                                iconColor: AppTheme.systemIndigo,
-                                title: 'Нет субсидий',
-                                subtitle:
-                                    'Добавьте субсидию вручную или назначьте массово по дому',
-                                action: FilledButton.icon(
-                                  onPressed: _showCreateDialog,
-                                  icon: const Icon(Icons.add_rounded, size: 18),
-                                  label: const Text('Новая субсидия'),
-                                ),
-                              ),
+                    ? LayoutBuilder(
+                        builder: (context, constraints) => SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: constraints.maxHeight,
+                            ),
+                            child: filtered
+                                ? IosEmptyState(
+                                    icon: Icons.search_off_rounded,
+                                    title: 'Субсидии не найдены',
+                                    subtitle: 'Измените запрос или статус',
+                                    action: TextButton(
+                                      onPressed: _resetFilters,
+                                      child: const Text('Сбросить фильтры'),
+                                    ),
+                                  )
+                                : IosEmptyState(
+                                    icon: Icons.monetization_on_rounded,
+                                    iconColor: AppTheme.systemIndigo,
+                                    title: 'Нет субсидий',
+                                    subtitle:
+                                        'Добавьте субсидию вручную или назначьте массово по дому',
+                                    action: FilledButton.icon(
+                                      onPressed: _showCreateDialog,
+                                      icon: const Icon(Icons.add_rounded, size: 18),
+                                      label: const Text('Новая субсидия'),
+                                    ),
+                                  ),
+                          ),
+                        ),
                       )
                       : RefreshIndicator(
                                 onRefresh: _load,

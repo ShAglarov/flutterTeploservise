@@ -996,47 +996,83 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     );
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  Color _readableTone(BuildContext context, Color color) {
+    if (Theme.of(context).brightness == Brightness.dark) {
+      return color == AppTheme.primaryBlue
+          ? Color.lerp(color, Colors.white, 0.40)!
+          : color;
+    }
+    return Color.lerp(color, Colors.black, 0.42)!;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final onSurface = theme.colorScheme.onSurface;
+    final secondaryColor = _secondaryTextColor(context);
     final size = MediaQuery.sizeOf(context);
     final compact = size.width < 700 || size.height < 500;
+    final narrowBar = size.width < 460;
+    final hasBackButton = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
     final hPad = AppTheme.pageHorizontalPadding(size.width);
+    Widget stateSliver(Widget child) => SliverToBoxAdapter(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (size.height * 0.35).clamp(0.0, 320.0),
+            ),
+            child: child,
+          ),
+        );
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Реестр оплат',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-            ),
-            if (!compact)
-              Text(
-                '${_activeTimeSummary()} · ${_scope.label}',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: onSurface.withAlpha(140),
-                  fontWeight: FontWeight.w500,
+        centerTitle: narrowBar ? false : null,
+        titleSpacing: narrowBar ? (hasBackButton ? 0 : 12) : null,
+        title: Padding(
+          padding: EdgeInsets.only(right: narrowBar ? 12 : 0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: const Text(
+                  'Реестр оплат',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  maxLines: 1,
                 ),
-                overflow: TextOverflow.ellipsis,
               ),
-          ],
+              if (!compact)
+                Text(
+                  '${_activeTimeSummary()} · ${_scope.label}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: secondaryColor,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
+          ),
         ),
         actions: [
           IosCircleIconButton(
             icon: Icons.table_view_rounded,
-            iconColor: AppTheme.green(context),
+            iconColor: _readableTone(context, AppTheme.green(context)),
             tooltip: 'Экспорт в Excel (XLSX)',
             onPressed: _isExporting ? null : _exportExcel,
           ),
           const SizedBox(width: 6),
           IosCircleIconButton(
             icon: Icons.picture_as_pdf_rounded,
-            iconColor: AppTheme.red(context),
+            iconColor: _readableTone(context, AppTheme.red(context)),
             tooltip: 'Экспорт в PDF',
             onPressed: _isExporting ? null : _exportPdf,
           ),
@@ -1071,7 +1107,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                               if (_paymentMethod != 'all') _paymentMethod == 'bank' ? 'Банк' : 'Касса',
                               if (_searchCtrl.text.trim().isNotEmpty) 'Поиск «${_searchCtrl.text.trim()}»',
                             ].join(' · '),
-                            style: const TextStyle(fontSize: 12),
+                            style: TextStyle(fontSize: 12, color: secondaryColor),
                           ),
                           children: [_buildFilterDock(context, isDark)],
                         )
@@ -1104,13 +1140,13 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                   ),
                 )
               else if (_error != null)
-                SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: IosEmptyState(
+                stateSliver(
+                  IosEmptyState(
                     icon: Icons.error_outline_rounded,
                     iconColor: AppTheme.red(context),
                     title: 'Не удалось загрузить оплаты',
                     subtitle: _error!,
+                    subtitleColor: secondaryColor,
                     action: FilledButton.icon(
                       onPressed: () => _loadPayments(),
                       icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -1119,14 +1155,14 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                   ),
                 )
               else if (_rows.isEmpty)
-                SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: IosEmptyState(
+                stateSliver(
+                  IosEmptyState(
                     icon: Icons.payments_outlined,
                     iconColor: AppTheme.accent(context),
                     title: 'Оплат не найдено',
                     subtitle:
                         'За ${_activeTimeSummary()} (${_scope.label}) поступлений по выбранным фильтрам нет.',
+                    subtitleColor: secondaryColor,
                     action: (_scope.locationId != null ||
                             _scope.boilerHouseId != null ||
                             _scope.offBalance != 'exclude' ||
@@ -1371,30 +1407,29 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
           const SizedBox(height: 10),
 
           // Строка 5: Поиск + Сортировка
-          Row(
-            children: [
-              Expanded(
-                child: IosSearchBar(
-                  controller: _searchCtrl,
-                  hintText: 'ФИО, Л/С, адрес, дом, примечание...',
-                  height: 38,
-                  onChanged: (_) {
-                    ++_reqSeq;
-                    _searchDebounce?.cancel();
-                    _searchDebounce = Timer(
-                      const Duration(milliseconds: 350),
-                      () => _loadPayments(),
-                    );
-                  },
-                  onClear: () {
-                    _searchCtrl.clear();
-                    _loadPayments();
-                  },
-                  onSubmitted: () => _loadPayments(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              PopupMenuButton<String>(
+          LayoutBuilder(
+            builder: (context, box) {
+              final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              final searchBar = IosSearchBar(
+                controller: _searchCtrl,
+                hintText: 'ФИО, Л/С, адрес, дом, примечание...',
+                hintColor: _secondaryTextColor(context),
+                height: textScale > 1.2 ? 44 : 40,
+                onChanged: (_) {
+                  ++_reqSeq;
+                  _searchDebounce?.cancel();
+                  _searchDebounce = Timer(
+                    const Duration(milliseconds: 350),
+                    () => _loadPayments(),
+                  );
+                },
+                onClear: () {
+                  _searchCtrl.clear();
+                  _loadPayments();
+                },
+                onSubmitted: () => _loadPayments(),
+              );
+              final sortMenu = PopupMenuButton<String>(
                 tooltip: 'Сортировка',
                 onSelected: (val) {
                   final parts = val.split(':');
@@ -1413,8 +1448,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                   PopupMenuItem(value: 'account_number:asc', child: Text('Лицевой счёт')),
                 ],
                 child: Container(
-                  height: 38,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  constraints: const BoxConstraints(minHeight: 38),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   decoration: BoxDecoration(
                     color: AppTheme.subtleFill(context),
                     borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
@@ -1449,8 +1484,25 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                     ],
                   ),
                 ),
-              ),
-            ],
+              );
+              if (box.maxWidth < 340 * textScale) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    searchBar,
+                    const SizedBox(height: 8),
+                    Align(alignment: Alignment.centerRight, child: sortMenu),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: searchBar),
+                  const SizedBox(width: 8),
+                  sortMenu,
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -1534,9 +1586,10 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   }
 
   Widget _buildKpiSummary(BuildContext context, bool isDark) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = _secondaryTextColor(context);
     final green = AppTheme.green(context);
-    final blue = AppTheme.accent(context);
+    final readableGreen = _readableTone(context, green);
+    final readableBlue = _readableTone(context, AppTheme.accent(context));
 
     return IosGlassCard(
       tintColor: green,
@@ -1554,30 +1607,35 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                     Text(
                       'ИТОГО ПОСТУПЛЕНИЙ',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 0.6,
-                        color: onSurface.withAlpha(140),
+                        color: secondaryColor,
                       ),
                     ),
                     const SizedBox(height: 3),
-                    Text(
-                      fmtRub(_total),
-                      style: TextStyle(
-                        fontSize: 25,
-                        fontWeight: FontWeight.w800,
-                        color: green,
-                        letterSpacing: -0.6,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        fmtRub(_total),
+                        style: TextStyle(
+                          fontSize: 25,
+                          fontWeight: FontWeight.w800,
+                          color: readableGreen,
+                          letterSpacing: -0.6,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
               IosStatusPill(
                 icon: Icons.receipt_rounded,
                 label: '$_count опл.',
-                color: green,
+                color: readableGreen,
               ),
             ],
           ),
@@ -1596,7 +1654,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                 child: IosStatusPill(
                   icon: Icons.point_of_sale_rounded,
                   label: 'Касса: ${fmtRub(_cashierAmount)} ($_cashierCount)',
-                  color: green,
+                  color: readableGreen,
+                  maxLines: null,
                 ),
               ),
               InkWell(
@@ -1609,7 +1668,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                 child: IosStatusPill(
                   icon: Icons.account_balance_rounded,
                   label: 'Банк: ${fmtRub(_bankAmount)} ($_bankCount)',
-                  color: blue,
+                  color: readableBlue,
+                  maxLines: null,
                 ),
               ),
             ],

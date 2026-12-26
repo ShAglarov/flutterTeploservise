@@ -14,6 +14,7 @@ import '../../services/permission_service.dart';
 import '../../services/pulse_query_export.dart';
 import '../../services/sales_registry_service.dart';
 import '../../services/tenant_service.dart';
+import '../../utils/app_theme.dart';
 import '../../utils/compact_house_address.dart';
 import '../../utils/safe_filename.dart';
 import '../../utils/web_download.dart';
@@ -356,15 +357,7 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1040),
             child: blocked || offline
-                ? Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      blocked
-                          ? 'Доступ изменился. Откройте отчёт заново.'
-                          : 'Для просмотра отчёта нужно подключение к сети.',
-                      textAlign: TextAlign.center,
-                    ),
-                  )
+                ? _buildUnavailableState(context, blocked: blocked)
                 : _source == null
                 ? _catalogState()
                 : ListView.builder(
@@ -387,6 +380,81 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildUnavailableState(
+    BuildContext context, {
+    required bool blocked,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final bodyColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+    final iconColor = blocked ? AppTheme.red(context) : AppTheme.orange(context);
+    final icon = blocked ? Icons.lock_outline_rounded : Icons.wifi_off_rounded;
+    final title = blocked ? 'Доступ ограничен' : 'Нет подключения к сети';
+    final message = blocked
+        ? 'Доступ изменился. Откройте отчёт заново.'
+        : 'Для просмотра отчёта нужно подключение к сети.';
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxHeight < 360;
+        return SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: compact ? 12 : 24,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - (compact ? 24 : 48))
+                  .clamp(0.0, double.infinity),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: IosGlassCard(
+                  padding: EdgeInsets.all(compact ? 16 : 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IosSquircleIcon(
+                        icon: icon,
+                        color: iconColor,
+                        size: compact ? 46 : 56,
+                      ),
+                      SizedBox(height: compact ? 12 : 16),
+                      Text(
+                        title,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: compact ? 16 : 17.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.25,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                      SizedBox(height: compact ? 6 : 8),
+                      Text(
+                        message,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.45,
+                          color: bodyColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 

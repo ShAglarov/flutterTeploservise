@@ -43,11 +43,48 @@ class DebtAgingSection extends StatelessWidget {
     };
   }
 
+  static Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  static Color _readableTone(BuildContext context, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (!isDark) {
+      final t = color.computeLuminance() > 0.35 ? 0.50 : 0.42;
+      return Color.lerp(color, Colors.black, t)!;
+    }
+    if (color.computeLuminance() < 0.25) {
+      return Color.lerp(color, Colors.white, 0.46)!;
+    }
+    return Color.lerp(color, Colors.white, 0.22)!;
+  }
+
+  /// Удерживает знак валюты `₽` вместе с числом при переносах, сохраняя исходный текст в семантике.
+  static Widget _rubText(
+    String text, {
+    TextStyle? style,
+    TextAlign? textAlign,
+    int? maxLines,
+    TextOverflow? overflow,
+  }) =>
+      Text.rich(
+        TextSpan(
+          text: text.replaceAll(' ₽', '\u00A0₽'),
+          semanticsLabel: text,
+        ),
+        style: style,
+        textAlign: textAlign,
+        maxLines: maxLines,
+        overflow: overflow,
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
 
     // Поддерживаем новый формат Map (/reports/debt-aging) и старый List.
     final Map<String, dynamic> map = data is Map
@@ -109,9 +146,14 @@ class DebtAgingSection extends StatelessWidget {
                     padding: const EdgeInsets.all(10),
                     margin: const EdgeInsets.only(bottom: 10),
                     tintColor: AppTheme.orange(context).withAlpha(18),
-                    child: Text(
+                    child: _rubText(
                       'Открытый период: просроченный долг ${fmtRub(overdueTotal)} · текущее начисление ${fmtRub(currentDueTotal)}',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.orange(context)),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.3,
+                        fontWeight: FontWeight.w600,
+                        color: _readableTone(context, AppTheme.orange(context)),
+                      ),
                     ),
                   ),
                 // 1. Ключевые инсайты (Парето + Хроники)
@@ -124,24 +166,26 @@ class DebtAgingSection extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (top10Count > 0)
-                          Text(
+                          _rubText(
                             'Концентрация (Парето): топ-10% должников ($top10Count ЛС) '
                             'держат ${top10Share.toStringAsFixed(1)}% долга (${fmtRub(top10Debt)})',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
+                              height: 1.3,
                               fontWeight: FontWeight.w700,
-                              color: AppTheme.orange(context),
+                              color: _readableTone(context, AppTheme.orange(context)),
                             ),
                           ),
                         if (chronicCount > 0) ...[
-                          if (top10Count > 0) const SizedBox(height: 4),
-                          Text(
+                          if (top10Count > 0) const SizedBox(height: 5),
+                          _rubText(
                             'Хронический долг · $chronicCount ЛС · '
                             '${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% долга)',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
+                              height: 1.3,
                               fontWeight: FontWeight.w600,
-                              color: AppTheme.red(context),
+                              color: _readableTone(context, AppTheme.red(context)),
                             ),
                           ),
                         ],
@@ -153,7 +197,7 @@ class DebtAgingSection extends StatelessWidget {
                 // 2. Выделенный блок «Судебный конвейер и риск потери денег (СИД 3 года)»
                 if (hasLegalSection) ...[
                   IosGlassCard(
-                    padding: const EdgeInsets.all(11),
+                    padding: const EdgeInsets.all(12),
                     margin: const EdgeInsets.only(bottom: 12),
                     tintColor: AppTheme.red(context).withAlpha(isDark ? 24 : 14),
                     child: Column(
@@ -161,47 +205,60 @@ class DebtAgingSection extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Icon(Icons.gavel_rounded, size: 16, color: AppTheme.red(context)),
+                            Icon(
+                              Icons.gavel_rounded,
+                              size: 16,
+                              color: _readableTone(context, AppTheme.red(context)),
+                            ),
                             const SizedBox(width: 6),
                             const Expanded(
                               child: Text(
                                 'Судебный конвейер и риск потери денег (СИД 3 года)',
-                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
+                        const SizedBox(height: 5),
+                        _rubText(
                           'Порог суд. приказа: долг ≥ ${fmtRub(courtMinDebt)} и просрочка ≥ $courtMinMonths мес.',
-                          style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Готово на судебный приказ: $courtCount ЛС — ${fmtRub(courtSum)}',
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.systemIndigo,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.3,
+                            color: secondaryColor,
                           ),
                         ),
-                        const SizedBox(height: 3),
-                        Text(
+                        const SizedBox(height: 7),
+                        _rubText(
+                          'Готово на судебный приказ: $courtCount ЛС — ${fmtRub(courtSum)}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.3,
+                            fontWeight: FontWeight.w700,
+                            color: _readableTone(context, AppTheme.systemIndigo),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        _rubText(
                           'Риск сгорания по СИД (>36 мес.): $sidCount ЛС — ${fmtRub(sidSum)}',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
+                            height: 1.3,
                             fontWeight: FontWeight.w700,
-                            color: sidCount > 0 ? AppTheme.red(context) : cs.onSurfaceVariant,
+                            color: sidCount > 0
+                                ? _readableTone(context, AppTheme.red(context))
+                                : secondaryColor,
                           ),
                         ),
                         if (tokenPayersCount > 0) ...[
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 4),
                           Text(
                             'Символические оплаты (долг растёт): $tokenPayersCount ЛС',
                             style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.orange(context),
+                              fontSize: 12.5,
+                              height: 1.3,
+                              fontWeight: FontWeight.w700,
+                              color: _readableTone(context, AppTheme.orange(context)),
                             ),
                           ),
                         ],
@@ -217,16 +274,16 @@ class DebtAgingSection extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                        'По давности неоплаты',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSurface.withAlpha(185),
-                        ),
+                      'По давности неоплаты',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
                     ),
                     if (onBucketTap != null)
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
                           color: AppTheme.accent(context).withAlpha(isDark ? 36 : 18),
                           borderRadius: BorderRadius.circular(999),
@@ -234,15 +291,19 @@ class DebtAgingSection extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.touch_app_rounded, size: 12, color: AppTheme.accent(context)),
+                            Icon(
+                              Icons.touch_app_rounded,
+                              size: 13,
+                              color: _readableTone(context, AppTheme.accent(context)),
+                            ),
                             const SizedBox(width: 4),
                             Flexible(
                               child: Text(
                                 'Нажмите для просмотра платежей',
                                 style: TextStyle(
-                                  fontSize: 10,
+                                  fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
-                                  color: AppTheme.accent(context),
+                                  color: _readableTone(context, AppTheme.accent(context)),
                                 ),
                               ),
                             ),
@@ -251,7 +312,7 @@ class DebtAgingSection extends StatelessWidget {
                       ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 ...groups.where((g) => ((g['count'] as num?)?.toInt() ?? 0) > 0).map((g) {
                   final key = g['key']?.toString() ?? '';
                   final label = g['label']?.toString() ?? '—';
@@ -261,39 +322,57 @@ class DebtAgingSection extends StatelessWidget {
                       (grossDebt > 0 ? total / grossDebt * 100 : 0.0);
                   final hint = g['hint']?.toString() ?? '';
                   final color = _bucketColor(context, key, isDark);
+                  final textColor = _readableTone(context, color);
                   final isClickable = onBucketTap != null && count > 0;
 
                   final cardContent = Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
                         children: [
-                          Container(
-                            width: 9,
-                            height: 9,
-                            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 9,
+                                height: 9,
+                                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                              ),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  label,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              label,
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          Text(
-                            '$count ЛС',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            fmtRub(total),
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: color),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 2,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                '$count ЛС',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: secondaryColor,
+                                ),
+                              ),
+                              _rubText(
+                                fmtRub(total),
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: textColor,
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -307,49 +386,56 @@ class DebtAgingSection extends StatelessWidget {
                           minHeight: 5,
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Row(
+                      const SizedBox(height: 7),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 5,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
                         children: [
-                          Expanded(
-                            child: Text(
+                          if (hint.isNotEmpty)
+                            Text(
                               hint,
-                              style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11.5, color: secondaryColor),
                             ),
-                          ),
-                          const SizedBox(width: 6),
                           Text(
                             '${shareDebt.toStringAsFixed(1)}% долга',
-                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: color),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: textColor,
+                            ),
                           ),
-                          if (isClickable) ...[
-                            const SizedBox(width: 8),
+                          if (isClickable)
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                               decoration: BoxDecoration(
-                                color: color.withAlpha(isDark ? 42 : 22),
+                                color: color.withAlpha(isDark ? 42 : 24),
                                 borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: color.withAlpha(isDark ? 110 : 85), width: 0.8),
+                                border: Border.all(
+                                  color: textColor.withAlpha(isDark ? 120 : 95),
+                                  width: 0.85,
+                                ),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(Icons.payments_outlined, size: 11, color: color),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    'Платежи',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: color,
+                                  Icon(Icons.payments_outlined, size: 13, color: textColor),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      'Платежи',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: textColor,
+                                      ),
                                     ),
                                   ),
-                                  Icon(Icons.chevron_right_rounded, size: 13, color: color),
+                                  Icon(Icons.chevron_right_rounded, size: 15, color: textColor),
                                 ],
                               ),
                             ),
-                          ],
                         ],
                       ),
                     ],
@@ -398,25 +484,27 @@ class DebtAgingSection extends StatelessWidget {
                 // 4. Сегменты дисциплины по всей базе (100% ЛС)
                 if (segments.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    alignment: WrapAlignment.spaceBetween,
                     children: [
-                      Expanded(
-                        child: Text(
-                          'Дисциплина всей базы (${map['total_accounts'] ?? 0} ЛС)',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: cs.onSurface.withAlpha(185),
-                          ),
+                      Text(
+                        'Дисциплина всей базы (${map['total_accounts'] ?? 0} ЛС)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: cs.onSurface,
                         ),
                       ),
                       if (onSegmentTap != null)
                         Text(
                           'Нажмите — жильцы и платежи',
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w600,
-                            color: AppTheme.accent(context),
+                            color: _readableTone(context, AppTheme.accent(context)),
                           ),
                         ),
                     ],
@@ -442,60 +530,79 @@ class DebtAgingSection extends StatelessWidget {
                     final segKey = s['key']?.toString() ?? '';
                     final segLabel = s['label']?.toString() ?? '—';
                     final col = _segmentColor(context, segKey, isDark);
+                    final segTextColor = _readableTone(context, col);
                     final cnt = (s['count'] as num?)?.toInt() ?? 0;
                     final pctAcc = (s['share_of_accounts'] as num?)?.toDouble() ?? 0;
                     final debt = (s['debt'] as num?)?.toDouble() ?? 0;
                     final isClickable = onSegmentTap != null && cnt > 0;
                     final rowChild = Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
-                      child: Row(
+                      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 9),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
                         children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(color: col, shape: BoxShape.circle),
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              segLabel,
-                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          Text(
-                            '$cnt ЛС (${pctAcc.toStringAsFixed(1)}%)',
-                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: col),
-                          ),
-                          if (debt > 0.01) ...[
-                            const SizedBox(width: 8),
-                            Text(
-                              fmtRub(debt),
-                              textAlign: TextAlign.right,
-                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-                            ),
-                          ],
-                          if (isClickable) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                              decoration: BoxDecoration(
-                                color: col.withAlpha(isDark ? 36 : 20),
-                                borderRadius: BorderRadius.circular(999),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(color: col, shape: BoxShape.circle),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    'Платежи',
-                                    style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: col),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  segLabel,
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                '$cnt ЛС (${pctAcc.toStringAsFixed(1)}%)',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: segTextColor,
+                                ),
+                              ),
+                              if (debt > 0.01)
+                                _rubText(
+                                  fmtRub(debt),
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                                ),
+                              if (isClickable)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: col.withAlpha(isDark ? 36 : 20),
+                                    borderRadius: BorderRadius.circular(999),
                                   ),
-                                  Icon(Icons.chevron_right_rounded, size: 12, color: col),
-                                ],
-                              ),
-                            ),
-                          ],
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        'Платежи',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: segTextColor,
+                                        ),
+                                      ),
+                                      Icon(Icons.chevron_right_rounded, size: 14, color: segTextColor),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
                         ],
                       ),
                     );

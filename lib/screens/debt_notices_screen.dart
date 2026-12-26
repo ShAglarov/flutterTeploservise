@@ -266,22 +266,29 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     'returned': 'Возвращено',
   };
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
   Color _typeColor(BuildContext context, String? type) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return switch (type) {
-      'warning' => AppTheme.orange(context),
-      'pretrial' => AppTheme.red(context),
-      'court' => AppTheme.systemPurple,
-      _ => Colors.grey,
+      'warning' => dark ? AppTheme.orange(context) : const Color(0xFFB25000),
+      'pretrial' => dark ? const Color(0xFFFF6961) : const Color(0xFFC81E1E),
+      'court' => dark ? AppTheme.systemPurple : const Color(0xFF6B3FA0),
+      _ => _secondaryTextColor(context),
     };
   }
 
   Color _statusColor(BuildContext context, String? status) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return switch (status) {
-      'draft' => Colors.grey,
-      'sent' => AppTheme.accent(context),
-      'delivered' => AppTheme.green(context),
-      'returned' => AppTheme.red(context),
-      _ => Colors.grey,
+      'draft' => _secondaryTextColor(context),
+      'sent' => dark ? const Color(0xFF5CAEFF) : const Color(0xFF005EC4),
+      'delivered' => dark ? AppTheme.green(context) : const Color(0xFF116D30),
+      'returned' => dark ? const Color(0xFFFF6961) : const Color(0xFFC81E1E),
+      _ => _secondaryTextColor(context),
     };
   }
 
@@ -552,37 +559,64 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       appBar: _selectionMode ? _buildSelectionAppBar(theme) : _buildNormalAppBar(theme),
       body: Center(
         child: IosAdaptiveBody(
-          child: Column(
-            children: [
-              // Фильтры
-              SizedBox(
-                height: 52,
-                child: ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(context).copyWith(
-                    dragDevices: const {
-                      PointerDeviceKind.touch,
-                      PointerDeviceKind.mouse,
-                      PointerDeviceKind.trackpad,
-                      PointerDeviceKind.stylus,
-                      PointerDeviceKind.invertedStylus,
-                    },
-                  ),
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    children: [
-                      _typeChip(null, 'Все', Icons.grid_view_rounded),
-                      ...typeLabels.entries.map((e) => _typeChip(e.key, e.value, typeIcons[e.key]!)),
-                      const SizedBox(width: 12),
-                      ...statusLabels.entries.map((e) => _statusChip(e.key, e.value)),
-                    ],
-                  ),
-                ),
-              ),
-              if (_selectionMode && _selectedIds.isNotEmpty) _buildSelectionSummary(theme),
-              if (!_selectionMode) _buildGuideBanner(theme),
-              Expanded(child: _buildBody(theme)),
-            ],
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final shortHeight = constraints.maxHeight < 380;
+              final filterChips = <Widget>[
+                _typeChip(null, 'Все', Icons.grid_view_rounded),
+                ...typeLabels.entries
+                    .map((e) => _typeChip(e.key, e.value, typeIcons[e.key]!)),
+                ...statusLabels.entries.map((e) => _statusChip(e.key, e.value)),
+              ];
+              return Column(
+                children: [
+                  // Фильтры
+                  if (shortHeight)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: ScrollConfiguration(
+                        behavior: ScrollConfiguration.of(context).copyWith(
+                          dragDevices: const {
+                            PointerDeviceKind.touch,
+                            PointerDeviceKind.mouse,
+                            PointerDeviceKind.trackpad,
+                            PointerDeviceKind.stylus,
+                            PointerDeviceKind.invertedStylus,
+                          },
+                        ),
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                          child: Row(
+                            children: [
+                              for (var i = 0; i < filterChips.length; i++) ...[
+                                if (i > 0) const SizedBox(width: 6),
+                                filterChips[i],
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: filterChips,
+                        ),
+                      ),
+                    ),
+                  if (_selectionMode && _selectedIds.isNotEmpty)
+                    _buildSelectionSummary(theme),
+                  if (!_selectionMode) _buildGuideBanner(theme),
+                  Expanded(child: _buildBody(theme)),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -644,17 +678,32 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         ),
         const SizedBox(width: 6),
     ];
+    final canPop = ModalRoute.of(context)?.canPop ?? false;
     return AppBar(
-      titleSpacing: compact ? 4 : null,
+      centerTitle: compact ? false : null,
+      titleSpacing: compact ? (canPop ? 4 : 16) : null,
       title: compact
-          ? const Text('Уведомления о задолженности',
-              style: TextStyle(fontSize: 16, height: 1.15), maxLines: 2)
+          ? Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: Text(
+                'Уведомления о задолженности',
+                style: Theme.of(context).appBarTheme.titleTextStyle?.copyWith(
+                      fontSize: 15.5,
+                      height: 1.15,
+                    ) ??
+                    const TextStyle(fontSize: 15.5, height: 1.15),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            )
           : const Text('Уведомления о задолженности'),
       actions: [
         if (!compact) ...actions,
         IosCircleIconButton(
           icon: Icons.add_rounded,
           tooltip: 'Создать',
+          size: compact ? 32 : 36,
+          iconSize: compact ? 18 : 20,
           onPressed: () => _edit(null),
         ),
         if (compact)
@@ -859,12 +908,13 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                       color: cs.onSurface,
                     ),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(
                     '7 шагов, чек-лист документов, судебная практика и где всё скачать в приложении',
                     style: TextStyle(
-                      fontSize: 11.5,
-                      color: cs.onSurface.withAlpha(165),
+                      fontSize: 12.5,
+                      height: 1.35,
+                      color: _secondaryTextColor(context),
                     ),
                   ),
                 ],
@@ -914,82 +964,113 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   Widget _typeChip(String? type, String label, IconData icon) {
     final selected = _filterType == type && (type != null || _filterStatus == null);
     final color = type != null ? _typeColor(context, type) : AppTheme.accent(context);
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: FilterChip(
-        selected: selected,
-        label: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 14, color: selected ? Colors.white : color),
-          const SizedBox(width: 4),
-          Text(label, style: TextStyle(fontSize: 11, color: selected ? Colors.white : null)),
-        ]),
-        selectedColor: color,
-        onSelected: (_) {
-          setState(() {
-            _filterType = selected ? null : type;
-            if (type == null) _filterStatus = null;
-          });
-          _load();
-        },
-      ),
+    final cs = Theme.of(context).colorScheme;
+    return FilterChip(
+      selected: selected,
+      showCheckmark: false,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+      label: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 14, color: selected ? Colors.white : color),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: selected ? Colors.white : cs.onSurface,
+          ),
+        ),
+      ]),
+      selectedColor: color,
+      onSelected: (_) {
+        setState(() {
+          _filterType = selected ? null : type;
+          if (type == null) _filterStatus = null;
+        });
+        _load();
+      },
     );
   }
 
   Widget _statusChip(String status, String label) {
     final selected = _filterStatus == status;
     final color = _statusColor(context, status);
-    return Padding(
-      padding: const EdgeInsets.only(right: 4),
-      child: FilterChip(
-        selected: selected,
-        label: Text(label, style: TextStyle(fontSize: 10, color: selected ? Colors.white : color)),
-        selectedColor: color,
-        onSelected: (_) { setState(() => _filterStatus = selected ? null : status); _load(); },
+    return FilterChip(
+      selected: selected,
+      showCheckmark: false,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          color: selected ? Colors.white : color,
+        ),
       ),
+      selectedColor: color,
+      onSelected: (_) { setState(() => _filterStatus = selected ? null : status); _load(); },
     );
   }
 
   Widget _buildBody(ThemeData theme) {
+    final secondary = _secondaryTextColor(context);
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
-      return IosEmptyState(
-        icon: Icons.error_outline_rounded,
-        iconColor: AppTheme.red(context),
-        title: 'Ошибка загрузки',
-        subtitle: _error!,
-        action: FilledButton.icon(
-          onPressed: _load,
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Повторить'),
+      return Center(
+        child: SingleChildScrollView(
+          child: IosEmptyState(
+            icon: Icons.error_outline_rounded,
+            iconColor: AppTheme.red(context),
+            title: 'Ошибка загрузки',
+            subtitle: _error!,
+            subtitleColor: secondary,
+            action: FilledButton.icon(
+              onPressed: _load,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Повторить'),
+            ),
+          ),
         ),
       );
     }
     if (_notices.isEmpty) {
       final filtered = _filterType != null || _filterStatus != null;
-      return SingleChildScrollView(child: filtered
-          ? IosEmptyState(
-              icon: Icons.search_off_rounded,
-              title: 'Нет уведомлений по фильтрам',
-              action: TextButton(
-                onPressed: () {
-                  _filterType = null;
-                  _filterStatus = null;
-                  _load();
-                },
-                child: const Text('Сбросить фильтры'),
-              ),
-            )
-          : IosEmptyState(
-        icon: Icons.mark_email_read_rounded,
-        iconColor: AppTheme.accent(context),
-        title: 'Нет уведомлений',
-        subtitle: 'Сформируйте уведомления должникам массово или создайте вручную',
-        action: FilledButton.icon(
-          onPressed: _massCreate,
-          icon: const Icon(Icons.flash_on_rounded, size: 18),
-          label: const Text('Массовое формирование'),
+      return Center(
+        child: SingleChildScrollView(
+          child: filtered
+              ? IosEmptyState(
+                  icon: Icons.search_off_rounded,
+                  title: 'Нет уведомлений по фильтрам',
+                  subtitleColor: secondary,
+                  action: TextButton(
+                    onPressed: () {
+                      _filterType = null;
+                      _filterStatus = null;
+                      _load();
+                    },
+                    child: const Text('Сбросить фильтры'),
+                  ),
+                )
+              : IosEmptyState(
+                  icon: Icons.mark_email_read_rounded,
+                  iconColor: AppTheme.accent(context),
+                  title: 'Нет уведомлений',
+                  subtitle: 'Сформируйте уведомления должникам массово или создайте вручную',
+                  subtitleColor: secondary,
+                  action: FilledButton.icon(
+                    onPressed: _massCreate,
+                    icon: const Icon(Icons.flash_on_rounded, size: 18),
+                    label: const Text('Массовое формирование'),
+                  ),
+                ),
         ),
-      ));
+      );
     }
 
     return RefreshIndicator(

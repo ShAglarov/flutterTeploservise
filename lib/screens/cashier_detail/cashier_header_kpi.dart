@@ -58,22 +58,26 @@ class CashierHeaderKpi extends StatelessWidget {
     final balanceColor = hasDebt ? red : green;
 
     final statusBadge = switch (details.documentStatus) {
-      'overpaid' => ReviewStatusBadge(
+      'overpaid' => _statusPill(
+          context,
           label: 'Переплата',
           icon: Icons.savings_rounded,
           color: AppTheme.systemMint,
         ),
-      'paid' => ReviewStatusBadge(
+      'paid' => _statusPill(
+          context,
           label: 'Оплачен',
           icon: Icons.check_circle_rounded,
           color: green,
         ),
-      'partial' => ReviewStatusBadge(
+      'partial' => _statusPill(
+          context,
           label: 'Оплачен частично',
           icon: Icons.timelapse_rounded,
           color: orange,
         ),
-      _ => ReviewStatusBadge(
+      _ => _statusPill(
+          context,
           label: 'Задолженность',
           icon: Icons.warning_amber_rounded,
           color: red,
@@ -420,12 +424,59 @@ class CashierHeaderKpi extends StatelessWidget {
     );
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return dark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
   // Системные цвета рассчитаны на заливку, для текста усиливаем контраст.
   Color _onTint(BuildContext context, Color color) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Color.alphaBlend(
       dark ? Colors.white.withAlpha(64) : Colors.black.withAlpha(112),
       color.withAlpha(255),
+    );
+  }
+
+  Widget _statusPill(
+    BuildContext context, {
+    required String label,
+    required IconData icon,
+    required Color color,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final ink = _onTint(context, color);
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 10,
+        vertical: compact ? 3.5 : 5,
+      ),
+      decoration: BoxDecoration(
+        color: color.withAlpha(isDark ? 36 : 24),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: color.withAlpha(isDark ? 105 : 90),
+          width: 0.75,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: compact ? 13.5 : 14.5, color: ink),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: ink,
+                fontSize: compact ? 12 : 12.5,
+                fontWeight: FontWeight.w700,
+                height: 1.2,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -501,14 +552,22 @@ class CashierHeaderKpi extends StatelessWidget {
                 onTap: onOpenLegalCase,
               ),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 8 : 10,
+                vertical: compact ? 3.5 : 5,
+              ),
               decoration: BoxDecoration(
                 color: AppTheme.subtleFill(context),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
                 formatPeriodRu(details.periodDate),
-                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                style: TextStyle(
+                  fontSize: compact ? 12 : 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                  height: 1.2,
+                ),
               ),
             ),
             if (details.gisPdType != null && details.gisPdType!.isNotEmpty)
@@ -595,13 +654,14 @@ class CashierHeaderKpi extends StatelessWidget {
           spacing: 12,
           runSpacing: 3,
           children: [
-            _metaItem(cs, Icons.credit_card_rounded, 'Л/С ${details.accountNumber ?? '—'}'),
+            _metaItem(context, cs, Icons.credit_card_rounded, 'Л/С ${details.accountNumber ?? '—'}'),
             if (area != null)
-              _metaItem(cs, Icons.square_foot_rounded, '$area м²'),
+              _metaItem(context, cs, Icons.square_foot_rounded, '$area м²'),
             if (details.roomsCount != null)
-              _metaItem(cs, Icons.meeting_room_rounded, 'Комнат: ${details.roomsCount}'),
+              _metaItem(context, cs, Icons.meeting_room_rounded, 'Комнат: ${details.roomsCount}'),
             if (compact)
               _metaItem(
+                context,
                 cs,
                 Icons.location_on_rounded,
                 details.address ?? details.locationName ?? '—',
@@ -611,6 +671,7 @@ class CashierHeaderKpi extends StatelessWidget {
         if (!compact) ...[
           const SizedBox(height: 4),
           _metaItem(
+            context,
             cs,
             Icons.location_on_rounded,
             details.address ?? details.locationName ?? '—',
@@ -618,7 +679,7 @@ class CashierHeaderKpi extends StatelessWidget {
         ],
         if (details.cadastralNumber != null && details.cadastralNumber!.isNotEmpty) ...[
           const SizedBox(height: 3),
-          _metaItem(cs, Icons.pin_rounded, 'Кадастр: ${details.cadastralNumber}'),
+          _metaItem(context, cs, Icons.pin_rounded, 'Кадастр: ${details.cadastralNumber}'),
         ],
         if (onEditPhone != null ||
             (details.phone != null && details.phone!.trim().isNotEmpty)) ...[
@@ -685,18 +746,27 @@ class CashierHeaderKpi extends StatelessWidget {
     );
   }
 
-  Widget _metaItem(ColorScheme cs, IconData icon, String text) {
+  Widget _metaItem(
+    BuildContext context,
+    ColorScheme cs,
+    IconData icon,
+    String text,
+  ) {
+    final secondaryColor = _secondaryTextColor(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: compact ? 13 : 14, color: cs.onSurface.withAlpha(140)),
-        const SizedBox(width: 4),
+        Icon(icon, size: compact ? 13.5 : 14.5, color: secondaryColor),
+        const SizedBox(width: 5),
         Flexible(
           child: Text(
             text,
             maxLines: compact ? 1 : 2,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: compact ? 12 : 13, color: cs.onSurface.withAlpha(215)),
+            style: TextStyle(
+              fontSize: compact ? 12.5 : 13.5,
+              color: cs.onSurface.withAlpha(235),
+            ),
           ),
         ),
       ],
@@ -809,7 +879,10 @@ class CashierHeaderKpi extends StatelessWidget {
     final singleColumn = rowAmountWidth != null;
     final caption = Text(
       label,
-      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+      style: TextStyle(
+        fontSize: compact ? 12 : 12.5,
+        color: _secondaryTextColor(context),
+      ),
     );
     final amount = FittedBox(
       fit: BoxFit.scaleDown,

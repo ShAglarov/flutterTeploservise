@@ -117,11 +117,21 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     ));
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
   @override
   Widget build(BuildContext context) {
+    final secondary = _secondaryTextColor(context);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Дополнительные услуги'),
+        title: const Text(
+          'Дополнительные услуги',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
@@ -139,15 +149,20 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Не удалось загрузить услуги',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
+              ? Center(
+                  child: SingleChildScrollView(
+                    child: IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(context),
+                      title: 'Не удалось загрузить услуги',
+                      subtitle: _error!,
+                      subtitleColor: secondary,
+                      action: FilledButton.icon(
+                        onPressed: _load,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                      ),
+                    ),
                   ),
                 )
               : RefreshIndicator(
@@ -156,16 +171,18 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                     child: IosAdaptiveBody(
                       child: _services.isEmpty
                           ? ListView(
-                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                               children: [
                                 _buildHint(context),
-                                const SizedBox(height: 16),
+                                const SizedBox(height: 8),
                                 IosEmptyState(
                                   icon: Icons.local_parking_rounded,
                                   iconColor: AppTheme.accent(context),
                                   title: 'Услуг пока нет',
                                   subtitle:
                                       'Заведите дополнительную услугу, подключите её лицевым счетам и задайте тариф',
+                                  subtitleColor: secondary,
                                   action: FilledButton.icon(
                                     onPressed: () => _editService(null),
                                     icon: const Icon(Icons.add_rounded, size: 18),
@@ -191,30 +208,82 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
 
   Widget _buildHint(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
+    final stepColor = cs.onSurface.withAlpha(dark ? 235 : 225);
+    final noteColor = _secondaryTextColor(context);
+    const steps = <String>[
+      'Завести услугу',
+      'Подключить лицевым счетам',
+      'Задать тариф на экране «Тарифы»',
+      'Начислить за период',
+    ];
     return IosGlassCard(
       tintColor: accent,
       padding: const EdgeInsets.all(14),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IosSquircleIcon(
-            icon: Icons.info_outline_rounded,
-            color: accent,
-            size: 32,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              'Порядок: завести услугу → подключить лицевым счетам → задать '
-              'тариф на экране «Тарифы» → начислить за период. '
-              'Касса примет по ней оплату, а выгрузка платёжных документов '
-              'в ГИС ЖКХ добавит её отдельной строкой.',
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.4,
-                color: cs.onSurface.withAlpha(205),
+          Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.info_outline_rounded,
+                color: accent,
+                size: 30,
+                iconSize: 18,
               ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Порядок работы',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (var i = 0; i < steps.length; i++) ...[
+            if (i > 0) const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 20,
+                  child: Text(
+                    '${i + 1}.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.38,
+                      fontWeight: FontWeight.w700,
+                      color: dark ? const Color(0xFF5CAEFF) : const Color(0xFF005EC4),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    steps[i],
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.38,
+                      color: stepColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            'Касса примет по ней оплату, а выгрузка платёжных документов '
+            'в ГИС ЖКХ добавит её отдельной строкой.',
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.38,
+              color: noteColor,
             ),
           ),
         ],
@@ -261,7 +330,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                   'ГИС ЖКХ: ${service['gis_service_name']} (${service['gis_service_kind']})',
                   style: TextStyle(
                     fontSize: 12.5,
-                    color: cs.onSurface.withAlpha(145),
+                    color: _secondaryTextColor(context),
                   ),
                 ),
                 const SizedBox(height: 8),

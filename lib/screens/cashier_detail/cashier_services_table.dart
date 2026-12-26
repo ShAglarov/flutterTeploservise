@@ -53,13 +53,30 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     super.dispose();
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return dark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _inkColor(BuildContext context, Color color) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Color.alphaBlend(
+      dark ? Colors.white.withAlpha(64) : Colors.black.withAlpha(112),
+      color.withAlpha(255),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
+    final greenInk = _inkColor(context, green);
+    final orangeInk = _inkColor(context, orange);
+    final redInk = _inkColor(context, red);
 
     final zeroCount = widget.services.where((s) => s.isAllZero).length;
     final hasNonZero = widget.services.length > zeroCount;
@@ -100,6 +117,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             children: [
               Row(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   IosSquircleIcon(
                     icon: Icons.receipt_long_rounded,
@@ -118,11 +136,17 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        if (widget.onServiceTap != null && !widget.compact)
+                        if (widget.onServiceTap != null && !widget.compact) ...[
+                          const SizedBox(height: 2),
                           Text(
                             'Нажмите на услугу для быстрого выбора операции',
-                            style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140)),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.35,
+                              color: secondaryColor,
+                            ),
                           ),
+                        ],
                       ],
                     ),
                   ),
@@ -138,14 +162,30 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
               child: Center(
                 child: Text(
                   'Нет услуг для отображения',
-                  style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(150)),
+                  style: TextStyle(fontSize: 13.5, color: secondaryColor),
                 ),
               ),
             )
           else if (useTable)
-            _buildDesktopTable(context, visible, cs, accent, green, orange, red)
+            _buildDesktopTable(
+              context,
+              visible,
+              cs,
+              accent,
+              greenInk,
+              orangeInk,
+              redInk,
+            )
           else
-            _buildMobileCards(context, visible, cs, accent, green, orange, red),
+            _buildMobileCards(
+              context,
+              visible,
+              cs,
+              accent,
+              greenInk,
+              orangeInk,
+              redInk,
+            ),
           if (toggleBelow && zeroToggle != null) ...[
             const SizedBox(height: 6),
             zeroToggle,
@@ -176,9 +216,9 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     Color red,
   ) {
     final headerStyle = TextStyle(
-      fontSize: 11,
+      fontSize: 11.5,
       fontWeight: FontWeight.w700,
-      color: cs.onSurface.withAlpha(140),
+      color: _secondaryTextColor(context),
     );
 
     return Column(
@@ -496,6 +536,8 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     final compact = widget.compact;
     final onTap = widget.onServiceTap;
     final incomingAdvance = s.debtStart <= -0.005;
+    final secondaryColor = _secondaryTextColor(context);
+    final mintInk = _inkColor(context, AppTheme.systemMint);
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -513,7 +555,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                 Text(
                   s.label,
                   style: TextStyle(
-                    fontSize: compact ? 13 : 13.5,
+                    fontSize: compact ? 13 : 14,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -524,22 +566,21 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
               formatRubForUi(s.debtEnd.abs()),
               label: s.isOverpaid ? 'Переплата' : null,
               style: TextStyle(
-                fontSize: compact ? 13 : 13.5,
+                fontSize: compact ? 13 : 14,
                 fontWeight: FontWeight.w800,
-                color: s.hasDebt
-                    ? red
-                    : (s.isOverpaid ? AppTheme.systemMint : green),
+                color: s.hasDebt ? red : (s.isOverpaid ? mintInk : green),
               ),
             ),
           ],
         ),
-        SizedBox(height: compact ? 3 : 6),
+        SizedBox(height: compact ? 4 : 7),
         Wrap(
           spacing: 12,
-          runSpacing: compact ? 2 : 4,
+          runSpacing: compact ? 3 : 6,
           children: [
             _mobileMetric(
               cs,
+              secondaryColor,
               incomingAdvance ? 'Вх. аванс' : 'Вх. долг',
               formatRubForUi(s.debtStart.abs()),
             ),
@@ -547,6 +588,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
               s,
               _mobileMetric(
                 cs,
+                secondaryColor,
                 'Начислено',
                 formatRubForUi(s.charged.abs() < 0.005 ? 0 : s.charged),
               ),
@@ -554,18 +596,30 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             if (s.recalc.abs() >= 0.005)
               _mobileMetric(
                 cs,
+                secondaryColor,
                 'Перерасчёт',
                 formatRubForUi(s.recalc, showSign: true),
+                color: s.recalc < -0.005 ? green : orange,
               ),
             if (s.paid >= 0.005)
-              _mobileMetric(cs, 'Оплачено', formatRubForUi(s.paid), color: green),
+              _mobileMetric(
+                cs,
+                secondaryColor,
+                'Оплачено',
+                formatRubForUi(s.paid),
+                color: green,
+              ),
           ],
         ),
         if (s.gisStatus != null && s.gisStatus!.isNotEmpty) ...[
-          SizedBox(height: compact ? 2 : 4),
+          SizedBox(height: compact ? 3 : 5),
           Text(
             'ГИС: ${s.gisStatus}',
-            style: TextStyle(fontSize: 11, color: orange),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: orange,
+            ),
           ),
         ],
       ],
@@ -579,7 +633,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
         child: Container(
           padding: compact
               ? const EdgeInsets.symmetric(horizontal: 10, vertical: 7)
-              : const EdgeInsets.all(11),
+              : const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: widget.selectedServiceKey == s.key
                 ? accent.withAlpha(22)
@@ -595,11 +649,11 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             children: [
               Expanded(child: body),
               if (onTap != null) ...[
-                const SizedBox(width: 5),
+                const SizedBox(width: 6),
                 Icon(
                   Icons.chevron_right_rounded,
                   size: 18,
-                  color: cs.onSurfaceVariant,
+                  color: secondaryColor,
                 ),
               ],
             ],
@@ -609,15 +663,22 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     );
   }
 
-  Widget _mobileMetric(ColorScheme cs, String label, String val, {Color? color}) {
+  Widget _mobileMetric(
+    ColorScheme cs,
+    Color labelColor,
+    String label,
+    String val, {
+    Color? color,
+  }) {
+    final size = widget.compact ? 12.0 : 12.5;
     return MoneyLabel(
       val,
       label: '$label:',
-      labelStyle: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+      labelStyle: TextStyle(fontSize: size, color: labelColor),
       style: TextStyle(
-        fontSize: 11.5,
+        fontSize: size,
         fontWeight: FontWeight.w600,
-        color: color ?? cs.onSurface.withAlpha(220),
+        color: color ?? cs.onSurface,
       ),
     );
   }

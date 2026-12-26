@@ -242,8 +242,20 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
       return const SizedBox.shrink();
     }
 
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
+    final readableAccent = isDark
+        ? const Color(0xFF5AC8FA)
+        : const Color(0xFF005EC4);
+    final secondaryColor = isDark
+        ? const Color(0xFFC7C7CC)
+        : const Color(0xFF484850);
+    final compactBtnTextStyle = theme.textTheme.labelLarge?.copyWith(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+    );
     final red = AppTheme.red(context);
     final orange = AppTheme.orange(context);
     final items = _summary?.items ?? const <MeterModel>[];
@@ -305,9 +317,9 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
                           child: Text(
                             '${_summary!.total}',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12,
                               fontWeight: FontWeight.w700,
-                              color: accent,
+                              color: readableAccent,
                             ),
                           ),
                         ),
@@ -332,12 +344,10 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
                     icon: const Icon(Icons.add_rounded, size: 16),
                     label: const Text('ИПУ', semanticsLabel: 'Добавить ИПУ'),
                     style: TextButton.styleFrom(
+                      foregroundColor: readableAccent,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       visualDensity: VisualDensity.compact,
-                      textStyle: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      textStyle: compactBtnTextStyle,
                     ),
                   ),
                 Icon(
@@ -345,7 +355,7 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
                       ? Icons.keyboard_arrow_up_rounded
                       : Icons.keyboard_arrow_down_rounded,
                   size: 20,
-                  color: cs.onSurface.withAlpha(150),
+                  color: secondaryColor,
                 ),
               ],
             ),
@@ -363,13 +373,10 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
                       : MeterHelpSection.meters,
                 ),
                 style: TextButton.styleFrom(
-                  foregroundColor: accent,
+                  foregroundColor: readableAccent,
                   padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
                   visualDensity: VisualDensity.compact,
-                  textStyle: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  textStyle: compactBtnTextStyle,
                 ),
                 icon: const Icon(Icons.help_outline_rounded, size: 16),
                 label: Column(

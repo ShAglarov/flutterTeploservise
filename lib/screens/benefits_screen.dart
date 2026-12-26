@@ -158,11 +158,25 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     }
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  Color _mintAccentColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? AppTheme.systemMint
+          : const Color(0xFF006B66);
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Льготы'),
+        title: const Text(
+          'Льготы',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IosCircleIconButton(
             icon: Icons.add_rounded,
@@ -177,20 +191,22 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
           child: Column(
             children: [
               if (_categories.isNotEmpty)
-                SizedBox(
-                  height: 52,
-                  child: ListView(
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     padding:
                         const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    children: [
-                      _chip(null, 'Все', Icons.grid_view_rounded),
-                      ..._categories.map((c) {
-                        final code = c['code'] as String;
-                        return _chip(code, c['label'] as String,
-                            categoryIcons[code] ?? Icons.category_rounded);
-                      }),
-                    ],
+                    child: Row(
+                      children: [
+                        _chip(null, 'Все', Icons.grid_view_rounded),
+                        ..._categories.map((c) {
+                          final code = c['code'] as String;
+                          return _chip(code, c['label'] as String,
+                              categoryIcons[code] ?? Icons.category_rounded);
+                        }),
+                      ],
+                    ),
                   ),
                 ),
               Expanded(child: _buildBody(context)),
@@ -203,6 +219,9 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
 
   Widget _chip(String? code, String label, IconData icon) {
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final mint = _mintAccentColor(context);
+    final selectedBg = dark ? const Color(0xFF0A7D77) : mint;
     final selected = _filterCategory == code;
     return Padding(
       padding: const EdgeInsets.only(right: 6),
@@ -212,25 +231,22 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
         label: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon,
-                size: 15,
-                color: selected ? Colors.white : AppTheme.systemMint),
+            Icon(icon, size: 15, color: selected ? Colors.white : mint),
             const SizedBox(width: 5),
             Text(
               label,
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: selected ? Colors.white : cs.onSurface.withAlpha(200),
+                color: selected ? Colors.white : cs.onSurface,
               ),
             ),
           ],
         ),
-        selectedColor: AppTheme.systemMint,
+        selectedColor: selectedBg,
         backgroundColor: AppTheme.subtleFill(context),
         side: BorderSide(
-          color:
-              selected ? AppTheme.systemMint : AppTheme.glassBorder(context),
+          color: selected ? selectedBg : AppTheme.glassBorder(context),
           width: 0.75,
         ),
         onSelected: (_) {
@@ -242,30 +258,41 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
   }
 
   Widget _buildBody(BuildContext context) {
+    final secondary = _secondaryTextColor(context);
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
-      return IosEmptyState(
-        icon: Icons.error_outline_rounded,
-        iconColor: AppTheme.red(context),
-        title: 'Ошибка загрузки',
-        subtitle: _error!,
-        action: FilledButton.icon(
-          onPressed: _load,
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Повторить'),
+      return Center(
+        child: SingleChildScrollView(
+          child: IosEmptyState(
+            icon: Icons.error_outline_rounded,
+            iconColor: AppTheme.red(context),
+            title: 'Ошибка загрузки',
+            subtitle: _error!,
+            subtitleColor: secondary,
+            action: FilledButton.icon(
+              onPressed: _load,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Повторить'),
+            ),
+          ),
         ),
       );
     }
     if (_benefits.isEmpty) {
-      return IosEmptyState(
-        icon: Icons.card_giftcard_rounded,
-        iconColor: AppTheme.systemMint,
-        title: 'Нет льгот',
-        subtitle: 'Добавьте льготу для абонента и укажите размер скидки',
-        action: FilledButton.icon(
-          onPressed: () => _edit(null),
-          icon: const Icon(Icons.add_rounded, size: 18),
-          label: const Text('Добавить'),
+      return Center(
+        child: SingleChildScrollView(
+          child: IosEmptyState(
+            icon: Icons.card_giftcard_rounded,
+            iconColor: AppTheme.systemMint,
+            title: 'Нет льгот',
+            subtitle: 'Добавьте льготу для абонента и укажите размер скидки',
+            subtitleColor: secondary,
+            action: FilledButton.icon(
+              onPressed: () => _edit(null),
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('Добавить'),
+            ),
+          ),
         ),
       );
     }
@@ -362,7 +389,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                   Text(
                     '${b['fio'] ?? ''} · ЛС: ${b['account_number'] ?? ''}',
                     style: TextStyle(
-                        fontSize: 12.5, color: cs.onSurface.withAlpha(145)),
+                        fontSize: 12.5, color: _secondaryTextColor(context)),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -374,12 +401,13 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                     children: [
                       IosStatusPill(
                         label: '${pct.toString().replaceFirst(RegExp(r'\.0$'), '').replaceFirst('.', ',')}%',
-                        color: AppTheme.systemMint,
+                        color: _mintAccentColor(context),
                       ),
                       Text(
                         'с ${b['effective_from'] ?? '?'}${b['effective_to'] != null ? ' по ${b['effective_to']}' : ''}',
                         style: TextStyle(
-                            fontSize: 11.5, color: cs.onSurface.withAlpha(135)),
+                            fontSize: 12.5,
+                            color: _secondaryTextColor(context)),
                       ),
                       if (!isActive)
                         IosStatusPill(label: 'Неактивна', color: red),

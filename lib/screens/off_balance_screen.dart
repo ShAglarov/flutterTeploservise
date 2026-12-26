@@ -592,10 +592,17 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
+    final detectIconColor = isDark
+        ? orange
+        : Color.lerp(orange, Colors.black, 0.36)!;
     final perms = ref.watch(permissionStateProvider);
     final canManage = perms.hasPermission(PermissionKey.savedLocationUpdate);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
@@ -636,12 +643,18 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       ),
     ];
 
+    final narrowBar = width < 460;
+    const barBtnSize = 36.0;
+    const barGap = 8.0;
+
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: width < 420 ? 4 : null,
-        title: const FittedBox(
+        centerTitle: narrowBar ? false : null,
+        titleSpacing: narrowBar ? 12 : null,
+        title: FittedBox(
           fit: BoxFit.scaleDown,
-          child: Text('Снятые с баланса'),
+          alignment: narrowBar ? Alignment.centerLeft : Alignment.center,
+          child: const Text('Снятые с баланса'),
         ),
         actions: [
           if (canManage) ...[
@@ -649,30 +662,30 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
               key: const Key('off_balance_add_manual_btn'),
               icon: Icons.add_home_outlined,
               tooltip: 'Снять дом с баланса вручную',
-              size: 34,
-              iconSize: 18,
+              size: barBtnSize,
+              iconSize: 19,
               onPressed: _pickHouseToMarkOffBalance,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: barGap),
             IosCircleIconButton(
               key: const Key('off_balance_detect_btn'),
               icon: _detecting ? Icons.hourglass_top_rounded : Icons.auto_fix_high_rounded,
-              iconColor: orange,
+              iconColor: detectIconColor,
               tooltip: 'Вычислить снятые с баланса дома автоматически',
-              size: 34,
-              iconSize: 18,
+              size: barBtnSize,
+              iconSize: 19,
               onPressed: _detecting ? null : _runAutoDetect,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: barGap),
           ],
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
-            size: 34,
-            iconSize: 18,
+            size: barBtnSize,
+            iconSize: 19,
             onPressed: _loadAll,
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: narrowBar ? 10 : 12),
         ],
       ),
       body: _loadingSummary && _houses.isEmpty
@@ -696,11 +709,14 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                     ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                    child: ReviewFilterPillBar(
-                      activeKey: _activeTab,
-                      tabs: tabs,
-                      onSelected: _selectTab,
-                      wrap: compact,
+                    child: Align(
+                      alignment: compact ? Alignment.centerLeft : Alignment.center,
+                      child: ReviewFilterPillBar(
+                        activeKey: _activeTab,
+                        tabs: tabs,
+                        onSelected: _selectTab,
+                        wrap: compact,
+                      ),
                     ),
                   ),
                   // ── Поиск и фильтр по выбранному дому ──
@@ -713,10 +729,17 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                             controller: _searchCtrl,
                             style: const TextStyle(fontSize: 13.5),
                             decoration: InputDecoration(
+                              filled: true,
+                              fillColor: isDark ? cs.surface : Colors.white,
                               hintText: _activeTab == 'houses'
                                   ? 'Адрес дома'
                                   : 'ФИО, ЛС, адрес',
-                              prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                              hintStyle: TextStyle(color: secondaryColor),
+                              prefixIcon: Icon(
+                                Icons.search_rounded,
+                                size: 18,
+                                color: secondaryColor,
+                              ),
                               suffixIcon: _searchCtrl.text.isNotEmpty
                                   ? IconButton(
                                       icon: const Icon(Icons.clear_rounded, size: 17),
@@ -730,6 +753,15 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                               contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                               border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(
+                                  color: isDark ? Colors.white.withAlpha(35) : cs.outline,
+                                ),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(
+                                  color: isDark ? Colors.white.withAlpha(35) : cs.outline,
+                                ),
                               ),
                             ),
                             onChanged: _onSearchChanged,
@@ -786,6 +818,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                       iconColor: orange,
                       title: 'Сводка пока недоступна',
                       subtitle: _error!,
+                      subtitleColor: secondaryColor,
                       action: FilledButton.tonal(
                         onPressed: _loadAll,
                         child: const Text('Повторить'),
@@ -797,7 +830,12 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                 _ => _buildHousesTab(cs, accent, red, orange, canManage, hasRso, canAssign),
               };
               final body = content is IosEmptyState
-                  ? SingleChildScrollView(primary: true, child: content)
+                  ? SingleChildScrollView(
+                      primary: true,
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.only(bottom: 24),
+                      child: content,
+                    )
                   : content;
               if (compact || constraints.maxHeight < 450) {
                 return NestedScrollView(
@@ -818,10 +856,16 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     IconData icon,
   ) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withAlpha(90),
+        color: isDark
+            ? cs.surfaceContainerHighest.withAlpha(110)
+            : Colors.white.withAlpha(210),
         borderRadius: BorderRadius.circular(13),
         border: Border.all(color: AppTheme.glassBorder(context)),
       ),
@@ -837,7 +881,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
               children: [
                 FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text(title, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                  child: Text(title, style: TextStyle(fontSize: 12, color: secondaryColor)),
                 ),
                 FittedBox(
                   fit: BoxFit.scaleDown,
@@ -870,6 +914,10 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     final q = _searchCtrl.text.trim().toLowerCase();
     final filtered = _houseSearch.search(q, _kind);
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     if (filtered.isEmpty) {
       return IosEmptyState(
         icon: Icons.domain_disabled_rounded,
@@ -877,10 +925,14 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         subtitle: _houses.isEmpty
             ? 'Нажмите кнопку авто-проверки вверху, чтобы программа вычислила дома без начислений, либо добавьте дом вручную.'
             : 'Измените поисковый запрос.',
+        subtitleColor: secondaryColor,
         action: _houses.isEmpty && canManage
             ? FilledButton.tonal(
                 onPressed: _runAutoDetect,
-                child: const Text('Вычислить автоматически'),
+                child: const Text(
+                  'Вычислить автоматически',
+                  textAlign: TextAlign.center,
+                ),
               )
             : null,
       );
@@ -1034,11 +1086,16 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   }
 
   Widget _buildAccountsTab(ColorScheme cs, Color accent) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     if (_accountsError != null) {
       return IosEmptyState(
         icon: Icons.cloud_off_rounded,
         title: 'Не удалось загрузить лицевые счета',
         subtitle: _accountsError!,
+        subtitleColor: secondaryColor,
         action: FilledButton.tonal(onPressed: _loadAccounts, child: const Text('Повторить')),
       );
     }
@@ -1050,10 +1107,11 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         AddressSearchQuery(q, identifierMinLength: 1).accounts(_accounts);
 
     if (filtered.isEmpty) {
-      return const IosEmptyState(
+      return IosEmptyState(
         icon: Icons.people_outline_rounded,
         title: 'Лицевых счетов нет',
         subtitle: 'В снятых с баланса домах не найдено подходящих лицевых счетов.',
+        subtitleColor: secondaryColor,
       );
     }
 
@@ -1122,11 +1180,16 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     Color green,
     Color orange,
   ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     if (_docsError != null) {
       return IosEmptyState(
         icon: Icons.cloud_off_rounded,
         title: 'Не удалось загрузить документы',
         subtitle: _docsError!,
+        subtitleColor: secondaryColor,
         action: FilledButton.tonal(onPressed: _loadDocuments, child: const Text('Повторить')),
       );
     }
@@ -1134,10 +1197,11 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       return const Center(child: CircularProgressIndicator());
     }
     if (_docs.isEmpty) {
-      return const IosEmptyState(
+      return IosEmptyState(
         icon: Icons.receipt_long_outlined,
         title: 'Платёжных документов нет',
         subtitle: 'В снятых с баланса домах не найдено документов по заданным фильтрам.',
+        subtitleColor: secondaryColor,
       );
     }
 

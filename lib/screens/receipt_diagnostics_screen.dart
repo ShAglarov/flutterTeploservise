@@ -395,6 +395,37 @@ class _ReceiptDiagnosticsScreenState
     return item.subReason;
   }
 
+  static Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  static Color _readableTone(BuildContext context, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (!isDark) {
+      return Color.lerp(color, Colors.black, 0.42)!;
+    }
+    if (color == AppTheme.primaryBlue) {
+      return Color.lerp(color, Colors.white, 0.35)!;
+    }
+    if (color == AppTheme.errorRed) {
+      return Color.lerp(color, Colors.white, 0.25)!;
+    }
+    if (color == AppTheme.systemIndigo) {
+      return Color.lerp(color, Colors.white, 0.42)!;
+    }
+    return color;
+  }
+
+  Widget _scrollableState(Widget child) => LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(child: child),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
@@ -402,14 +433,24 @@ class _ReceiptDiagnosticsScreenState
     final canScan = perms.hasPermission(PermissionKey.receiptReconcileScan);
     final canShiftOrgPeriod = perms.isAdmin &&
         perms.hasPermission(PermissionKey.receiptReconcileApply);
+    final width = MediaQuery.sizeOf(context).width;
+    final narrowBar = width < 500;
+    final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final secondaryColor = _secondaryTextColor(context);
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: MediaQuery.sizeOf(context).width < 500 ? 4 : null,
-        title: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(MediaQuery.sizeOf(context).width < 500
-              ? 'Диагностика' : 'Диагностика аномалий базы'),
+        centerTitle: narrowBar ? false : null,
+        titleSpacing: narrowBar ? (hasBack ? 0 : 12) : null,
+        title: Padding(
+          padding: EdgeInsets.only(right: narrowBar ? 10 : 0),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: narrowBar ? Alignment.centerLeft : Alignment.center,
+            child: Text(
+              narrowBar ? 'Диагностика' : 'Диагностика аномалий базы',
+            ),
+          ),
         ),
         actions: [
           if (canShiftOrgPeriod)
@@ -438,25 +479,31 @@ class _ReceiptDiagnosticsScreenState
         ],
       ),
       body: !canRead
-          ? IosEmptyState(
-              icon: Icons.lock_outline_rounded,
-              iconColor: AppTheme.orange(context),
-              title: 'Нет доступа к диагностике аномалий',
-              subtitle:
-                  'Для просмотра диагностики требуется право «receipt_reconcile.read».',
+          ? _scrollableState(
+              IosEmptyState(
+                icon: Icons.lock_outline_rounded,
+                iconColor: AppTheme.orange(context),
+                title: 'Нет доступа к диагностике аномалий',
+                subtitle:
+                    'Для просмотра диагностики требуется право «receipt_reconcile.read».',
+                subtitleColor: secondaryColor,
+              ),
             )
           : _loading
               ? const Center(child: CircularProgressIndicator())
               : _error != null
-                  ? IosEmptyState(
-                      icon: Icons.error_outline_rounded,
-                      iconColor: AppTheme.red(context),
-                      title: 'Ошибка загрузки диагностики',
-                      subtitle: _error!,
-                      action: FilledButton.icon(
-                        onPressed: _loadDiagnostics,
-                        icon: const Icon(Icons.refresh_rounded, size: 18),
-                        label: const Text('Повторить'),
+                  ? _scrollableState(
+                      IosEmptyState(
+                        icon: Icons.error_outline_rounded,
+                        iconColor: AppTheme.red(context),
+                        title: 'Ошибка загрузки диагностики',
+                        subtitle: _error!,
+                        subtitleColor: secondaryColor,
+                        action: FilledButton.icon(
+                          onPressed: _loadDiagnostics,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Повторить'),
+                        ),
                       ),
                     )
                   : _buildReportBody(
@@ -478,6 +525,7 @@ class _ReceiptDiagnosticsScreenState
   }) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
     final locations = _collectLocations(report);
     final items = _filteredItems(report);
     final checks = report.items.where((item) => item.severity != 'low').length;
@@ -529,10 +577,24 @@ class _ReceiptDiagnosticsScreenState
       controller: _searchCtrl,
       onChanged: (_) => setState(() {}),
       decoration: InputDecoration(
-        prefixIcon: const Icon(Icons.search_rounded),
+        filled: true,
+        fillColor: isDark ? cs.surface : Colors.white,
+        prefixIcon: Icon(Icons.search_rounded, color: secondaryColor),
         hintText: 'ЛС, ФИО или адрес',
+        hintStyle: TextStyle(color: secondaryColor),
         isDense: true,
-        border: const OutlineInputBorder(),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(
+            color: isDark ? Colors.white.withAlpha(38) : cs.outline,
+          ),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(
+            color: isDark ? Colors.white.withAlpha(38) : cs.outline,
+          ),
+        ),
         suffixIcon: _searchCtrl.text.isNotEmpty
             ? IconButton(
                 icon: const Icon(Icons.clear_rounded),
@@ -591,10 +653,15 @@ class _ReceiptDiagnosticsScreenState
           if (compact)
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
+              iconColor: secondaryColor,
+              collapsedIconColor: secondaryColor,
               title: Text(
                 'Для проверки · $checks',
                 style: TextStyle(
-                  color: checks > 0 ? AppTheme.red(context) : AppTheme.green(context),
+                  color: _readableTone(
+                    context,
+                    checks > 0 ? AppTheme.red(context) : AppTheme.green(context),
+                  ),
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -801,6 +868,7 @@ class _ReceiptDiagnosticsScreenState
               subtitle: report.totalAllAnomalies == 0
                   ? 'Начисления, тарифы, периоды и авансы организации согласованы.'
                   : 'Сбросьте категорию или строку поиска.',
+              subtitleColor: secondaryColor,
             )
           else
             for (var i = 0; i < items.length; i++)
@@ -826,6 +894,8 @@ class _ReceiptDiagnosticsScreenState
     required Color color,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
+    final tone = _readableTone(context, color);
     return Container(
       constraints: const BoxConstraints(minWidth: 140),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -840,8 +910,8 @@ class _ReceiptDiagnosticsScreenState
           Text(
             label,
             style: TextStyle(
-              fontSize: 11.5,
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
+              fontSize: 12,
+              color: secondaryColor,
             ),
           ),
           const SizedBox(height: 3),
@@ -850,7 +920,7 @@ class _ReceiptDiagnosticsScreenState
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.w800,
-              color: color,
+              color: tone,
             ),
           ),
         ],

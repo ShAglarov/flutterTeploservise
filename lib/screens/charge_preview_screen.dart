@@ -365,10 +365,27 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : preview == null
-            ? Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(_error ?? 'Нет данных'),
+            ? LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight,
+                    ),
+                    child: IosEmptyState(
+                      icon: offline || _error == ErrorMessageMapper.noInternet
+                          ? Icons.cloud_off_rounded
+                          : _error != null
+                          ? Icons.error_outline_rounded
+                          : Icons.receipt_long_outlined,
+                      iconColor:
+                          offline || _error == ErrorMessageMapper.noInternet
+                          ? AppTheme.orange(context)
+                          : _error != null
+                          ? AppTheme.red(context)
+                          : AppTheme.accent(context),
+                      title: _error ?? 'Нет данных',
+                    ),
+                  ),
                 ),
               )
             : AbsorbPointer(absorbing: _saving, child: _body(preview)),

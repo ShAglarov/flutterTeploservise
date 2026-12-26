@@ -357,6 +357,78 @@ class _MonthReadinessState extends ConsumerState<MonthReadinessScreen>
     );
   }
 
+  Widget _buildStatusMessage(
+    BuildContext context, {
+    required String message,
+    required bool offline,
+    required bool expired,
+    required bool denied,
+  }) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accentColor = (expired || denied || offline)
+        ? AppTheme.orange(context)
+        : AppTheme.red(context);
+    final stateIcon = expired
+        ? Icons.schedule_rounded
+        : denied
+        ? Icons.lock_outline_rounded
+        : offline
+        ? Icons.cloud_off_rounded
+        : Icons.error_outline_rounded;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isShort = constraints.maxHeight < 340;
+        final isNarrow = constraints.maxWidth < 360;
+        final hPad = isNarrow ? 16.0 : 24.0;
+        final vPad = isShort ? 12.0 : 24.0;
+
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: hPad, vertical: vPad),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: IosGlassCard(
+                    tintColor: accentColor,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isNarrow ? 18 : 24,
+                      vertical: isShort ? 18 : 24,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IosSquircleIcon(
+                          icon: stateIcon,
+                          color: accentColor,
+                          size: isShort ? 44 : 56,
+                          iconSize: isShort ? 22 : 28,
+                        ),
+                        SizedBox(height: isShort ? 12 : 16),
+                        Text(
+                          message,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: onSurface,
+                            fontSize: isShort ? 15 : 16,
+                            fontWeight: FontWeight.w600,
+                            height: 1.38,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final permissions = ref.watch(permissionStateProvider);
@@ -380,31 +452,66 @@ class _MonthReadinessState extends ConsumerState<MonthReadinessScreen>
         : offline
         ? 'Для актуальной проверки подключитесь к сети'
         : _error;
+    final refreshDisabled = _loading || _opening || expired || offline;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Готовность месяца'),
         actions: [
-          IconButton(
-            tooltip: 'Повторить проверку',
-            onPressed: _loading || _opening || expired || offline
-                ? null
-                : _load,
-            icon: const Icon(Icons.refresh),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: IconButton(
+              tooltip: 'Повторить проверку',
+              onPressed: refreshDisabled ? null : _load,
+              style: IconButton.styleFrom(
+                backgroundColor: accent.withValues(alpha: isDark ? 0.18 : 0.10),
+                foregroundColor: accent,
+                disabledBackgroundColor: onSurface.withValues(
+                  alpha: isDark ? 0.08 : 0.05,
+                ),
+                disabledForegroundColor: onSurface.withValues(alpha: 0.34),
+                minimumSize: const Size(44, 44),
+              ),
+              icon: const Icon(Icons.refresh),
+            ),
           ),
         ],
       ),
       body: message != null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(message),
-              ),
+          ? _buildStatusMessage(
+              context,
+              message: message,
+              offline: offline,
+              expired: expired,
+              denied: denied,
             )
           : data == null
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                if (_stale) const Text('Данные изменились. Обновите проверку.'),
+                if (_stale)
+                  Container(
+                    width: double.infinity,
+                    color: AppTheme.orange(
+                      context,
+                    ).withValues(alpha: isDark ? 0.16 : 0.10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    child: Text(
+                      'Данные изменились. Обновите проверку.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
                 if (_opening) const LinearProgressIndicator(),
                 Expanded(child: _body(data, permissions)),
               ],

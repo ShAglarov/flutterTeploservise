@@ -283,6 +283,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   // BUILD
   // ═══════════════════════════════════════════════════════════════════════
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -290,7 +295,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_showResult ? 'Аналитический отчёт' : 'Конструктор отчётов'),
+        title: Text(
+          _showResult ? 'Аналитический отчёт' : 'Конструктор отчётов',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         leading: _showResult
             ? IconButton(
                 icon: const Icon(Icons.arrow_back),
@@ -393,7 +402,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                         style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700)),
                     const SizedBox(height: 2),
                     Text('Выбери данные, период и параметры',
-                        style: TextStyle(color: Colors.white.withAlpha(180), fontSize: 13)),
+                        style: TextStyle(color: Colors.white.withAlpha(220), fontSize: 13, height: 1.3)),
                   ],
                 ),
               ),
@@ -419,21 +428,46 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               // ─── Пресеты ───
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    for (final entry in reportPresets.entries)
-                      _presetChip(
-                        theme,
-                        isDark,
-                        entry.key.characters.first,
-                        entry.key.substring(entry.key.indexOf(' ') + 1),
-                        entry.value['keys'] ?? const [],
-                      ),
-                    _presetChip(theme, isDark, '✅', 'Все', _sections.keys.toList()),
-                    _presetChip(theme, isDark, '❌', 'Сброс', []),
-                  ],
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final roleChips = <Widget>[
+                      for (final entry in reportPresets.entries)
+                        _presetChip(
+                          theme,
+                          isDark,
+                          entry.key.characters.first,
+                          entry.key.substring(entry.key.indexOf(' ') + 1),
+                          entry.value['keys'] ?? const [],
+                        ),
+                    ];
+                    final bulkChips = <Widget>[
+                      _presetChip(theme, isDark, '✅', 'Все', _sections.keys.toList()),
+                      _presetChip(theme, isDark, '❌', 'Сброс', []),
+                    ];
+                    if (constraints.maxWidth >= 680) {
+                      return Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [...roleChips, ...bulkChips],
+                      );
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: roleChips,
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: bulkChips,
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
 
@@ -654,13 +688,14 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                       ),
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
+                        horizontalTitleGap: 8,
                         dense: true,
                         value: _onlyOverdue,
                         onChanged: (v) => setState(() => _onlyOverdue = v),
                         title: const Text('Только просроченный долг', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
                         subtitle: Text(
                           'В открытом месяце исключать текущее начисление без просрочки',
-                          style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
+                          style: TextStyle(fontSize: 12, height: 1.32, color: _secondaryTextColor(context)),
                         ),
                       ),
                     ],
@@ -708,15 +743,26 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               const SizedBox(height: 24),
 
               // ─── Кнопка генерации ───
-              SizedBox(
-                width: double.infinity,
-                height: 56,
+              ConstrainedBox(
+                constraints: const BoxConstraints(
+                  minWidth: double.infinity,
+                  minHeight: 56,
+                ),
                 child: FilledButton.icon(
                   onPressed: _selectedCount > 0 && !_loadingPeriods ? _generateReport : null,
                   icon: const Icon(Icons.rocket_launch, size: 20),
-                  label: Text('Сгенерировать отчёт ($_selectedCount секц.)',
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  label: Text(
+                    'Сгенерировать отчёт ($_selectedCount секц.)',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
+                    ),
+                  ),
                   style: FilledButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 56),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                     backgroundColor: isDark ? const Color(0xFF667EEA) : const Color(0xFF764BA2),
                   ),
@@ -737,6 +783,14 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
 
   Widget _sectionCheckbox(ThemeData theme, bool isDark, SectionDef s) {
     final isChecked = _sections[s.key] ?? false;
+    final compact = MediaQuery.sizeOf(context).width < 520;
+    final secondary = _secondaryTextColor(context);
+    final iconWidget = IosSquircleIcon(
+      icon: s.icon,
+      color: s.color,
+      size: compact ? 28 : 36,
+      iconSize: compact ? 16 : 20,
+    );
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
       margin: const EdgeInsets.only(bottom: 4),
@@ -748,15 +802,33 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
       child: SwitchListTile.adaptive(
         value: isChecked,
         onChanged: (v) => setState(() => _sections[s.key] = v),
-        secondary: IosSquircleIcon(
-          icon: s.icon,
-          color: s.color,
-          size: 36,
-          iconSize: 20,
+        horizontalTitleGap: compact ? 8 : null,
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: compact ? 10 : 12,
+          vertical: compact ? 4 : 2,
         ),
-        title: Text(s.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-        subtitle: Text(s.subtitle, style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
-        dense: true,
+        secondary: compact ? null : iconWidget,
+        title: compact
+            ? Row(
+                children: [
+                  iconWidget,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      s.title,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              )
+            : Text(s.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+        subtitle: Padding(
+          padding: EdgeInsets.only(top: compact ? 5 : 2),
+          child: Text(
+            s.subtitle,
+            style: TextStyle(fontSize: 12.5, height: 1.32, color: secondary),
+          ),
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     );
@@ -765,9 +837,12 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
   Widget _presetChip(ThemeData theme, bool isDark, String emoji, String label, List<String> keys) {
     return ActionChip(
       avatar: Text(emoji, style: const TextStyle(fontSize: 14)),
-      label: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+      label: Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+      labelPadding: const EdgeInsets.only(left: 2, right: 4),
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       backgroundColor: isDark ? theme.colorScheme.surface : Colors.white,
-      side: BorderSide(color: theme.dividerColor.withAlpha(60)),
+      side: BorderSide(color: theme.dividerColor.withAlpha(80)),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       onPressed: () {
         setState(() {
@@ -786,11 +861,11 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
 
   Widget _groupTitle(ThemeData theme, String title) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4, top: 4, bottom: 4),
+      padding: const EdgeInsets.only(left: 4, top: 6, bottom: 4),
       child: Text(title, style: TextStyle(
-        fontSize: 12, fontWeight: FontWeight.w700,
-        color: theme.colorScheme.onSurfaceVariant,
-        letterSpacing: 0.5,
+        fontSize: 12.5, fontWeight: FontWeight.w700,
+        color: _secondaryTextColor(context),
+        letterSpacing: 0.4,
       )),
     );
   }
@@ -822,7 +897,8 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-                      Text(subtitle, style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
+                      const SizedBox(height: 2),
+                      Text(subtitle, style: TextStyle(fontSize: 12.5, color: _secondaryTextColor(context))),
                     ],
                   ),
                 ),

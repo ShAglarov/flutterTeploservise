@@ -315,6 +315,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final narrowBar = MediaQuery.sizeOf(context).width < 460;
+    final hasBack = _lastReportType != null ||
+        (ModalRoute.of(context)?.impliesAppBarDismissal ?? false);
 
     return PopScope(
       canPop: _lastReportType == null,
@@ -330,7 +333,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                   icon: const Icon(Icons.arrow_back_rounded),
                   onPressed: _closeReport,
                 ),
-          title: const FittedBox(fit: BoxFit.scaleDown, child: Text('Реестры и отчёты')),
+          centerTitle: narrowBar ? false : null,
+          titleSpacing: narrowBar ? (hasBack ? 4 : 12) : null,
+          title: Padding(
+            padding: EdgeInsets.only(right: narrowBar ? 12 : 0),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: narrowBar ? Alignment.centerLeft : Alignment.center,
+              child: const Text('Реестры и отчёты'),
+            ),
+          ),
           actions: [
             if (!_compact && _lastReportType == null) ...[
               _aiDebtButton(),
@@ -366,9 +378,21 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                 color: AppTheme.orange(context).withAlpha(isDark ? 36 : 24),
                 child: Row(
                   children: [
-                    Icon(Icons.warning_amber, color: AppTheme.orange(context), size: 18),
+                    Icon(
+                      Icons.warning_amber,
+                      color: _reportTextColor(AppTheme.orange(context)),
+                      size: 18,
+                    ),
                     const SizedBox(width: 8),
-                    Expanded(child: Text(_periodsError!, style: TextStyle(fontSize: 13, color: AppTheme.orange(context)))),
+                    Expanded(
+                      child: Text(
+                        _periodsError!,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: _reportTextColor(AppTheme.orange(context)),
+                        ),
+                      ),
+                    ),
                     TextButton(
                       onPressed: _loadPeriods,
                       child: const Text('Повторить', style: TextStyle(fontSize: 12)),
@@ -490,9 +514,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                             widthFactor: 1,
                             child: IosStatusPill(
                               label: _isPeriodOpen(activePeriod) ? 'Открыт' : 'Закрыт',
-                              color: _isPeriodOpen(activePeriod)
-                                  ? AppTheme.orange(context)
-                                  : AppTheme.green(context),
+                              color: isDark
+                                  ? _reportTextColor(
+                                      _isPeriodOpen(activePeriod)
+                                          ? AppTheme.orange(context)
+                                          : AppTheme.green(context),
+                                    )
+                                  : Color.lerp(
+                                      _isPeriodOpen(activePeriod)
+                                          ? AppTheme.orange(context)
+                                          : AppTheme.green(context),
+                                      Colors.black,
+                                      0.46,
+                                    )!,
                             ),
                           ),
                         )
@@ -523,7 +557,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
             const SizedBox(height: 6),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: AppTheme.accent(context).withAlpha(isDark ? 32 : 18),
                 borderRadius: BorderRadius.circular(10),
@@ -531,18 +565,26 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
               ),
               child: Row(
                 children: [
-                  Icon(Icons.info_outline, size: 16, color: AppTheme.accent(context)),
+                  Icon(
+                    Icons.info_outline,
+                    size: 17,
+                    color: _reportTextColor(AppTheme.accent(context)),
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'Показан закрытый период ${_formatPeriodString(_selectedPeriod!)} · '
                       'Открытый ${_formatPeriodString(_openPeriodHint!)} (только начислено)',
-                      style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurface),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: theme.colorScheme.onSurface,
+                      ),
                     ),
                   ),
                   TextButton(
                     style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       minimumSize: Size.zero,
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
@@ -550,7 +592,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                       setState(() => _selectedPeriod = _openPeriodHint);
                       _reloadActive();
                     },
-                    child: const Text('Переключить', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                    child: const Text('Переключить', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
                   ),
                 ],
               ),
@@ -559,7 +601,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
             const SizedBox(height: 6),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: AppTheme.orange(context).withAlpha(isDark ? 36 : 20),
                 borderRadius: BorderRadius.circular(10),
@@ -567,18 +609,26 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
               ),
               child: Row(
                 children: [
-                  Icon(Icons.lock_open_rounded, size: 16, color: AppTheme.orange(context)),
+                  Icon(
+                    Icons.lock_open_rounded,
+                    size: 17,
+                    color: _reportTextColor(AppTheme.orange(context)),
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'Открытый период: текущие начисления отделены от просроченной задолженности.',
-                      style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurface),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: theme.colorScheme.onSurface,
+                      ),
                     ),
                   ),
                   if (_defaultClosedPeriod != null)
                     TextButton(
                       style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         minimumSize: Size.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
@@ -588,7 +638,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                       },
                       child: Text(
                         _formatPeriodString(_defaultClosedPeriod!),
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                       ),
                     ),
                 ],
@@ -705,7 +755,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         _buildReportCategory(
           'Финансовые отчёты',
           Icons.account_balance_wallet,
-          AppTheme.green(context),
+          _reportTextColor(AppTheme.green(context)),
           [
             _ReportItem(
               icon: Icons.table_chart_outlined,
@@ -816,9 +866,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           children: [
             Icon(icon, size: 20, color: color),
             const SizedBox(width: 8),
-            Text(title, style: TextStyle(
-              fontSize: 15, fontWeight: FontWeight.w700, color: color,
-            )),
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: color,
+                ),
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -1133,6 +1190,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       );
     }
     final theme = Theme.of(context);
+    final secondaryColor = _secondaryTextColor(context);
     return NestedScrollView(
       headerSliverBuilder: (context, _) => [
         SliverToBoxAdapter(
@@ -1143,17 +1201,25 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                 key: const Key('report_filters'),
                 initiallyExpanded: _filtersExpanded,
                 onExpansionChanged: (expanded) => _filtersExpanded = expanded,
-                leading: const Icon(Icons.tune_rounded),
+                leading: Icon(Icons.tune_rounded, color: secondaryColor),
+                iconColor: secondaryColor,
+                collapsedIconColor: secondaryColor,
                 tilePadding: const EdgeInsets.symmetric(horizontal: 12),
                 dense: true,
-                title: Text(controls.isEmpty ? 'Параметры' : 'Параметры и поиск'),
+                title: Text(
+                  controls.isEmpty ? 'Параметры' : 'Параметры и поиск',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                ),
                 subtitle: Text(
                   [
                     _scope.label,
                     _scope.balanceDescription,
                     if (filterNote != null && filterNote.isNotEmpty) filterNote,
                   ].join(' · '),
-                  style: const TextStyle(fontSize: 12.5),
+                  style: TextStyle(fontSize: 12.5, color: secondaryColor),
                 ),
                 children: [
                   _buildFilters(theme, theme.brightness == Brightness.dark),
@@ -1169,9 +1235,133 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     );
   }
 
-  Widget _reportHeader(String title, {String? subtitle}) {
+  static Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  /// Удерживает знак валюты `₽` вместе с числом при переносах, сохраняя исходный текст в семантике.
+  static Widget _rubText(
+    String text, {
+    TextStyle? style,
+    TextAlign? textAlign,
+    int? maxLines,
+    TextOverflow? overflow,
+  }) =>
+      Text.rich(
+        TextSpan(
+          text: text.replaceAll(' ₽', '\u00A0₽'),
+          semanticsLabel: text,
+        ),
+        style: style,
+        textAlign: textAlign,
+        maxLines: maxLines,
+        overflow: overflow,
+      );
+
+  /// Ровная сетка показателей с выровненными осями колонок.
+  static Widget _buildStatGrid(
+    List<Widget> items, {
+    required int columns,
+    double spacing = 12,
+    double runSpacing = 10,
+  }) {
+    final rows = <Widget>[];
+    for (var i = 0; i < items.length; i += columns) {
+      final slice = items.sublist(i, (i + columns).clamp(0, items.length));
+      if (rows.isNotEmpty) rows.add(SizedBox(height: runSpacing));
+      if (slice.length == 1 && columns > 1) {
+        rows.add(Center(child: slice.first));
+      } else {
+        rows.add(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var j = 0; j < slice.length; j++) ...[
+                if (j > 0) SizedBox(width: spacing),
+                Expanded(child: slice[j]),
+              ],
+            ],
+          ),
+        );
+      }
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: rows,
+    );
+  }
+
+  Widget _reportHeader(
+    String title, {
+    String? subtitle,
+    List<String>? subtitleParts,
+  }) {
+    final secondaryColor = _secondaryTextColor(context);
+    final subtitleStyle = TextStyle(
+      fontSize: 12.5,
+      height: 1.3,
+      color: secondaryColor,
+    );
+    Widget? subtitleWidget;
+    if (subtitleParts != null && subtitleParts.isNotEmpty) {
+      subtitleWidget = Wrap(
+        spacing: 12,
+        runSpacing: 2,
+        children: [
+          for (final part in subtitleParts) Text(part, style: subtitleStyle),
+        ],
+      );
+    } else if (subtitle != null) {
+      subtitleWidget = Text(subtitle, style: subtitleStyle);
+    }
+
+    final exportButtons = [
+      IconButton(
+        icon: Icon(Icons.table_view_rounded, color: AppTheme.green(context)),
+        tooltip: 'Экспорт в Excel (XLSX)',
+        onPressed: _isExporting || _searching ? null : () => _exportXlsx(_reportData!['type'] as String),
+      ),
+      IconButton(
+        icon: Icon(Icons.picture_as_pdf, color: AppTheme.red(context)),
+        tooltip: 'Экспорт в PDF',
+        onPressed: _isExporting || _searching ? null : () => _exportReportPdf(title),
+      ),
+    ];
+
+    if (_compact) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ...exportButtons,
+              ],
+            ),
+            if (subtitleWidget != null) ...[
+              const SizedBox(height: 2),
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: subtitleWidget,
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 12, vertical: _compact ? 4 : 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         children: [
           Expanded(
@@ -1179,21 +1369,15 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-                if (subtitle != null)
-                  Text(subtitle, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                if (subtitleWidget != null) ...[
+                  const SizedBox(height: 2),
+                  subtitleWidget,
+                ],
               ],
             ),
           ),
-          IconButton(
-            icon: Icon(Icons.table_view_rounded, color: AppTheme.green(context)),
-            tooltip: 'Экспорт в Excel (XLSX)',
-            onPressed: _isExporting || _searching ? null : () => _exportXlsx(_reportData!['type'] as String),
-          ),
-          IconButton(
-            icon: Icon(Icons.picture_as_pdf, color: AppTheme.red(context)),
-            tooltip: 'Экспорт в PDF',
-            onPressed: _isExporting || _searching ? null : () => _exportReportPdf(title),
-          ),
+          const SizedBox(width: 8),
+          ...exportButtons,
         ],
       ),
     );
@@ -1439,7 +1623,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                     Column(
                       children: [
                         SizedBox(
-                          height: 136,
+                          height: 40 + 72 * MediaQuery.textScalerOf(context).scale(11) / 11,
                           child: ListView(
                             scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1451,7 +1635,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                               final svcMap = serverByService?[svc] as Map?;
                               final svcColl = (svcMap?['collection_current'] as num?)?.toDouble();
                               return Container(
-                                width: 176,
+                                width: 176 * (MediaQuery.textScalerOf(context).scale(11) / 11).clamp(1.0, 2.0),
                                 margin: const EdgeInsets.only(right: 8),
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
@@ -1478,7 +1662,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                             style: TextStyle(
                                               fontSize: 10,
                                               fontWeight: FontWeight.w700,
-                                              color: svcColl >= 80 ? AppTheme.green(context) : svcColl >= 50 ? AppTheme.orange(context) : AppTheme.red(context),
+                                              color: _reportTextColor(svcColl >= 80 ? AppTheme.green(context) : svcColl >= 50 ? AppTheme.orange(context) : AppTheme.red(context)),
                                             ),
                                           ),
                                       ],
@@ -1488,20 +1672,20 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                       'Нач: ${fmtRub(t['charged']!)}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 10.5, color: AppTheme.accent(context)),
+                                      style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.accent(context))),
                                     ),
                                     Text(
                                       'Опл: ${fmtRub(t['paid']!)}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 10.5, color: AppTheme.green(context)),
+                                      style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.green(context))),
                                     ),
                                     Text(
                                       'Долг: ${fmtRub(t['debt']!)}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
-                                        color: t['debt']! > 0 ? AppTheme.red(context) : AppTheme.green(context)),
+                                        color: _reportTextColor(t['debt']! > 0 ? AppTheme.red(context) : AppTheme.green(context))),
                                     ),
                                   ],
                                 ),
@@ -1536,42 +1720,128 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                     final docBalAdj = (doc['balance_adjustment'] as num?)?.toDouble() ??
                         (docEnd - (docStart + docCharged + docRecalc - docPaid));
                     final extraCharges = (doc['extra_charges'] as List?) ?? const [];
-                    final balance = Text(
-                      docEnd < -0.005 ? 'Аванс ${fmtRub(-docEnd)}' : fmtRub(docEnd),
-                      style: TextStyle(
-                        fontSize: 12.5, fontWeight: FontWeight.w700,
-                        color: docEnd > 0.005 ? AppTheme.red(context) : AppTheme.green(context),
-                      ),
+                    final secondaryColor = _secondaryTextColor(context);
+                    final isAdvance = docEnd < -0.005;
+                    final endColor = _reportTextColor(
+                      docEnd > 0.005 ? AppTheme.red(context) : AppTheme.green(context),
+                    );
+                    final endLabel = isAdvance ? 'Аванс' : 'Конец';
+                    final endAmount = fmtRub(isAdvance ? -docEnd : docEnd);
+                    final balanceInline = Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          '$endLabel:',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: secondaryColor,
+                          ),
+                        ),
+                        _rubText(
+                          endAmount,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: endColor,
+                          ),
+                        ),
+                      ],
+                    );
+                    final balanceTrailing = Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          endLabel,
+                          style: TextStyle(fontSize: 11, color: secondaryColor),
+                        ),
+                        _rubText(
+                          endAmount,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: endColor,
+                          ),
+                        ),
+                      ],
                     );
                     return IosGlassCard(
-                      margin: const EdgeInsets.only(bottom: 4),
+                      margin: const EdgeInsets.only(bottom: 6),
                       padding: EdgeInsets.zero,
                       child: ExpansionTile(
-                        tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+                        tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
                         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        leading: SizedBox(
-                          width: 28,
-                          child: Text('${i + 1}', style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurfaceVariant)),
-                        ),
+                        iconColor: secondaryColor,
+                        collapsedIconColor: secondaryColor,
                         title: Text(
-                          fio,
-                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                          maxLines: _compact ? null : 1,
-                          overflow: _compact ? null : TextOverflow.ellipsis,
+                          '${i + 1}. $fio',
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                          maxLines: _compact ? 2 : 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'ЛС: $accountNumber • Нач: ${fmtRub(docStart)} • +${fmtRub(docCharged)} / −${fmtRub(docPaid)}'
-                              '${docRecalc.abs() > 0.005 ? ' • перер. ${docRecalc >= 0 ? "+" : "−"}${fmtRub(docRecalc.abs())}' : ''}'
-                              '${docBalAdj.abs() > 0.005 ? ' • корр. ${docBalAdj >= 0 ? "+" : "−"}${fmtRub(docBalAdj.abs())}' : ''}',
-                              style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
-                            ),
-                            if (_compact) balance,
-                          ],
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 3,
+                                children: [
+                                  if (accountNumber.toString().trim().isNotEmpty)
+                                    Text(
+                                      'ЛС: $accountNumber',
+                                      style: TextStyle(fontSize: 12, color: secondaryColor),
+                                    ),
+                                  _rubText(
+                                    'Нач: ${fmtRub(docStart)}',
+                                    style: TextStyle(fontSize: 12, color: secondaryColor),
+                                  ),
+                                  _rubText(
+                                    'Начисл.: +${fmtRub(docCharged)}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: _reportTextColor(AppTheme.accent(context)),
+                                    ),
+                                  ),
+                                  _rubText(
+                                    'Оплач.: −${fmtRub(docPaid)}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: _reportTextColor(AppTheme.green(context)),
+                                    ),
+                                  ),
+                                  if (docRecalc.abs() > 0.005)
+                                    _rubText(
+                                      'Перер.: ${docRecalc >= 0 ? "+" : "−"}${fmtRub(docRecalc.abs())}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: _reportTextColor(AppTheme.orange(context)),
+                                      ),
+                                    ),
+                                  if (docBalAdj.abs() > 0.005)
+                                    _rubText(
+                                      'Корр.: ${docBalAdj >= 0 ? "+" : "−"}${fmtRub(docBalAdj.abs())}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: _reportTextColor(Colors.deepPurple),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              if (_compact) ...[
+                                const SizedBox(height: 5),
+                                balanceInline,
+                              ],
+                            ],
+                          ),
                         ),
-                        trailing: _compact ? null : balance,
+                        trailing: _compact ? null : balanceTrailing,
                         children: [
                           Table(
                             columnWidths: const {
@@ -1695,19 +1965,26 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
 
   Widget _turnoverSummary(List<Widget> details) {
     if (!_compact) return Column(children: details);
+    final secondaryColor = _secondaryTextColor(context);
     return ExpansionTile(
-      title: const Text('Итоги по услугам', style: TextStyle(fontSize: 14)),
+      iconColor: secondaryColor,
+      collapsedIconColor: secondaryColor,
+      title: const Text(
+        'Итоги по услугам',
+        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      ),
       children: details,
     );
   }
 
   Widget _miniBalance(String label, String value, Color color) {
+    final fg = _reportTextColor(color);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: TextStyle(fontSize: 9.5, color: color.withAlpha(185))),
-        Text(value, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: color)),
+        Text(label, style: TextStyle(fontSize: 11.5, color: _secondaryTextColor(context))),
+        _rubText(value, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: fg)),
       ],
     );
   }
@@ -1727,52 +2004,89 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
 
   Widget _buildCourtThresholdControls(ThemeData theme, {required VoidCallback onApply}) {
     final isDefault = (_courtMinDebt - 5000.0).abs() < 0.5 && _courtMinMonths == 3;
+    final debtLabelText = 'Долг ≥ ${fmtRub(_courtMinDebt)}';
+    final monthsLabelText = 'Давность ≥ $_courtMinMonths мес.';
+    final labelStyle = TextStyle(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+      color: theme.colorScheme.onSurface,
+    );
+
+    Widget buildRow(String text, Slider slider, bool stacked) {
+      final label = Text.rich(
+        TextSpan(
+          text: text.replaceAll(' ₽', '\u00A0₽'),
+          semanticsLabel: text,
+        ),
+        style: labelStyle,
+      );
+      if (stacked) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            label,
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+              ),
+              child: slider,
+            ),
+          ],
+        );
+      }
+      return Row(
+        children: [
+          SizedBox(width: 150, child: label),
+          Expanded(child: slider),
+        ],
+      );
+    }
+
     return IosGlassCard(
       margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stacked = constraints.maxWidth < 400;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(Icons.tune_rounded, size: 15, color: AppTheme.systemIndigo),
-              const SizedBox(width: 6),
-              const Expanded(
-                child: Text(
-                  'Пороги для судебного приказа',
-                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                ),
-              ),
-              if (!isDefault)
-                TextButton(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              Row(
+                children: [
+                  Icon(
+                    Icons.tune_rounded,
+                    size: 16,
+                    color: _reportTextColor(AppTheme.systemIndigo),
                   ),
-                  onPressed: () {
-                    setState(() {
-                      _courtMinDebt = 5000.0;
-                      _courtMinMonths = 3;
-                    });
-                    onApply();
-                  },
-                  child: const Text('Сбросить', style: TextStyle(fontSize: 11)),
-                ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              SizedBox(
-                width: 112,
-                child: Text(
-                  'Долг ≥ ${fmtRub(_courtMinDebt)}',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: theme.colorScheme.onSurface),
-                ),
+                  const SizedBox(width: 6),
+                  const Expanded(
+                    child: Text(
+                      'Пороги для судебного приказа',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  if (!isDefault)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () {
+                        setState(() {
+                          _courtMinDebt = 5000.0;
+                          _courtMinMonths = 3;
+                        });
+                        onApply();
+                      },
+                      child: const Text('Сбросить', style: TextStyle(fontSize: 12)),
+                    ),
+                ],
               ),
-              Expanded(
-                child: Slider(
+              const SizedBox(height: 8),
+              buildRow(
+                debtLabelText,
+                Slider(
                   value: _courtMinDebt.clamp(1000.0, 50000.0),
                   min: 1000.0,
                   max: 50000.0,
@@ -1781,20 +2095,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                   onChanged: (v) => setState(() => _courtMinDebt = v.roundToDouble()),
                   onChangeEnd: (_) => onApply(),
                 ),
+                stacked,
               ),
-            ],
-          ),
-          Row(
-            children: [
-              SizedBox(
-                width: 112,
-                child: Text(
-                  'Давность ≥ $_courtMinMonths мес.',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: theme.colorScheme.onSurface),
-                ),
-              ),
-              Expanded(
-                child: Slider(
+              buildRow(
+                monthsLabelText,
+                Slider(
                   value: _courtMinMonths.toDouble().clamp(1.0, 12.0),
                   min: 1.0,
                   max: 12.0,
@@ -1803,10 +2108,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                   onChanged: (v) => setState(() => _courtMinMonths = v.round()),
                   onChangeEnd: (_) => onApply(),
                 ),
+                stacked,
               ),
             ],
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -1848,6 +2154,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
 
     final targetPeriod = _rangeMode ? (_selectedPeriodTo ?? _selectedPeriod ?? '') : (_selectedPeriod ?? '');
 
+    final secondaryColor = _secondaryTextColor(context);
+
     return _reportLayout(
       heading: _reportHeader(
         'Список неплательщиков',
@@ -1868,15 +2176,44 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Wrap(
-                            alignment: WrapAlignment.spaceAround,
-                            spacing: 12,
-                            runSpacing: 8,
-                            children: [
-                              _statChip(overdueOnly ? 'Просрочено' : 'Валовой долг', fmtRub(overdueOnly ? overdueTotal : grossDebt), AppTheme.red(context)),
-                              _statChip('Должников', '$totalDebtors ЛС', theme.colorScheme.onSurface),
-                              _statChip('С хроническим долгом', '$chronicCount ЛС', Colors.deepPurple),
-                            ],
+                          LayoutBuilder(
+                            builder: (context, box) {
+                              final grossStat = _statChip(
+                                overdueOnly ? 'Просрочено' : 'Валовой долг',
+                                fmtRub(overdueOnly ? overdueTotal : grossDebt),
+                                AppTheme.red(context),
+                              );
+                              final debtorsStat = _statChip(
+                                'Должников',
+                                '$totalDebtors ЛС',
+                                theme.colorScheme.onSurface,
+                              );
+                              final chronicStat = _statChip(
+                                'С хроническим долгом',
+                                '$chronicCount ЛС',
+                                Colors.deepPurple,
+                              );
+                              if (box.maxWidth < 460) {
+                                return Column(
+                                  children: [
+                                    grossStat,
+                                    const Divider(height: 12),
+                                    Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(child: debtorsStat),
+                                        const SizedBox(width: 12),
+                                        Expanded(child: chronicStat),
+                                      ],
+                                    ),
+                                  ],
+                                );
+                              }
+                              return _buildStatGrid(
+                                [grossStat, debtorsStat, chronicStat],
+                                columns: 3,
+                              );
+                            },
                           ),
                           const SizedBox(height: 8),
                           // Блок «Судебный конвейер и риск потери денег (СИД 3 года)»
@@ -1887,14 +2224,18 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Row(
+                                Row(
                                   children: [
-                                    Icon(Icons.gavel_rounded, size: 15, color: AppTheme.systemIndigo),
-                                    SizedBox(width: 6),
-                                    Expanded(
+                                    Icon(
+                                      Icons.gavel_rounded,
+                                      size: 16,
+                                      color: _reportTextColor(AppTheme.systemIndigo),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Expanded(
                                       child: Text(
                                         'Судебный конвейер и риск потери денег (СИД 3 года)',
-                                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
                                       ),
                                     ),
                                   ],
@@ -1902,24 +2243,28 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 const SizedBox(height: 6),
                                 Text(
                                   'СИД — срок исковой давности. Пороги долга и давности заданы ниже.',
-                                  style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurfaceVariant),
+                                  style: TextStyle(fontSize: 12, height: 1.3, color: secondaryColor),
                                 ),
                                 const SizedBox(height: 6),
-                                Text(
+                                _rubText(
                                   'Можно подать на судебный приказ сегодня: $summaryCourtCount ЛС на ${fmtRub(courtSum)}',
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 12.5,
+                                    height: 1.3,
                                     fontWeight: FontWeight.w700,
                                     color: _reportTextColor(AppTheme.systemIndigo),
                                   ),
                                 ),
-                                const SizedBox(height: 3),
-                                Text(
+                                const SizedBox(height: 4),
+                                _rubText(
                                   'Внимание: долг старше 3 лет (риск списания по СИД): $summarySidCount ЛС на ${fmtRub(sidSum)}',
                                   style: TextStyle(
-                                    fontSize: 11.5,
+                                    fontSize: 12,
+                                    height: 1.3,
                                     fontWeight: FontWeight.w700,
-                                    color: summarySidCount > 0 ? _reportTextColor(AppTheme.red(context)) : theme.colorScheme.onSurfaceVariant,
+                                    color: summarySidCount > 0
+                                        ? _reportTextColor(AppTheme.red(context))
+                                        : secondaryColor,
                                   ),
                                 ),
                               ],
@@ -1928,10 +2273,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                           _buildCourtThresholdControls(theme, onApply: _reloadActive),
                           if (chronicCount > 0 || top10Share > 0) ...[
                             const SizedBox(height: 6),
-                            Text(
+                            _rubText(
                               'Хронический долг · $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(0)}% долга)'
                               '${top10Share > 0 ? ' • Топ-10% держат ${top10Share.toStringAsFixed(0)}% долга' : ''}',
-                              style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
+                              style: TextStyle(fontSize: 12, color: secondaryColor),
                             ),
                           ],
                           if (isOpenPeriod) ...[
@@ -1941,7 +2286,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 Expanded(
                                   child: Text(
                                     'Открытый месяц: показывать только просроченный долг',
-                                    style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
+                                    style: TextStyle(fontSize: 12, color: secondaryColor),
                                   ),
                                 ),
                                 Switch.adaptive(
@@ -1958,16 +2303,15 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                       ),
                     ),
                     // Интерактивные фильтры: юридические + давность неоплаты
-                    SizedBox(
-                      height: 44,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      child: Row(
                         children: [
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
                             child: ChoiceChip(
-                              label: Text('Все ($allDebtors)', style: const TextStyle(fontSize: 11)),
+                              label: Text('Все ($allDebtors)', style: const TextStyle(fontSize: 12)),
                               selected: _debtorAgingFilter == 'all',
                               onSelected: (_) => _selectDebtorFilter('all'),
                               visualDensity: VisualDensity.compact,
@@ -1977,7 +2321,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                             Padding(
                               padding: const EdgeInsets.only(right: 6),
                               child: ChoiceChip(
-                                label: Text('Под судебный приказ ($courtReadyChipCount)', style: const TextStyle(fontSize: 11)),
+                                label: Text('Под судебный приказ ($courtReadyChipCount)', style: const TextStyle(fontSize: 12)),
                                 selected: _debtorAgingFilter == 'court_ready',
                                 selectedColor: AppTheme.systemIndigo.withAlpha(55),
                                 onSelected: (_) => _selectDebtorFilter('court_ready'),
@@ -1988,7 +2332,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                             Padding(
                               padding: const EdgeInsets.only(right: 6),
                               child: ChoiceChip(
-                                label: Text('Риск СИД (> 36 мес.) ($sidRiskChipCount)', style: const TextStyle(fontSize: 11)),
+                                label: Text('Риск СИД (> 36 мес.) ($sidRiskChipCount)', style: const TextStyle(fontSize: 12)),
                                 selected: _debtorAgingFilter == 'sid_risk',
                                 selectedColor: AppTheme.red(context).withAlpha(55),
                                 onSelected: (_) => _selectDebtorFilter('sid_risk'),
@@ -1999,7 +2343,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                             Padding(
                               padding: const EdgeInsets.only(right: 6),
                               child: ChoiceChip(
-                                label: Text('Долг растёт при част. оплате ($tokenCount)', style: const TextStyle(fontSize: 11)),
+                                label: Text('Долг растёт при част. оплате ($tokenCount)', style: const TextStyle(fontSize: 12)),
                                 selected: _debtorAgingFilter == 'token_payment',
                                 selectedColor: AppTheme.orange(context).withAlpha(55),
                                 onSelected: (_) => _selectDebtorFilter('token_payment'),
@@ -2013,7 +2357,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                             return Padding(
                               padding: const EdgeInsets.only(right: 6),
                               child: ChoiceChip(
-                                label: Text('$lbl ($cnt)', style: const TextStyle(fontSize: 11)),
+                                label: Text('$lbl ($cnt)', style: const TextStyle(fontSize: 12)),
                                 selected: _debtorAgingFilter == key,
                                 onSelected: (_) => _selectDebtorFilter(key),
                                 visualDensity: VisualDensity.compact,
@@ -2059,92 +2403,198 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
 
                     final severityColor = _debtorAgingColor(bucket, neverPaid, streak);
                     final ageBadge = debtorPaymentLabel(doc);
+                    final trimmedAddr = address.trim();
+                    final trimmedAcc = accountNumber.trim();
+                    final metaLine = [
+                      if (trimmedAddr.isNotEmpty) trimmedAddr,
+                      if (trimmedAcc.isNotEmpty) 'ЛС: $trimmedAcc',
+                    ].join(' • ');
+
+                    final badges = Wrap(
+                      spacing: 6,
+                      runSpacing: 5,
+                      children: [
+                        _badge(ageBadge, severityColor),
+                        if (oldestLabel != null && oldestLabel != '—' && oldestAge > 0)
+                          _badge('Долг с $oldestLabel ($oldestAge м.)', Colors.blueGrey),
+                        if (courtReady)
+                          _badge('Суд. приказ', AppTheme.systemIndigo),
+                        if (sidDebt > 0.005)
+                          _badge('СИД >36м: ${fmtRub(sidDebt)}', AppTheme.red(context)),
+                        if (debtMonths > 0.1 && oldestAge == 0)
+                          _badge('≈ ${debtMonths.toStringAsFixed(1)} мес. начисл.', Colors.blueGrey),
+                      ],
+                    );
+
+                    final debtWidget = _rubText(
+                      fmtRub(overdueOnly ? overdue : debt),
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                        color: _reportTextColor(severityColor),
+                      ),
+                    );
+                    final openDiffWidget = isOpenPeriod && (debt - overdue).abs() > 0.005
+                        ? _rubText(
+                            overdueOnly ? 'всего ${fmtRub(debt)}' : 'просрочено ${fmtRub(overdue)}',
+                            style: TextStyle(fontSize: 11.5, color: secondaryColor),
+                          )
+                        : null;
+                    final chargedWidget = _rubText(
+                      'нач. ${fmtRub(charged)}',
+                      style: TextStyle(fontSize: 12, color: secondaryColor),
+                    );
+                    final paidWidget = paid > 0.005
+                        ? _rubText(
+                            'опл. +${fmtRub(paid)}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: _reportTextColor(AppTheme.green(context)),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          )
+                        : null;
 
                     return IosGlassCard(
-                      margin: const EdgeInsets.only(bottom: 5),
+                      margin: const EdgeInsets.only(bottom: 6),
                       padding: EdgeInsets.zero,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(14),
                         onTap: () => _openAccountCard(doc['id']),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SizedBox(
-                                width: 26,
-                                child: Text(
-                                  '${i + 1}',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: Column(
+                          child: LayoutBuilder(
+                            builder: (context, cardBox) {
+                              final narrowCard = cardBox.maxWidth < 400;
+                              if (narrowCard) {
+                                return Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(
-                                      fio,
-                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    Text(
-                                      '$address • ЛС: $accountNumber',
-                                      style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                                    ),
-                                    const SizedBox(height: 5),
-                                    Wrap(
-                                      spacing: 5,
-                                      runSpacing: 4,
+                                    Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        _badge(ageBadge, severityColor),
-                                        if (oldestLabel != null && oldestLabel != '—' && oldestAge > 0)
-                                          _badge('Долг с $oldestLabel ($oldestAge м.)', Colors.blueGrey),
-                                        if (courtReady)
-                                          _badge('Суд. приказ', AppTheme.systemIndigo),
-                                        if (sidDebt > 0.005)
-                                          _badge('СИД >36м: ${fmtRub(sidDebt)}', AppTheme.red(context)),
-                                        if (debtMonths > 0.1 && oldestAge == 0)
-                                          _badge('≈ ${debtMonths.toStringAsFixed(1)} мес. начисл.', Colors.blueGrey),
+                                        SizedBox(
+                                          width: 24,
+                                          child: Text(
+                                            '${i + 1}',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: secondaryColor,
+                                            ),
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: Wrap(
+                                            spacing: 8,
+                                            runSpacing: 2,
+                                            alignment: WrapAlignment.spaceBetween,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            children: [
+                                              Text(
+                                                fio,
+                                                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                              ),
+                                              debtWidget,
+                                            ],
+                                          ),
+                                        ),
                                       ],
                                     ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      'Посл. оплата: $lastPaid',
-                                      style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 24),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          if (metaLine.isNotEmpty) ...[
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              metaLine,
+                                              style: TextStyle(fontSize: 12, color: secondaryColor),
+                                            ),
+                                          ],
+                                          const SizedBox(height: 4),
+                                          Wrap(
+                                            spacing: 10,
+                                            runSpacing: 2,
+                                            children: [
+                                              ?openDiffWidget,
+                                              chargedWidget,
+                                              ?paidWidget,
+                                            ],
+                                          ),
+                                          const SizedBox(height: 6),
+                                          badges,
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            'Посл. оплата: $lastPaid',
+                                            style: TextStyle(fontSize: 12, color: secondaryColor),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
+                                );
+                              }
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    fmtRub(overdueOnly ? overdue : debt),
-                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: _reportTextColor(severityColor)),
-                                  ),
-                                  if (isOpenPeriod && (debt - overdue).abs() > 0.005)
-                                    Text(
-                                      overdueOnly ? 'всего ${fmtRub(debt)}' : 'просрочено ${fmtRub(overdue)}',
-                                      style: TextStyle(fontSize: 9.5, color: theme.colorScheme.onSurfaceVariant),
+                                  SizedBox(
+                                    width: 26,
+                                    child: Text(
+                                      '${i + 1}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: secondaryColor,
+                                      ),
                                     ),
-                                  Text(
-                                    'нач. ${fmtRub(charged)}',
-                                    style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
                                   ),
-                                  if (paid > 0.005)
-                                    Text(
-                                      'опл. +${fmtRub(paid)}',
-                                      style: TextStyle(fontSize: 10, color: _reportTextColor(AppTheme.green(context)), fontWeight: FontWeight.w600),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          fio,
+                                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        if (metaLine.isNotEmpty)
+                                          Text(
+                                            metaLine,
+                                            style: TextStyle(fontSize: 12, color: secondaryColor),
+                                          ),
+                                        const SizedBox(height: 5),
+                                        badges,
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'Посл. оплата: $lastPaid',
+                                          style: TextStyle(fontSize: 12, color: secondaryColor),
+                                        ),
+                                      ],
                                     ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Column(
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: [
+                                      debtWidget,
+                                      if (openDiffWidget != null) ...[
+                                        const SizedBox(height: 2),
+                                        openDiffWidget,
+                                      ],
+                                      const SizedBox(height: 2),
+                                      chargedWidget,
+                                      if (paidWidget != null) ...[
+                                        const SizedBox(height: 2),
+                                        paidWidget,
+                                      ],
+                                    ],
+                                  ),
                                 ],
-                              ),
-                            ],
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -2183,52 +2633,58 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     final chronicSum = (totals['chronic_debt_sum'] as num?)?.toDouble() ?? 0.0;
     final chronicShare = (totals['chronic_debt_share'] as num?)?.toDouble() ?? 0.0;
 
+    final secondaryColor = _secondaryTextColor(context);
+    final hasRecalc = _n(totals['total_recalc']) != 0;
+
     return _reportLayout(
       heading: _reportHeader('Сводка по домам',
           subtitle: '${_activePeriodLabel()} • ${pluralRu(allHouses.length, 'группа', 'группы', 'групп')}, $totalAccounts Л/С'),
       summary: [
         // Итоги
         Container(
+          width: double.infinity,
           padding: const EdgeInsets.all(12),
-          color: theme.colorScheme.surfaceContainerHighest.withAlpha(80),
-          child: Column(
-            children: [
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 12,
-                runSpacing: 6,
+          color: theme.colorScheme.surfaceContainerHighest.withAlpha(isDark ? 55 : 80),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final rateStats = [
+                _statChip('Охват ЛС', '$totalPaidAccounts/$totalAccounts (${payersShare.toStringAsFixed(0)}%)',
+                    payersShare >= 70 ? AppTheme.green(context) : AppTheme.orange(context)),
+                _statChip('Тек. сбор', '${collPct.toStringAsFixed(1)}%',
+                    collPct >= 80 ? AppTheme.green(context) : collPct >= 50 ? AppTheme.orange(context) : AppTheme.red(context)),
+                _statChip('Поступ./Нач.', '${cashflowPct.toStringAsFixed(0)}%', AppTheme.systemIndigo),
+              ];
+              final moneyStats = [
+                _statChip('Начислено', fmtRub(totalCharged), AppTheme.accent(context)),
+                if (hasRecalc)
+                  _statChip('Перерасчёт', fmtRub(_n(totals['total_recalc'])), AppTheme.orange(context)),
+                _statChip('Поступило', fmtRub(totalPaidSum), AppTheme.green(context)),
+                _statChip('Валовой долг', fmtRub(totalDebt), totalDebt > 0 ? AppTheme.red(context) : AppTheme.green(context)),
+                _statChip('Сальдо на конец', fmtRub(_n(totals['total_debt'])), AppTheme.systemIndigo),
+              ];
+              final wide = box.maxWidth >= 560;
+              return Column(
                 children: [
-                  _statChip('Охват ЛС', '$totalPaidAccounts/$totalAccounts (${payersShare.toStringAsFixed(0)}%)',
-                      payersShare >= 70 ? AppTheme.green(context) : AppTheme.orange(context)),
-                  _statChip('Тек. сбор', '${collPct.toStringAsFixed(1)}%',
-                      collPct >= 80 ? AppTheme.green(context) : collPct >= 50 ? AppTheme.orange(context) : AppTheme.red(context)),
-                  _statChip('Поступ./Нач.', '${cashflowPct.toStringAsFixed(0)}%', AppTheme.systemIndigo),
+                  _buildStatGrid(rateStats, columns: 3, spacing: 8),
+                  const Divider(height: 14),
+                  _buildStatGrid(
+                    moneyStats,
+                    columns: wide ? moneyStats.length : 2,
+                    spacing: 12,
+                    runSpacing: 10,
+                  ),
+                  if (chronicCount > 0 || totalUnpaid > 0) ...[
+                    const SizedBox(height: 8),
+                    _rubText(
+                      'Не платили: $totalUnpaid ЛС'
+                      '${chronicCount > 0 ? ' • Хронический долг · $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(0)}% долга)' : ''}',
+                      style: TextStyle(fontSize: 12, color: secondaryColor),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
                 ],
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 12,
-                runSpacing: 4,
-                children: [
-                  _statChip('Начислено', fmtRub(totalCharged), AppTheme.accent(context)),
-                  if (_n(totals['total_recalc']) != 0)
-                    _statChip('Перерасчёт', fmtRub(_n(totals['total_recalc'])), AppTheme.orange(context)),
-                  _statChip('Поступило', fmtRub(totalPaidSum), AppTheme.green(context)),
-                  _statChip('Валовой долг', fmtRub(totalDebt), totalDebt > 0 ? AppTheme.red(context) : AppTheme.green(context)),
-                  _statChip('Сальдо на конец', fmtRub(_n(totals['total_debt'])), AppTheme.systemIndigo),
-                ],
-              ),
-              if (chronicCount > 0 || totalUnpaid > 0) ...[
-                const SizedBox(height: 6),
-                Text(
-                  'Не платили: $totalUnpaid ЛС'
-                  '${chronicCount > 0 ? ' • Хронический долг · $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(0)}% долга)' : ''}',
-                  style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ],
+              );
+            },
           ),
         ),
         const Divider(height: 1),
@@ -2238,7 +2694,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           child: IosSearchBar(
             controller: _houseSummarySearchController,
             hintText: 'Поиск по дому',
-            hintColor: theme.colorScheme.onSurfaceVariant,
+            hintColor: secondaryColor,
             onChanged: (_) => _scheduleSearch('house_summary'),
           ),
         ),
@@ -2277,6 +2733,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                       collectionColor = AppTheme.red(context);
                     }
 
+                    final houseMetrics = [
+                      ('Начислено', fmtRub(charged), _reportTextColor(AppTheme.accent(context))),
+                      ('Поступило', fmtRub(paid), _reportTextColor(AppTheme.green(context))),
+                      ('Валовой долг', fmtRub(debt), _reportTextColor(debt > 0 ? AppTheme.red(context) : AppTheme.green(context))),
+                    ];
+
                     return IosGlassCard(
                       margin: const EdgeInsets.only(bottom: 6),
                       padding: EdgeInsets.zero,
@@ -2299,78 +2761,171 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                         } : null,
                         child: Padding(
                           padding: const EdgeInsets.all(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
+                          child: LayoutBuilder(
+                            builder: (context, cardBox) {
+                              final narrowCard = cardBox.maxWidth < 380;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Icon(Icons.home, size: 18, color: AppTheme.systemIndigo),
-                                  const SizedBox(width: 8),
-                                  Expanded(child: Text(name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                                      maxLines: 2, overflow: TextOverflow.ellipsis)),
-                                  const Icon(Icons.chevron_right, size: 18, color: Colors.grey),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                children: [
-                                  _badge('Сальдо ${fmtRub(_n(h['total_debt']))}', AppTheme.systemIndigo),
-                                  _badge('Платили: $paidAcc/$totalAcc', AppTheme.green(context)),
-                                  if (unpaidAcc > 0) _badge('Без оплаты: $unpaidAcc', AppTheme.red(context)),
-                                  if (hChronic > 0)
-                                    Text(
-                                      'Хронический долг · $hChronic ЛС · ${hChronicShare.toStringAsFixed(0)}% долга',
-                                      style: TextStyle(fontSize: 12, color: _reportTextColor(Colors.deepPurple)),
+                                  Row(
+                                    children: [
+                                      Icon(Icons.home, size: 18, color: _reportTextColor(AppTheme.systemIndigo)),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          name,
+                                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      Icon(Icons.chevron_right, size: 18, color: secondaryColor),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 5,
+                                    children: [
+                                      _badge('Сальдо ${fmtRub(_n(h['total_debt']))}', AppTheme.systemIndigo),
+                                      _badge('Платили: $paidAcc/$totalAcc', AppTheme.green(context)),
+                                      if (unpaidAcc > 0) _badge('Без оплаты: $unpaidAcc', AppTheme.red(context)),
+                                      if (hChronic > 0)
+                                        Text(
+                                          'Хронический долг · $hChronic ЛС · ${hChronicShare.toStringAsFixed(0)}% долга',
+                                          style: TextStyle(fontSize: 12, color: _reportTextColor(Colors.deepPurple)),
+                                        ),
+                                      if (hCourtCnt > 0)
+                                        _badge('Под суд: $hCourtCnt ЛС', AppTheme.systemIndigo),
+                                      if (hSidSum > 0.005)
+                                        _badge('Риск СИД: ${fmtRub(hSidSum)}', AppTheme.red(context)),
+                                      if (cashflow > 100.5)
+                                        _badge('Приток: ${cashflow.toStringAsFixed(0)}%', AppTheme.systemIndigo),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  if (narrowCard)
+                                    Column(
+                                      children: [
+                                        for (var idx = 0; idx < houseMetrics.length; idx++) ...[
+                                          if (idx > 0) const SizedBox(height: 5),
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  houseMetrics[idx].$1,
+                                                  style: TextStyle(fontSize: 12.5, color: secondaryColor),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              _rubText(
+                                                houseMetrics[idx].$2,
+                                                style: TextStyle(
+                                                  color: houseMetrics[idx].$3,
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 13.5,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ],
+                                    )
+                                  else
+                                    Row(
+                                      children: [
+                                        for (var idx = 0; idx < houseMetrics.length; idx++) ...[
+                                          if (idx > 0) const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Column(
+                                              children: [
+                                                FittedBox(
+                                                  fit: BoxFit.scaleDown,
+                                                  child: _rubText(
+                                                    houseMetrics[idx].$2,
+                                                    style: TextStyle(
+                                                      color: houseMetrics[idx].$3,
+                                                      fontWeight: FontWeight.w700,
+                                                      fontSize: 13.5,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  houseMetrics[idx].$1,
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(fontSize: 12, color: secondaryColor),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
-                                  if (hCourtCnt > 0)
-                                    _badge('Под суд: $hCourtCnt ЛС', AppTheme.systemIndigo),
-                                  if (hSidSum > 0.005)
-                                    _badge('Риск СИД: ${fmtRub(hSidSum)}', AppTheme.red(context)),
-                                  if (cashflow > 100.5)
-                                    _badge('Приток: ${cashflow.toStringAsFixed(0)}%', AppTheme.systemIndigo),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(child: Column(children: [
-                                    Text(fmtRub(charged), style: TextStyle(color: _reportTextColor(AppTheme.accent(context)), fontWeight: FontWeight.bold, fontSize: 12.5)),
-                                    Text('Начислено', style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant)),
-                                  ])),
-                                  Expanded(child: Column(children: [
-                                    Text(fmtRub(paid), style: TextStyle(color: _reportTextColor(AppTheme.green(context)), fontWeight: FontWeight.bold, fontSize: 12.5)),
-                                    Text('Поступило', style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant)),
-                                  ])),
-                                  Expanded(child: Column(children: [
-                                    Text(fmtRub(debt), style: TextStyle(color: _reportTextColor(debt > 0 ? AppTheme.red(context) : AppTheme.green(context)), fontWeight: FontWeight.bold, fontSize: 12.5)),
-                                    Text('Валовой долг', style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant)),
-                                  ])),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Text('Тек. собираемость:', style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: ClipRRect(
+                                  const SizedBox(height: 10),
+                                  if (narrowCard) ...[
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            'Тек. собираемость:',
+                                            style: TextStyle(fontSize: 12, color: secondaryColor),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          '${collection.toStringAsFixed(1)}%',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: _reportTextColor(collectionColor),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 5),
+                                    ClipRRect(
                                       borderRadius: BorderRadius.circular(4),
                                       child: LinearProgressIndicator(
                                         value: (collection / 100).clamp(0.0, 1.0),
                                         backgroundColor: theme.colorScheme.onSurface.withAlpha(18),
                                         color: collectionColor,
-                                        minHeight: 8,
+                                        minHeight: 7,
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text('${collection.toStringAsFixed(1)}%',
-                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _reportTextColor(collectionColor))),
+                                  ] else
+                                    Row(
+                                      children: [
+                                        Text(
+                                          'Тек. собираемость:',
+                                          style: TextStyle(fontSize: 12, color: secondaryColor),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: ClipRRect(
+                                            borderRadius: BorderRadius.circular(4),
+                                            child: LinearProgressIndicator(
+                                              value: (collection / 100).clamp(0.0, 1.0),
+                                              backgroundColor: theme.colorScheme.onSurface.withAlpha(18),
+                                              color: collectionColor,
+                                              minHeight: 8,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          '${collection.toStringAsFixed(1)}%',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: _reportTextColor(collectionColor),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                 ],
-                              ),
-                            ],
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -2385,7 +2940,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   Color _reportTextColor(Color color) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
-    return Color.lerp(color, theme.colorScheme.onSurface, dark ? .40 : .48)!;
+    final t = dark ? (color.computeLuminance() < 0.2 ? .56 : .40) : .48;
+    return Color.lerp(color, theme.colorScheme.onSurface, t)!;
   }
 
   Widget _badge(String text, Color color) {
@@ -2462,6 +3018,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     final latestChronicShare = _n(avgSource.firstOrNull?['chronic_debt_share']);
     final totalDebtChange = _monthlyInterval(periods).delta;
 
+    final secondaryColor = _secondaryTextColor(context);
+
     return _reportLayout(
       heading: _reportHeader(
         'Помесячная динамика',
@@ -2476,22 +3034,27 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             color: theme.colorScheme.surfaceContainerHighest.withAlpha(isDark ? 45 : 75),
-            child: Wrap(
-              alignment: WrapAlignment.spaceAround,
-              spacing: 12,
-              runSpacing: 8,
-              children: [
-                _statChip('Ср. тек. сбор', '${avgColl.toStringAsFixed(1)}%',
-                    avgColl >= 80 ? AppTheme.green(context) : avgColl >= 50 ? AppTheme.orange(context) : AppTheme.red(context)),
-                _statChip('Ср. охват ЛС', '${avgPayers.toStringAsFixed(0)}%',
-                    avgPayers >= 70 ? AppTheme.green(context) : AppTheme.orange(context)),
-                _statChip(
-                  'Δ долга за период',
-                  '${totalDebtChange >= 0 ? "+" : "−"}${fmtRub(totalDebtChange.abs())}',
-                  totalDebtChange <= 0 ? AppTheme.green(context) : AppTheme.red(context),
-                ),
-                _statChip('Доля хронического долга', '${latestChronicShare.toStringAsFixed(0)}%', Colors.deepPurple),
-              ],
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final stats = [
+                  _statChip('Ср. тек. сбор', '${avgColl.toStringAsFixed(1)}%',
+                      avgColl >= 80 ? AppTheme.green(context) : avgColl >= 50 ? AppTheme.orange(context) : AppTheme.red(context)),
+                  _statChip('Ср. охват ЛС', '${avgPayers.toStringAsFixed(0)}%',
+                      avgPayers >= 70 ? AppTheme.green(context) : AppTheme.orange(context)),
+                  _statChip(
+                    'Δ долга за период',
+                    '${totalDebtChange >= 0 ? "+" : "−"}${fmtRub(totalDebtChange.abs())}',
+                    totalDebtChange <= 0 ? AppTheme.green(context) : AppTheme.red(context),
+                  ),
+                  _statChip('Доля хронического долга', '${latestChronicShare.toStringAsFixed(0)}%', Colors.deepPurple),
+                ];
+                return _buildStatGrid(
+                  stats,
+                  columns: box.maxWidth >= 560 ? 4 : 2,
+                  spacing: 12,
+                  runSpacing: 10,
+                );
+              },
             ),
           ),
           const Divider(height: 1),
@@ -2540,177 +3103,226 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                     final paidWidth = (paid / maxVal).clamp(0.0, 1.0);
                     final paidSum = paidCur + paidOld + paidAdv;
 
-                    return IosGlassCard(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                    Widget buildBarRow(String label, double value, double frac, Color color, bool narrowCard) {
+                      final amount = _rubText(
+                        fmtRub(value),
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: _reportTextColor(color),
+                          fontWeight: FontWeight.w700,
+                        ),
+                      );
+                      final bar = ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: frac,
+                          backgroundColor: theme.colorScheme.onSurface.withAlpha(24),
+                          color: color,
+                          minHeight: narrowCard ? 7 : 8,
+                        ),
+                      );
+                      if (narrowCard) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            // Заголовок: период + статус + ЛС + дельта долга
-                            Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 6,
-                              runSpacing: 4,
-                              children: [
-                                Icon(
-                                  isOpenMonth ? Icons.lock_open_rounded : Icons.calendar_month,
-                                  size: 16,
-                                  color: isOpenMonth ? AppTheme.orange(context) : Colors.cyan,
-                                ),
-                                Text(
-                                  p['period_label'] ?? _formatPeriodString(p['period']?.toString() ?? ''),
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                                ),
-                                if (isOpenMonth) ...[
-                                  _badge('Открыт', AppTheme.orange(context)),
-                                ],
-                                Text('$count Л/С', style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
-                                _badge(
-                                  'Долг ${debtDelta >= 0 ? "+" : "−"}${fmtRub(debtDelta.abs())}',
-                                  deltaGood ? AppTheme.green(context) : AppTheme.red(context),
-                                ),
-                              ],
-                            ),
-                            if (balAdj.abs() > 0.005) ...[
-                              const SizedBox(height: 3),
-                              Text(
-                                'Корр. сальдо: ${balAdj >= 0 ? "+" : "−"}${fmtRub(balAdj.abs())}',
-                                style: TextStyle(fontSize: 10, color: _reportTextColor(Colors.deepPurple)),
-                              ),
-                            ],
-                            const SizedBox(height: 10),
-                            // Полосы Начислено / Оплачено
-                            Row(
-                              children: [
-                                SizedBox(width: 58, child: Text('Начисл.', style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant))),
-                                Expanded(
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(3),
-                                    child: LinearProgressIndicator(
-                                      value: chargedWidth,
-                                      backgroundColor: Colors.grey.withAlpha(35),
-                                      color: AppTheme.accent(context),
-                                      minHeight: 8,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                SizedBox(width: 106, child: Text(fmtRub(charged), textAlign: TextAlign.right,
-                                    style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.accent(context)), fontWeight: FontWeight.w600))),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                SizedBox(width: 58, child: Text('Оплач.', style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant))),
-                                Expanded(
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(3),
-                                    child: LinearProgressIndicator(
-                                      value: paidWidth,
-                                      backgroundColor: Colors.grey.withAlpha(35),
-                                      color: AppTheme.green(context),
-                                      minHeight: 8,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                SizedBox(width: 106, child: Text(fmtRub(paid), textAlign: TextAlign.right,
-                                    style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.green(context)), fontWeight: FontWeight.w600))),
-                              ],
-                            ),
-                            if (recalc.abs() > 0.005) ...[
-                              const SizedBox(height: 3),
-                              Text(
-                                'Перерасчёт: ${recalc >= 0 ? "+" : "−"}${fmtRub(recalc.abs())}',
-                                style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.orange(context))),
-                              ),
-                            ],
-                            const SizedBox(height: 10),
-                            // 3 честных показателя вместо «Собираемость 238%»
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 5,
-                              children: [
-                                _badge('Тек. сбор: ${collCurrent.toStringAsFixed(1)}%', collColor),
-                                _badge(
-                                  'Платили: $paidAcc/$count (${payersShare.toStringAsFixed(0)}%)',
-                                  payersShare >= 70 ? AppTheme.green(context) : payersShare >= 40 ? AppTheme.orange(context) : AppTheme.red(context),
-                                ),
-                                _badge(
-                                  'Поступ./Нач.: ${cashflow.toStringAsFixed(0)}%',
-                                  cashflow > 100 ? AppTheme.systemIndigo : Colors.blueGrey,
-                                ),
-                              ],
-                            ),
-                            // Куда пошли деньги (разложение на текущие / старые долги / аванс)
-                            if (paidSum > 0.005) ...[
-                              const SizedBox(height: 8),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(4),
-                                child: Row(
-                                  children: [
-                                    if (paidCur > 0.005)
-                                      Expanded(
-                                        flex: (paidCur / paidSum * 1000).round().clamp(1, 1000),
-                                        child: Container(height: 6, color: AppTheme.green(context)),
-                                      ),
-                                    if (paidOld > 0.005)
-                                      Expanded(
-                                        flex: (paidOld / paidSum * 1000).round().clamp(1, 1000),
-                                        child: Container(height: 6, color: AppTheme.accent(context)),
-                                      ),
-                                    if (paidAdv > 0.005)
-                                      Expanded(
-                                        flex: (paidAdv / paidSum * 1000).round().clamp(1, 1000),
-                                        child: Container(height: 6, color: Colors.teal),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Деньги: текущие ${fmtRub(paidCur)}'
-                                '${paidOld > 0.005 ? ' • старые долги ${fmtRub(paidOld)}' : ''}'
-                                '${paidAdv > 0.005 ? ' • аванс ${fmtRub(paidAdv)}' : ''}',
-                                style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                              ),
-                            ],
-                            const SizedBox(height: 6),
-                            // Кто именно платил + хроники
                             Row(
                               children: [
                                 Expanded(
                                   child: Text(
+                                    label,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: secondaryColor,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                amount,
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            bar,
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          SizedBox(
+                            width: 72,
+                            child: Text(
+                              label,
+                              style: TextStyle(fontSize: 12, color: secondaryColor),
+                            ),
+                          ),
+                          Expanded(child: bar),
+                          const SizedBox(width: 10),
+                          SizedBox(width: 132, child: amount),
+                        ],
+                      );
+                    }
+
+                    return IosGlassCard(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(14),
+                      child: LayoutBuilder(
+                        builder: (context, cardBox) {
+                          final narrowCard = cardBox.maxWidth < 400;
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // Заголовок: период + статус + ЛС + дельта долга
+                              Wrap(
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  Icon(
+                                    isOpenMonth ? Icons.lock_open_rounded : Icons.calendar_month,
+                                    size: 16,
+                                    color: isOpenMonth
+                                        ? _reportTextColor(AppTheme.orange(context))
+                                        : _reportTextColor(Colors.cyan),
+                                  ),
+                                  Text(
+                                    p['period_label'] ?? _formatPeriodString(p['period']?.toString() ?? ''),
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                                  ),
+                                  if (isOpenMonth)
+                                    _badge('Открыт', AppTheme.orange(context)),
+                                  Text('$count Л/С', style: TextStyle(fontSize: 12, color: secondaryColor)),
+                                  _badge(
+                                    'Долг ${debtDelta >= 0 ? "+" : "−"}${fmtRub(debtDelta.abs())}',
+                                    deltaGood ? AppTheme.green(context) : AppTheme.red(context),
+                                  ),
+                                ],
+                              ),
+                              if (balAdj.abs() > 0.005) ...[
+                                const SizedBox(height: 4),
+                                _rubText(
+                                  'Корр. сальдо: ${balAdj >= 0 ? "+" : "−"}${fmtRub(balAdj.abs())}',
+                                  style: TextStyle(fontSize: 12, color: _reportTextColor(Colors.deepPurple)),
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              // Полосы Начислено / Оплачено
+                              buildBarRow('Начисл.', charged, chargedWidth, AppTheme.accent(context), narrowCard),
+                              SizedBox(height: narrowCard ? 8 : 6),
+                              buildBarRow('Оплач.', paid, paidWidth, AppTheme.green(context), narrowCard),
+                              if (recalc.abs() > 0.005) ...[
+                                const SizedBox(height: 5),
+                                _rubText(
+                                  'Перерасчёт: ${recalc >= 0 ? "+" : "−"}${fmtRub(recalc.abs())}',
+                                  style: TextStyle(fontSize: 12, color: _reportTextColor(AppTheme.orange(context))),
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              // 3 честных показателя вместо «Собираемость 238%»
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 5,
+                                children: [
+                                  _badge('Тек. сбор: ${collCurrent.toStringAsFixed(1)}%', collColor),
+                                  _badge(
+                                    'Платили: $paidAcc/$count (${payersShare.toStringAsFixed(0)}%)',
+                                    payersShare >= 70 ? AppTheme.green(context) : payersShare >= 40 ? AppTheme.orange(context) : AppTheme.red(context),
+                                  ),
+                                  _badge(
+                                    'Поступ./Нач.: ${cashflow.toStringAsFixed(0)}%',
+                                    cashflow > 100 ? AppTheme.systemIndigo : Colors.blueGrey,
+                                  ),
+                                ],
+                              ),
+                              // Куда пошли деньги (разложение на текущие / старые долги / аванс)
+                              if (paidSum > 0.005) ...[
+                                const SizedBox(height: 10),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.surfaceContainerHighest.withAlpha(isDark ? 45 : 70),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      _rubText(
+                                        'Деньги: текущие ${fmtRub(paidCur)}'
+                                        '${paidOld > 0.005 ? ' • старые долги ${fmtRub(paidOld)}' : ''}'
+                                        '${paidAdv > 0.005 ? ' • аванс ${fmtRub(paidAdv)}' : ''}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                          color: secondaryColor,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(4),
+                                        child: Row(
+                                          children: [
+                                            if (paidCur > 0.005)
+                                              Expanded(
+                                                flex: (paidCur / paidSum * 1000).round().clamp(1, 1000),
+                                                child: Container(height: 6, color: AppTheme.green(context)),
+                                              ),
+                                            if (paidOld > 0.005)
+                                              Expanded(
+                                                flex: (paidOld / paidSum * 1000).round().clamp(1, 1000),
+                                                child: Container(height: 6, color: AppTheme.accent(context)),
+                                              ),
+                                            if (paidAdv > 0.005)
+                                              Expanded(
+                                                flex: (paidAdv / paidSum * 1000).round().clamp(1, 1000),
+                                                child: Container(height: 6, color: Colors.teal),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              // Кто именно платил + хроники
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                alignment: WrapAlignment.spaceBetween,
+                                children: [
+                                  _rubText(
                                     'Валовой долг: ${fmtRub(grossDebt)}'
                                     '${unpaidAcc > 0 ? ' • $unpaidAcc без оплаты' : ''}',
                                     style: TextStyle(
-                                      fontSize: 11,
+                                      fontSize: 12.5,
                                       fontWeight: FontWeight.w700,
                                       color: _reportTextColor(grossDebt > 0 ? AppTheme.red(context) : AppTheme.green(context)),
                                     ),
                                   ),
-                                ),
-                                if (repeatPayers > 0 || returnedPayers > 0)
-                                  Text(
-                                    'пост. $repeatPayers • верн. $returnedPayers',
-                                    style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                                  ),
-                              ],
-                            ),
-                            if (chronicCount > 0) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                'Хронический долг · $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(0)}% долга)',
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: _reportTextColor(AppTheme.red(context)),
-                                ),
+                                  if (repeatPayers > 0 || returnedPayers > 0)
+                                    Text(
+                                      'пост. $repeatPayers • верн. $returnedPayers',
+                                      style: TextStyle(fontSize: 12, color: secondaryColor),
+                                    ),
+                                ],
                               ),
+                              if (chronicCount > 0) ...[
+                                const SizedBox(height: 4),
+                                _rubText(
+                                  'Хронический долг · $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(0)}% долга)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: _reportTextColor(AppTheme.red(context)),
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
-                        ),
+                          );
+                        },
+                      ),
                     );
                   },
                 ),
@@ -2748,7 +3360,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                       Expanded(
                         child: Text(
                           'Открытый месяц: учитывать только просроченный долг',
-                          style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurfaceVariant),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: _secondaryTextColor(context),
+                          ),
                         ),
                       ),
                       Switch.adaptive(
@@ -2849,10 +3464,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       if (openCurrentCnt > 0 || effectiveFilter == 'open_current') ('open_current', 'Выставлен счёт ($openCurrentCnt)', Colors.blueGrey),
     ];
 
+    final secondaryColor = _secondaryTextColor(context);
+
     final statusFilters = [
       for (final (status, label, color) in chips)
         ChoiceChip(
-          label: Text(label, style: const TextStyle(fontSize: 11)),
+          label: Text(label, style: const TextStyle(fontSize: 12)),
           selected: effectiveFilter == status,
           selectedColor: color.withAlpha(45),
           visualDensity: VisualDensity.compact,
@@ -2880,6 +3497,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           child: IosSearchBar(
             controller: _receiptsSearchController,
             hintText: 'ФИО, адрес или ЛС',
+            hintColor: secondaryColor,
             onChanged: (_) => _scheduleSearch('receipts'),
           ),
         ),
@@ -2899,47 +3517,146 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         // Итоговая строка (пересчитывается по отфильтрованному списку, с копейками)
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          color: theme.colorScheme.surfaceContainerHighest.withAlpha(80),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 10,
-            runSpacing: 6,
-            children: [
-              Text(
-                effectiveFilter == 'all' && searchQuery.isEmpty
-                    ? 'ИТОГО'
-                    : 'ПО ФИЛЬТРУ ($totalMatched)',
-                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
-              ),
-              Wrap(
-                spacing: 10,
-                runSpacing: 4,
-                children: [
-                  _miniStat('Начало', totalStart, theme.colorScheme.onSurfaceVariant),
-                  _miniStat('Начисл.', totalCharged, AppTheme.accent(context)),
-                  if (totalRecalc.abs() > 0.005)
-                    _miniStat('Перерасчёт', totalRecalc, AppTheme.orange(context)),
-                  _miniStat('Оплач.', totalPaid, AppTheme.green(context)),
-                  _miniStat('Конец', totalDebt, totalDebt > 0.005 ? AppTheme.red(context) : AppTheme.green(context)),
-                ],
-              ),
-            ],
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          color: theme.colorScheme.surfaceContainerHighest.withAlpha(isDark ? 55 : 80),
+          child: compact
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        Text(
+                          effectiveFilter == 'all' && searchQuery.isEmpty
+                              ? 'ИТОГО'
+                              : 'ПО ФИЛЬТРУ ($totalMatched)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: secondaryColor,
+                          ),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Начало',
+                              style: TextStyle(fontSize: 12, color: secondaryColor),
+                            ),
+                            const SizedBox(width: 6),
+                            _rubText(
+                              fmtRub(totalStart),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: theme.colorScheme.onSurface,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    if (totalRecalc.abs() > 0.005) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          Text(
+                            'Перерасчёт',
+                            style: TextStyle(fontSize: 12, color: secondaryColor),
+                          ),
+                          const SizedBox(width: 6),
+                          _rubText(
+                            fmtRub(totalRecalc),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: _reportTextColor(AppTheme.orange(context)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: _miniStat(
+                            'Начисл.',
+                            totalCharged,
+                            AppTheme.accent(context),
+                            alignment: CrossAxisAlignment.start,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _miniStat(
+                            'Оплач.',
+                            totalPaid,
+                            AppTheme.green(context),
+                            alignment: CrossAxisAlignment.center,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _miniStat(
+                            'Конец',
+                            totalDebt,
+                            totalDebt > 0.005 ? AppTheme.red(context) : AppTheme.green(context),
+                            alignment: CrossAxisAlignment.end,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                )
+              : Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: [
+                    Text(
+                      effectiveFilter == 'all' && searchQuery.isEmpty
+                          ? 'ИТОГО'
+                          : 'ПО ФИЛЬТРУ ($totalMatched)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: secondaryColor,
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 16,
+                      runSpacing: 6,
+                      children: [
+                        _miniStat('Начало', totalStart, theme.colorScheme.onSurface),
+                        _miniStat('Начисл.', totalCharged, AppTheme.accent(context)),
+                        if (totalRecalc.abs() > 0.005)
+                          _miniStat('Перерасчёт', totalRecalc, AppTheme.orange(context)),
+                        _miniStat('Оплач.', totalPaid, AppTheme.green(context)),
+                        _miniStat('Конец', totalDebt, totalDebt > 0.005 ? AppTheme.red(context) : AppTheme.green(context)),
+                      ],
+                    ),
+                  ],
+                ),
         ),
         const Divider(height: 1),
         // На телефоне сумма и статус вынесены в строку под адресом.
         if (!compact) Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           color: theme.colorScheme.surfaceContainerHighest.withAlpha(40),
-          child: const Row(
+          child: Row(
             children: [
-              SizedBox(width: 28, child: Text('#', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700))),
-              Expanded(flex: 3, child: Text('Абонент', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700))),
-              SizedBox(width: 72, child: Text('Начисл.', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
-              SizedBox(width: 72, child: Text('Оплач.', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
-              SizedBox(width: 78, child: Text('Конец', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700), textAlign: TextAlign.right)),
+              SizedBox(width: 28, child: Text('#', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: secondaryColor))),
+              Expanded(flex: 3, child: Text('Абонент', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: secondaryColor))),
+              SizedBox(width: 92, child: Text('Начисл.', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: secondaryColor), textAlign: TextAlign.right)),
+              SizedBox(width: 92, child: Text('Оплач.', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: secondaryColor), textAlign: TextAlign.right)),
+              SizedBox(width: 98, child: Text('Конец', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: secondaryColor), textAlign: TextAlign.right)),
             ],
           ),
         ),
@@ -2972,26 +3689,83 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                     };
 
                     if (compact) {
-                      return ListTile(
-                        dense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                      final trimmedAddr = address.toString().trim();
+                      final periodLabel = formatPeriod(doc['period_date'] as String?);
+                      return InkWell(
                         onTap: () => _openAccountCard(doc['id']),
-                        title: Text('${i + 1}. $fio • $accountNumber', style: const TextStyle(fontWeight: FontWeight.w600)),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('${formatPeriod(doc['period_date'] as String?)} · $address'),
-                            Text(statusLabel, style: TextStyle(color: statusColor)),
-                            Wrap(
-                              spacing: 8, runSpacing: 4,
-                              children: [
-                                _miniStat('Начисл.', docCharged, AppTheme.accent(context)),
-                                if (docRecalc != 0) _miniStat('Перер.', docRecalc, AppTheme.orange(context)),
-                                _miniStat('Оплач.', docPaid, AppTheme.green(context)),
-                                _miniStat('Конец', docDebt, statusColor),
-                              ],
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(color: theme.dividerColor.withAlpha(45)),
                             ),
-                          ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  Text(
+                                    '${i + 1}. $fio • $accountNumber',
+                                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                                  ),
+                                  _badge(statusLabel, statusColor),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                trimmedAddr.isEmpty ? periodLabel : '$periodLabel · $trimmedAddr',
+                                style: TextStyle(fontSize: 12, color: secondaryColor),
+                              ),
+                              if (docRecalc != 0) ...[
+                                const SizedBox(height: 4),
+                                _rubText(
+                                  'Перер.: ${fmtRub(docRecalc)}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: _reportTextColor(AppTheme.orange(context)),
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: _miniStat(
+                                      'Начисл.',
+                                      docCharged,
+                                      AppTheme.accent(context),
+                                      alignment: CrossAxisAlignment.start,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _miniStat(
+                                      'Оплач.',
+                                      docPaid,
+                                      AppTheme.green(context),
+                                      alignment: CrossAxisAlignment.center,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _miniStat(
+                                      'Конец',
+                                      docDebt,
+                                      statusColor,
+                                      alignment: CrossAxisAlignment.end,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       );
                     }
@@ -2999,7 +3773,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                     return InkWell(
                       onTap: () => _openAccountCard(doc['id']),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
                           border: Border(bottom: BorderSide(color: theme.dividerColor.withAlpha(30))),
                           color: i.isEven ? theme.colorScheme.surfaceContainerHighest.withAlpha(20) : null,
@@ -3017,7 +3791,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                     decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
                                   ),
                                   Expanded(
-                                    child: Text('${i + 1}', style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant)),
+                                    child: Text('${i + 1}', style: TextStyle(fontSize: 11.5, color: secondaryColor)),
                                   ),
                                 ],
                               ),
@@ -3030,42 +3804,49 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                   Row(
                                     children: [
                                       Expanded(
-                                        child: Text(fio, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                        child: Text(fio, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                                             maxLines: 1, overflow: TextOverflow.ellipsis),
                                       ),
-                                      const SizedBox(width: 4),
+                                      const SizedBox(width: 6),
                                       Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                         decoration: BoxDecoration(
                                           color: statusColor.withAlpha(28),
                                           borderRadius: BorderRadius.circular(6),
                                         ),
                                         child: Text(
                                           statusLabel,
-                                          style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: statusColor),
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: _reportTextColor(statusColor),
+                                          ),
                                         ),
                                       ),
                                     ],
                                   ),
                                   Text(
-                                    '${_rangeMode ? '${formatPeriod(doc['period_date'] as String?)} • ' : ''}'
-                                    '$address • $accountNumber'
-                                    '${docStart.abs() > 0.005 ? ' • нач. ${fmtRub(docStart)}' : ''}'
-                                    '${docRecalc.abs() > 0.005 ? ' • перер. ${docRecalc >= 0 ? "+" : "−"}${fmtRub(docRecalc.abs())}' : ''}',
-                                    style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant),
+                                    [
+                                      if (_rangeMode) formatPeriod(doc['period_date'] as String?),
+                                      if (address.toString().trim().isNotEmpty) address.toString().trim(),
+                                      if (accountNumber.toString().trim().isNotEmpty) accountNumber.toString().trim(),
+                                      if (docStart.abs() > 0.005) 'нач. ${fmtRub(docStart)}',
+                                      if (docRecalc.abs() > 0.005) 'перер. ${docRecalc >= 0 ? "+" : "−"}${fmtRub(docRecalc.abs())}',
+                                    ].join(' • '),
+                                    style: TextStyle(fontSize: 11.5, color: secondaryColor),
                                     maxLines: 2, overflow: TextOverflow.ellipsis,
                                   ),
                                 ],
                               ),
                             ),
-                            SizedBox(width: 72, child: Text(fmtMoneyExact(docCharged),
-                                style: const TextStyle(fontSize: 10.5), textAlign: TextAlign.right)),
-                            SizedBox(width: 72, child: Text(fmtMoneyExact(docPaid),
-                                style: TextStyle(fontSize: 10.5, color: AppTheme.green(context)), textAlign: TextAlign.right)),
-                            SizedBox(width: 78, child: Text(
+                            SizedBox(width: 92, child: Text(fmtMoneyExact(docCharged),
+                                style: const TextStyle(fontSize: 12), textAlign: TextAlign.right)),
+                            SizedBox(width: 92, child: Text(fmtMoneyExact(docPaid),
+                                style: TextStyle(fontSize: 12, color: _reportTextColor(AppTheme.green(context))), textAlign: TextAlign.right)),
+                            SizedBox(width: 98, child: Text(
                                 docDebt < -0.005 ? '−${fmtMoneyExact(-docDebt)}' : fmtMoneyExact(docDebt),
-                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
-                                  color: docDebt > 0.005 ? AppTheme.red(context) : AppTheme.green(context)),
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700,
+                                  color: _reportTextColor(docDebt > 0.005 ? AppTheme.red(context) : AppTheme.green(context))),
                                 textAlign: TextAlign.right)),
                           ],
                         ),
@@ -3076,12 +3857,35 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     );
   }
 
-  Widget _miniStat(String label, double value, Color color) {
+  Widget _miniStat(
+    String label,
+    double value,
+    Color color, {
+    CrossAxisAlignment alignment = CrossAxisAlignment.end,
+  }) {
+    final fg = _reportTextColor(color);
+    final secondaryColor = _secondaryTextColor(context);
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: alignment,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Text(fmtRub(value), style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color)),
-        Text(label, style: TextStyle(fontSize: 9, color: color.withAlpha(180))),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: alignment == CrossAxisAlignment.start
+              ? Alignment.centerLeft
+              : alignment == CrossAxisAlignment.center
+                  ? Alignment.center
+                  : Alignment.centerRight,
+          child: _rubText(
+            fmtRub(value),
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg),
+          ),
+        ),
+        const SizedBox(height: 1),
+        Text(
+          label,
+          style: TextStyle(fontSize: 11.5, color: secondaryColor),
+        ),
       ],
     );
   }
@@ -3146,8 +3950,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return _reportLayout(
       heading: _reportHeader(
         'Статистика льгот',
-        subtitle: '${_activePeriodLabel()} • Всего: ${pluralRu(totalPeople, 'льготник', 'льготника', 'льготников')} • Ср. скидка: ${avgDiscount.toStringAsFixed(1)}%'
-            '${totalDiscountRub > 0.005 ? ' • Оценка: ${fmtRub(totalDiscountRub)}/мес' : ''}',
+        subtitleParts: [
+          _activePeriodLabel(),
+          'Всего: ${pluralRu(totalPeople, 'льготник', 'льготника', 'льготников')}',
+          'Ср. скидка: ${avgDiscount.toStringAsFixed(1)}%',
+          if (totalDiscountRub > 0.005)
+            'Оценка: ${fmtRub(totalDiscountRub)}/мес',
+        ],
       ),
       summary: [
         if (totalPeople > 0) ...[
@@ -3170,29 +3979,38 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
         ],
       ],
       body: cats.isEmpty && items.isEmpty
-              ? Center(
-                  child: SingleChildScrollView(
+              ? LayoutBuilder(
+                  builder: (context, constraints) => SingleChildScrollView(
+                    primary: _compact,
                     padding: const EdgeInsets.all(16),
-                    child: IosEmptyState(
-                      icon: Icons.card_giftcard_outlined,
-                      title: 'Нет активных льгот',
-                      subtitle: '${_scope.label} · ${_scope.balanceDescription}',
-                      subtitleColor: theme.colorScheme.onSurfaceVariant,
-                      action: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.blue.shade800,
-                          foregroundColor: Colors.white,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: (constraints.maxHeight - (_compact ? 160 : 32))
+                            .clamp(0.0, double.infinity),
+                      ),
+                      child: Center(
+                        child: IosEmptyState(
+                          icon: Icons.card_giftcard_outlined,
+                          title: 'Нет активных льгот',
+                          subtitle: '${_scope.label} · ${_scope.balanceDescription}',
+                          subtitleColor: _secondaryTextColor(context),
+                          action: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.blue.shade800,
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => const BenefitsScreen()),
+                              ).then((_) {
+                                if (mounted) _reloadActive();
+                              });
+                            },
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text('Добавить льготу'),
+                          ),
                         ),
-                        onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(builder: (_) => const BenefitsScreen()),
-                          ).then((_) {
-                            if (mounted) _reloadActive();
-                          });
-                        },
-                        icon: const Icon(Icons.add, size: 18),
-                        label: const Text('Добавить льготу'),
                       ),
                     ),
                   ),
@@ -3295,9 +4113,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(value, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: foreground)),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: _rubText(
+            value,
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: foreground),
+          ),
+        ),
         const SizedBox(height: 2),
-        Text(label, style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12, color: _secondaryTextColor(context)),
+        ),
       ],
     );
   }

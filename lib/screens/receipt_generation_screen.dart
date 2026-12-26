@@ -794,8 +794,32 @@ class _ReceiptGenerationScreenState
     });
   }
 
+  static Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  static Color _readableTone(BuildContext context, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (!isDark) {
+      return Color.lerp(color, Colors.black, 0.42)!;
+    }
+    if (color == AppTheme.primaryBlue) {
+      return Color.lerp(color, Colors.white, 0.35)!;
+    }
+    if (color == AppTheme.errorRed) {
+      return Color.lerp(color, Colors.white, 0.25)!;
+    }
+    if (color == AppTheme.systemIndigo) {
+      return Color.lerp(color, Colors.white, 0.42)!;
+    }
+    return color;
+  }
+
   Widget _buildConfigForm(BuildContext context, {required bool showActionButtons}) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
     final accent = AppTheme.accent(context);
 
     return Column(
@@ -920,7 +944,7 @@ class _ReceiptGenerationScreenState
                       style: TextStyle(
                         color: _selectedLocation != null
                             ? cs.onSurface
-                            : cs.onSurface.withAlpha(130),
+                            : secondaryColor,
                       ),
                     ),
                   ),
@@ -995,7 +1019,10 @@ class _ReceiptGenerationScreenState
                   key: const Key('receipts_only_debtors_switch'),
                   dense: true,
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Только с задолженностью (> 0 ₽)', style: TextStyle(fontSize: 13)),
+                  title: const Text(
+                    'Только с задолженностью (>\u00A00\u00A0₽)',
+                    style: TextStyle(fontSize: 13),
+                  ),
                   value: _onlyDebtors,
                   onChanged: (v) {
                     setState(() => _onlyDebtors = v);
@@ -1027,12 +1054,17 @@ class _ReceiptGenerationScreenState
               ),
               const SizedBox(height: 8),
               Wrap(
-                spacing: 6,
-                runSpacing: 6,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   for (final n in const [1, 2, 4, 6, 8])
                     ChoiceChip(
                       key: Key('receipts_nup_$n'),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
                       selected: _effectivePerPage == n,
                       label: Text(
                         '$n на лист',
@@ -1054,12 +1086,65 @@ class _ReceiptGenerationScreenState
                     ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               SegmentedButton<String>(
+                style: SegmentedButton.styleFrom(
+                  selectedBackgroundColor: cs.secondary,
+                  selectedForegroundColor: Colors.white,
+                  foregroundColor: cs.onSurface,
+                  backgroundColor:
+                      isDark ? cs.surfaceContainerHighest : cs.surface,
+                  side: BorderSide(
+                    color: isDark ? Colors.white.withAlpha(42) : cs.outline,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                ),
                 segments: const [
-                  ButtonSegment(value: 'auto', label: Text('Авто', style: TextStyle(fontSize: 11.5))),
-                  ButtonSegment(value: 'portrait', label: Text('Книжная', style: TextStyle(fontSize: 11.5))),
-                  ButtonSegment(value: 'landscape', label: Text('Альбомная', style: TextStyle(fontSize: 11.5))),
+                  ButtonSegment(
+                    value: 'auto',
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Авто',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  ButtonSegment(
+                    value: 'portrait',
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Книжная',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  ButtonSegment(
+                    value: 'landscape',
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'Альбомная',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
                 selected: {_orientation},
                 onSelectionChanged: (s) {
@@ -1090,7 +1175,7 @@ class _ReceiptGenerationScreenState
                     _customPageRange
                         ? 'QR и PDF соберутся только для указанных страниц'
                         : 'Печать всех листов пачки',
-                    style: const TextStyle(fontSize: 11),
+                    style: TextStyle(fontSize: 12, color: secondaryColor),
                   ),
                   value: _customPageRange,
                   onChanged: (v) => setState(() => _customPageRange = v),
@@ -1159,6 +1244,10 @@ class _ReceiptGenerationScreenState
 
   Widget _actionButtonsRow(BuildContext context) {
     final green = AppTheme.green(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final printBg = isDark
+        ? const Color(0xFF1E7E36)
+        : Color.lerp(green, Colors.black, 0.34)!;
     final blocked =
         _busy ||
         _refreshing ||
@@ -1171,8 +1260,9 @@ class _ReceiptGenerationScreenState
             key: const Key('receipts_print_btn'),
             onPressed: blocked ? null : _handlePrintBatch,
             style: FilledButton.styleFrom(
-              backgroundColor: green,
-              padding: const EdgeInsets.symmetric(vertical: 13),
+              backgroundColor: printBg,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
             ),
             icon: _busy && _busyAction == 'print'
                 ? const SizedBox(
@@ -1190,7 +1280,7 @@ class _ReceiptGenerationScreenState
             key: const Key('receipts_download_pdf_btn'),
             onPressed: blocked ? null : _handleDownloadPdf,
             style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 13),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
             ),
             icon: _busy && _busyAction == 'download'
                 ? const SizedBox(
@@ -1263,6 +1353,7 @@ class _ReceiptGenerationScreenState
     iconColor: AppTheme.red(context),
     title: 'Не удалось загрузить предпросмотр',
     subtitle: _batchError!,
+    subtitleColor: _secondaryTextColor(context),
     action: FilledButton.tonal(
       onPressed: _loadBatchPreview,
       child: const Text('Повторить'),
@@ -1287,11 +1378,14 @@ class _ReceiptGenerationScreenState
               : _batchError != null
               ? SingleChildScrollView(child: _previewError(context))
               : _batchItems.isEmpty
-              ? const IosEmptyState(
-                  icon: Icons.receipt_long_rounded,
-                  title: 'Нет квитанций для предпросмотра',
-                  subtitle:
-                      'Выберите дом или укажите Л/С слева, чтобы увидеть раскладку на листах А4.',
+              ? SingleChildScrollView(
+                  child: IosEmptyState(
+                    icon: Icons.receipt_long_rounded,
+                    title: 'Нет квитанций для предпросмотра',
+                    subtitle:
+                        'Выберите дом или укажите Л/С слева, чтобы увидеть раскладку на листах А4.',
+                    subtitleColor: _secondaryTextColor(context),
+                  ),
                 )
               : PrintPreviewPane(
                   aspectRatio: aspect,
@@ -1615,7 +1709,8 @@ class _ReceiptGenerationScreenState
   }
 
   Widget _statCol(BuildContext context, String val, String label, Color color) {
-    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final tone = _readableTone(context, color);
     return Column(
       children: [
         FittedBox(
@@ -1623,16 +1718,21 @@ class _ReceiptGenerationScreenState
           child: Text(
             val,
             style: TextStyle(
-              color: color,
+              color: tone,
               fontSize: 16,
               fontWeight: FontWeight.w800,
             ),
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 3),
         Text(
           label,
-          style: TextStyle(color: cs.onSurface.withAlpha(140), fontSize: 11),
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: secondaryColor,
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+          ),
         ),
       ],
     );
