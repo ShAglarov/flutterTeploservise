@@ -28,6 +28,7 @@ part 'registry_address_check.dart';
 part 'registry_history.dart';
 part 'registry_curation.dart';
 part 'registry_monitor.dart';
+part 'registry_workspace.dart';
 
 enum _Section {
   houses('Дома', Icons.apartment_rounded),
@@ -143,6 +144,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     with WidgetsBindingObserver {
   late _Section section;
   final search = TextEditingController();
+  final searchFocus = FocusNode();
   Timer? debounce, refresh;
   String q = '';
   String? asOf, knownAt, basis, status, territory, legalForm;
@@ -220,11 +222,14 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     WidgetsBinding.instance.removeObserver(this);
     refresh?.cancel();
     debounce?.cancel();
+    searchFocus.dispose();
     search.dispose();
     super.dispose();
   }
 
   void change(_Section value) {
+    if (section == value) return;
+    searchFocus.unfocus();
     debounce?.cancel();
     setState(() {
       section = value;
@@ -256,6 +261,91 @@ class _WorkspaceState extends ConsumerState<_Workspace>
         });
       }
     });
+  }
+
+  void _startOver({
+    _Section? destination,
+    bool onlyMine = false,
+    bool keepSearch = false,
+  }) {
+    debounce?.cancel();
+    if (!keepSearch) search.clear();
+    setState(() {
+      section = destination ?? section;
+      q = search.text.trim();
+      category = '';
+      issueState = 'open';
+      basis = status = territory = legalForm = knownAt = asOf = null;
+      sort = 'address';
+      days = 30;
+      mine = onlyMine && local;
+      chosenIssues.clear();
+      selected = chosenRevision = null;
+      offset = 0;
+    });
+  }
+
+  void _toggleMap() {
+    if (!local) return;
+    setState(() {
+      mine = !mine;
+      selected = null;
+      offset = 0;
+    });
+  }
+
+  void _showGis() {
+    if (!local) return;
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(builder: (_) => const RegistryGisReportScreen()),
+    );
+  }
+
+  Future<void> _guide(RegistryAccess rights) async {
+    searchFocus.unfocus();
+    final service = ref.read(registryServiceProvider);
+    final task = await _dialog<_RegistryTask>(
+      context,
+      _RegistryGuide(rights: rights),
+    );
+    if (!mounted ||
+        task == null ||
+        ref.read(registryServiceProvider) != service ||
+        !rights.sameGrant(ref.read(registryAccessProvider).value)) {
+      return;
+    }
+    switch (task) {
+      case _RegistryTask.gis:
+        _showGis();
+      case _RegistryTask.imports:
+        if (rights.canImport) _startOver(destination: _Section.imports);
+      case _RegistryTask.issues:
+        if (rights.canImport || rights.allows('curate')) {
+          _startOver(destination: _Section.issues);
+        }
+      case _RegistryTask.map:
+        if (local) _startOver(destination: _Section.houses, onlyMine: true);
+      case _RegistryTask.houses:
+      case _RegistryTask.companies:
+        _startOver(
+          destination: task == _RegistryTask.houses
+              ? _Section.houses
+              : _Section.organizations,
+        );
+        searchFocus.requestFocus();
+    }
+  }
+
+  Future<void> _dateFilter() async {
+    final value = await _chooseDate(context, asOf);
+    if (mounted && value != null) {
+      setState(() {
+        asOf = value == _today() ? null : value;
+        offset = 0;
+        selected = null;
+      });
+    }
   }
 
   Future<void> filters() async {
@@ -338,6 +428,9 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                       onChanged: (v) => update(() => m = v == true),
                       contentPadding: EdgeInsets.zero,
                       title: const Text('На моей карте'),
+                      subtitle: const Text(
+                        'Только дома, связанные с картой вашей организации',
+                      ),
                     ),
                   _day(
                     context,
@@ -347,7 +440,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     clear: true,
                   ),
                   Text(
-                    'Оставьте поле пустым, чтобы учитывать все последующие исправления. Дата управления задаётся календарём реестра.',
+                    'Выберите дату, чтобы увидеть сведения без более поздних исправлений. Кто управлял домом в конкретный день, можно посмотреть через календарь над списком.',
                     style: _muted(context),
                   ),
                 ],
@@ -437,41 +530,86 @@ class _WorkspaceState extends ConsumerState<_Workspace>
             : _busy(),
       );
     }
-    final canCompare =
-        permissions.hasPermission(PermissionKey.savedLocationRead) &&
-        permissions.hasPermission(PermissionKey.managementCompanyRead);
     final access = ref.watch(registryAccessProvider);
     final snapshot = ref.watch(registryRevisionProvider);
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          directId == null
-              ? 'Управляющие компании'
-              : switch (section) {
-                  _Section.houses => 'Дом в реестре',
-                  _Section.organizations => 'Управляющая организация',
-                  _ => 'Загрузка',
-                },
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        centerTitle: false,
+        titleSpacing: Navigator.canPop(context) ? 2 : 14,
+        toolbarHeight: MediaQuery.textScalerOf(context).scale(14) > 16
+            ? 72
+            : 60,
+        title: LayoutBuilder(
+          builder: (context, box) {
+            final compact = box.maxWidth < 260;
+            final version = snapshot.value;
+            final subtitle = [
+              if (!compact) 'Общий реестр Дагестана',
+              if (access.value case final rights?)
+                rights.canWrite ? 'Оператор' : 'Только чтение',
+              if (asOf != null && section.directory)
+                'На ${_date(asOf)}'
+              else if (snapshot.hasError)
+                'Версия недоступна'
+              else if (version?['updated_at'] != null && box.maxWidth > 595)
+                'Обновлено ${_publicationTime(version?['updated_at'])}',
+            ].join('  ·  ');
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  directId == null
+                      ? 'Управляющие компании'
+                      : switch (section) {
+                          _Section.houses => 'Дом в реестре',
+                          _Section.organizations => 'Управляющая организация',
+                          _ => 'Загрузка',
+                        },
+                  maxLines: compact ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: compact ? 16 : 19,
+                    fontWeight: FontWeight.w700,
+                    height: 1.1,
+                  ),
+                ),
+                if (subtitle.isNotEmpty &&
+                    (!compact || box.maxWidth >= 200) &&
+                    MediaQuery.textScalerOf(context).scale(14) < 21)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _muted(
+                        context,
+                      ).copyWith(fontSize: 12, fontWeight: FontWeight.w400),
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
         actions: [
-          if (section.directory && directId == null)
-            IconButton(
-              icon: const Icon(Icons.calendar_today_outlined),
-              tooltip: 'Показать на дату',
-              onPressed: () async {
-                final value = await _chooseDate(context, asOf);
-                if (mounted && value != null) {
-                  setState(() {
-                    asOf = value == _today() ? null : value;
-                    offset = 0;
-                    selected = null;
-                  });
-                }
-              },
-            ),
+          if (directId == null &&
+              !offline &&
+              access.hasValue &&
+              !access.hasError)
+            if (MediaQuery.sizeOf(context).width >= 630 &&
+                MediaQuery.textScalerOf(context).scale(14) < 19)
+              TextButton.icon(
+                onPressed: () => _guide(access.requireValue),
+                icon: const Icon(Icons.help_outline_rounded, size: 19),
+                label: const Text('Как пользоваться'),
+              )
+            else
+              IconButton(
+                icon: const Icon(Icons.help_outline_rounded),
+                tooltip: 'Как пользоваться',
+                onPressed: () => _guide(access.requireValue),
+              ),
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
             tooltip: 'Обновить',
@@ -528,259 +666,58 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                       );
                     }
                     final version = snapshot.value;
-                    final src = _map(version?['sources']);
-                    final date = asOf == null ? 'На сегодня' : _date(asOf);
                     final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
-                    final header = Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (!typing)
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                const SizedBox(width: 4),
-                                for (final item in tabs)
-                                  Padding(
-                                    padding: const EdgeInsets.only(right: 4),
-                                    child: TextButton.icon(
-                                      style: TextButton.styleFrom(
-                                        backgroundColor: item == section
-                                            ? AppTheme.accent(
-                                                context,
-                                              ).withAlpha(25)
-                                            : null,
-                                        foregroundColor: item == section
-                                            ? _accentText(context)
-                                            : Theme.of(
-                                                context,
-                                              ).colorScheme.onSurfaceVariant,
-                                      ),
-                                      onPressed: () => change(item),
-                                      icon: Icon(item.icon, size: 18),
-                                      label: Text(item.title),
-                                    ),
-                                  ),
-                                if (canCompare)
-                                  TextButton.icon(
-                                    onPressed: () => Navigator.push<void>(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) =>
-                                            const RegistryGisReportScreen(),
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.compare_arrows_rounded,
-                                      size: 19,
-                                    ),
-                                    label: const Text('Сверка с ГИС ЖКХ'),
-                                  ),
-                                TextButton.icon(
-                                  onPressed: () => _dialog<void>(
-                                    context,
-                                    const _RevisionHistory(),
-                                  ),
-                                  icon: const Icon(
-                                    Icons.history_rounded,
-                                    size: 19,
-                                  ),
-                                  label: const Text('История версий'),
-                                ),
-                                const _DeadlineButton(),
-                                if (rights.allows('curate')) ...[
-                                  TextButton.icon(
-                                    onPressed: () => _dialog<void>(
-                                      context,
-                                      _FeedbackBoard(rights),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.forum_outlined,
-                                      size: 19,
-                                    ),
-                                    label: const Text('Обращения'),
-                                  ),
-                                  TextButton.icon(
-                                    onPressed: () => _dialog<void>(
-                                      context,
-                                      const _QualityBoard(),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.analytics_outlined,
-                                      size: 19,
-                                    ),
-                                    label: const Text('Качество данных'),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        Padding(
-                          key: const ValueKey('registry-query'),
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: IosSearchBar(
-                                  controller: search,
-                                  onChanged: setQuery,
-                                  onClear: () => setQuery(''),
-                                  onSubmitted: () => setQuery(search.text),
-                                  hintText: switch (section) {
-                                    _Section.houses => 'Адрес или название УК',
-                                    _Section.organizations =>
-                                      'УК, ИНН или лицензия',
-                                    _Section.imports => 'Файл или территория',
-                                    _Section.issues => 'Вопрос, адрес или ИНН',
-                                  },
-                                ),
-                              ),
-                              if (section.directory ||
-                                  section == _Section.issues)
-                                IconButton(
-                                  tooltip: 'Фильтры',
-                                  onPressed: filters,
-                                  icon: Badge(
-                                    isLabelVisible: activeFilters.isNotEmpty,
-                                    label: Text('${activeFilters.length}'),
-                                    child: const Icon(Icons.tune_rounded),
-                                  ),
-                                ),
-                              if (section == _Section.houses &&
-                                  _canExport(permissions))
-                                IconButton(
-                                  tooltip: 'Выгрузить дома в Excel',
-                                  onPressed: exporting ? null : export,
-                                  icon: exporting
-                                      ? const SizedBox.square(
-                                          dimension: 20,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Icon(
-                                          Icons.file_download_outlined,
-                                        ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (!typing &&
-                            section == _Section.organizations &&
-                            rights.canEditCompanies &&
-                            asOf == null &&
-                            knownAt == null &&
-                            version?['revision'] is int)
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Tooltip(
-                              message: 'Добавить УО',
-                              child: FilledButton.icon(
-                                onPressed: () => _editCompany(
-                                  context,
-                                  rights,
-                                  null,
-                                  version!['revision'],
-                                ),
-                                icon: const Icon(Icons.add_business_outlined),
-                                label: const Text('Добавить УО'),
-                              ),
-                            ),
-                          ),
-                        if (!typing &&
-                            section == _Section.imports &&
-                            rights.canUpload)
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: FilledButton.icon(
-                              onPressed: () async {
-                                final id = await _startUpload(context, rights);
-                                if (id != null && context.mounted) {
-                                  _open(context, importId: id);
-                                }
-                              },
-                              icon: const Icon(Icons.add_rounded),
-                              label: const Text('Загрузить файл'),
-                            ),
-                          ),
-                        if (!typing)
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 7),
-                              child: Row(
-                                children: [
-                                  if (section.directory) ...[
-                                    InkWell(
-                                      onTap: asOf == null
-                                          ? null
-                                          : () => setState(() {
-                                              asOf = null;
-                                              offset = 0;
-                                              selected = null;
-                                            }),
-                                      child: _badge(
-                                        date + (asOf == null ? '' : '  ✕'),
-                                        AppTheme.accent(context),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  if (activeFilters.isNotEmpty)
-                                    Text(
-                                      '${activeFilters.join(' · ')}  ·  ',
-                                      style: TextStyle(
-                                        color: _accentText(context),
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  Text(
-                                    [
-                                      'Общий реестр Республики Дагестан',
-                                      rights.canWrite
-                                          ? 'Оператор'
-                                          : 'Только чтение',
-                                      if (snapshot.hasError)
-                                        'Нет сведений о версии'
-                                      else if (version != null)
-                                        'Версия ${version['revision']}',
-                                      if (version?['updated_at'] != null)
-                                        'Обновлено ${_publicationTime(version?['updated_at'])}',
-                                      if (rights.allows('curate') &&
-                                          version?['open_issues'] != null)
-                                        'На проверке · ${version?['open_issues']}',
-                                      for (final key in src.keys)
-                                        if (src[key] != null)
-                                          '${_source(key)} ${_date(src[key])}',
-                                    ].join('  ·  '),
-                                    style: _muted(context),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    );
                     return LayoutBuilder(
                       builder: (context, box) {
                         final wide = box.maxWidth >= 940;
+                        final revision = _integer(version?['revision']);
+                        // Leave at least one result visible when enlarged text wraps the toolbar.
+                        final keepForList = box.maxHeight < 405
+                            ? 110.0
+                            : section == _Section.issues
+                            ? 245.0
+                            : 155.0;
+                        final headerHeight = (box.maxHeight - keepForList)
+                            .clamp(box.maxHeight * .42, box.maxHeight * .72);
                         return Padding(
                           padding: EdgeInsets.fromLTRB(
                             wide ? 20 : 10,
                             0,
                             wide ? 20 : 10,
-                            10,
+                            8,
                           ),
                           child: Column(
                             children: [
-                              if (box.maxHeight > 310 || typing) header,
-                              Expanded(
-                                child: _results(
-                                  rights,
-                                  wide,
-                                  _integer(version?['revision']),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxHeight: headerHeight,
+                                ),
+                                child: SingleChildScrollView(
+                                  primary: false,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (!typing)
+                                        _navigation(tabs, rights, version),
+                                      if (!typing && box.maxHeight >= 600)
+                                        _hint(context, rights, version, wide),
+                                      _toolbar(
+                                        permissions,
+                                        rights,
+                                        revision,
+                                        typing: typing,
+                                      ),
+                                      if (!typing &&
+                                          (activeFilters.length >
+                                                  (mine && local ? 1 : 0) ||
+                                              (section.directory &&
+                                                  asOf != null)))
+                                        _selection(context),
+                                    ],
+                                  ),
                                 ),
                               ),
+                              Expanded(child: _results(rights, wide, revision)),
                             ],
                           ),
                         );
@@ -789,6 +726,320 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                   },
                 ),
         ),
+      ),
+    );
+  }
+
+  Widget _navigation(
+    List<_Section> tabs,
+    RegistryAccess rights,
+    RegistryData? version,
+  ) => _RegistryNavigation(
+    tabs: tabs,
+    current: section,
+    onSelect: change,
+    issueCount: rights.allows('curate')
+        ? _integer(version?['open_issues'])
+        : null,
+    tools: [
+      if (local)
+        TextButton.icon(
+          onPressed: _showGis,
+          icon: const Icon(Icons.compare_arrows_rounded, size: 19),
+          label: const Text('Сверка с ГИС ЖКХ'),
+        ),
+      TextButton.icon(
+        onPressed: () => _dialog<void>(context, const _RevisionHistory()),
+        icon: const Icon(Icons.history_rounded, size: 19),
+        label: const Text('История версий'),
+      ),
+      const _DeadlineButton(),
+      if (rights.allows('curate')) ...[
+        TextButton.icon(
+          onPressed: () => _dialog<void>(context, _FeedbackBoard(rights)),
+          icon: const Icon(Icons.forum_outlined, size: 19),
+          label: const Text('Обращения'),
+        ),
+        TextButton.icon(
+          onPressed: () => _dialog<void>(context, const _QualityBoard()),
+          icon: const Icon(Icons.analytics_outlined, size: 19),
+          label: const Text('Качество данных'),
+        ),
+      ],
+    ],
+  );
+
+  Widget _hint(
+    BuildContext context,
+    RegistryAccess rights,
+    RegistryData? version,
+    bool wide,
+  ) {
+    final historical = section.directory && (asOf != null || knownAt != null);
+    final open = rights.allows('curate')
+        ? _integer(version?['open_issues'])
+        : null;
+    final hint = historical
+        ? 'Вы смотрите архив. Вернитесь к текущим данным, чтобы увидеть последние изменения.'
+        : switch (section) {
+            _Section.houses when mine && local =>
+              'Только дома, связанные с картой вашей организации.',
+            _Section.houses =>
+              'Найдите адрес, чтобы узнать, кто управляет домом и на каком основании.',
+            _Section.organizations when mine && local =>
+              'Организации, которые управляют домами с вашей карты.',
+            _Section.organizations =>
+              'Откройте организацию, чтобы увидеть её дома, лицензии и контакты.',
+            _Section.imports when rights.canUpload =>
+              'Выберите новый файл или откройте начатую загрузку, чтобы продолжить проверку.',
+            _Section.imports =>
+              'Откройте загрузку, чтобы посмотреть результат проверки файла.',
+            _Section.issues => [
+              if (open != null) 'Открытых вопросов — $open.',
+              'Выберите запись, чтобы узнать причину и проверить документы.',
+            ].join(' '),
+          };
+    return Padding(
+      padding: EdgeInsets.fromLTRB(5, wide ? 12 : 4, 5, 3),
+      child: Row(
+        children: [
+          Icon(
+            historical ? Icons.history_rounded : section.icon,
+            color: _accentText(context),
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(hint, style: _muted(context).copyWith(fontSize: 13)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _toolbar(
+    PermissionSnapshot permissions,
+    RegistryAccess rights,
+    int? revision, {
+    required bool typing,
+  }) {
+    final showScope = local && section.directory;
+    final canExport = section == _Section.houses && _canExport(permissions);
+    final canAdd =
+        section == _Section.organizations &&
+        rights.canEditCompanies &&
+        asOf == null &&
+        knownAt == null &&
+        revision != null;
+    final canUpload = section == _Section.imports && rights.canUpload;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return Padding(
+      key: const ValueKey('registry-query'),
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final space = box.maxWidth / scale;
+          final labels = space >= 690;
+          final inlineAction = space >= 530;
+          final small = space < 460;
+          final action = canAdd
+              ? Tooltip(
+                  message: 'Добавить УО',
+                  child: FilledButton.icon(
+                    onPressed: () =>
+                        _editCompany(context, rights, null, revision),
+                    icon: const Icon(Icons.add_business_outlined, size: 18),
+                    label: const Text('Добавить УО'),
+                  ),
+                )
+              : canUpload
+              ? FilledButton.icon(
+                  onPressed: () async {
+                    final id = await _startUpload(context, rights);
+                    if (id != null && context.mounted) {
+                      _open(context, importId: id);
+                    }
+                  },
+                  icon: const Icon(Icons.upload_file_rounded, size: 18),
+                  label: const Text('Загрузить файл'),
+                )
+              : null;
+          final date = Tooltip(
+            message: 'Показать на дату',
+            child: TextButton.icon(
+              onPressed: _dateFilter,
+              icon: const Icon(Icons.calendar_today_outlined, size: 16),
+              label: Text(asOf == null ? 'Сегодня' : _date(asOf)),
+            ),
+          );
+          final map = Semantics(
+            toggled: mine,
+            child: Tooltip(
+              message: mine
+                  ? 'Вернуться ко всей республике'
+                  : 'Показать только связанные с моей картой',
+              child: TextButton.icon(
+                key: const ValueKey('registry-map-scope'),
+                style: TextButton.styleFrom(
+                  backgroundColor: mine
+                      ? AppTheme.accent(context).withAlpha(30)
+                      : null,
+                  foregroundColor: mine
+                      ? _accentText(context)
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+                onPressed: _toggleMap,
+                icon: Icon(
+                  mine ? Icons.check_rounded : Icons.map_outlined,
+                  size: 18,
+                ),
+                label: const Text('Моя карта'),
+              ),
+            ),
+          );
+          final filterIcon = Badge(
+            isLabelVisible: activeFilters.isNotEmpty,
+            label: Text('${activeFilters.length}'),
+            child: const Icon(Icons.tune_rounded, size: 21),
+          );
+          final download = exporting
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.file_download_outlined, size: 21);
+          final controls = <Widget>[
+            if (section.directory || section == _Section.issues)
+              if (labels)
+                Tooltip(
+                  message: 'Фильтры',
+                  child: TextButton.icon(
+                    onPressed: filters,
+                    icon: filterIcon,
+                    label: const Text('Фильтры'),
+                  ),
+                )
+              else
+                IconButton(
+                  tooltip: 'Фильтры',
+                  onPressed: filters,
+                  icon: filterIcon,
+                ),
+            if (canExport)
+              if (labels)
+                Tooltip(
+                  message: 'Выгрузить дома в Excel',
+                  child: TextButton.icon(
+                    onPressed: exporting ? null : export,
+                    icon: download,
+                    label: const Text('Excel'),
+                  ),
+                )
+              else
+                IconButton(
+                  tooltip: 'Выгрузить дома в Excel',
+                  onPressed: exporting ? null : export,
+                  icon: download,
+                ),
+          ];
+          final secondary = [
+            if (showScope) map,
+            if (section.directory) date,
+            ?action,
+          ];
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: IosSearchBar(
+                      controller: search,
+                      focusNode: searchFocus,
+                      onChanged: setQuery,
+                      onSubmitted: () => setQuery(search.text),
+                      hintColor: Theme.of(context).colorScheme.onSurfaceVariant,
+                      hintText: switch (section) {
+                        _Section.houses =>
+                          small || (space >= 530 && space < 805)
+                              ? 'Адрес или УК'
+                              : 'Адрес, название УК или ИНН',
+                        _Section.organizations =>
+                          small ? 'УК или ИНН' : 'УК, ИНН или лицензия',
+                        _Section.imports =>
+                          small ? 'Найти файл' : 'Файл или территория',
+                        _Section.issues =>
+                          small ? 'Адрес или ИНН' : 'Вопрос, адрес или ИНН',
+                      },
+                    ),
+                  ),
+                  if (inlineAction && !typing) ...[
+                    const SizedBox(width: 8),
+                    if (showScope) map,
+                    if (section.directory) date,
+                  ],
+                  ...controls,
+                  if (inlineAction && action != null && !typing) action,
+                ],
+              ),
+              if (!typing && !inlineAction && secondary.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: secondary,
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _selection(BuildContext context) {
+    final history = section.directory && (asOf != null || knownAt != null);
+    final description = [
+      if (section.directory && asOf != null) 'Управление на ${_date(asOf)}',
+      ...activeFilters,
+    ].join(' · ');
+    return Container(
+      padding: const EdgeInsets.only(left: 12, right: 4),
+      margin: const EdgeInsets.only(bottom: 6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        color: _accentText(context).withAlpha(18),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Tooltip(
+              message: description,
+              child: Text(
+                description,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: _muted(context).copyWith(color: _accentText(context)),
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () {
+              if (!history) {
+                _startOver(keepSearch: true);
+                return;
+              }
+              setState(() {
+                asOf = knownAt = null;
+                selected = null;
+                offset = 0;
+              });
+            },
+            child: Text(history ? 'На сегодня' : 'Сбросить'),
+          ),
+        ],
       ),
     );
   }
@@ -805,8 +1056,12 @@ class _WorkspaceState extends ConsumerState<_Workspace>
         final rows = _items(response['items']);
         final total = _integer(response['total']) ?? rows.length;
         if (rows.isEmpty) {
+          final filtered =
+              q.isNotEmpty ||
+              activeFilters.isNotEmpty ||
+              (section.directory && asOf != null);
           return _empty(
-            q.isNotEmpty || activeFilters.isNotEmpty
+            filtered
                 ? 'Совпадений нет'
                 : switch (section) {
                     _Section.houses => 'Домов пока нет',
@@ -814,17 +1069,35 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     _Section.imports => 'Загрузок пока нет',
                     _Section.issues => 'Открытых вопросов нет',
                   },
-            q.isNotEmpty || activeFilters.isNotEmpty
-                ? 'Попробуйте другой запрос или сбросьте фильтры.'
-                : section == _Section.imports
-                ? 'Выберите источник и файл для предварительной проверки.'
-                : 'Результаты появятся после обновления реестра.',
-            action: offset == 0
-                ? null
-                : TextButton(
+            filtered
+                ? (mine && local && section.directory
+                      ? 'Среди домов вашей карты таких записей нет. Попробуйте поиск по всей республике.'
+                      : 'Попробуйте более короткий запрос или снимите ограничения.')
+                : switch (section) {
+                    _Section.imports when rights.canUpload =>
+                      'Нажмите «Загрузить файл». Сначала вы увидите результат проверки.',
+                    _Section.imports =>
+                      'Здесь появятся доступные вам загрузки и результаты их проверки.',
+                    _Section.issues =>
+                      'Все открытые вопросы разобраны. Закрытые можно найти через фильтры.',
+                    _ => 'Записи появятся после публикации реестра.',
+                  },
+            icon: filtered ? Icons.search_off_rounded : section.icon,
+            action: offset > 0
+                ? TextButton(
                     onPressed: () => setState(() => offset = 0),
                     child: const Text('К началу'),
-                  ),
+                  )
+                : filtered
+                ? OutlinedButton(
+                    onPressed: mine && local ? _toggleMap : () => _startOver(),
+                    child: Text(
+                      mine && local
+                          ? 'Вся республика'
+                          : 'Сбросить поиск и фильтры',
+                    ),
+                  )
+                : null,
           );
         }
         final item = rows.firstWhere(
@@ -894,6 +1167,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                 total: total,
                 offset: offset,
                 limit: limit,
+                label: section.title,
                 onPage: (next) => setState(() {
                   offset = next;
                   selected = null;

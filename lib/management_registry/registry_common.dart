@@ -381,21 +381,102 @@ class _Pager extends StatelessWidget {
     required this.offset,
     required this.limit,
     required this.onPage,
+    this.label,
   });
   final int total, offset, limit;
   final ValueChanged<int> onPage;
+  final String? label;
+
+  Future<void> _jump(BuildContext context) async {
+    final pages = (total + limit - 1) ~/ limit;
+    final form = GlobalKey<FormState>();
+    var entry = '';
+    final result = await _dialog<int>(
+      context,
+      Builder(
+        builder: (ctx) {
+          void go() {
+            if (form.currentState!.validate()) {
+              Navigator.pop(ctx, int.parse(entry.trim()));
+            }
+          }
+
+          return AlertDialog(
+            title: const Text('Перейти на страницу'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: form,
+                child: TextFormField(
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: 'Номер страницы',
+                    helperText:
+                        'Сейчас открыта ${offset ~/ limit + 1} из $pages',
+                  ),
+                  keyboardType: TextInputType.number,
+                  onChanged: (v) => entry = v,
+                  onFieldSubmitted: (_) => go(),
+                  validator: (v) {
+                    final n = int.tryParse(v?.trim() ?? '', radix: 10);
+                    return n == null || n < 1 || n > pages
+                        ? 'Введите число от 1 до $pages'
+                        : null;
+                  },
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(onPressed: go, child: const Text('Перейти')),
+            ],
+          );
+        },
+      ),
+    );
+    if (result != null && context.mounted) onPage((result - 1) * limit);
+  }
+
   @override
   Widget build(BuildContext context) {
     final last = offset + limit > total ? total : offset + limit;
+    final range = total > 0 ? '${offset + 1}–$last из $total' : 'Нет записей';
+    final canJump = label != null && total > 2 * limit;
+    if (label != null && offset == 0 && last == total) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Text('$label · $total', style: _muted(context)),
+        ),
+      );
+    }
     return Padding(
-      padding: const EdgeInsets.only(left: 14, right: 6),
+      padding: EdgeInsets.only(left: canJump ? 4 : 14, right: 6),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              total > 0 ? '${offset + 1}–$last из $total' : 'Нет записей',
-              style: _muted(context),
-            ),
+            child: canJump
+                ? Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Tooltip(
+                      message: 'Перейти на страницу',
+                      child: TextButton.icon(
+                        onPressed: () => _jump(context),
+                        label: Text(
+                          range,
+                          style: _muted(
+                            context,
+                          ).copyWith(color: _accentText(context)),
+                        ),
+                        icon: const Icon(Icons.expand_more_rounded, size: 18),
+                        iconAlignment: IconAlignment.end,
+                      ),
+                    ),
+                  )
+                : Text(range, style: _muted(context)),
           ),
           IconButton(
             onPressed: offset > 0 ? () => onPage(offset - limit) : null,

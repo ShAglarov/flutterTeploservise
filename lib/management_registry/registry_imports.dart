@@ -187,18 +187,36 @@ class _UploadState extends ConsumerState<_Upload> {
     final narrow =
         MediaQuery.sizeOf(context).width <
         400 * MediaQuery.textScalerOf(context).scale(1);
-    final picker = OutlinedButton.icon(
-      onPressed: pick,
-      icon: Icon(file == null ? Icons.upload_file : Icons.swap_horiz),
-      label: Text(
-        file == null ? 'Выбрать файл .$extension до 32 МБ' : 'Заменить файл',
-      ),
-    );
+    final selected = file;
+    final needsDate = source != 'docx' && stamp == null;
+    if (busy) {
+      return _formDialog(
+        context,
+        'Проверить файл',
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(selected!.name, style: _strong),
+            _gap,
+            Text(
+              progress == null || progress! >= 1
+                  ? 'Сервер проверяет данные…'
+                  : 'Загружено ${(progress! * 100).floor()} %',
+              style: _muted(context),
+            ),
+          ],
+        ),
+        'Предпросмотр',
+        null,
+        waiting: true,
+      );
+    }
     return _formDialog(
       context,
       'Проверить файл',
       IgnorePointer(
-        ignoring: busy || downloading,
+        ignoring: downloading,
         child: Column(
           key: _top,
           mainAxisSize: MainAxisSize.min,
@@ -233,14 +251,51 @@ class _UploadState extends ConsumerState<_Upload> {
               }),
               multiline: narrow,
             ),
-            if (source == 'admin' && rights.allows('admin')) ...[
+            _gap,
+            if (widget.correction != null &&
+                source == widget.correction!['source'])
+              _info(
+                context,
+                'Выберите исправленную копию «${widget.correction!['filename']}». Проверьте дату и территорию перед новой сверкой.',
+              ),
+            if (source != 'admin') ...[
+              Text(
+                source == 'docx'
+                    ? 'Проверим организации и реквизиты. Назначения УК по домам сохранятся.'
+                    : 'Книга с листом «Обновленная». Сначала сверим адреса, затем покажем изменения УК.',
+                style: _muted(context),
+              ),
               _gap,
-              if (widget.correction != null)
-                _info(
-                  context,
-                  'Выберите исправленную копию «${widget.correction!['filename']}». Проверьте дату и территорию перед новой сверкой.',
-                ),
-              OutlinedButton.icon(
+            ],
+            if (selected == null)
+              FilledButton.tonalIcon(
+                onPressed: pick,
+                icon: const Icon(Icons.upload_file_rounded),
+                label: Text('Выбрать файл .$extension до 32 МБ'),
+              )
+            else ...[
+              Row(
+                children: [
+                  Icon(
+                    source == 'docx'
+                        ? Icons.description_outlined
+                        : Icons.table_chart_outlined,
+                    color: _accentText(context),
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(selected.name, style: _strong)),
+                ],
+              ),
+              TextButton.icon(
+                onPressed: pick,
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text('Заменить файл'),
+              ),
+            ],
+            if (error != null) _info(context, error!, warning: true),
+            if (source == 'admin' && rights.allows('admin')) ...[
+              TextButton.icon(
                 onPressed: downloading || busy ? null : downloadTemplate,
                 icon: downloading
                     ? const SizedBox.square(
@@ -254,20 +309,12 @@ class _UploadState extends ConsumerState<_Upload> {
               ),
               if (templateError != null)
                 _info(context, templateError!, warning: true),
-              _gap,
-              const Text(
+              Text(
                 'Заполните лист «Временное управление», «Конкурс» или оба. Одна строка — один дом по одному решению.',
+                style: _muted(context),
               ),
               _AdminHelp(canCreate: rights.canEditCompanies),
-            ] else
-              _info(
-                context,
-                source == 'docx'
-                    ? 'Проверим организации и их реквизиты. В DOCX нет адресов домов, поэтому назначения УК не изменятся.'
-                    : 'Выберите книгу с листом «Обновленная». Сначала сверим адреса, затем покажем изменения УК.',
-              ),
-            if (file != null) ...[Text(file!.name, style: _strong), _gap],
-            picker,
+            ],
             _day(
               context,
               stamp != null
@@ -285,6 +332,12 @@ class _UploadState extends ConsumerState<_Upload> {
                 onPressed: () => setState(() => stamp = day),
                 label: Text('Взять дату из имени файла · ${_date(day)}'),
               ),
+            Text(
+              selected != null && needsDate
+                  ? 'Укажите дату, на которую составлен реестр.'
+                  : 'Предпросмотр не меняет реестр и карту.',
+              style: _muted(context),
+            ),
             if (rights.territories.isEmpty) ...[
               _field(
                 city,
@@ -300,19 +353,25 @@ class _UploadState extends ConsumerState<_Upload> {
               _dropdown('Территория', city.text, {
                 for (final t in rights.territories) t: t,
               }, (v) => setState(() => city.text = v)),
+            const Divider(height: 24),
+            const Text('Параметры проверки', style: _strong),
             CheckboxListTile(
+              dense: true,
               contentPadding: EdgeInsets.zero,
               value: full,
               onChanged: historyOnly
                   ? null
                   : (v) => setState(() => full = v == true),
               title: const Text('Полный срез'),
-              subtitle: const Text(
-                'Включите для полного реестра. Для частичного обновления оставьте выключенным.',
-              ),
+              subtitle: historyOnly
+                  ? null
+                  : const Text(
+                      'Только если в файле весь реестр выбранной территории.',
+                    ),
             ),
             if (source != 'docx')
               CheckboxListTile(
+                dense: true,
                 contentPadding: EdgeInsets.zero,
                 value: historyOnly,
                 onChanged: (v) => setState(() {
@@ -320,45 +379,31 @@ class _UploadState extends ConsumerState<_Upload> {
                   if (historyOnly) full = false;
                 }),
                 title: const Text('Дополнить только историю'),
-                subtitle: const Text(
-                  'Для старого среза. Добавятся только отсутствующие периоды, закрытые к дате среза, без пересечения с известными. Действующие записи и связи карты сохранятся.',
+                subtitle: Text(
+                  historyOnly
+                      ? 'Добавим пропущенные закрытые периоды без пересечений. Текущие записи и связи карты сохранятся.'
+                      : 'Для старого среза с закрытыми периодами.',
                 ),
               ),
             CheckboxListTile(
+              dense: true,
               contentPadding: EdgeInsets.zero,
               value: recheck,
               onChanged: (v) => setState(() => recheck = v == true),
               title: const Text('Новая сверка для повторного файла'),
               subtitle: Text(
                 !recheck
-                    ? 'Если файл уже загружали с этими параметрами, откроется прежняя проверка.'
+                    ? 'По умолчанию для такого же файла с теми же параметрами откроется прежняя проверка.'
                     : source == 'docx'
-                    ? 'Снова сравним реквизиты и сводку с реестром. Результат появится отдельной строкой в журнале.'
+                    ? 'Снова сравним реквизиты и сводку. В журнале появится отдельная проверка.'
                     : _newAddressCheckHint,
               ),
-            ),
-            _gap,
-            Text(
-              busy
-                  ? (progress == null || progress! >= 1
-                        ? 'Сервер проверяет данные…'
-                        : 'Загружено ${(progress! * 100).floor()} %')
-                  : file == null
-                  ? 'Сначала выберите файл. На этом этапе данные реестра и карты не изменятся.'
-                  : source != 'docx' && stamp == null
-                  ? 'Укажите дату сведений из реестра.'
-                  : 'Предпросмотр не меняет данные реестра и карты.',
-              style: _muted(context),
             ),
           ],
         ),
       ),
       'Предпросмотр',
-      file == null || downloading || (source != 'docx' && stamp == null)
-          ? null
-          : send,
-      waiting: busy,
-      error: error,
+      selected == null || downloading || needsDate ? null : send,
     );
   }
 }
@@ -369,6 +414,7 @@ class _AdminHelp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
+    dense: true,
     tilePadding: EdgeInsets.zero,
     childrenPadding: const EdgeInsets.only(bottom: 12),
     expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
@@ -520,43 +566,75 @@ Map<String, dynamic> _fields(RegistryData row) => {
               : e.value,
       },
 };
-List<Widget> _stats(BuildContext context, RegistryData row) {
+List<Widget> _stats(
+  BuildContext context,
+  RegistryData row, {
+  bool compact = false,
+}) {
   final stats = _map(row['stats']);
-  return [
-    _values(context, {
-      for (final k in [
-        'terminated',
-        'transfer',
-        'absent',
-        'errors',
-        'changes',
-        'houses',
-        'issues',
-        'added',
-        'updated',
-        'unchanged',
-        'missing',
-        'older',
-        'rows',
-        'companies',
-        'unique_inns',
-        'licenses',
-        'summaries',
-        'facts',
-        'reverted',
-        'skipped',
-        'company',
-        'license',
-        'house',
-        'summary',
-        'fact',
-        'issue',
-        'source',
-      ])
-        if (stats[k] != null) _labels[k]!: stats[k],
-    }),
+  final summary = <String, int>{};
+  if (compact) {
+    for (final k in [
+      row['source'] == 'docx' ? 'companies' : 'houses',
+      'changes',
+      'issues',
+      'errors',
+      'absent',
+      'transfer',
+      'terminated',
+    ]) {
+      final n = _integer(stats[k]);
+      if (n != null && (n > 0 || k == 'changes')) {
+        summary[_labels[k]!] = n;
+      }
+    }
+  }
+  final details = {
     if (stats.isNotEmpty && !stats.keys.any(_labels.containsKey))
-      _values(context, _fields(stats)),
+      ..._fields(stats),
+    for (final k in [
+      'terminated',
+      'transfer',
+      'absent',
+      'errors',
+      'changes',
+      'houses',
+      'issues',
+      'added',
+      'updated',
+      'unchanged',
+      'missing',
+      'older',
+      'rows',
+      'companies',
+      'unique_inns',
+      'licenses',
+      'summaries',
+      'facts',
+      'reverted',
+      'skipped',
+      'company',
+      'license',
+      'house',
+      'summary',
+      'fact',
+      'issue',
+      'source',
+    ])
+      if (stats[k] != null && !summary.containsKey(_labels[k]))
+        _labels[k]!: stats[k],
+  };
+  return [
+    if (summary.isNotEmpty) ...[_importMetrics(summary), _gap],
+    if (compact && details.isNotEmpty)
+      ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        dense: true,
+        title: const Text('Подробные показатели', style: _strong),
+        children: [_values(context, details)],
+      )
+    else if (details.isNotEmpty)
+      _values(context, details),
     for (final s in (row['warnings'] as List? ?? const []))
       _info(context, _text(s), warning: true),
   ];
@@ -1093,6 +1171,27 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
     ]);
   }
 
+  Widget fileHeader(String filename, List<Widget> children) => IosGlassCard(
+    padding: const EdgeInsets.all(16),
+    margin: const EdgeInsets.only(bottom: 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Tooltip(
+          message: filename,
+          child: Text(
+            filename,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+          ),
+        ),
+        const SizedBox(height: 4),
+        ...children,
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final r = widget.row, rights = widget.rights;
@@ -1106,237 +1205,321 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
     final compare =
         requiresAddresses &&
         (r['status'] == 'addresses' || (r['status'] == 'review' && outdated));
-    final workflow = requiresAddresses && (compare || check.isNotEmpty);
+    final review = r['status'] == 'review' && !compare;
+    final workflow =
+        requiresAddresses &&
+        (compare || (review || r['status'] == 'published') && check.isNotEmpty);
+    final canRetry =
+        !blocked &&
+        canCheck &&
+        r['can_retry'] == true &&
+        {'failed', 'stale', 'cancelled'}.contains(r['status']);
+    final coverage = r['history_only'] == true
+        ? 'Дополнить только историю'
+        : r['full'] == true
+        ? 'Полный срез'
+        : 'Изменения';
+    final description = [
+      '№ ${r['id']}',
+      _source(r['source']),
+      if (r['as_of'] != null) 'Сведения на ${_date(r['as_of'])}',
+      _text(r['territory'], 'Вся республика'),
+      if (r['full'] == true || r['history_only'] == true) coverage,
+    ].join(' · ');
+    final addressPanel = _AddressCheckPanel(
+      check: check,
+      compare: compare,
+      blocked: blocked,
+      outdated: outdated,
+      warnings: (r['warnings'] as List? ?? const []).map(_text).toList(),
+      canRun: canCheck && !busy && r['revision'] != null,
+      canReturn: r['status'] == 'review',
+      open: () => addresses(open: true),
+      confirm: () => addresses(confirm: true),
+      restart: () => addresses(),
+    );
+    final progress = _integer(_map(r['stats'])['progress'])?.clamp(0, 100);
     return _page(context, [
-      _panel(_text(r['filename']), [
-        if (workflow) _ImportStages(compare ? 'addresses' : r['status']),
-        if (!workflow || !{'addresses', 'review'}.contains(r['status']))
-          _badge(
-            _stages[r['status']] ?? _text(r['status']),
-            AppTheme.accent(context),
-          ),
-        _gap,
-        _values(context, {
-          'Загрузка': '№ ${r['id']}',
-          'Источник': _source(r['source']),
-          'Дата данных': _date(r['as_of']),
-          'Охват': r['history_only'] == true
-              ? 'Дополнить только историю'
-              : r['full'] == true
-              ? 'Полный срез'
-              : 'Изменения',
-          'Территория': _text(r['territory'], 'Вся республика'),
-          'Принято': _publicationTime(r['created_at']),
-          'Автор': r['author'],
-          'Версия': r['revision'],
-        }),
-        if (error != null) _info(context, error!, warning: true),
-        if (anotherOperator)
-          _info(
-            context,
-            'Загрузку начал другой оператор. Для продолжения под своей учётной записью загрузите файл с новой сверкой.',
-          ),
-        if (r['history_only'] == true)
-          _info(
-            context,
-            'Только закрытые периоды. Результаты этой сверки не изменят связи с домами на карте.',
-          ),
-        if (processing) ...[
-          if (_integer(_map(r['stats'])['progress']) case final percent?)
-            LinearProgressIndicator(value: percent.clamp(0, 100) / 100)
-          else if (r['status'] == 'processing')
-            const LinearProgressIndicator(),
-          _info(
-            context,
-            'Сервер обрабатывает файл. Статус обновляется автоматически. Большая сверка может занять несколько минут. Можно закрыть окно и вернуться в «Загрузки» к № ${r['id']}.',
-          ),
-        ],
-        if (r['status'] == 'unchanged')
-          _info(
-            context,
-            'Проверка завершена. Общий реестр не изменился. Новый выпуск не создан.',
-          ),
-        if (unchanged && !compare)
-          _info(
-            context,
-            'Новых изменений в общем реестре нет. Проверьте итог и завершите проверку.',
-          ),
-        if (r['status'] == 'failed' && _map(r['stats'])['error'] != null)
-          _info(context, _text(_map(r['stats'])['error']), warning: true),
-        if (canCheck &&
-            r['can_cancel'] == true &&
-            (processing ||
-                {
-                  'addresses',
-                  'review',
-                  'stale',
-                  'failed',
-                }.contains(r['status'])))
-          TextButton.icon(
-            onPressed: busy ? null : () => job('cancel'),
-            icon: const Icon(Icons.cancel_outlined),
-            label: const Text('Отменить загрузку'),
-          ),
-        if (!blocked &&
-            canCheck &&
-            r['can_retry'] == true &&
-            {'failed', 'stale', 'cancelled'}.contains(r['status']))
-          OutlinedButton.icon(
-            onPressed: busy ? null : () => job('retry'),
-            icon: const Icon(Icons.refresh),
-            label: const Text('Повторить обработку'),
-          ),
-        if (!blocked &&
-            r['status'] == 'stale' &&
-            canCheck &&
-            (r['source'] == 'admin' || rights.canUploadGji))
-          OutlinedButton(
-            onPressed: busy
-                ? null
-                : () async {
-                    final id = await _startUpload(
-                      context,
-                      rights,
-                      correction: r,
-                    );
-                    if (id != null && context.mounted) {
-                      _open(context, importId: id);
-                    }
-                  },
-            child: const Text('Выбрать файл заново'),
-          ),
-        if (busy) ...[
-          const LinearProgressIndicator(),
-          if (compare) const Text('Проверяем результат сверки…'),
-        ],
-        if (originals && !processing)
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              if (!{'cancelled', 'failed'}.contains(r['status']))
-                OutlinedButton.icon(
-                  onPressed: () =>
-                      _dialog<void>(context, _OriginalRows(row: r)),
-                  icon: const Icon(Icons.table_rows_outlined),
-                  label: const Text('Исходные строки'),
-                ),
-              TextButton.icon(
-                onPressed: busy ? null : original,
-                icon: const Icon(Icons.download_rounded),
-                label: const Text('Скачать оригинал'),
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          fileHeader(_text(r['filename']), [
+            Text(description, style: _muted(context)),
+            _gap,
+            if (workflow && !blocked)
+              _ImportStages(compare ? 'addresses' : r['status']),
+            if (!workflow || blocked || r['status'] == 'published')
+              _badge(
+                blocked
+                    ? 'Исправьте файл'
+                    : _stages[r['status']] ?? _text(r['status']),
+                blocked || {'failed', 'stale'}.contains(r['status'])
+                    ? AppTheme.orange(context)
+                    : AppTheme.accent(context),
+              ),
+            if (error != null) _info(context, error!, warning: true),
+            if (anotherOperator)
+              _info(
+                context,
+                'Загрузку начал другой оператор. Для продолжения под своей учётной записью загрузите файл с новой сверкой.',
+              ),
+            if (r['history_only'] == true && (compare || review))
+              _info(
+                context,
+                'Только закрытые периоды. Результаты этой сверки не изменят связи с домами на карте.',
+              ),
+            if (processing) ...[
+              _gap,
+              if (progress != null)
+                LinearProgressIndicator(value: progress / 100)
+              else if (r['status'] == 'processing')
+                const LinearProgressIndicator(),
+              _info(
+                context,
+                'Сервер обрабатывает файл${progress != null ? ' · $progress %' : ''}. Статус обновится автоматически. Можно закрыть окно и вернуться в «Загрузки» к № ${r['id']}.',
+                icon: Icons.schedule_rounded,
               ),
             ],
-          ),
-      ]),
-      if (blocked && !processing) validationPanel(context),
-      if (workflow)
-        _AddressCheckPanel(
-          check: check,
-          compare: compare,
-          blocked: blocked,
-          outdated: outdated,
-          warnings: (r['warnings'] as List? ?? const []).map(_text).toList(),
-          canRun: canCheck && !busy && r['revision'] != null,
-          canReturn: r['status'] == 'review',
-          open: () => addresses(open: true),
-          confirm: () => addresses(confirm: true),
-          restart: () => addresses(),
-        ),
-      if (!compare && !processing)
-        _panel(
-          r['status'] == 'review'
-              ? (workflow ? 'Назначения УК' : 'Предварительная сверка')
-              : 'Результат',
-          [
-            ..._stats(context, r),
-            if (r['source'] == 'admin' && r['status'] == 'review' && !blocked)
+            if (r['status'] == 'unchanged')
               _info(
                 context,
-                'Временное управление продлевается автоматически. Для прекращения выберите в книге «Прекратить» и укажите исходное начало и фактический последний день в «По включительно».',
+                'Проверка завершена. Общий реестр не изменился. Новый выпуск не создан.',
               ),
-            if (reduction)
+            if (unchanged && !compare && !blocked)
               _info(
                 context,
-                'Резкое сокращение числа домов. До публикации нужно подтвердить охват файла.',
-                warning: true,
+                !canApply
+                    ? 'Новых изменений в общем реестре нет. Завершить проверку может автор с правом публикации.'
+                    : r['history_only'] != true &&
+                          (_integer(check['manual']) ?? 0) > 0
+                    ? 'Новых изменений в общем реестре нет. Завершите проверку, чтобы сохранить доступные ручные привязки на своей карте.'
+                    : 'Новых изменений в общем реестре нет. Проверьте итог и завершите проверку.',
               ),
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
+            if (r['status'] == 'failed' && _map(r['stats'])['error'] != null)
+              _info(context, _text(_map(r['stats'])['error']), warning: true),
+            if (canRetry) ...[
+              _gap,
+              Text(
+                'Проверим этот же файл по текущей версии реестра. Повторно загружать его не нужно.',
+                style: _muted(context),
+              ),
+              _gap,
+              FilledButton.icon(
+                onPressed: busy ? null : () => job('retry'),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Повторить обработку'),
+              ),
+            ],
+            if (!blocked &&
+                r['status'] == 'stale' &&
+                canCheck &&
+                (r['source'] == 'admin' || rights.canUploadGji))
+              OutlinedButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final id = await _startUpload(
+                          context,
+                          rights,
+                          correction: r,
+                        );
+                        if (id != null && context.mounted) {
+                          _open(context, importId: id);
+                        }
+                      },
+                child: const Text('Выбрать файл заново'),
+              ),
+            if (busy) ...[
+              const LinearProgressIndicator(),
+              if (compare) const Text('Проверяем результат сверки…'),
+            ],
+          ]),
+          if (blocked && !processing) validationPanel(context),
+          if (compare) addressPanel,
+          if (!compare && !processing && !blocked)
+            resultPanel(context, changes, issues, canCompare, canApply),
+          if (!compare &&
+              (workflow || (r['status'] == 'unchanged' && check.isNotEmpty)))
+            addressPanel,
+          if (blocked && !compare)
+            for (final warning in (r['warnings'] as List? ?? const []))
+              _info(context, _text(warning), warning: true),
+          _panel('Файл и проверка', [
+            ExpansionTile(
+              title: const Text('Сведения о загрузке', style: _strong),
+              dense: true,
+              tilePadding: EdgeInsets.zero,
               children: [
-                if (changes.isNotEmpty)
-                  OutlinedButton(
-                    onPressed: () =>
-                        _dialog<void>(context, _Changes(rows: changes)),
-                    child: Text('Сравнить · ${changes.length}'),
-                  ),
-                if (changes.isNotEmpty && r['status'] == 'review')
-                  for (final entry in _groupedChanges(changes).entries)
-                    ActionChip(
-                      label: Text(
-                        '${_labels[entry.key] ?? entry.key} · ${entry.value.length}',
-                      ),
-                      onPressed: () =>
-                          _dialog<void>(context, _Changes(rows: entry.value)),
-                    ),
-                if (issues.isNotEmpty)
-                  OutlinedButton(
-                    onPressed: () => _dialog<void>(
-                      context,
-                      _Changes(rows: issues, issues: true),
-                    ),
-                    child: Text('На проверке · ${issues.length}'),
-                  ),
+                _values(context, {
+                  'Загрузка': '№ ${r['id']}',
+                  'Файл': r['filename'],
+                  'Источник': _source(r['source']),
+                  'Дата данных': _date(r['as_of']),
+                  'Охват': coverage,
+                  'Территория': _text(r['territory'], 'Вся республика'),
+                  'Принято': _publicationTime(r['created_at']),
+                  'Автор': r['author'],
+                  'Версия': r['revision'],
+                }),
               ],
             ),
-            _gap,
-            if (!blocked &&
-                canApply &&
-                r['status'] == 'review' &&
-                r['revision'] != null)
+            if (originals && !processing)
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (!{'cancelled', 'failed'}.contains(r['status']))
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          _dialog<void>(context, _OriginalRows(row: r)),
+                      icon: const Icon(Icons.table_rows_outlined),
+                      label: const Text('Исходные строки'),
+                    ),
+                  TextButton.icon(
+                    onPressed: busy ? null : original,
+                    icon: const Icon(Icons.download_rounded),
+                    label: const Text('Скачать оригинал'),
+                  ),
+                ],
+              ),
+            if (canCheck &&
+                r['can_cancel'] == true &&
+                (processing ||
+                    {
+                      'addresses',
+                      'review',
+                      'stale',
+                      'failed',
+                    }.contains(r['status'])))
+              TextButton.icon(
+                onPressed: busy ? null : () => job('cancel'),
+                icon: const Icon(Icons.cancel_outlined),
+                label: const Text('Отменить загрузку'),
+              ),
+          ]),
+        ],
+      ),
+    ]);
+  }
+
+  Widget resultPanel(
+    BuildContext context,
+    List<RegistryData> changes,
+    List<RegistryData> issues,
+    bool canCompare,
+    bool canApply,
+  ) {
+    final r = widget.row, rights = widget.rights;
+    final review = r['status'] == 'review';
+    final previous = {'failed', 'stale', 'cancelled'}.contains(r['status']);
+    return _panel(
+      review
+          ? (requiresAddresses ? 'Назначения УК' : 'Сверка организаций')
+          : previous
+          ? 'Прошлая проверка'
+          : 'Результат',
+      [
+        if (review && !anotherOperator && !unchanged) ...[
+          Text(
+            !canApply
+                ? 'С текущими правами можно проверить результат без публикации.'
+                : requiresAddresses
+                ? 'Сравните изменения перед публикацией. После подтверждения их увидят все организации.'
+                : 'Публикация обновит организации и их реквизиты. Назначения УК по домам сохранятся.',
+            style: _muted(context),
+          ),
+          _gap,
+        ],
+        ..._stats(context, r, compact: true),
+        if (review && requiresAddresses && check.isNotEmpty)
+          ..._addressNotices(context, check),
+        if (review && reduction)
+          _info(
+            context,
+            'Резкое сокращение числа домов. До публикации нужно подтвердить охват файла.',
+            warning: true,
+          ),
+        if (r['source'] == 'admin' && review)
+          _info(
+            context,
+            'Временное управление продлевается автоматически. Для прекращения выберите в книге «Прекратить» и укажите исходное начало и фактический последний день в «По включительно».',
+          ),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (changes.isNotEmpty)
+              OutlinedButton(
+                onPressed: () =>
+                    _dialog<void>(context, _Changes(rows: changes)),
+                child: Text('Сравнить · ${changes.length}'),
+              ),
+            if (issues.isNotEmpty)
+              OutlinedButton(
+                onPressed: () => _dialog<void>(
+                  context,
+                  _Changes(rows: issues, issues: true),
+                ),
+                child: Text('На проверке · ${issues.length}'),
+              ),
+            if (canApply && review && r['revision'] != null)
               FilledButton.icon(
                 onPressed: busy ? null : publish,
                 icon: Icon(unchanged ? Icons.done : Icons.publish),
                 label: Text(unchanged ? 'Завершить проверку' : 'Опубликовать'),
               ),
-            if (r['status'] == 'published' &&
-                (_integer(r['revision']) ?? 0) > 0)
-              OutlinedButton.icon(
-                onPressed: () => _dialog<void>(
-                  context,
-                  _VersionDiff(
-                    before: (r['revision'] as int) - 1,
-                    after: r['revision'],
-                  ),
-                ),
-                icon: const Icon(Icons.difference_outlined),
-                label: const Text('Сравнить с предыдущей'),
-              ),
-            if (canCompare && requiresAddresses && r['status'] == 'published')
-              TextButton.icon(
-                onPressed: () => Navigator.push<void>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const RegistryGisReportScreen(),
-                  ),
-                ),
-                icon: const Icon(Icons.compare_arrows_rounded),
-                label: const Text('Сверка с ГИС ЖКХ'),
-              ),
-            if (canApply &&
-                rights.allows('revert') &&
-                rights.territories.isEmpty &&
-                r['status'] == 'published' &&
-                r['revision'] != null)
-              OutlinedButton.icon(
-                onPressed: busy ? null : revert,
-                icon: const Icon(Icons.undo),
-                label: const Text('Проверить отмену выпуска'),
-              ),
           ],
         ),
-    ]);
+        if (changes.isNotEmpty && review)
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final entry in _groupedChanges(changes).entries)
+                ActionChip(
+                  label: Text(
+                    '${_labels[entry.key] ?? entry.key} · ${entry.value.length}',
+                  ),
+                  onPressed: () =>
+                      _dialog<void>(context, _Changes(rows: entry.value)),
+                ),
+            ],
+          ),
+        if (r['status'] == 'published' && (_integer(r['revision']) ?? 0) > 0)
+          OutlinedButton.icon(
+            onPressed: () => _dialog<void>(
+              context,
+              _VersionDiff(
+                before: (r['revision'] as int) - 1,
+                after: r['revision'],
+              ),
+            ),
+            icon: const Icon(Icons.difference_outlined),
+            label: const Text('Сравнить с предыдущей'),
+          ),
+        if (canCompare && requiresAddresses && r['status'] == 'published')
+          TextButton.icon(
+            onPressed: () => Navigator.push<void>(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const RegistryGisReportScreen(),
+              ),
+            ),
+            icon: const Icon(Icons.compare_arrows_rounded),
+            label: const Text('Сверка с ГИС ЖКХ'),
+          ),
+        if (canApply &&
+            rights.allows('revert') &&
+            rights.territories.isEmpty &&
+            r['status'] == 'published' &&
+            r['revision'] != null)
+          OutlinedButton.icon(
+            onPressed: busy ? null : revert,
+            icon: const Icon(Icons.undo),
+            label: const Text('Проверить отмену выпуска'),
+          ),
+      ],
+    );
   }
 }
 

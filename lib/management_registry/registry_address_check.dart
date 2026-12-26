@@ -20,25 +20,78 @@ class _ImportStages extends StatelessWidget {
       '3. Публикация и ГИС ЖКХ',
     ];
     return Wrap(
-      spacing: 6,
-      runSpacing: 6,
+      spacing: 12,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         for (var index = 0; index < headings.length; index++)
           Semantics(
             selected: index == active,
-            child: _badge(
-              headings[index],
-              index < active
-                  ? Colors.teal
-                  : index == active
-                  ? AppTheme.accent(context)
-                  : Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+            child: index == active
+                ? _badge(headings[index], AppTheme.accent(context))
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        index < active
+                            ? Icons.check_rounded
+                            : Icons.circle_outlined,
+                        size: index < active ? 16 : 10,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(headings[index], style: _muted(context)),
+                      ),
+                    ],
+                  ),
           ),
       ],
     );
   }
 }
+
+Widget _importMetrics(Map<String, dynamic> values) => LayoutBuilder(
+  builder: (context, box) {
+    final width = box.maxWidth / MediaQuery.textScalerOf(context).scale(1);
+    final columns = width < 310
+        ? 1
+        : width < 525
+        ? 2
+        : 3;
+    final compact = columns == 1;
+    return Wrap(
+      spacing: 8,
+      runSpacing: compact ? 2 : 6,
+      children: [
+        for (final entry in values.entries)
+          if (entry.value != null)
+            Container(
+              width: (box.maxWidth - 8 * (columns - 1)) / columns,
+              padding: EdgeInsets.symmetric(
+                vertical: compact ? 2 : 7,
+                horizontal: compact ? 0 : 10,
+              ),
+              decoration: compact
+                  ? null
+                  : BoxDecoration(
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.onSurface.withAlpha(10),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+              child: Row(
+                children: [
+                  Expanded(child: Text(entry.key, style: _muted(context))),
+                  const SizedBox(width: 4),
+                  Text('${entry.value}', style: _strong),
+                ],
+              ),
+            ),
+      ],
+    );
+  },
+);
 
 List<Widget> _addressNotices(
   BuildContext context,
@@ -102,6 +155,11 @@ class _AddressCheckPanel extends StatelessWidget {
         !outdated && check['ready'] == true && _text(check['token']).isNotEmpty;
     final canOpen =
         check['can_open'] == true && _text(check['session_id']).isNotEmpty;
+    final unresolved = [
+      'disputed',
+      'missing',
+      'blocked',
+    ].any((key) => (_integer(check[key]) ?? 0) > 0);
     final counts = {
       'Всего адресов': check['total'],
       'Совпало': check['matched'],
@@ -113,97 +171,73 @@ class _AddressCheckPanel extends StatelessWidget {
     return _panel(compare ? 'Сверка адресов' : 'Итог сверки адресов', [
       if (compare && !blocked) ...[
         Text(
-          'Откройте «Сравнение адресов», чтобы выбрать дом вручную. '
-          'Перейти к назначениям можно и со спорными строками. '
-          'Они не закрепятся за домами автоматически.',
+          !ready
+              ? 'Повторите сверку. Повторно загружать файл не нужно.'
+              : unresolved
+              ? canOpen
+                    ? 'Откройте сравнение, чтобы уточнить спорные адреса вручную. Перейти к назначениям можно без публикации.'
+                    : 'Есть адреса без подтверждения. На следующем шаге проверьте назначения УК до публикации.'
+              : 'Далее проверьте назначения УК. Реестр и карта пока не изменятся.',
           style: _muted(context),
         ),
         _gap,
+        Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton.icon(
+              onPressed: canRun ? (ready ? confirm : restart) : null,
+              icon: Icon(
+                ready ? Icons.arrow_forward_rounded : Icons.refresh_rounded,
+                size: 18,
+              ),
+              label: Text(
+                ready ? 'Перейти к назначениям' : 'Повторить сверку адресов',
+              ),
+            ),
+            if (canOpen)
+              OutlinedButton.icon(
+                onPressed: canRun ? open : null,
+                icon: const Icon(Icons.manage_search_rounded, size: 18),
+                label: const Text('Открыть сравнение адресов'),
+              ),
+          ],
+        ),
+        _gap,
       ],
-      LayoutBuilder(
-        builder: (context, box) {
-          final entries = counts.entries.where((e) => e.value != null);
-          final compact =
-              box.maxWidth < 320 * MediaQuery.textScalerOf(context).scale(1);
-          final columns = compact
-              ? 1
-              : box.maxWidth > 500
-              ? 3
-              : 2;
-          final width = (box.maxWidth - 8 * (columns - 1)) / columns;
-          return Wrap(
-            spacing: 8,
-            runSpacing: compact ? 2 : 8,
-            children: [
-              for (final entry in entries)
-                Container(
-                  width: width,
-                  padding: EdgeInsets.symmetric(
-                    vertical: compact ? 3 : 8,
-                    horizontal: compact ? 0 : 10,
-                  ),
-                  decoration: compact
-                      ? null
-                      : BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.onSurface.withAlpha(10),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                  child: Row(
-                    children: [
-                      Expanded(child: Text(entry.key, style: _muted(context))),
-                      const SizedBox(width: 4),
-                      Text('${entry.value}', style: _strong),
-                    ],
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
+      _importMetrics(counts),
       _gap,
-      ..._addressNotices(
-        context,
-        check,
-        outdated: outdated,
-        showManualFilter: compare && canOpen && canRun,
-      ),
-      if (canOpen)
-        Text(
-          'Для назначения УК дополнительно проверяем коды домов, повторы и периоды управления. Поэтому итог может отличаться от числа похожих адресов.',
-          style: _muted(context),
+      // On review these notices appear before the publication action.
+      if (compare || !canReturn || blocked)
+        ..._addressNotices(
+          context,
+          check,
+          outdated: outdated,
+          showManualFilter: compare && canOpen && canRun,
         ),
       if (check['refined'] is int && (check['refined'] as int) > 0)
         Text(
           'В числе совпадений уточнено по адресу и периодам · ${check['refined']}',
           style: _muted(context),
         ),
-      if (compare) ...[
+      if (compare)
         for (final message in warnings) _info(context, message, warning: true),
-        Wrap(
-          spacing: 12,
-          runSpacing: 10,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (canOpen)
-              OutlinedButton(
-                onPressed: canRun ? open : null,
-                child: const Text('Открыть сравнение адресов'),
-              ),
-            if (!blocked)
-              FilledButton(
-                onPressed: canRun ? (ready ? confirm : restart) : null,
-                child: Text(
-                  ready ? 'Перейти к назначениям' : 'Повторить сверку адресов',
-                ),
-              ),
-          ],
+      if (compare && blocked && canOpen)
+        OutlinedButton(
+          onPressed: canRun ? open : null,
+          child: const Text('Открыть сравнение адресов'),
         ),
-      ] else if (canReturn && !blocked)
-        TextButton(
+      if (!compare && canReturn && !blocked)
+        TextButton.icon(
           onPressed: canRun ? restart : null,
-          child: const Text('Вернуться к сверке адресов'),
+          icon: const Icon(Icons.arrow_back_rounded, size: 18),
+          label: const Text('Вернуться к сверке адресов'),
+        ),
+      if (canOpen && unresolved)
+        Text(
+          'Для назначения проверяем также коды домов, повторы и периоды. Поэтому совпадений может быть меньше, чем похожих адресов.',
+          style: _muted(context),
         ),
     ]);
   }

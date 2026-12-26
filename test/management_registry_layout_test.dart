@@ -266,6 +266,42 @@ void main() {
     return key;
   }
 
+  for (final size in [
+    const Size(320, 568),
+    const Size(715, 870),
+    const Size(1360, 950),
+  ]) {
+    testWidgets('Подсказки и быстрый переход к загрузке на $size', (t) async {
+      final key = await open(t, size, scale: size.width < 450 ? 1.3 : 1);
+      if (size.width < 450) {
+        await t.tap(find.byTooltip('Как пользоваться'));
+        await t.pumpAndSettle();
+      } else {
+        await fixture.tap(t, 'Как пользоваться');
+      }
+      final suffix = size.width.toInt();
+      await _capture(t, key, 'registry_guide_$suffix');
+      await fixture.tap(t, 'Загрузить реестр или продолжить сверку');
+      await _capture(t, key, 'registry_uploads_$suffix');
+      await fixture.tap(t, 'Загрузить файл');
+      await _capture(t, key, 'registry_form_$suffix');
+      expect(find.text('Реестр лицензий ГЖИ · XLSX'), findsWidgets);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final size in [const Size(320, 568), const Size(740, 360)]) {
+    testWidgets('Навигация по вкладкам с крупным шрифтом на $size', (t) async {
+      final key = await open(t, size, scale: size.width == 320 ? 2 : 1.3);
+      await _capture(t, key, 'registry_large_${size.width.toInt()}');
+      expect(t.takeException(), isNull);
+      await fixture.tap(t, 'Организации');
+      expect(t.takeException(), isNull);
+      await fixture.tap(t, 'Загрузки');
+      expect(find.text('Загрузить файл'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
   for (final size in [const Size(320, 568), const Size(1280, 960)]) {
     testWidgets('Форма ОМС и выбор новой УО на $size', (t) async {
       final key = await open(t, size, scale: size.width < 450 ? 1.3 : 1);

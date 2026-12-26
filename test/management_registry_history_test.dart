@@ -57,6 +57,14 @@ class _Books extends FakeAdapter {
 }
 
 FakeAdapter _history() => fixture.fixture(roles: fixture.operator)
+  // Keep the subscriptions button from retrying a synthetic 404 while
+  // the test inspects the exact sequence of requests to /diff.
+  ..on(
+    'GET',
+    '$prefix/subscriptions',
+    (_) => const FakeReply(200, {'due_today': 0}),
+  )
+  ..on('GET', '$prefix/deadlines', (_) => const FakeReply(200, {'total': 0}))
   ..on(
     'GET',
     '$prefix/releases',

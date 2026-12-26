@@ -338,16 +338,31 @@ bool _canExport(PermissionSnapshot rights) =>
     rights.hasPermission(PermissionKey.managementCompanyExport);
 
 Color _color(BuildContext context, String result) {
-  final dark = Theme.of(context).brightness == Brightness.dark;
+  final theme = Theme.of(context);
+  final colors = theme.colorScheme;
+  // The accent colors are meant for fills. Give labels enough contrast
+  // against the tinted cards in both themes.
+  Color ink(Color accent) => Color.lerp(
+    accent,
+    colors.onSurface,
+    theme.brightness == Brightness.dark ? .16 : .46,
+  )!;
   return switch (result) {
-    'match' => dark ? Colors.tealAccent : Colors.teal.shade800,
-    'missing' => dark ? Colors.orange.shade200 : Colors.orange.shade900,
-    'mismatch' =>
-      dark ? Colors.deepPurple.shade100 : Colors.deepPurple.shade700,
-    'issues' => Theme.of(context).colorScheme.error,
-    _ => Theme.of(context).colorScheme.onSurfaceVariant,
+    'match' => ink(AppTheme.green(context)),
+    'missing' => ink(AppTheme.orange(context)),
+    'mismatch' => colors.tertiary,
+    'issues' => colors.error,
+    _ => colors.onSurfaceVariant,
   };
 }
+
+IconData _resultIcon(String result) => switch (result) {
+  'missing' => Icons.business_outlined,
+  'mismatch' => Icons.compare_arrows_rounded,
+  'match' => Icons.check_circle_outline_rounded,
+  'issues' => Icons.report_problem_outlined,
+  _ => Icons.help_outline_rounded,
+};
 
 class RegistryGisReportScreen extends ConsumerWidget {
   const RegistryGisReportScreen({super.key});
@@ -433,7 +448,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
   final _search = TextEditingController();
   final _expanded = <String>{};
   String _statusFilter = 'issues', _basisFilter = 'all';
-  bool _exporting = false;
+  bool _exporting = false, _showChecks = false;
   int? _linking;
   late GisReportSelection _selection;
   List<RegistryData> get _items =>
@@ -547,6 +562,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       },
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 48),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         physics: const AlwaysScrollableScrollPhysics(),
         itemCount: entries.isEmpty ? 2 : entries.length + 1,
         itemBuilder: (context, index) {
@@ -556,15 +572,29 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
               icon: Icons.fact_check_outlined,
               title: _items.isEmpty
                   ? 'Нет домов для сверки'
+                  : selection.total > 0 &&
+                        selection.checked == 0 &&
+                        _statusFilter == 'issues'
+                  ? 'Эти дома ещё не проверены'
+                  : selection.total > 0 && _statusFilter == 'issues'
+                  ? 'Среди проверенных домов расхождений нет'
                   : 'Нет домов с такими условиями',
               subtitle: _items.isEmpty
                   ? 'В этом отчёте учитываются МКД вашей организации.'
-                  : 'Измените запрос или выберите другой результат.',
+                  : selection.total > 0
+                  ? 'Посмотрите другие результаты с теми же условиями поиска.'
+                  : 'Измените запрос или выберите другое основание.',
               action: _items.isEmpty
                   ? null
                   : OutlinedButton(
-                      onPressed: _clear,
-                      child: const Text('Сбросить фильтры'),
+                      onPressed: selection.total > 0
+                          ? () => _filter(status: 'all')
+                          : _clear,
+                      child: Text(
+                        selection.total > 0
+                            ? 'Показать все результаты'
+                            : 'Сбросить фильтры',
+                      ),
                     ),
             );
           }
@@ -595,6 +625,14 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       1 => 'Сведения ГИС на ${_day(dates.first)}',
       _ => 'Сведения ГИС с ${_day(dates.first)} по ${_day(dates.last)}',
     };
+    final compact = MediaQuery.sizeOf(context).width < 620;
+    final showChecks = !compact || _showChecks;
+    final selected =
+        _resultLabels[_statusFilter] ??
+        _workLabels[_statusFilter] ??
+        _linkFilters[_statusFilter] ??
+        'Все результаты';
+    final allOpen = _selection.groups.every((g) => _expanded.contains(g.id));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -612,6 +650,10 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
           ),
         ),
         const SizedBox(height: 4),
+        const Text(
+          'Сравниваем управляющую организацию по документам с выгрузкой ГИС ЖКХ.',
+        ),
+        const SizedBox(height: 2),
         Text(
           'Сверка на ${_day(widget.data['date'])} · Реестр № ${widget.data['revision']}\n$period',
           style: theme.textTheme.bodySmall?.copyWith(
@@ -625,6 +667,65 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 10,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Проверено ${_selection.checked} из ${_selection.total} МКД',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Все результаты'),
+                      selected: _statusFilter == 'all',
+                      onSelected: (_) => _filter(status: 'all'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              LayoutBuilder(
+                builder: (context, box) {
+                  final scaled =
+                      MediaQuery.textScalerOf(context).scale(13) / 13;
+                  final cols = box.maxWidth > 735 * scaled
+                      ? 5
+                      : box.maxWidth < 210 * scaled
+                      ? 1
+                      : 2;
+                  final width = (box.maxWidth - 8 * (cols - 1)) / cols;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final item in _resultLabels.entries)
+                        SizedBox(
+                          width: item.key == 'issues' && cols == 2
+                              ? box.maxWidth
+                              : width,
+                          child: _metric(context, item.key, item.value),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _statusFilter == 'unchecked'
+                    ? 'Сверка невозможна без адреса, подтверждённой УО или данных ГИС. Откройте дом, чтобы узнать причину.'
+                    : '«Не размещены» — в выгрузке нет УО или её данные расходятся с документами. На портале сведения могли измениться.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 16),
               LayoutBuilder(
                 builder: (context, box) {
                   final search = IosSearchBar(
@@ -632,7 +733,6 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                     controller: _search,
                     hintText: 'Адрес, УО или ИНН',
                     onChanged: (_) => _filter(),
-                    onClear: () => _filter(),
                   );
                   final basis = DropdownButtonFormField<String>(
                     key: ValueKey('gis-basis-$_basisFilter'),
@@ -672,123 +772,84 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 },
               ),
               const SizedBox(height: 14),
-              Text(
-                'Реестр · ${_selection.total} МКД',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
+              if (compact)
+                TextButton.icon(
+                  key: const Key('gis-checks-toggle'),
+                  icon: Icon(
+                    showChecks ? Icons.expand_less : Icons.expand_more,
+                  ),
+                  label: Text(
+                    showChecks
+                        ? 'Скрыть фильтры по реестру'
+                        : 'Адрес и управление · требуют проверки ${_selection.total - _selection.confirmed}',
+                  ),
+                  onPressed: () => setState(() => _showChecks = !showChecks),
                 ),
-              ),
-              Text(
-                'Адресов сопоставлено ${_selection.linked} · Управление подтверждено ${_selection.confirmed}',
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final item in _workLabels.entries)
-                    ChoiceChip(
-                      key: Key('gis-filter-${item.key}'),
-                      label: Text(
-                        '${item.value} · ${_selection.workCounts[item.key]}',
-                      ),
-                      selected: _statusFilter == item.key,
-                      showCheckmark: false,
-                      onSelected: (on) =>
-                          _filter(status: on ? item.key : 'all'),
-                    ),
-                ],
-              ),
-              if (_selection.linked < _selection.total ||
-                  _linkFilters.containsKey(_statusFilter)) ...[
-                const SizedBox(height: 8),
+              if (showChecks) ...[
+                if (!compact) const Divider(height: 12),
                 Text(
-                  'Почему адрес не сопоставлен',
-                  style: theme.textTheme.titleSmall,
+                  'Адрес и основание управления',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
+                Text(
+                  'Адресов сопоставлено ${_selection.linked} · Управление подтверждено ${_selection.confirmed}',
+                ),
+                const SizedBox(height: 6),
                 Wrap(
                   spacing: 8,
                   runSpacing: 4,
                   children: [
-                    for (final item in _linkFilters.entries)
-                      if (_selection.linkCounts[item.key]! > 0 ||
-                          _statusFilter == item.key)
-                        ChoiceChip(
-                          key: Key('gis-filter-${item.key}'),
-                          label: Text(
-                            '${item.value} · ${_selection.linkCounts[item.key]}',
-                          ),
-                          selected: _statusFilter == item.key,
-                          showCheckmark: false,
-                          onSelected: (on) =>
-                              _filter(status: on ? item.key : 'all'),
+                    for (final item in _workLabels.entries)
+                      ChoiceChip(
+                        key: Key('gis-filter-${item.key}'),
+                        label: Text(
+                          '${item.value} · ${_selection.workCounts[item.key]}',
                         ),
+                        selected: _statusFilter == item.key,
+                        showCheckmark: false,
+                        onSelected: (on) =>
+                            _filter(status: on ? item.key : 'all'),
+                      ),
                   ],
                 ),
-                Text(
-                  'Эти дома входят в «Сопоставить дом». До подтверждения адреса расхождения с УО в ГИС не учитываются.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-              const Divider(height: 22),
-              Text(
-                'Сведения ГИС ЖКХ',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              Wrap(
-                spacing: 10,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
+                if (_selection.linked < _selection.total ||
+                    _linkFilters.containsKey(_statusFilter)) ...[
+                  const SizedBox(height: 8),
                   Text(
-                    'Проверено ${_selection.checked} из ${_selection.total} МКД',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                    'Почему адрес не сопоставлен',
+                    style: theme.textTheme.titleSmall,
                   ),
-                  ChoiceChip(
-                    label: const Text('Все результаты'),
-                    selected: _statusFilter == 'all',
-                    onSelected: (_) => _filter(status: 'all'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final item in _linkFilters.entries)
+                        if (_selection.linkCounts[item.key]! > 0 ||
+                            _statusFilter == item.key)
+                          ChoiceChip(
+                            key: Key('gis-filter-${item.key}'),
+                            label: Text(
+                              '${item.value} · ${_selection.linkCounts[item.key]}',
+                            ),
+                            selected: _statusFilter == item.key,
+                            showCheckmark: false,
+                            onSelected: (on) =>
+                                _filter(status: on ? item.key : 'all'),
+                          ),
+                    ],
                   ),
                 ],
-              ),
-              const SizedBox(height: 8),
-              LayoutBuilder(
-                builder: (context, box) {
-                  final cols = box.maxWidth > 735
-                      ? 5
-                      : box.maxWidth < 220
-                      ? 1
-                      : 2;
-                  final width = (box.maxWidth - 8 * (cols - 1)) / cols;
-                  return Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final item in _resultLabels.entries)
-                        SizedBox(
-                          width: item.key == 'issues' && cols == 2
-                              ? box.maxWidth
-                              : width,
-                          child: _metric(context, item.key, item.value),
-                        ),
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '«Не размещены» — в выгрузке ГИС нет УО или указана другая. Сведения на портале могли измениться.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.45,
-                ),
-              ),
+
+                if (_selection.confirmed < _selection.total)
+                  Text(
+                    'Дома без подтверждённого адреса или УО входят в «Без сверки».',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+              ],
             ],
           ),
         ),
@@ -803,16 +864,28 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'По управляющим организациям',
+                  'Дома по УО из документов',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                Text(
-                  '${_resultLabels[_statusFilter] ?? _workLabels[_statusFilter] ?? _linkFilters[_statusFilter] ?? 'Все результаты'} · МКД в выборке ${_selection.shown}',
-                ),
+                Text('$selected · МКД в выборке ${_selection.shown}'),
               ],
             ),
+            if (_selection.groups.isNotEmpty)
+              TextButton.icon(
+                key: const Key('gis-toggle-houses'),
+                icon: Icon(allOpen ? Icons.unfold_less : Icons.unfold_more),
+                label: Text(allOpen ? 'Свернуть дома' : 'Показать дома'),
+                onPressed: () => setState(() {
+                  final keys = _selection.groups.map((g) => g.id);
+                  if (allOpen) {
+                    _expanded.removeAll(keys);
+                  } else {
+                    _expanded.addAll(keys);
+                  }
+                }),
+              ),
             if (widget.canExport)
               OutlinedButton.icon(
                 key: const Key('gis-export'),
@@ -856,17 +929,26 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        '$count',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 24,
-                          color: color,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '$count',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 24,
+                              color: color,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                    if (active)
-                      Icon(Icons.check_circle, color: color, size: 17),
+                    Icon(
+                      active ? Icons.check_circle : _resultIcon(key),
+                      color: color,
+                      size: 18,
+                    ),
                   ],
                 ),
                 Text(
@@ -943,7 +1025,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
         children: [
           Expanded(
             child: LayoutBuilder(
-              builder: (context, box) => box.maxWidth > 750
+              builder: (context, box) => group.issues == 0
+                  ? title
+                  : box.maxWidth > 750
                   ? Row(
                       children: [
                         Expanded(child: title),
@@ -1012,10 +1096,26 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     }
   }
 
+  String _nextStep(RegistryData row) => switch (_status(row)) {
+    'missing' => 'Проверьте на портале, появилась ли УО из документа.',
+    'mismatch' => 'Сверьте ИНН и ОГРН, затем проверьте основание управления.',
+    'match' => '',
+    _ when !_linked(row) =>
+      widget.canLink
+          ? 'Сначала сопоставьте дом с адресом в реестре.'
+          : 'Попросите редактора карты проверить связь с домом в реестре.',
+    _ when !_confirmed(row) =>
+      'Откройте историю и проверьте срок действия документа.',
+    _ when row['gis_source'] == 'none' =>
+      'Для сравнения нужна выгрузка ГИС ЖКХ по этому дому.',
+    _ => 'Проверьте реквизиты УО и дату выгрузки ГИС ЖКХ.',
+  };
+
   Widget _house(BuildContext context, RegistryData row) {
     final theme = Theme.of(context);
     final status = _status(row);
     final tone = _color(context, status);
+    final nextStep = _nextStep(row);
     final date = _day(row['gis_date']);
     final uploaded = _day(row['gis_imported_on']);
     final number = _text(row['number']);
@@ -1037,10 +1137,13 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       row['gis_inn'],
       row['gis_ogrn'],
       [
-        date.isEmpty ? 'Дата сведений не указана' : 'Сведения на $date',
+        if (row['gis_source'] != 'none')
+          date.isEmpty ? 'Дата сведений не указана' : 'Сведения на $date',
         if (uploaded.isNotEmpty) 'Загружено $uploaded',
-        if (row['gis_source'] == 'legacy') 'По прежней привязке дома',
+        if (const {'legacy', 'legacy_snapshot'}.contains(row['gis_source']))
+          'По прежней привязке дома',
       ].join(' · '),
+      empty: row['gis_source'] == 'none' ? 'Нет выгрузки' : 'Не указана',
     );
     return IosGlassCard(
       key: ValueKey('gis-location-${row['location_id']}'),
@@ -1057,22 +1160,58 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(height: 6),
-          Text(
-            _issue(row)
-                ? _flag
-                : status == 'match'
-                ? 'УО совпадает с ГИС ЖКХ'
-                : 'Сверка не выполнена',
-            style: TextStyle(color: tone, fontWeight: FontWeight.w700),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: tone.withAlpha(20),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(_resultIcon(status), size: 17, color: tone),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _issue(row)
+                              ? _resultLabels[status]!
+                              : status == 'match'
+                              ? 'УО совпадает с ГИС ЖКХ'
+                              : 'Сверка не выполнена',
+                          style: TextStyle(
+                            color: tone,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_issue(row)) Text(_flag, style: TextStyle(color: tone)),
+            ],
           ),
+          const SizedBox(height: 6),
+          if (_issue(row) || _text(row['reason']).isNotEmpty)
+            Text(_reason(row), style: theme.textTheme.bodyMedium),
           Text(
             [
               _linkLabel(row),
               if (_linked(row)) _assignmentLabel(row),
             ].join(' · '),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-          if (_issue(row) || _text(row['reason']).isNotEmpty)
-            Text(_reason(row), style: theme.textTheme.bodyMedium),
           const Divider(height: 22),
           LayoutBuilder(
             builder: (context, box) => box.maxWidth >= 560
@@ -1089,6 +1228,19 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                     children: [expected, const SizedBox(height: 10), actual],
                   ),
           ),
+          if (nextStep.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.arrow_forward_rounded, size: 18, color: tone),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(nextStep, style: theme.textTheme.bodyMedium),
+                ),
+              ],
+            ),
+          ],
           Wrap(
             spacing: 8,
             children: [
@@ -1138,8 +1290,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     Object? name,
     Object? inn,
     Object? ogrn,
-    String caption,
-  ) {
+    String caption, {
+    String empty = 'Не указана',
+  }) {
     final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1151,12 +1304,12 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
           ),
         ),
         Text(
-          _text(name, 'Не указана'),
+          _text(name, empty),
           style: const TextStyle(fontWeight: FontWeight.w600),
         ),
         if (_text(inn).isNotEmpty) Text('ИНН $inn'),
         if (_text(ogrn).isNotEmpty) Text('ОГРН $ogrn'),
-        Text(caption, style: theme.textTheme.bodySmall),
+        if (caption.isNotEmpty) Text(caption, style: theme.textTheme.bodySmall),
       ],
     );
   }
