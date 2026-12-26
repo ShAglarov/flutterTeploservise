@@ -737,7 +737,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       const BulkField('floors', 'Этажей', hint: '5', number: true),
       const BulkField('underground_floors', 'Подземных этажей', hint: '0',
           number: true),
-      const BulkField('year_built', 'Год ввода в эксплуатацию', hint: '1973',
+      const BulkField('year_built', 'Год постройки', hint: '1973',
           number: true, help: 'Портал принимает 1600–2215'),
       const BulkField('housing_type', 'Тип жилья',
           options: ['privatized', 'municipal', 'departmental']),
@@ -825,6 +825,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
               : _selectionMode
               ? 'Выбрано: ${_selectedIds.length}'
               : 'База адресов',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
           if (!_deletingSelected && _selectionMode && _selectedIds.isNotEmpty) ...[
@@ -916,54 +918,95 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     final scale = (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 3.0);
     final columns = AddressColumns(width - inset * 2, scale);
     final compact = constraints.maxHeight < 350;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(inset, compact ? 2 : 8, inset, columns.table ? 16 : 0),
-      child: Column(
-        children: [
-          AddressDirectoryControls(
-            controller: _searchController,
-            focus: _focus,
-            kind: _houseKind,
-            sort: _sort,
-            count: count,
-            partial: partial,
-            wide: columns.table,
-            compact: compact,
-            onSearch: (q) => _filter(q, _houseKind, debounce: true),
-            onSubmit: () {
-              if (_debounce?.isActive == true) {
-                _debounce?.cancel();
-                _loadLocations();
-              }
-              _focus.unfocus();
-            },
-            onKind: (kind) => _filter(_searchQuery, kind),
-            onSort: _sortBy,
-            onReset: _resetFilters,
-          ),
-          Expanded(
-            child: Material(
-              color: theme.colorScheme.surface,
-              clipBehavior: Clip.antiAlias,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-                side: BorderSide(width: .5, color: theme.colorScheme.outlineVariant),
-              ),
-              child: Column(
-                children: [
-                  if (columns.table && !compact)
-                    AddressDirectoryHeader(columns: columns, sort: _sort, onSort: _sortBy),
-                  Expanded(child: _buildBody(columns, canUpdate)),
-                ],
+    final dark = theme.brightness == Brightness.dark;
+    final readableTheme = theme.copyWith(
+      colorScheme: theme.colorScheme.copyWith(
+        onSurfaceVariant: dark ? const Color(0xFFC7C7CC) : const Color(0xFF48484F),
+      ),
+    );
+    final isCompactList =
+        !_isLoading && _locations.isNotEmpty && !_hasMore && _locations.length <= 20;
+    return Theme(
+      data: readableTheme,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          inset,
+          compact ? 2 : 8,
+          inset,
+          columns.table ? 16 : (compact ? 4 : 12),
+        ),
+        child: Column(
+          children: [
+            AddressDirectoryControls(
+              controller: _searchController,
+              focus: _focus,
+              kind: _houseKind,
+              sort: _sort,
+              count: count,
+              partial: partial,
+              wide: columns.table,
+              compact: compact,
+              onSearch: (q) => _filter(q, _houseKind, debounce: true),
+              onSubmit: () {
+                if (_debounce?.isActive == true) {
+                  _debounce?.cancel();
+                  _loadLocations();
+                }
+                _focus.unfocus();
+              },
+              onKind: (kind) => _filter(_searchQuery, kind),
+              onSort: _sortBy,
+              onReset: _resetFilters,
+            ),
+            Expanded(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Material(
+                    color: readableTheme.colorScheme.surface,
+                    clipBehavior: Clip.antiAlias,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: BorderSide(
+                        width: .5,
+                        color: readableTheme.colorScheme.outlineVariant,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: isCompactList ? MainAxisSize.min : MainAxisSize.max,
+                      children: [
+                        if (columns.table && !compact)
+                          AddressDirectoryHeader(
+                            columns: columns,
+                            sort: _sort,
+                            onSort: _sortBy,
+                          ),
+                        Flexible(
+                          fit: isCompactList ? FlexFit.loose : FlexFit.tight,
+                          child: _buildBody(
+                            columns,
+                            canUpdate,
+                            shrinkWrap: isCompactList,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildBody(AddressColumns columns, bool canUpdate) {
+  Widget _buildBody(
+    AddressColumns columns,
+    bool canUpdate, {
+    required bool shrinkWrap,
+  }) {
     if (_isLoading) {
       return const Align(alignment: Alignment.topCenter, child: LinearProgressIndicator(minHeight: 2));
     }
@@ -974,10 +1017,11 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       onRefresh: _refreshDirectory,
       child: ListView.builder(
         controller: _scrollController,
+        shrinkWrap: shrinkWrap,
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         itemCount: _locations.length + (_hasMore ? 1 : 0),
-        padding: const EdgeInsets.only(bottom: 12),
+        padding: EdgeInsets.only(bottom: shrinkWrap ? 0 : 12),
         itemBuilder: (context, index) {
           if (index >= _locations.length) {
             if (_error != null) {

@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../utils/app_theme.dart';
+import '../utils/gis_validators.dart';
 import 'ios_ui.dart';
 
 /// Поле массовой правки: что показать и как отдать серверу.
@@ -102,6 +103,13 @@ Future<bool> showBulkFieldsSheet({
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setSheet) {
         final cs = Theme.of(ctx).colorScheme;
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        final secondaryTextColor =
+            isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+        final readableErrorColor =
+            isDark ? const Color(0xFFFF8A80) : const Color(0xFFB42318);
+        final readableOrange =
+            isDark ? AppTheme.orange(ctx) : const Color(0xFFB25000);
 
         void edit(VoidCallback update) {
           if (busy) return;
@@ -198,8 +206,9 @@ Future<bool> showBulkFieldsSheet({
                       'В выборке $hiddenCount из $count счетов скрыты текущим поиском или фильтром. '
                       'Изменения применятся ко всем $count выбранным счетам.',
                       style: TextStyle(
-                        fontSize: 12,
-                        color: AppTheme.orange(ctx),
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: readableOrange,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -211,7 +220,16 @@ Future<bool> showBulkFieldsSheet({
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   children: [
                     for (final field in fields)
-                      _fieldRow(field, enabled, values, edit, cs, busy),
+                      _fieldRow(
+                        ctx,
+                        field,
+                        enabled,
+                        values,
+                        edit,
+                        cs,
+                        secondaryTextColor,
+                        busy,
+                      ),
                     const SizedBox(height: 6),
                     IosGlassCard(
                       child: SwitchListTile.adaptive(
@@ -231,8 +249,9 @@ Future<bool> showBulkFieldsSheet({
                               ? 'Заполненные поля останутся без изменений.'
                               : 'Заполненные поля будут перезаписаны.',
                           style: TextStyle(
-                            fontSize: 11.5,
-                            color: cs.onSurface.withAlpha(145),
+                            fontSize: 12.5,
+                            height: 1.3,
+                            color: secondaryTextColor,
                           ),
                         ),
                       ),
@@ -245,8 +264,10 @@ Future<bool> showBulkFieldsSheet({
                         child: Text(
                           error!,
                           style: TextStyle(
-                            fontSize: 12.5,
-                            color: AppTheme.red(ctx),
+                            fontSize: 13,
+                            height: 1.35,
+                            fontWeight: FontWeight.w500,
+                            color: readableErrorColor,
                           ),
                         ),
                       ),
@@ -266,28 +287,44 @@ Future<bool> showBulkFieldsSheet({
                       Text(
                         'Отмечены для очистки: ${cleared.join(', ')}. '
                         'Снимите отметки, чтобы сохранить значения.',
-                        style: TextStyle(color: AppTheme.red(ctx)),
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.35,
+                          fontWeight: FontWeight.w500,
+                          color: readableErrorColor,
+                        ),
                       ),
                     ],
                     const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: busy ? null : () => send(dryRun: true),
-                            child: const Text('Проверить'),
+                    SafeArea(
+                      top: false,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: busy ? null : () => send(dryRun: true),
+                              child: const Text(
+                                'Проверить',
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                              ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: busy || checkedFields == null
-                                ? null
-                                : () => send(dryRun: false),
-                            child: Text(busy ? 'Подождите…' : 'Применить'),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: busy || checkedFields == null
+                                  ? null
+                                  : () => send(dryRun: false),
+                              child: Text(
+                                busy ? 'Подождите…' : 'Применить',
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                              ),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -301,17 +338,200 @@ Future<bool> showBulkFieldsSheet({
   return applied;
 }
 
+Future<({bool cleared, int? year})?> _showBulkYearPicker(
+  BuildContext context, {
+  required String title,
+  required int? currentYear,
+  required bool canClear,
+}) {
+  final nowYear = DateTime.now().year.clamp(gisYearMin, gisYearMax);
+  final seedYear = (currentYear != null &&
+          currentYear >= gisYearMin &&
+          currentYear <= gisYearMax)
+      ? currentYear
+      : nowYear;
+
+  return showDialog<({bool cleared, int? year})>(
+    context: context,
+    builder: (dialogCtx) {
+      final dialogTheme = Theme.of(dialogCtx);
+      final media = MediaQuery.sizeOf(dialogCtx);
+      final pickerHeight = (media.height * 0.45).clamp(120.0, 280.0);
+      final pickerWidth = (media.width - 72).clamp(220.0, 320.0);
+
+      return Theme(
+        data: dialogTheme.copyWith(
+          colorScheme: dialogTheme.colorScheme.copyWith(
+            primary: AppTheme.accent(dialogCtx),
+          ),
+        ),
+        child: AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 12,
+          ),
+          titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+          contentPadding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+          actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          title: Text(
+            title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: dialogTheme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          content: SizedBox(
+            width: pickerWidth,
+            height: pickerHeight,
+            child: YearPicker(
+              firstDate: DateTime(gisYearMin),
+              lastDate: DateTime(gisYearMax),
+              currentDate: DateTime(nowYear),
+              selectedDate: DateTime(seedYear),
+              onChanged: (date) => Navigator.of(dialogCtx).pop(
+                (cleared: false, year: date.year),
+              ),
+            ),
+          ),
+          actions: [
+            if (canClear)
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(
+                  (cleared: true, year: null),
+                ),
+                child: const Text('Очистить'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text('Отмена'),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
 Widget _fieldRow(
+  BuildContext ctx,
   BulkField field,
   Set<String> enabled,
   Map<String, String?> values,
   void Function(void Function()) setSheet,
   ColorScheme cs,
+  Color secondaryTextColor,
   bool busy,
 ) {
   final on = enabled.contains(field.key);
+  final active = on && !busy;
+  final labelStyle = TextStyle(color: on ? cs.onSurface : secondaryTextColor);
+  final hintStyle = TextStyle(color: secondaryTextColor);
+
+  Widget buildInput() {
+    if (field.key == 'year_built') {
+      final raw = (values[field.key] ?? '').trim();
+      final accent = AppTheme.accent(ctx);
+      return Semantics(
+        button: true,
+        enabled: active,
+        label: field.label,
+        value: raw.isNotEmpty ? raw : 'Не выбран',
+        child: InkWell(
+          key: const Key('bulk_field_year_built_picker'),
+          borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+          onTap: active
+              ? () async {
+                  final picked = await _showBulkYearPicker(
+                    ctx,
+                    title: field.label,
+                    currentYear: int.tryParse(raw),
+                    canClear: raw.isNotEmpty,
+                  );
+                  if (!ctx.mounted || picked == null) return;
+                  setSheet(() {
+                    values[field.key] = picked.cleared ? '' : '${picked.year}';
+                  });
+                }
+              : null,
+          child: InputDecorator(
+            isEmpty: raw.isEmpty && !on,
+            decoration: InputDecoration(
+              labelText: field.label,
+              labelStyle: labelStyle,
+              enabled: active,
+              isDense: true,
+              suffixIcon: Icon(
+                Icons.calendar_month_rounded,
+                size: 19,
+                color: active ? accent : secondaryTextColor,
+              ),
+            ),
+            child: raw.isNotEmpty
+                ? Text(
+                    raw,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: active ? cs.onSurface : secondaryTextColor,
+                    ),
+                  )
+                : on
+                    ? Text(
+                        'Выберите год',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          color: secondaryTextColor,
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+          ),
+        ),
+      );
+    }
+
+    if (field.options == null) {
+      return TextFormField(
+        initialValue: values[field.key],
+        enabled: active,
+        keyboardType: field.number
+            ? const TextInputType.numberWithOptions(decimal: true)
+            : TextInputType.text,
+        decoration: InputDecoration(
+          labelText: field.label,
+          labelStyle: labelStyle,
+          hintText: field.hint,
+          hintStyle: hintStyle,
+          isDense: true,
+        ),
+        onChanged: (text) => setSheet(() => values[field.key] = text),
+      );
+    }
+
+    return DropdownButtonFormField<String>(
+      initialValue: values[field.key],
+      isExpanded: true,
+      decoration: InputDecoration(
+        labelText: field.label,
+        labelStyle: labelStyle,
+        isDense: true,
+      ),
+      items: [
+        for (final option in field.options!)
+          DropdownMenuItem(
+            value: option,
+            child: Text(
+              option,
+              style: const TextStyle(fontSize: 13),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: active ? (v) => setSheet(() => values[field.key] = v) : null,
+    );
+  }
+
   return Padding(
-    padding: const EdgeInsets.only(bottom: 6),
+    padding: const EdgeInsets.only(bottom: 8),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -329,55 +549,18 @@ Widget _fieldRow(
                       }
                     }),
             ),
-            Expanded(
-              child: field.options == null
-                  ? TextFormField(
-                      initialValue: values[field.key],
-                      enabled: on && !busy,
-                      keyboardType: field.number
-                          ? const TextInputType.numberWithOptions(decimal: true)
-                          : TextInputType.text,
-                      decoration: InputDecoration(
-                        labelText: field.label,
-                        hintText: field.hint,
-                        isDense: true,
-                      ),
-                      onChanged: (text) =>
-                          setSheet(() => values[field.key] = text),
-                    )
-                  : DropdownButtonFormField<String>(
-                      initialValue: values[field.key],
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: field.label,
-                        isDense: true,
-                      ),
-                      items: [
-                        for (final option in field.options!)
-                          DropdownMenuItem(
-                            value: option,
-                            child: Text(
-                              option,
-                              style: const TextStyle(fontSize: 13),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
-                      onChanged: on && !busy
-                          ? (v) => setSheet(() => values[field.key] = v)
-                          : null,
-                    ),
-            ),
+            Expanded(child: buildInput()),
           ],
         ),
         if (field.help != null)
           Padding(
-            padding: const EdgeInsets.only(left: 48, bottom: 4),
+            padding: const EdgeInsets.only(left: 48, top: 2, bottom: 4),
             child: Text(
               field.help!,
               style: TextStyle(
-                fontSize: 10.5,
-                color: cs.onSurface.withAlpha(150),
+                fontSize: 12,
+                height: 1.3,
+                color: secondaryTextColor,
               ),
             ),
           ),

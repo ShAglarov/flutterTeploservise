@@ -147,7 +147,7 @@ Color _accent(BuildContext context, _Kind kind) {
     _Kind.privateHouse =>
       dark ? const Color(0xff72dfb6) : const Color(0xff086949),
     _Kind.block => dark ? const Color(0xffffbd85) : const Color(0xff984c0e),
-    _Kind.unknown => Theme.of(context).colorScheme.onSurfaceVariant,
+    _Kind.unknown => dark ? const Color(0xffd1d1d6) : const Color(0xff42424a),
   };
 }
 
@@ -282,22 +282,27 @@ class HouseAddressSummary extends StatelessWidget {
         child: address,
       );
     }
+    final dark = colors.brightness == Brightness.dark;
     final secondary = TextStyle(
-      fontSize: 12,
-      height: 1.27,
-      color: colors.onSurfaceVariant,
+      fontSize: 12.5,
+      height: 1.28,
+      color: dark ? const Color(0xffc7c7cc) : const Color(0xff48484f),
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final compact = !table && MediaQuery.sizeOf(context).width < 365;
     final badge = DecoratedBox(
       decoration: BoxDecoration(
-        color: accent.withValues(alpha: .11),
+        color: accent.withValues(alpha: dark ? .20 : .13),
         borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: accent.withValues(alpha: dark ? .38 : .30),
+          width: .8,
+        ),
       ),
       child: Padding(
         padding: EdgeInsets.symmetric(
-          horizontal: table ? 8 : 6,
-          vertical: table ? 4 : 2,
+          horizontal: table ? 8 : 7,
+          vertical: table ? 4 : 2.5,
         ),
         child: Text(
           compact && kind == _Kind.block ? 'Блок.' : _shortKind(kind),
@@ -365,7 +370,8 @@ class HouseAddressSummary extends StatelessWidget {
                 Text(
                   facts.join(gap),
                   style: secondary.copyWith(
-                    color: colors.onSurface.withValues(alpha: .76),
+                    color: colors.onSurface.withValues(alpha: .88),
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ],
@@ -374,7 +380,7 @@ class HouseAddressSummary extends StatelessWidget {
         if (reference != null ||
             display.locality.isNotEmpty ||
             mapInfo.isNotEmpty) ...[
-          const SizedBox(height: 2),
+          const SizedBox(height: 4),
           Wrap(
             spacing: 12,
             runSpacing: 2,
@@ -421,7 +427,7 @@ class HouseAddressSummary extends StatelessWidget {
             ],
           ),
         ] else if (!table) ...[
-          const SizedBox(height: 2),
+          const SizedBox(height: 4),
           ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 19),
             child: Align(

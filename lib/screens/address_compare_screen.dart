@@ -3371,26 +3371,45 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         children: [
           if (compact)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              child: SegmentedButton<int>(
-                showSelectedIcon: false,
-                style: _segmentStyle(dense: true),
-                segments: [
-                  for (final (index, label) in const ['Списки', 'Проверка', 'Отчёт'].indexed)
-                    ButtonSegment(
-                      value: index,
-                      enabled: index == 0 || hasSession,
-                      label: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(index == 1 && disputedRem > 0 ? '2 · $disputedRem' : '${index + 1}'),
-                          _compactSegmentLabel(label),
-                        ],
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  style: _segmentStyle(dense: true, minHeight: 50),
+                  segments: [
+                    for (final (index, label) in const ['Списки', 'Проверка', 'Отчёт'].indexed)
+                      ButtonSegment(
+                        value: index,
+                        enabled: index == 0 || hasSession,
+                        label: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                index == 1 && disputedRem > 0 ? '2 · $disputedRem' : '${index + 1}',
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  height: 1.15,
+                                  fontWeight: index == _currentStep
+                                      ? FontWeight.w700
+                                      : (index == 0 || hasSession)
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            _compactSegmentLabel(label, selected: index == _currentStep),
+                          ],
+                        ),
                       ),
-                    ),
-                ],
-                selected: {_currentStep},
-                onSelectionChanged: (value) => _setCurrentStep(value.first),
+                  ],
+                  selected: {_currentStep},
+                  onSelectionChanged: (value) => _setCurrentStep(value.first),
+                ),
               ),
             )
           else StepHeader(
@@ -3419,34 +3438,82 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   // ШАГ 1: Выбор списков (минимум шума, максимум ясности)
   // ═════════════════════════════════════════════════════════════════════════
 
-  Widget _localCompareButton() => ActionChip(
-    key: const ValueKey('local_address_compare'),
-    visualDensity: VisualDensity.compact,
-    avatar: const Icon(Icons.offline_bolt_outlined, size: 17),
-    label: const Text('Сверить на устройстве'),
-    onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => LocalAddressCompareScreen(
-        filePickerOverride: widget.filePickerOverride,
-        compareApartments: _matchMode == 'apartments',
-      ),
-    )),
-  );
+  Widget _localCompareButton({bool primary = false}) {
+    void openLocalCompare() => Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => LocalAddressCompareScreen(
+            filePickerOverride: widget.filePickerOverride,
+            compareApartments: _matchMode == 'apartments',
+          ),
+        ));
+    if (primary) {
+      return FilledButton.icon(
+        key: const ValueKey('local_address_compare'),
+        style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+        icon: const Icon(Icons.offline_bolt_outlined, size: 19),
+        label: const Text('Сверить на устройстве'),
+        onPressed: openLocalCompare,
+      );
+    }
+    return ActionChip(
+      key: const ValueKey('local_address_compare'),
+      visualDensity: VisualDensity.compact,
+      avatar: const Icon(Icons.offline_bolt_outlined, size: 17),
+      label: const Text('Сверить на устройстве'),
+      onPressed: openLocalCompare,
+    );
+  }
 
-  Widget _compactSegmentLabel(String label) => FittedBox(
+  Widget _compactSegmentLabel(String label, {bool selected = false}) => FittedBox(
     fit: BoxFit.scaleDown,
-    child: Text(label, maxLines: 1, style: const TextStyle(fontSize: 12)),
+    child: Text(
+      label,
+      maxLines: 1,
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      ),
+    ),
   );
 
-  ButtonStyle _segmentStyle({bool dense = false}) {
-    final colors = Theme.of(context).colorScheme;
+  ButtonStyle _segmentStyle({bool dense = false, double? minHeight}) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final selectedBg = Color.alphaBlend(
+      colors.primary.withAlpha(dark ? 72 : 56),
+      colors.surface,
+    );
+    final disabledBg = dark
+        ? colors.surfaceContainerHigh.withAlpha(155)
+        : colors.surfaceContainerHigh.withAlpha(195);
+    final disabledFg = dark
+        ? const Color(0xFFB0B0B8)
+        : const Color(0xFF5A5A64);
     return SegmentedButton.styleFrom(
-      padding: dense ? const EdgeInsets.symmetric(horizontal: 8, vertical: 5) : null,
+      padding: dense
+          ? const EdgeInsets.symmetric(horizontal: 8, vertical: 7)
+          : null,
       foregroundColor: colors.onSurface,
       selectedForegroundColor: colors.onSurface,
-      selectedBackgroundColor: Color.alphaBlend(
-        colors.primary.withAlpha(56),
-        colors.surface,
+      selectedBackgroundColor: selectedBg,
+      backgroundColor: colors.surface,
+      side: BorderSide(
+        color: colors.outline.withAlpha(dark ? 155 : 125),
       ),
+    ).copyWith(
+      minimumSize: minHeight != null
+          ? WidgetStatePropertyAll(Size(0, minHeight))
+          : null,
+      tapTargetSize: MaterialTapTargetSize.padded,
+      foregroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return disabledFg;
+        return colors.onSurface;
+      }),
+      backgroundColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return selectedBg;
+        if (states.contains(WidgetState.disabled)) return disabledBg;
+        return colors.surface;
+      }),
     );
   }
 
@@ -3468,16 +3535,99 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   Widget _buildStep1Setup() {
     final offline = ref.watch(isOfflineProvider);
     if (_loadingMeta || (offline && _summary == null)) {
-      return ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Text('Что проверяем', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 6),
-          const Text('Сравните два списка CSV или XLSX либо проверьте адреса по сохранённым домам. Файлы останутся на устройстве.'),
-          Align(alignment: Alignment.centerLeft, child: _localCompareButton()),
-          if (_loadingMeta && !offline) const LinearProgressIndicator(),
-          if (offline) const Text('Серверные проверки, DaData и ИИ будут доступны при подключении.'),
-        ],
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
+      final dark = theme.brightness == Brightness.dark;
+      final onSurface = colors.onSurface;
+      final compact = MediaQuery.sizeOf(context).width < 520;
+      final noteColor = dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF48484F);
+      return Center(
+        child: IosAdaptiveBody(
+          maxWidth: 820,
+          child: ListView(
+            padding: EdgeInsets.all(compact ? 12 : 16),
+            children: [
+              IosGlassCard(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Что проверяем',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Сравните два списка CSV или XLSX либо проверьте адреса по сохранённым домам. Файлы останутся на устройстве.',
+                      style: TextStyle(
+                        fontSize: 14,
+                        height: 1.4,
+                        color: onSurface.withAlpha(dark ? 225 : 215),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: compact ? double.infinity : null,
+                      child: _localCompareButton(primary: true),
+                    ),
+                    if (_loadingMeta && !offline) ...[
+                      const SizedBox(height: 12),
+                      const LinearProgressIndicator(),
+                    ],
+                    if (offline) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainerHigh.withAlpha(
+                            dark ? 180 : 220,
+                          ),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: colors.outlineVariant,
+                            width: 0.75,
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.wifi_off_rounded,
+                                size: 16,
+                                color: noteColor,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Серверные проверки, DaData и ИИ будут доступны при подключении.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  height: 1.38,
+                                  color: noteColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       );
     }
     final width = MediaQuery.sizeOf(context).width;

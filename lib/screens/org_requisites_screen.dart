@@ -282,36 +282,59 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
   Widget _buildBody(BuildContext context) {
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
 
     if (_isLoading && _items.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
 
     if (_error != null && _items.isEmpty) {
-      return IosEmptyState(
-        icon: Icons.cloud_off_rounded,
-        iconColor: red,
-        title: 'Не удалось загрузить реквизиты',
-        subtitle: _error,
-        action: FilledButton.icon(
-          onPressed: _load,
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Повторить'),
+      return LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: IosEmptyState(
+              icon: Icons.cloud_off_rounded,
+              iconColor: red,
+              title: 'Не удалось загрузить реквизиты',
+              subtitle: _error,
+              subtitleColor: secondaryColor,
+              action: FilledButton.icon(
+                onPressed: _load,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Повторить', textAlign: TextAlign.center),
+              ),
+            ),
+          ),
         ),
       );
     }
 
     if (_items.isEmpty) {
-      return IosEmptyState(
-        icon: Icons.account_balance_rounded,
-        iconColor: accent,
-        title: 'Нет реквизитов',
-        subtitle:
-            'Добавьте банковские реквизиты организации для формирования квитанций и документов',
-        action: FilledButton.icon(
-          onPressed: () => _openForm(null),
-          icon: const Icon(Icons.add_rounded, size: 18),
-          label: const Text('Добавить реквизиты'),
+      return LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: IosEmptyState(
+              icon: Icons.account_balance_rounded,
+              iconColor: accent,
+              title: 'Нет реквизитов',
+              subtitle:
+                  'Добавьте банковские реквизиты организации для формирования квитанций и документов',
+              subtitleColor: secondaryColor,
+              action: FilledButton.icon(
+                onPressed: () => _openForm(null),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text(
+                  'Добавить реквизиты',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+          ),
         ),
       );
     }

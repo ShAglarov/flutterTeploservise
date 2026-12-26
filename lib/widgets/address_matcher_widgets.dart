@@ -223,7 +223,7 @@ class StepHeader extends StatelessWidget {
                 child: Icon(
                   Icons.chevron_right_rounded,
                   size: 18,
-                  color: onSurface.withAlpha(80),
+                  color: onSurface.withAlpha(125),
                 ),
               ),
           ],
@@ -272,8 +272,10 @@ class _StepPill extends StatelessWidget {
     final fg = active
         ? accent
         : enabled
-            ? onSurface.withAlpha(205)
-            : onSurface.withAlpha(85);
+            ? onSurface.withAlpha(215)
+            : isDark
+                ? const Color(0xFFB0B0B8)
+                : const Color(0xFF5A5A64);
 
     return Material(
       color: bg,
@@ -282,6 +284,7 @@ class _StepPill extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
         child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),

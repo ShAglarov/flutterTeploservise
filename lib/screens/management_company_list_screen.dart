@@ -97,11 +97,32 @@ class _ManagementCompanyListScreenState
     }
   }
 
+  Widget _scrollableEmpty(Widget child) => LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight:
+                  constraints.hasBoundedHeight ? constraints.maxHeight : 0,
+            ),
+            child: child,
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Управляющие компании'),
+        title: const Text(
+          'Управляющие компании',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyCreate)) ...[
             IosCircleIconButton(
@@ -124,6 +145,7 @@ class _ManagementCompanyListScreenState
                 child: IosSearchBar(
                   controller: _searchController,
                   hintText: 'Поиск УК…',
+                  hintColor: secondaryColor,
                   onChanged: (v) => setState(() => _searchQuery = v),
                 ),
               ),
@@ -133,15 +155,18 @@ class _ManagementCompanyListScreenState
                 child: Consumer(
                   builder: (context, ref, _) => ref.watch(managementCompaniesProvider).when(
                     loading: () => const Center(child: CircularProgressIndicator()),
-                    error: (err, _) => IosEmptyState(
-                      icon: Icons.error_outline_rounded,
-                      iconColor: AppTheme.red(context),
-                      title: 'Ошибка загрузки',
-                      subtitle: '$err',
-                      action: FilledButton.icon(
-                        onPressed: () => ref.invalidate(managementCompaniesProvider),
-                        icon: const Icon(Icons.refresh_rounded, size: 18),
-                        label: const Text('Повторить'),
+                    error: (err, _) => _scrollableEmpty(
+                      IosEmptyState(
+                        icon: Icons.error_outline_rounded,
+                        iconColor: AppTheme.red(context),
+                        title: 'Ошибка загрузки',
+                        subtitle: '$err',
+                        subtitleColor: secondaryColor,
+                        action: FilledButton.icon(
+                          onPressed: () => ref.invalidate(managementCompaniesProvider),
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Повторить'),
+                        ),
                       ),
                     ),
                     data: (companies) {
@@ -185,6 +210,9 @@ class _ManagementCompanyListScreenState
   Widget _buildCompanyCard(ManagementCompanyResponse company) {
     final housesCount = company.locationUUIDs.length;
     final cs = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
 
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 10),
@@ -215,27 +243,25 @@ class _ManagementCompanyListScreenState
                 const SizedBox(height: 4),
                 Row(
                   children: [
-                    Icon(Icons.home_outlined,
-                        color: cs.onSurface.withAlpha(115), size: 14),
+                    Icon(Icons.home_outlined, color: secondaryColor, size: 14),
                     const SizedBox(width: 4),
                     Text(
                       'Домов: $housesCount',
                       style: TextStyle(
-                        color: cs.onSurface.withAlpha(135),
+                        color: secondaryColor,
                         fontSize: 12.5,
                       ),
                     ),
                     if (company.phone != null &&
                         company.phone!.isNotEmpty) ...[
                       const SizedBox(width: 12),
-                      Icon(Icons.phone_outlined,
-                          color: cs.onSurface.withAlpha(115), size: 14),
+                      Icon(Icons.phone_outlined, color: secondaryColor, size: 14),
                       const SizedBox(width: 4),
                       Flexible(
                         child: Text(
                           company.phone!,
                           style: TextStyle(
-                            color: cs.onSurface.withAlpha(135),
+                            color: secondaryColor,
                             fontSize: 12.5,
                           ),
                           overflow: TextOverflow.ellipsis,
@@ -248,8 +274,7 @@ class _ManagementCompanyListScreenState
             ),
           ),
           PopupMenuButton<String>(
-            icon: Icon(Icons.more_horiz_rounded,
-                color: cs.onSurface.withAlpha(120), size: 22),
+            icon: Icon(Icons.more_horiz_rounded, color: secondaryColor, size: 22),
             onSelected: (value) {
               if (value == 'edit') {
                 Navigator.push<bool>(
@@ -301,15 +326,41 @@ class _ManagementCompanyListScreenState
   }
 
   Widget _buildEmptyState() {
-    return IosEmptyState(
-      icon: Icons.business_rounded,
-      iconColor: AppTheme.accent(context),
-      title: _searchQuery.isNotEmpty
-          ? 'Ничего не найдено'
-          : 'Нет управляющих компаний',
-      subtitle: _searchQuery.isNotEmpty
-          ? 'Попробуйте изменить запрос'
-          : 'Добавьте новую УК, нажав +',
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor =
+        dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+    final canCreate = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.managementCompanyCreate);
+    return _scrollableEmpty(
+      IosEmptyState(
+        icon: Icons.business_rounded,
+        iconColor: AppTheme.accent(context),
+        title: _searchQuery.isNotEmpty
+            ? 'Ничего не найдено'
+            : 'Нет управляющих компаний',
+        subtitle: _searchQuery.isNotEmpty
+            ? 'Попробуйте изменить запрос'
+            : canCreate
+                ? 'Добавьте управляющую компанию для работы с домами'
+                : null,
+        subtitleColor: secondaryColor,
+        action: _searchQuery.isNotEmpty
+            ? OutlinedButton(
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() => _searchQuery = '');
+                },
+                child: const Text('Сбросить поиск'),
+              )
+            : canCreate
+                ? FilledButton.icon(
+                    onPressed: _openCreateForm,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Добавить УК'),
+                  )
+                : null,
+      ),
     );
   }
 }

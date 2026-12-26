@@ -1785,6 +1785,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         ),
     ];
     final compact = MediaQuery.sizeOf(context).width < 520;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryText = dark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
+    final canPop = ModalRoute.of(context)?.canPop ?? false;
     final activeStepLabel = switch (_scenario.stepIndex) {
       0 => 'Этап 1 из 5 · МКД',
       1 => 'Этап 2 из 5 · Лицевые счета',
@@ -1793,15 +1798,18 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _ => 'Этап 5 из 5 · Миграция БД',
     };
     final titleStyle = compact
-        ? TextStyle(fontSize: widget.lockedSingleScenario ? 18 : 16.5)
+        ? TextStyle(
+            fontSize: widget.lockedSingleScenario ? 18 : 16.5,
+          )
         : null;
     final stepStyle = TextStyle(
       fontSize: 11.5,
       fontWeight: FontWeight.w500,
-      color: cs.onSurfaceVariant,
+      color: secondaryText,
     );
     final showStep = !widget.lockedSingleScenario;
-    const compactSpacing = 4.0;
+    final compactSpacing = canPop ? 4.0 : 16.0;
+    const compactTitleRightGap = 8.0;
     double? toolbarHeight;
     if (compact && showStep) {
       // Кнопки инструментов и истории занимают место в зависимости от прав
@@ -1810,8 +1818,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       final style = theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleLarge!;
       final width = MediaQuery.sizeOf(context).width -
           MediaQuery.paddingOf(context).horizontal -
-          kToolbarHeight -
-          2 * compactSpacing -
+          (canPop ? kToolbarHeight : 0) -
+          compactSpacing -
+          compactTitleRightGap -
           (tools.isNotEmpty ? kMinInteractiveDimension : 0) -
           (_scenario == ImportScenario.billingXls ? kMinInteractiveDimension : 0);
       final painter = TextPainter(
@@ -1828,27 +1837,36 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: toolbarHeight,
+        centerTitle: !compact,
         titleSpacing: compact ? compactSpacing : null,
-        title: !showStep
-            ? Text(title, maxLines: 2, style: titleStyle)
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    maxLines: compact ? 4 : 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: titleStyle,
-                  ),
-                  Text(
-                    activeStepLabel,
-                    maxLines: compact ? 4 : 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: stepStyle,
-                  ),
-                ],
-              ),
+        title: Padding(
+          padding: EdgeInsets.only(right: compact ? compactTitleRightGap : 0),
+          child: !showStep
+              ? Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: titleStyle,
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: compact ? 4 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: titleStyle,
+                    ),
+                    Text(
+                      activeStepLabel,
+                      maxLines: compact ? 4 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: stepStyle,
+                    ),
+                  ],
+                ),
+        ),
         actions: [
           if (compact && tools.isNotEmpty)
             PopupMenuButton<IconButton>(
@@ -2172,6 +2190,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
             child: ChoiceChip(
               key: ValueKey('import_step_${step.$1}'),
               selected: currentStep == step.$1,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               label: Text(step.$2, style: const TextStyle(fontSize: 12.5)),
               onSelected: _busy
                   ? null
@@ -2241,6 +2260,139 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       ImportScenario.legacyMigration =>
         'Разовый перенос данных из выгрузки прежней системы (boilerhouses.json / TeploserviceDump_*.zip) с нормализованным поиском домов без дублей.',
     };
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (_scenario == ImportScenario.gisPortalBundle) {
+      final bodyStyle = TextStyle(
+        fontSize: 13,
+        height: 1.4,
+        color: cs.onSurface.withAlpha(dark ? 235 : 225),
+      );
+      return IosGlassCard(
+        tintColor: accent,
+        padding: const EdgeInsets.all(13),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth >= 520) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.info_outline_rounded,
+                    color: accent,
+                    size: 30,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(desc, style: bodyStyle)),
+                ],
+              );
+            }
+            return Text.rich(
+              key: const ValueKey('gis_portal_intro_text'),
+              TextSpan(
+                style: bodyStyle,
+                children: [
+                  WidgetSpan(
+                    alignment: PlaceholderAlignment.middle,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 7),
+                      child: IosSquircleIcon(
+                        icon: Icons.info_outline_rounded,
+                        color: accent,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                  TextSpan(
+                    text: 'Шаг 3. ',
+                    style: bodyStyle.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  const TextSpan(
+                    text:
+                        'Приложите до 3 выгрузок ЛК ГИС ЖКХ (ОЖФ, ЕЛС, Экспорт ЛС). '
+                        'Обогатит базу по выбранной политике и создаст двусторонние сверки домов и ЛС.',
+                  ),
+                ],
+              ),
+              semanticsLabel: desc,
+            );
+          },
+        ),
+      );
+    }
+    if (_scenario == ImportScenario.billingXls) {
+      final secondary =
+          dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+      final lead = Text(
+        'Шаг 4. Регулярный импорт биллинга XLS/XLSX (baosna + 2BD9GISTOODN).',
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          height: 1.36,
+          color: cs.onSurface,
+        ),
+      );
+      final presetNote = Text(
+        'По умолчанию выбран пресет «Биллинг без порчи ГИС»: ПД обновляются на месте без потери идентификаторов ГИС.',
+        style: TextStyle(
+          fontSize: 12.5,
+          height: 1.4,
+          color: secondary,
+        ),
+      );
+      return IosGlassCard(
+        tintColor: accent,
+        padding: const EdgeInsets.all(13),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth >= 520) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.info_outline_rounded,
+                    color: accent,
+                    size: 28,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        lead,
+                        const SizedBox(height: 4),
+                        presetNote,
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    IosSquircleIcon(
+                      icon: Icons.info_outline_rounded,
+                      color: accent,
+                      size: 28,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(child: lead),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                presetNote,
+              ],
+            );
+          },
+        ),
+      );
+    }
     return IosGlassCard(
       tintColor: accent,
       padding: const EdgeInsets.all(13),
@@ -2255,7 +2407,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               style: TextStyle(
                 fontSize: 12.5,
                 height: 1.38,
-                color: cs.onSurface.withAlpha(200),
+                color: cs.onSurface.withAlpha(dark ? 235 : 225),
               ),
             ),
           ),
@@ -2279,13 +2431,15 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                 child: OutlinedButton.icon(
                   key: const ValueKey('import_pick_file_btn'),
                   onPressed: _busy ? null : _pickFiles,
-                  icon: const Icon(Icons.attach_file_rounded),
+                  icon: const Icon(Icons.attach_file_rounded, size: 18),
                   label: Text(
                     _files.isEmpty
                         ? 'Выбрать файл ($extHint)'
                         : (isBundle
                             ? 'Добавить файл (выбрано ${_files.length}/3)'
                             : 'Заменить файл'),
+                    textAlign: TextAlign.start,
+                    textWidthBasis: TextWidthBasis.longestLine,
                   ),
                 ),
               ),
@@ -2367,7 +2521,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   child: OutlinedButton.icon(
                     onPressed: _busy ? null : _pickXlsFile2,
                     icon: const Icon(Icons.post_add_rounded, size: 18),
-                    label: Text(_xlsFile2?.name ?? 'Реестр оплат'),
+                    label: Text(
+                      _xlsFile2?.name ?? 'Реестр оплат',
+                      textAlign: TextAlign.start,
+                      textWidthBasis: TextWidthBasis.longestLine,
+                    ),
                   ),
                 ),
                 if (_xlsFile2 != null) ...[
@@ -2395,10 +2553,16 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                 ],
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
               'Необязательно · BD9GISTO или 2BD9GISTOODN',
-              style: Theme.of(context).textTheme.bodySmall,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFFD1D1D6)
+                    : const Color(0xFF44444C),
+              ),
             ),
           ],
         ],
@@ -2407,74 +2571,93 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   }
 
   Widget _xlsOptionsCard(ColorScheme cs, Color accent) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
+    final badgeGreen = dark ? green : const Color(0xFF157A34);
     final mismatches = _buildClientSideXlsMismatches();
     final suggested = _suggestedPeriodFromFilenames();
 
     return IosGlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Период начислений: ${formatMonthYearRu(_selectedPeriod)}',
-                      key: const ValueKey('xls_selected_period_label'),
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final stackPeriodAction = constraints.maxWidth < 300 ||
+                  MediaQuery.textScalerOf(context).scale(14) > 16.5;
+              final periodInfo = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Период начислений: ${formatMonthYearRu(_selectedPeriod)}',
+                    key: const ValueKey('xls_selected_period_label'),
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.35,
                     ),
-                    if (_periodAutoDetected) ...[
-                      const SizedBox(height: 4),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Container(
-                            key: const ValueKey('xls_period_auto_badge'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: green.withAlpha(24),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: green.withAlpha(90)),
-                            ),
-                            child: Text(
-                              _autoDetectedSourceLabel ??
-                                  (_autoDetectedFromFilename != null
-                                      ? 'Авто из файла «$_autoDetectedFromFilename»'
-                                      : 'Авто из файла'),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: green,
-                              ),
+                  ),
+                  if (_periodAutoDetected) ...[
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          key: const ValueKey('xls_period_auto_badge'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: green.withAlpha(24),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: green.withAlpha(90)),
+                          ),
+                          child: Text(
+                            _autoDetectedSourceLabel ??
+                                (_autoDetectedFromFilename != null
+                                    ? 'Авто из файла «$_autoDetectedFromFilename»'
+                                    : 'Авто из файла'),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: badgeGreen,
                             ),
                           ),
-                        ],
-                      ),
-                    ],
+                        ),
+                      ],
+                    ),
                   ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
+                ],
+              );
+              final periodButton = OutlinedButton.icon(
                 key: const ValueKey('xls_select_period_btn'),
                 onPressed: _busy ? null : _selectPeriod,
                 icon: const Icon(Icons.calendar_month_rounded, size: 17),
                 label: const Text('Выбрать'),
-              ),
-            ],
+              );
+              if (stackPeriodAction) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    periodInfo,
+                    const SizedBox(height: 10),
+                    periodButton,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: periodInfo),
+                  const SizedBox(width: 14),
+                  periodButton,
+                ],
+              );
+            },
           ),
           if (mismatches.isNotEmpty) ...[
             const SizedBox(height: 10),
@@ -2663,7 +2846,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               ),
             ),
           ],
-          const SizedBox(height: 6),
+          Divider(
+            height: 16,
+            thickness: 0.75,
+            color: AppTheme.glassBorder(context),
+          ),
           Row(
             children: [
               Expanded(
@@ -2671,9 +2858,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   _xlsInspect?.recommendedAutoBackfill == true
                       ? 'Автоматически разложить входящий долг по месяцам (рекомендуется)'
                       : 'Автоматически разложить входящий долг по месяцам',
-                  style: const TextStyle(
-                    fontSize: 12.5,
+                  style: TextStyle(
+                    fontSize: 13,
                     fontWeight: FontWeight.w500,
+                    height: 1.35,
+                    color: cs.onSurface,
                   ),
                 ),
               ),
@@ -2974,20 +3163,43 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   }
 
   Widget _actionButtons(ColorScheme cs, Color accent) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryText = dark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF44444C);
     if (ref.watch(isOfflineProvider)) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_supportsDryRun)
-            FilledButton.icon(
-              key: const ValueKey('import_offline_check_btn'),
-              icon: const Icon(Icons.schedule_send_outlined),
-              onPressed: _busy ? null : () => _run(dryRun: true),
-              label: const Text('Поставить проверку в очередь'),
+          if (_supportsDryRun) ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: FilledButton.icon(
+                key: const ValueKey('import_offline_check_btn'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                ),
+                icon: const Icon(Icons.schedule_send_outlined),
+                onPressed: _busy ? null : () => _run(dryRun: true),
+                label: const Text(
+                  'Поставить проверку в очередь',
+                  textAlign: TextAlign.center,
+                ),
+              ),
             ),
-          Text(_supportsDryRun
-              ? 'Файлы сохранятся на устройстве и автоматически отправятся на проверку при подключении. Для записи изменений откройте результат и подтвердите импорт.'
-              : 'Сервер не поддерживает предварительную проверку обращений. Загрузка будет доступна после подключения.'),
+            const SizedBox(height: 10),
+          ],
+          Text(
+            _supportsDryRun
+                ? 'Файлы сохранятся на устройстве и автоматически отправятся на проверку при подключении. Для записи изменений откройте результат и подтвердите импорт.'
+                : 'Сервер не поддерживает предварительную проверку обращений. Загрузка будет доступна после подключения.',
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.38,
+              color: secondaryText,
+            ),
+          ),
         ],
       );
     }
@@ -2997,10 +3209,20 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_supportsDryRun) ...[
-          SizedBox(
-            height: 46,
+          ConstrainedBox(
+            constraints: isBundle
+                ? const BoxConstraints(minHeight: 46)
+                : const BoxConstraints.tightFor(height: 46),
             child: OutlinedButton.icon(
               key: const ValueKey('import_center_dry_run_btn'),
+              style: isBundle
+                  ? OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                    )
+                  : null,
               onPressed: _busy ? null : () => _run(dryRun: true),
               icon: (_busy && _busyDryRun)
                   ? const SizedBox(
@@ -3018,12 +3240,22 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           ),
           const SizedBox(height: 10),
         ],
-        SizedBox(
-          height: 50,
+        ConstrainedBox(
+          constraints: isBundle
+              ? const BoxConstraints(minHeight: 50)
+              : const BoxConstraints.tightFor(height: 50),
           child: FilledButton.icon(
             key: ValueKey(
               isBundle ? 'gis_transfer_run_btn' : 'import_center_apply_btn',
             ),
+            style: isBundle
+                ? FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                  )
+                : null,
             onPressed: _busy ? null : () => _run(dryRun: false),
             icon: applying
                 ? const SizedBox(
@@ -3050,10 +3282,14 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         ),
         if (isBundle) ...[
           const SizedBox(height: 10),
-          SizedBox(
-            height: 46,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 46),
             child: OutlinedButton.icon(
               key: const ValueKey('gis_transfer_reconcile_only_btn'),
+              style: OutlinedButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              ),
               onPressed:
                   _busy ? null : () => _run(dryRun: false, reconcileOnly: true),
               icon: (_busy && _busyReconcileOnly)

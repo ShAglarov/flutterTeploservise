@@ -34,11 +34,31 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
     super.dispose();
   }
 
+  Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  Color _readablePillColor(BuildContext context, Color color) {
+    if (Theme.of(context).brightness == Brightness.dark) return color;
+    return Color.lerp(color, Colors.black, 0.42)!;
+  }
+
+  Widget _scrollableState(Widget child) => LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: child,
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final organizations = ref.watch(organizationsProvider);
     final currentOrgId = TenantService.currentOrganizationId;
     final isWide = MediaQuery.sizeOf(context).width >= 840;
+    final secondaryColor = _secondaryTextColor(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -74,34 +94,46 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
           ? null
           : FloatingActionButton.extended(
               onPressed: () => _openForm(context, ref),
+              elevation: 0,
+              hoverElevation: 0,
+              highlightElevation: 0,
+              disabledElevation: 0,
+              focusElevation: 2,
+              focusColor: Colors.white.withAlpha(64),
               icon: const Icon(Icons.add_business_rounded),
               label: const Text('Организация'),
             ),
       body: organizations.when(
         skipLoadingOnReload: true,
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => IosEmptyState(
-          icon: Icons.error_outline_rounded,
-          iconColor: AppTheme.red(context),
-          title: 'Не удалось загрузить организации',
-          subtitle: isNetworkError(e)
-              ? 'На устройстве ещё нет списка организаций. Обновите его при подключении.'
-              : ErrorMessageMapper.map(e),
-          action: FilledButton(
-            onPressed: () => ref.invalidate(organizationsProvider),
-            child: const Text('Повторить'),
+        error: (e, _) => _scrollableState(
+          IosEmptyState(
+            icon: Icons.error_outline_rounded,
+            iconColor: AppTheme.red(context),
+            title: 'Не удалось загрузить организации',
+            subtitle: isNetworkError(e)
+                ? 'На устройстве ещё нет списка организаций. Обновите его при подключении.'
+                : ErrorMessageMapper.map(e),
+            subtitleColor: secondaryColor,
+            action: FilledButton(
+              onPressed: () => ref.invalidate(organizationsProvider),
+              child: const Text('Повторить'),
+            ),
           ),
         ),
         data: (list) {
           if (list.isEmpty) {
-            return IosEmptyState(
-              icon: Icons.apartment_rounded,
-              title: 'Организаций пока нет',
-              subtitle: 'Создайте первую управляющую компанию',
-              action: FilledButton.icon(
-                onPressed: () => _openForm(context, ref),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Добавить организацию'),
+            return _scrollableState(
+              IosEmptyState(
+                icon: Icons.apartment_rounded,
+                title: 'Организаций пока нет',
+                subtitle: 'Создайте первую управляющую компанию',
+                subtitleColor: secondaryColor,
+                action: FilledButton.icon(
+                  onPressed: () => _openForm(context, ref),
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Добавить организацию'),
+                ),
               ),
             );
           }
@@ -176,6 +208,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                             title: 'Организации не найдены',
                             subtitle:
                                 'Попробуйте изменить запрос или сбросить фильтр',
+                            subtitleColor: secondaryColor,
                             action: OutlinedButton(
                               onPressed: () => setState(() {
                                 _searchController.clear();
@@ -278,6 +311,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
     final cs = Theme.of(context).colorScheme;
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
+    final secondaryColor = _secondaryTextColor(context);
 
     return IosGlassCard(
       padding: const EdgeInsets.all(14),
@@ -309,13 +343,13 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                     ),
                     IosStatusPill(
                       label: 'Активных: $activeCount',
-                      color: green,
+                      color: _readablePillColor(context, green),
                       showDot: true,
                     ),
                     if (inactiveCount > 0)
                       IosStatusPill(
                         label: 'Отключено: $inactiveCount',
-                        color: orange,
+                        color: _readablePillColor(context, orange),
                         showDot: true,
                       ),
                   ],
@@ -326,7 +360,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                   style: TextStyle(
                     fontSize: 12.5,
                     height: 1.35,
-                    color: cs.onSurface.withAlpha(155),
+                    color: secondaryColor,
                   ),
                 ),
               ],
@@ -346,6 +380,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
     final searchBar = IosSearchBar(
       controller: _searchController,
       hintText: 'Поиск по названию или ИНН',
+      hintColor: _secondaryTextColor(context),
       onChanged: (_) => setState(() {}),
       onClear: () => setState(() {}),
     );
@@ -412,10 +447,13 @@ class _OrganizationTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
-    final muted = cs.onSurfaceVariant;
+    final muted = isDark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+    Color pillColor(Color c) =>
+        isDark ? c : Color.lerp(c, Colors.black, 0.42)!;
 
     return Material(
       color: Colors.transparent,
@@ -458,14 +496,16 @@ class _OrganizationTile extends StatelessWidget {
                         if (isCurrent)
                           IosStatusPill(
                             label: 'Ваша',
-                            color: green,
+                            color: pillColor(green),
                             showDot: true,
                           ),
                         IosStatusPill(
                           label: org.organizationFunction.shortLabel,
-                          color: organizationFunctionColor(
-                            context,
-                            org.organizationFunction,
+                          color: pillColor(
+                            organizationFunctionColor(
+                              context,
+                              org.organizationFunction,
+                            ),
                           ),
                           icon: organizationFunctionIcon(
                             org.organizationFunction,
@@ -474,7 +514,7 @@ class _OrganizationTile extends StatelessWidget {
                         if (!org.isActive)
                           IosStatusPill(
                             label: 'Отключена',
-                            color: orange,
+                            color: pillColor(orange),
                             showDot: true,
                           ),
                         if (org.inn != null && org.inn!.isNotEmpty)

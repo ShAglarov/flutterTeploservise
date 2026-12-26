@@ -384,12 +384,79 @@ class _OrganizationFormScreenState
     }
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF42424A);
+  }
+
+  Color _hintTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFAEAEB2) : const Color(0xFF5A5A63);
+  }
+
+  Color _readableGreen(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? AppTheme.green(context) : const Color(0xFF146C2E);
+  }
+
+  Color _readableOrange(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? AppTheme.orange(context) : const Color(0xFFB25000);
+  }
+
+  Color _readableFunctionColor(
+    BuildContext context,
+    OrganizationFunction fn,
+  ) {
+    return switch (fn) {
+      OrganizationFunction.uk => AppTheme.accent(context),
+      OrganizationFunction.rso => _readableOrange(context),
+      OrganizationFunction.both => _readableGreen(context),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final screenWidth = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final isCompactHeader = screenWidth < 460 || textScale > 1.15;
+    final stackSaveInBottom = screenWidth < 380 && textScale > 1.15;
+    final canPop = Navigator.canPop(context);
     final isWideCreate = !_isEditing && screenWidth >= 960;
+
+    final saveButton = FilledButton(
+      onPressed: (_isSaving ||
+              (_conflictCtrl != null && !_conflictCtrl!.canSave))
+          ? null
+          : _save,
+      style: FilledButton.styleFrom(
+        minimumSize: Size(
+          stackSaveInBottom ? double.infinity : (isCompactHeader ? 0 : 88),
+          stackSaveInBottom ? 40 : 36,
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: isCompactHeader ? 14 : 16,
+          vertical: 8,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(stackSaveInBottom ? 14 : 18),
+        ),
+      ),
+      child: _isSaving
+          ? Builder(
+              builder: (ctx) => SizedBox(
+                width: 17,
+                height: 17,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: IconTheme.of(ctx).color ?? cs.onPrimary,
+                ),
+              ),
+            )
+          : Text(_isEditing ? 'Сохранить' : 'Создать'),
+    );
 
     return PopScope(
       canPop: false,
@@ -400,87 +467,91 @@ class _OrganizationFormScreenState
       },
       child: Scaffold(
         appBar: AppBar(
-          title: ValueListenableBuilder<bool>(
-            valueListenable: _dirtyNotifier,
-            builder: (context, isDirty, _) {
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _isEditing
-                        ? 'Редактировать организацию'
-                        : 'Новая организация',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    child: isDirty
-                        ? Padding(
-                            padding: const EdgeInsets.only(top: 1),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: BoxDecoration(
-                                    color: accent,
-                                    shape: BoxShape.circle,
+          centerTitle: !isCompactHeader,
+          titleSpacing: isCompactHeader ? (canPop ? 4 : 16) : null,
+          toolbarHeight: isCompactHeader
+              ? (textScale > 1.15
+                  ? kToolbarHeight + 16
+                  : (canPop || _isEditing ? kToolbarHeight + 8 : null))
+              : null,
+          title: Padding(
+            padding: EdgeInsets.only(
+              right: stackSaveInBottom ? 8 : (isCompactHeader ? 12 : 8),
+            ),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _dirtyNotifier,
+              builder: (context, isDirty, _) {
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: isCompactHeader
+                      ? CrossAxisAlignment.start
+                      : CrossAxisAlignment.center,
+                  children: [
+                    Text(
+                      _isEditing
+                          ? 'Редактировать организацию'
+                          : 'Новая организация',
+                      maxLines: isCompactHeader ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: isCompactHeader
+                          ? const TextStyle(height: 1.15)
+                          : null,
+                    ),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: isDirty
+                          ? Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: accent,
+                                      shape: BoxShape.circle,
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  'Есть изменения',
-                                  style: TextStyle(
-                                    color: accent,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    'Есть изменения',
+                                    style: TextStyle(
+                                      color: accent,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          )
-                        : const SizedBox.shrink(),
+                                ],
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          actions: stackSaveInBottom
+              ? null
+              : [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: saveButton,
                   ),
                 ],
-              );
-            },
-          ),
-          actions: [
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: FilledButton(
-                onPressed: (_isSaving ||
-                        (_conflictCtrl != null && !_conflictCtrl!.canSave))
-                    ? null
-                    : _save,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(88, 36),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
+          bottom: stackSaveInBottom
+              ? PreferredSize(
+                  preferredSize: Size.fromHeight(
+                    (40 + (textScale - 1.0) * 18).clamp(48.0, 64.0),
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: saveButton,
                   ),
-                ),
-                child: _isSaving
-                    ? Builder(
-                        builder: (ctx) => SizedBox(
-                          width: 17,
-                          height: 17,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: IconTheme.of(ctx).color ?? cs.onPrimary,
-                          ),
-                        ),
-                      )
-                    : Text(_isEditing ? 'Сохранить' : 'Создать'),
-              ),
-            ),
-          ],
+                )
+              : null,
         ),
         body: Form(
           key: _formKey,
@@ -538,9 +609,14 @@ class _OrganizationFormScreenState
 
   Widget _buildHeroCard(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
+    final secondaryColor = _secondaryTextColor(context);
+    final readableGreen = _readableGreen(context);
+    final readableOrange = _readableOrange(context);
+    final fnPillColor = _readableFunctionColor(context, _organizationFunction);
 
     final heroColor = _isEditing
         ? (_isActive ? green : orange)
@@ -550,6 +626,7 @@ class _OrganizationFormScreenState
       padding: const EdgeInsets.all(16),
       tintColor: _isEditing && !_isActive ? orange : null,
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           IosSquircleIcon(
             icon: Icons.apartment_rounded,
@@ -575,7 +652,9 @@ class _OrganizationFormScreenState
                       style: TextStyle(
                         color: liveName.isNotEmpty
                             ? cs.onSurface
-                            : cs.onSurface.withAlpha(130),
+                            : (isDark
+                                ? const Color(0xFFE5E5EA)
+                                : const Color(0xFF2C2C32)),
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
                         letterSpacing: -0.25,
@@ -589,48 +668,41 @@ class _OrganizationFormScreenState
                         children: [
                           IosStatusPill(
                             label: _isActive ? 'Активна' : 'Отключена',
-                            color: _isActive ? green : orange,
+                            color: _isActive ? readableGreen : readableOrange,
                             showDot: true,
                           ),
                           IosStatusPill(
                             label: _organizationFunction.shortLabel,
-                            color: organizationFunctionColor(
-                              context,
-                              _organizationFunction,
-                            ),
+                            color: fnPillColor,
                             icon: organizationFunctionIcon(
                               _organizationFunction,
                             ),
                           ),
                           IosStatusPill(
                             label: '${widget.organization!.usersCount} сотр.',
-                            color: cs.onSurfaceVariant,
+                            color: secondaryColor,
                             icon: Icons.people_outline_rounded,
                           ),
                         ],
                       )
                     else
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           IosStatusPill(
                             label: _organizationFunction.shortLabel,
-                            color: organizationFunctionColor(
-                              context,
-                              _organizationFunction,
-                            ),
+                            color: fnPillColor,
                             icon: organizationFunctionIcon(
                               _organizationFunction,
                             ),
                           ),
+                          const SizedBox(height: 6),
                           Text(
                             'Новая компания + первый администратор',
                             style: TextStyle(
-                              color: cs.onSurface.withAlpha(150),
+                              color: secondaryColor,
                               fontSize: 13,
-                              height: 1.3,
+                              height: 1.32,
                             ),
                           ),
                         ],
@@ -647,6 +719,7 @@ class _OrganizationFormScreenState
 
   Widget _buildMainInfoSection(BuildContext context) {
     final accent = AppTheme.accent(context);
+    final hintStyle = TextStyle(color: _hintTextColor(context));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -667,8 +740,9 @@ class _OrganizationFormScreenState
                   validator: (v) => (v == null || v.trim().length < 2)
                       ? 'Минимум 2 символа'
                       : null,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: 'ООО «Теплосервис»',
+                    hintStyle: hintStyle,
                   ),
                 ),
               ),
@@ -696,8 +770,9 @@ class _OrganizationFormScreenState
                     if (int.tryParse(s) == null) return 'Только цифры';
                     return null;
                   },
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: '10 или 12 цифр',
+                    hintStyle: hintStyle,
                   ),
                 ),
               ),
@@ -725,8 +800,9 @@ class _OrganizationFormScreenState
                     if (int.tryParse(s) == null) return 'Только цифры';
                     return null;
                   },
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: '13 или 15 цифр',
+                    hintStyle: hintStyle,
                   ),
                 ),
               ),
@@ -740,9 +816,10 @@ class _OrganizationFormScreenState
                   minLines: 3,
                   maxLines: 5,
                   keyboardType: TextInputType.multiline,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: 'Банк, р/с, адрес — для квитанций',
-                    contentPadding: EdgeInsets.symmetric(
+                    hintStyle: hintStyle,
+                    contentPadding: const EdgeInsets.symmetric(
                       horizontal: 15,
                       vertical: 14,
                     ),
@@ -757,6 +834,7 @@ class _OrganizationFormScreenState
   }
 
   Widget _buildFunctionSection(BuildContext context) {
+    final secondaryColor = _secondaryTextColor(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -765,6 +843,10 @@ class _OrganizationFormScreenState
           padding: const EdgeInsets.all(12),
           child: OrganizationFunctionSelector(
             value: _organizationFunction,
+            introColor: secondaryColor,
+            descriptionColor: secondaryColor,
+            descriptionFontSize: 13.0,
+            colorResolver: _readableFunctionColor,
             onChanged: (fn) {
               setState(() => _organizationFunction = fn);
               _conflictCtrl?.markDirty('organization_function');
@@ -816,11 +898,11 @@ class _OrganizationFormScreenState
                           ? 'Сотрудники могут входить в систему'
                           : 'Вход заблокирован для всех сотрудников этой организации',
                       style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.3,
+                        fontSize: 13,
+                        height: 1.32,
                         color: _isActive
-                            ? cs.onSurface.withAlpha(140)
-                            : orange,
+                            ? _secondaryTextColor(context)
+                            : _readableOrange(context),
                       ),
                     ),
                   ],
@@ -881,6 +963,7 @@ class _OrganizationFormScreenState
   Widget _buildFirstAdminSection(BuildContext context) {
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
+    final hintStyle = TextStyle(color: _hintTextColor(context));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -896,8 +979,9 @@ class _OrganizationFormScreenState
                 child: TextFormField(
                   controller: _adminFullNameController,
                   textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: 'Иванов Иван Иванович',
+                    hintStyle: hintStyle,
                   ),
                 ),
               ),
@@ -915,8 +999,9 @@ class _OrganizationFormScreenState
                   validator: (v) => (v == null || v.trim().length < 3)
                       ? 'Минимум 3 символа'
                       : null,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: 'admin_teplo',
+                    hintStyle: hintStyle,
                   ),
                 ),
               ),
@@ -939,8 +1024,9 @@ class _OrganizationFormScreenState
                     }
                     return null;
                   },
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     hintText: 'admin@teploservice.ru',
+                    hintStyle: hintStyle,
                   ),
                 ),
               ),
@@ -964,6 +1050,7 @@ class _OrganizationFormScreenState
                           : null,
                       decoration: InputDecoration(
                         hintText: 'Минимум 8 символов',
+                        hintStyle: hintStyle,
                         suffixIcon: IconButton(
                           tooltip: _obscurePassword
                               ? 'Показать пароль'
@@ -1002,7 +1089,7 @@ class _OrganizationFormScreenState
                             _IosCompactActionChip(
                               icon: Icons.copy_rounded,
                               label: 'Скопировать логин и пароль',
-                              color: AppTheme.green(context),
+                              color: _readableGreen(context),
                               onTap: canCopy ? _copyAdminCredentials : null,
                             ),
                           ],
@@ -1120,8 +1207,11 @@ class _IosGroupedFieldRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
     final red = AppTheme.red(context);
+    final labelColor =
+        isDark ? cs.onSurface.withAlpha(225) : const Color(0xFF2C2C32);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
@@ -1148,7 +1238,7 @@ class _IosGroupedFieldRow extends StatelessWidget {
                         text: TextSpan(
                           text: label,
                           style: TextStyle(
-                            color: cs.onSurface.withAlpha(185),
+                            color: labelColor,
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1202,7 +1292,9 @@ class _IosCompactActionChip extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cs = Theme.of(context).colorScheme;
     final enabled = onTap != null;
-    final effectiveColor = enabled ? color : cs.onSurface.withAlpha(90);
+    final effectiveColor = enabled
+        ? color
+        : cs.onSurface.withAlpha(isDark ? 125 : 120);
 
     return Material(
       color: enabled
