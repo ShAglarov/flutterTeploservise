@@ -471,251 +471,201 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     final d = _dialog;
     final offline = ref.watch(isOfflineProvider);
     final canDraft = widget.canCreate && ref.watch(whatsappDraftsProvider) != null;
-    final maxH = (mq.size.height - mq.viewInsets.bottom) * 0.88;
+    final keyboardOpen = mq.viewInsets.bottom > 0;
+    final availableH = (mq.size.height - mq.viewInsets.bottom - mq.padding.top)
+        .clamp(160.0, 1200.0);
+    final maxH = availableH < 460
+        ? availableH * 0.96
+        : (availableH * 0.90).clamp(360.0, 760.0);
+    final textScale = (mq.textScaler.scale(14) / 14).clamp(1.0, 2.0);
+    final tightVertical = availableH < 480 || (keyboardOpen && availableH < 580);
+    final scrollExtras = tightVertical ||
+        availableH < 640 ||
+        keyboardOpen ||
+        (textScale > 1.15 && availableH < 780);
+    final subtitleText = [
+      if (d?.accountNumber != null && d!.accountNumber!.isNotEmpty)
+        'Л/С ${d.accountNumber}',
+      if (d?.address != null && d!.address!.isNotEmpty) d.address!,
+      if (d?.phoneDisplay != null) d!.phoneDisplay!,
+    ].join(' · ');
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxH.clamp(360.0, 760.0)),
-        child: Container(
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF141923) : cs.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(
-              color: cs.onSurface.withAlpha(isDark ? 30 : 18),
-              width: 0.8,
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Drag handle
-              Padding(
-                padding: const EdgeInsets.only(top: 10, bottom: 4),
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: cs.onSurface.withAlpha(60),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
+    final darkActionBlue = const Color(0xFF7CC4FF);
+    final darkActionGreen = const Color(0xFF4ADE80);
+    final lightActionGreen = const Color(0xFF0B6B60);
+
+    Widget buildHeaderExtras(double sheetWidth) {
+      final stackBannerAction = sheetWidth < 460 || textScale > 1.15;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // ── Подсказка статуса авто-закрытого диалога ──
+          if (d != null && d.state == 'closed')
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
                 ),
-              ),
-              // ── Закреплённая шапка диалога ──
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withAlpha(isDark ? 95 : 130),
+                  borderRadius: BorderRadius.circular(11),
+                ),
                 child: Row(
                   children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: (d?.needsOperator == true
-                                ? AppTheme.orange(context)
-                                : _kDialogWaGreen)
-                            .withAlpha(28),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(
-                        d?.needsOperator == true
-                            ? Icons.support_agent_rounded
-                            : Icons.smart_toy_rounded,
-                        color: d?.needsOperator == true
-                            ? AppTheme.orange(context)
-                            : _kDialogWaGreen,
-                        size: 20,
-                      ),
+                    Icon(
+                      d.botPaused
+                          ? Icons.lock_outline_rounded
+                          : Icons.mark_chat_read_rounded,
+                      size: 16,
+                      color: d.botPaused
+                          ? cs.onSurface.withAlpha(isDark ? 200 : 170)
+                          : (isDark ? darkActionGreen : lightActionGreen),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            d?.contactName?.isNotEmpty == true
-                                ? d!.contactName!
-                                : (d?.phoneDisplay ?? d?.phone ?? 'Диалог'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            [
-                              if (d?.accountNumber != null &&
-                                  d!.accountNumber!.isNotEmpty)
-                                'Л/С ${d.accountNumber}',
-                              if (d?.address != null && d!.address!.isNotEmpty)
-                                d.address!,
-                              if (d?.phoneDisplay != null) d!.phoneDisplay!,
-                            ].join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: cs.onSurface.withAlpha(160),
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        d.botPaused
+                            ? 'Диалог закрыт вручную (бот на паузе).'
+                            : 'Диалог закрыт после уведомления. Если жилец задаст вопрос — бот автоматически ответит и поднимет чат вверх.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurface.withAlpha(isDark ? 210 : 185),
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      onPressed: _load,
-                      tooltip: 'Обновить',
-                      icon: const Icon(Icons.refresh_rounded, size: 20),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      tooltip: 'Закрыть окно',
-                      icon: const Icon(Icons.close_rounded, size: 22),
                     ),
                   ],
                 ),
               ),
+            ),
 
-              // ── Подсказка статуса авто-закрытого диалога ──
-              if (d != null && d.state == 'closed')
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHighest.withAlpha(isDark ? 95 : 130),
-                      borderRadius: BorderRadius.circular(11),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          d.botPaused
-                              ? Icons.lock_outline_rounded
-                              : Icons.mark_chat_read_rounded,
-                          size: 16,
-                          color: d.botPaused
-                              ? cs.onSurface.withAlpha(155)
-                              : _kDialogWaDarkGreen,
+          // ── Быстрые действия оператора ──
+          if (d != null && widget.canCreate)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      avatar: Icon(
+                        d.botPaused
+                            ? Icons.play_arrow_rounded
+                            : Icons.pause_rounded,
+                        size: 17,
+                        color: d.botPaused
+                            ? (isDark ? darkActionGreen : lightActionGreen)
+                            : AppTheme.orange(context),
+                      ),
+                      label: Text(
+                        d.botPaused ? 'Вернуть боту' : 'Пауза бота',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            d.botPaused
-                                ? 'Диалог закрыт вручную (бот на паузе).'
-                                : 'Диалог закрыт после уведомления. Если жилец задаст вопрос — бот автоматически ответит и поднимет чат вверх.',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: cs.onSurface.withAlpha(175),
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      materialTapTargetSize: MaterialTapTargetSize.padded,
+                      onPressed: _busyAction ? null : _toggleBotPaused,
                     ),
-                  ),
-                ),
-
-              // ── Быстрые действия оператора ──
-              if (d != null && widget.canCreate)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
+                    if (d.state != 'closed')
                       ActionChip(
                         avatar: Icon(
-                          d.botPaused
-                              ? Icons.play_arrow_rounded
-                              : Icons.pause_rounded,
-                          size: 15,
-                          color: d.botPaused
-                              ? _kDialogWaGreen
-                              : AppTheme.orange(context),
+                          Icons.check_circle_outline_rounded,
+                          size: 17,
+                          color: isDark
+                              ? darkActionBlue
+                              : AppTheme.accent(context),
                         ),
-                        label: Text(
-                          d.botPaused ? 'Вернуть боту' : 'Пауза бота',
-                          style: const TextStyle(
-                            fontSize: 12,
+                        label: const Text(
+                          'Закрыть диалог',
+                          style: TextStyle(
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _busyAction ? null : _toggleBotPaused,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        onPressed: _busyAction ? null : _closeDialog,
                       ),
-                      if (d.state != 'closed')
-                        ActionChip(
-                          avatar: const Icon(
-                            Icons.check_circle_outline_rounded,
-                            size: 15,
-                          ),
-                          label: const Text(
-                            'Закрыть диалог',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _busyAction ? null : _closeDialog,
+                    if (d.ownerPhoneApplied && d.accountId != null)
+                      ActionChip(
+                        key: const Key('wa_revert_owner_phone_btn'),
+                        avatar: Icon(
+                          Icons.undo_rounded,
+                          size: 17,
+                          color: AppTheme.orange(context),
                         ),
-                      if (d.ownerPhoneApplied && d.accountId != null)
-                        ActionChip(
-                          key: const Key('wa_revert_owner_phone_btn'),
-                          avatar: Icon(
-                            Icons.undo_rounded,
-                            size: 15,
-                            color: AppTheme.orange(context),
+                        label: Text(
+                          d.previousAccountPhoneDisplay != null &&
+                                  d.previousAccountPhoneDisplay!.isNotEmpty
+                              ? 'Откатить к ${d.previousAccountPhoneDisplay}'
+                              : 'Откатить замену номера',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
                           ),
-                          label: Text(
-                            d.previousAccountPhoneDisplay != null &&
-                                    d.previousAccountPhoneDisplay!.isNotEmpty
-                                ? 'Откатить к ${d.previousAccountPhoneDisplay}'
-                                : 'Откатить замену номера',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _busyAction ? null : _revertOwnerPhone,
                         ),
-                    ],
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        onPressed: _busyAction ? null : _revertOwnerPhone,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+
+          // ── Баннер автоматически собранных данных досье ──
+          if (d != null && d.collectedFields.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Container(
+                key: const Key('wa_collected_dossier_banner'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: _kDialogWaGreen.withAlpha(22),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: _kDialogWaGreen.withAlpha(110),
+                    width: 0.9,
                   ),
                 ),
-
-              // ── Баннер автоматически собранных данных досье ──
-              if (d != null && d.collectedFields.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Container(
-                    key: const Key('wa_collected_dossier_banner'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _kDialogWaGreen.withAlpha(22),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: _kDialogWaGreen.withAlpha(110),
-                        width: 0.9,
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
                       children: [
                         Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(
+                            Icon(
                               Icons.badge_rounded,
-                              color: _kDialogWaDarkGreen,
+                              color: isDark ? darkActionGreen : lightActionGreen,
                               size: 18,
                             ),
                             const SizedBox(width: 8),
-                            const Expanded(
+                            const Flexible(
                               child: Text(
                                 'Автозаполнено ботом в досье',
                                 style: TextStyle(
@@ -724,86 +674,95 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                                 ),
                               ),
                             ),
-                            if (d.accountId != null)
-                              TextButton.icon(
-                                key: const Key('wa_open_dossier_btn'),
-                                onPressed: () => Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) => ResidentDossierScreen(
-                                      accountId: d.accountId!,
-                                      accountTitle: d.accountNumber != null
-                                          ? 'Л/С ${d.accountNumber}'
-                                          : d.contactName,
-                                    ),
-                                  ),
-                                ),
-                                icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                                label: const Text(
-                                  'Открыть досье',
-                                  style: TextStyle(fontSize: 11.5),
-                                ),
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
-                                  ),
+                          ],
+                        ),
+                        if (d.accountId != null)
+                          TextButton.icon(
+                            key: const Key('wa_open_dossier_btn'),
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => ResidentDossierScreen(
+                                  accountId: d.accountId!,
+                                  accountTitle: d.accountNumber != null
+                                      ? 'Л/С ${d.accountNumber}'
+                                      : d.contactName,
                                 ),
                               ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: [
-                            for (final entry in d.collectedFields.entries)
-                              if (!const {'last_name', 'first_name', 'middle_name'}
-                                  .contains(entry.key))
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: cs.surface.withAlpha(185),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    '${_collectedFieldLabels[entry.key] ?? entry.key}: ${entry.value}',
-                                    style: const TextStyle(fontSize: 11),
-                                  ),
-                                ),
-                          ],
-                        ),
+                            ),
+                            icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                            label: const Text(
+                              'Открыть досье',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                            style: TextButton.styleFrom(
+                              foregroundColor: isDark ? darkActionBlue : null,
+                              minimumSize: const Size(0, 40),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final entry in d.collectedFields.entries)
+                          if (!const {'last_name', 'first_name', 'middle_name'}
+                              .contains(entry.key))
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cs.surface.withAlpha(185),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                '${_collectedFieldLabels[entry.key] ?? entry.key}: ${entry.value}',
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          // ── Баннер извлечённого номера собственника ──
+          if (d != null && d.hasPendingOwnerPhone)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTheme.orange(context).withAlpha(24),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: AppTheme.orange(context).withAlpha(110),
+                    width: 0.9,
                   ),
                 ),
-
-              // ── Баннер извлечённого номера собственника ──
-              if (d != null && d.hasPendingOwnerPhone)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppTheme.orange(context).withAlpha(24),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: AppTheme.orange(context).withAlpha(110),
-                        width: 0.9,
-                      ),
-                    ),
-                    child: Row(
+                child: Builder(
+                  builder: (context) {
+                    final ownerInfo = Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          Icons.contact_phone_rounded,
-                          color: AppTheme.orange(context),
-                          size: 20,
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.contact_phone_rounded,
+                            color: AppTheme.orange(context),
+                            size: 20,
+                          ),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -813,181 +772,437 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                               Text(
                                 'Номер собственника: ${d.extractedOwnerPhoneDisplay ?? d.extractedOwnerPhone}',
                                 style: const TextStyle(
-                                  fontSize: 13,
+                                  fontSize: 13.5,
                                   fontWeight: FontWeight.w700,
+                                  height: 1.3,
                                 ),
                               ),
                               if (d.extractedOwnerNote != null &&
-                                  d.extractedOwnerNote!.isNotEmpty)
+                                  d.extractedOwnerNote!.isNotEmpty) ...[
+                                const SizedBox(height: 3),
                                 Text(
                                   d.extractedOwnerNote!,
-                                  maxLines: 2,
+                                  maxLines: stackBannerAction ? 3 : 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: cs.onSurface.withAlpha(170),
+                                    fontSize: 12,
+                                    height: 1.35,
+                                    color: cs.onSurface.withAlpha(
+                                      isDark ? 210 : 185,
+                                    ),
                                   ),
                                 ),
+                              ],
                             ],
                           ),
                         ),
-                        if (widget.canCreate && d.accountId != null) ...[
-                          const SizedBox(width: 8),
-                          FilledButton(
+                      ],
+                    );
+
+                    final applyBtn = widget.canCreate && d.accountId != null
+                        ? FilledButton(
                             key: const Key('wa_apply_owner_phone_btn'),
                             onPressed: _busyAction ? null : _applyOwnerPhone,
                             style: FilledButton.styleFrom(
                               backgroundColor: _kDialogWaDarkGreen,
                               foregroundColor: Colors.white,
-                              visualDensity: VisualDensity.compact,
+                              minimumSize: const Size(0, 44),
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                            ),
-                            child: const Text(
-                              'Подставить в Л/С',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-
-              Divider(height: 1, color: cs.onSurface.withAlpha(22)),
-
-              // ── Лента сообщений ──
-              Flexible(
-                child: _loading
-                    ? const Padding(
-                        padding: EdgeInsets.all(32),
-                        child: Center(child: CircularProgressIndicator()),
-                      )
-                    : _error != null
-                        ? Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Center(
-                              child: Text(
-                                _error!,
-                                style: TextStyle(color: AppTheme.red(context)),
-                              ),
-                            ),
-                          )
-                        : (d == null || d.messages.isEmpty)
-                            ? Padding(
-                                padding: const EdgeInsets.all(32),
-                                child: Center(
-                                  child: Text(
-                                    'Сообщений пока нет',
-                                    style: TextStyle(
-                                      color: cs.onSurface.withAlpha(140),
-                                    ),
-                                  ),
-                                ),
-                              )
-                            : ListView.builder(
-                                controller: _scrollCtrl,
-                                padding: const EdgeInsets.fromLTRB(
-                                  14,
-                                  12,
-                                  14,
-                                  12,
-                                ),
-                                itemCount: d.messages.length,
-                                itemBuilder: (_, idx) {
-                                  final m = d.messages[idx];
-                                  return _buildBubble(context, m, isDark);
-                                },
-                              ),
-              ),
-
-              // ── Закреплённое поле ручного ответа оператора ──
-              if (widget.canCreate) ...[
-                Divider(height: 1, color: cs.onSurface.withAlpha(22)),
-                if (_replySource(d) case final source? when _error == null)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: IncidentAiReplyButton.whatsapp(
-                        source: source,
-                        controller: _replyCtrl,
-                        enabled: !_sending && !_busyAction,
-                      ),
-                    ),
-                  ),
-                SafeArea(
-                  top: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            key: const Key('wa_dialog_reply_input'),
-                            controller: _replyCtrl,
-                            minLines: 1,
-                            maxLines: 4,
-                            textInputAction: TextInputAction.send,
-                            onChanged: (_) => _replyRevision++,
-                            onSubmitted: (_) => _sendReply(),
-                            decoration: InputDecoration(
-                              hintText: 'Написать абоненту от имени оператора...',
-                              isDense: true,
-                              filled: true,
-                              fillColor: cs.surfaceContainerHighest
-                                  .withAlpha(isDark ? 95 : 130),
-                              contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 14,
                                 vertical: 10,
                               ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(18),
-                                borderSide: BorderSide.none,
+                              tapTargetSize: MaterialTapTargetSize.padded,
+                            ),
+                            child: const Text(
+                              'Подставить в Л/С',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
+                          )
+                        : null;
+
+                    if (stackBannerAction) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ownerInfo,
+                          if (applyBtn != null) ...[
+                            const SizedBox(height: 10),
+                            applyBtn,
+                          ],
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: ownerInfo),
+                        if (applyBtn != null) ...[
+                          const SizedBox(width: 12),
+                          applyBtn,
+                        ],
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxH),
+        child: LayoutBuilder(
+          builder: (context, sheetConstraints) {
+            final sheetWidth = sheetConstraints.maxWidth.isFinite
+                ? sheetConstraints.maxWidth
+                : mq.size.width;
+            final narrowHeader = sheetWidth < 420 && !tightVertical;
+            final headerExtras = buildHeaderExtras(sheetWidth);
+            final hasExtras = d != null &&
+                (d.state == 'closed' ||
+                    widget.canCreate ||
+                    d.collectedFields.isNotEmpty ||
+                    d.hasPendingOwnerPhone);
+
+            return Container(
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF141923) : cs.surface,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(24),
+                ),
+                border: Border.all(
+                  color: cs.onSurface.withAlpha(isDark ? 30 : 18),
+                  width: 0.8,
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Drag handle
+                  Padding(
+                    padding: EdgeInsets.only(
+                      top: tightVertical ? 6 : 10,
+                      bottom: tightVertical ? 2 : 4,
+                    ),
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: cs.onSurface.withAlpha(isDark ? 95 : 65),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+                  // ── Закреплённая шапка диалога ──
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      tightVertical ? 2 : 4,
+                      8,
+                      narrowHeader ? 2 : (tightVertical ? 4 : 8),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: tightVertical ? 34 : 38,
+                          height: tightVertical ? 34 : 38,
+                          decoration: BoxDecoration(
+                            color: (d?.needsOperator == true
+                                    ? AppTheme.orange(context)
+                                    : _kDialogWaGreen)
+                                .withAlpha(28),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            d?.needsOperator == true
+                                ? Icons.support_agent_rounded
+                                : Icons.smart_toy_rounded,
+                            color: d?.needsOperator == true
+                                ? AppTheme.orange(context)
+                                : _kDialogWaGreen,
+                            size: 20,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        if (canDraft)
-                          IconButton(
-                            key: const Key('wa_reply_draft_btn'),
-                            tooltip: 'Сохранить черновик ответа',
-                            onPressed: _sending ? null : _saveReplyDraft,
-                            icon: const Icon(Icons.save_outlined),
-                          ),
-                        if (!offline) FilledButton(
-                          key: const Key('wa_dialog_reply_send_btn'),
-                          onPressed: _sending ? null : _sendReply,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _kDialogWaDarkGreen,
-                            foregroundColor: Colors.white,
-                            shape: const CircleBorder(),
-                            padding: const EdgeInsets.all(12),
-                          ),
-                          child: _sending
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                d?.contactName?.isNotEmpty == true
+                                    ? d!.contactName!
+                                    : (d?.phoneDisplay ?? d?.phone ?? 'Диалог'),
+                                maxLines: tightVertical ? 1 : 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (!narrowHeader && subtitleText.isNotEmpty)
+                                Text(
+                                  subtitleText,
+                                  maxLines: tightVertical ? 1 : 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: cs.onSurface.withAlpha(
+                                      isDark ? 200 : 175,
+                                    ),
                                   ),
-                                )
-                              : const Icon(Icons.send_rounded, size: 18),
+                                ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: _load,
+                          tooltip: 'Обновить',
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(
+                            Icons.refresh_rounded,
+                            size: 20,
+                            color: cs.onSurface.withAlpha(isDark ? 225 : 200),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          tooltip: 'Закрыть окно',
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 22,
+                            color: cs.onSurface.withAlpha(isDark ? 225 : 200),
+                          ),
                         ),
                       ],
                     ),
                   ),
-                ),
-              ],
-            ],
-          ),
+                  if (narrowHeader && subtitleText.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          subtitleText,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.3,
+                            color: cs.onSurface.withAlpha(isDark ? 200 : 175),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  if (!scrollExtras && hasExtras) headerExtras,
+
+                  Divider(height: 1, color: cs.onSurface.withAlpha(22)),
+
+                  // ── Лента сообщений ──
+                  Flexible(
+                    child: CustomScrollView(
+                      controller: _scrollCtrl,
+                      slivers: [
+                        if (scrollExtras && hasExtras)
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: headerExtras,
+                            ),
+                          ),
+                        if (_loading)
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.all(tightVertical ? 24 : 32),
+                              child: const Center(
+                                child: CircularProgressIndicator(),
+                              ),
+                            ),
+                          )
+                        else if (_error != null)
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.all(tightVertical ? 20 : 24),
+                              child: Center(
+                                child: Text(
+                                  _error!,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: AppTheme.red(context),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        else if (d == null || d.messages.isEmpty)
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.all(tightVertical ? 24 : 32),
+                              child: Center(
+                                child: Text(
+                                  'Сообщений пока нет',
+                                  style: TextStyle(
+                                    color: cs.onSurface.withAlpha(
+                                      isDark ? 180 : 155,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              14,
+                              tightVertical ? 10 : 12,
+                              14,
+                              tightVertical ? 10 : 12,
+                            ),
+                            sliver: SliverList.builder(
+                              itemCount: d.messages.length,
+                              itemBuilder: (_, idx) => _buildBubble(
+                                context,
+                                d.messages[idx],
+                                isDark,
+                                sheetWidth,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+
+                  // ── Закреплённое поле ручного ответа оператора ──
+                  if (widget.canCreate) ...[
+                    Divider(height: 1, color: cs.onSurface.withAlpha(22)),
+                    if (_replySource(d) case final source? when _error == null)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: isDark
+                              ? Theme(
+                                  data: Theme.of(context).copyWith(
+                                    textButtonTheme: TextButtonThemeData(
+                                      style: ButtonStyle(
+                                        foregroundColor:
+                                            WidgetStateProperty.resolveWith(
+                                          (states) => states.contains(
+                                                  WidgetState.disabled)
+                                              ? cs.onSurface.withAlpha(97)
+                                              : darkActionBlue,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  child: IncidentAiReplyButton.whatsapp(
+                                    source: source,
+                                    controller: _replyCtrl,
+                                    enabled: !_sending && !_busyAction,
+                                  ),
+                                )
+                              : IncidentAiReplyButton.whatsapp(
+                                  source: source,
+                                  controller: _replyCtrl,
+                                  enabled: !_sending && !_busyAction,
+                                ),
+                        ),
+                      ),
+                    SafeArea(
+                      top: false,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          12,
+                          tightVertical ? 4 : 8,
+                          12,
+                          tightVertical ? 6 : 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const Key('wa_dialog_reply_input'),
+                                controller: _replyCtrl,
+                                minLines: 1,
+                                maxLines: tightVertical ? 2 : 4,
+                                textInputAction: TextInputAction.send,
+                                onChanged: (_) => _replyRevision++,
+                                onSubmitted: (_) => _sendReply(),
+                                decoration: InputDecoration(
+                                  hintText:
+                                      'Написать абоненту от имени оператора...',
+                                  hintMaxLines: tightVertical ? 1 : 2,
+                                  isDense: true,
+                                  filled: true,
+                                  fillColor: cs.surfaceContainerHighest
+                                      .withAlpha(isDark ? 95 : 130),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 10,
+                                  ),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            if (canDraft)
+                              IconButton(
+                                key: const Key('wa_reply_draft_btn'),
+                                tooltip: 'Сохранить черновик ответа',
+                                constraints: const BoxConstraints(
+                                  minWidth: 44,
+                                  minHeight: 44,
+                                ),
+                                onPressed: _sending ? null : _saveReplyDraft,
+                                icon: const Icon(Icons.save_outlined),
+                              ),
+                            if (!offline)
+                              FilledButton(
+                                key: const Key('wa_dialog_reply_send_btn'),
+                                onPressed: _sending ? null : _sendReply,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: _kDialogWaDarkGreen,
+                                  foregroundColor: Colors.white,
+                                  shape: const CircleBorder(),
+                                  minimumSize: const Size(44, 44),
+                                  padding: const EdgeInsets.all(12),
+                                ),
+                                child: _sending
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(Icons.send_rounded, size: 18),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -1021,6 +1236,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     BuildContext context,
     WhatsappDialogMessage m,
     bool isDark,
+    double sheetWidth,
   ) {
     final cs = Theme.of(context).colorScheme;
     final incoming = m.isIncoming;
@@ -1043,10 +1259,10 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
             ? AppTheme.accent(context).withAlpha(isDark ? 55 : 28)
             : _kDialogWaGreen.withAlpha(isDark ? 45 : 30));
     final borderColor = incoming
-        ? cs.onSurface.withAlpha(24)
+        ? cs.onSurface.withAlpha(isDark ? 42 : 26)
         : (m.senderType == 'operator'
-            ? AppTheme.accent(context).withAlpha(90)
-            : _kDialogWaGreen.withAlpha(85));
+            ? AppTheme.accent(context).withAlpha(isDark ? 115 : 90)
+            : _kDialogWaGreen.withAlpha(isDark ? 105 : 85));
 
     final statusIcon = incoming
         ? null
@@ -1057,13 +1273,37 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
             _ => Icons.schedule_rounded,
           };
 
+    final metaColor = cs.onSurface.withAlpha(isDark ? 208 : 185);
+    final roleColor = incoming
+        ? cs.onSurface.withAlpha(isDark ? 228 : 200)
+        : (m.senderType == 'operator'
+            ? (isDark ? const Color(0xFF7CC4FF) : AppTheme.accent(context))
+            : (isDark ? const Color(0xFF4ADE80) : const Color(0xFF0B6B60)));
+    final statusColor = m.deliveryStatus == 'failed'
+        ? AppTheme.red(context)
+        : (m.deliveryStatus == 'sent'
+            ? (isDark
+                ? const Color(0xFF93C5FD)
+                : (m.senderType == 'operator'
+                    ? AppTheme.accent(context)
+                    : const Color(0xFF0B6B60)))
+            : metaColor);
+    final showCopy = !preparing && m.text.trim().isNotEmpty;
+    final bubbleMaxWidth = ((sheetWidth - 28) * (sheetWidth < 460 ? 0.90 : 0.78))
+        .clamp(200.0, 480.0);
+
     return Align(
       alignment: incoming ? Alignment.centerLeft : Alignment.centerRight,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
+        constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
         child: Container(
           margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            showCopy ? 2 : 8,
+            showCopy ? 4 : 12,
+            10,
+          ),
           decoration: BoxDecoration(
             color: bgColor,
             borderRadius: BorderRadius.only(
@@ -1079,95 +1319,123 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
             children: [
               Row(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Flexible(
-                    child: Text(
-                      roleLabel,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: incoming
-                            ? cs.onSurface.withAlpha(155)
-                            : (m.senderType == 'operator'
-                                ? AppTheme.accent(context)
-                                : (isDark
-                                    ? const Color(0xFF4ADE80)
-                                    : _kDialogWaDarkGreen)),
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        top: showCopy ? 4 : 0,
+                        bottom: showCopy ? 2 : 0,
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    _formatTime(m.createdAt),
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: cs.onSurface.withAlpha(125),
-                    ),
-                  ),
-                  if (statusIcon != null) ...[
-                    const SizedBox(width: 4),
-                    Tooltip(
-                      message: switch (m.deliveryStatus) {
-                        'sent' => 'Отправлено',
-                        'failed' => 'Ошибка отправки',
-                        'superseded' => 'Отправка отменена',
-                        'queued' when preparing => 'Ещё не отправлено',
-                        'sending' => 'Отправляется...',
-                        _ => 'В очереди на отправку',
-                      },
-                      child: Icon(
-                        statusIcon,
-                        size: 12,
-                        color: m.deliveryStatus == 'failed'
-                            ? AppTheme.red(context)
-                            : cs.onSurface.withAlpha(140),
-                      ),
-                    ),
-                  ],
-                  if (!preparing && m.text.trim().isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: 'Копировать сообщение',
-                      child: InkWell(
-                        key: Key('wa_msg_copy_btn_${m.id}'),
-                        onTap: () => _copyMessage(m.text),
-                        borderRadius: BorderRadius.circular(8),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.copy_rounded,
-                            size: 13,
-                            color: cs.onSurface.withAlpha(145),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            roleLabel,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: roleColor,
+                            ),
                           ),
-                        ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _formatTime(m.createdAt),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: metaColor,
+                                ),
+                              ),
+                              if (statusIcon != null) ...[
+                                const SizedBox(width: 4),
+                                Tooltip(
+                                  message: switch (m.deliveryStatus) {
+                                    'sent' => 'Отправлено',
+                                    'failed' => 'Ошибка отправки',
+                                    'superseded' => 'Отправка отменена',
+                                    'queued' when preparing =>
+                                      'Ещё не отправлено',
+                                    'sending' => 'Отправляется...',
+                                    _ => 'В очереди на отправку',
+                                  },
+                                  child: Icon(
+                                    statusIcon,
+                                    size: 15,
+                                    color: statusColor,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (showCopy) ...[
+                    const SizedBox(width: 2),
+                    IconButton(
+                      key: Key('wa_msg_copy_btn_${m.id}'),
+                      tooltip: 'Копировать сообщение',
+                      onPressed: () => _copyMessage(m.text),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 44,
+                        minHeight: 44,
+                      ),
+                      style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.padded,
+                      ),
+                      icon: Icon(
+                        Icons.copy_rounded,
+                        size: 16,
+                        color: metaColor,
                       ),
                     ),
                   ],
                 ],
               ),
-              const SizedBox(height: 3),
-              if (preparing)
-                Text(
-                  m.intent == 'pulse_generating'
-                      ? 'Ответ готовится. Текст ещё может измениться.'
-                      : 'В очереди на подготовку. Ответ ещё не отправлен.',
-                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-                )
-              else
-                SelectableText(
-                  m.text,
-                  style: const TextStyle(fontSize: 13, height: 1.35),
+              Padding(
+                padding: EdgeInsets.only(
+                  top: showCopy ? 0 : 4,
+                  right: showCopy ? 8 : 0,
                 ),
-              if (m.errorMessage != null && m.errorMessage!.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  m.errorMessage!,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AppTheme.red(context),
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (preparing)
+                      Text(
+                        m.intent == 'pulse_generating'
+                            ? 'Ответ готовится. Текст ещё может измениться.'
+                            : 'В очереди на подготовку. Ответ ещё не отправлен.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      )
+                    else
+                      SelectableText(
+                        m.text,
+                        style: const TextStyle(fontSize: 13.5, height: 1.38),
+                      ),
+                    if (m.errorMessage != null &&
+                        m.errorMessage!.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        m.errorMessage!,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppTheme.red(context),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
+              ),
             ],
           ),
         ),

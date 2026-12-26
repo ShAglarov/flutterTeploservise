@@ -113,10 +113,14 @@ class WhatsappGroupPulseStatus extends StatelessWidget {
       'enabled' => 'Включён',
       _ => 'Статус неизвестен',
     };
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final color = switch (status) {
+      'browser_off' when g.pulseHourlyWaiting =>
+        cs.onSurface.withAlpha(isDark ? 215 : 195),
       'worker_off' || 'no_access' || 'browser_off' || 'failed' => cs.error,
-      'dry_run' || 'bot_paused' => AppTheme.orange(context),
-      'sent' => AppTheme.green(context),
+      'dry_run' || 'bot_paused' =>
+        isDark ? AppTheme.orange(context) : const Color(0xFFB45309),
+      'sent' => isDark ? const Color(0xFF4ADE80) : const Color(0xFF0B6B60),
       _ => disabled ? cs.onSurfaceVariant : cs.primary,
     };
     final next = g.pulseHourlyNextAt?.toLocal();
@@ -134,18 +138,33 @@ class WhatsappGroupPulseStatus extends StatelessWidget {
         '${status == 'due' || status == 'processing' ? 'Граница часа' : 'Следующая проверка'}: ${_groupPulseTime.format(next)}',
       if (last != null) 'Последний ответ подготовлен ${_groupPulseTime.format(last)}',
     ];
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            g.pulseHourlyWaiting ? 'Авто · $label' : 'Pulse AI · $label',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: color),
-          ),
-          for (final detail in details)
-            Text(detail, style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant)),
-        ],
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              g.pulseHourlyWaiting ? 'Авто · $label' : 'Pulse AI · $label',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 12.5,
+                color: color,
+              ),
+            ),
+            if (details.isNotEmpty) const SizedBox(height: 2),
+            for (final detail in details)
+              Text(
+                detail,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.35,
+                  color: cs.onSurface.withAlpha(isDark ? 205 : 185),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -346,7 +365,15 @@ class _WhatsappGroupSettingsSheetState
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final mq = MediaQuery.of(context);
+    final bottomInset = mq.viewInsets.bottom;
+    final textScale = (mq.textScaler.scale(14) / 14).clamp(1.0, 2.0);
+    final warnClr = isDark ? AppTheme.orange(context) : const Color(0xFFB45309);
+    final groupJid = widget.group.groupJid.trim();
+    final subtitleText = [
+      'Участников: ${widget.group.participantsCount}',
+      if (groupJid.isNotEmpty) groupJid,
+    ].join(' · ');
 
     final uniqueLocations = <Map<String, dynamic>>[];
     final locationIds = <int>{};
@@ -362,215 +389,323 @@ class _WhatsappGroupSettingsSheetState
             ? _savedLocationId
             : null;
 
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.only(bottom: bottomInset),
-        child: Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.88,
-          ),
-          decoration: BoxDecoration(
-            color: cs.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: cs.onSurface.withAlpha(45),
-                  borderRadius: BorderRadius.circular(2),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final sheetWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : mq.size.width;
+        final availableH = (constraints.maxHeight.isFinite
+                ? constraints.maxHeight - bottomInset
+                : mq.size.height - bottomInset - mq.padding.top)
+            .clamp(160.0, 1200.0);
+        final tightVertical =
+            availableH < 460 || (bottomInset > 0 && availableH < 560);
+        final maxSheetH = tightVertical
+            ? availableH * 0.96
+            : (availableH * 0.88).clamp(320.0, 820.0);
+        final fullWidthSubtitle =
+            groupJid.isNotEmpty && (sheetWidth < 420 || textScale > 1.15);
+
+        return Padding(
+          padding: EdgeInsets.only(bottom: bottomInset),
+          child: Container(
+            constraints: BoxConstraints(maxHeight: maxSheetH),
+            decoration: BoxDecoration(
+              color: cs.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(height: tightVertical ? 6 : 10),
+                Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: cs.onSurface.withAlpha(isDark ? 85 : 55),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 10, 8),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: _kGroupWaGreen.withAlpha(28),
-                        borderRadius: BorderRadius.circular(10),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    tightVertical ? 8 : 12,
+                    8,
+                    fullWidthSubtitle ? 2 : 8,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: _kGroupWaGreen.withAlpha(28),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          Icons.groups_rounded,
+                          color: isDark
+                              ? const Color(0xFF4ADE80)
+                              : const Color(0xFF0B6B60),
+                          size: 20,
+                        ),
                       ),
-                      child: const Icon(
-                        Icons.groups_rounded,
-                        color: _kGroupWaDarkGreen,
-                        size: 20,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.group.subject,
+                              maxLines: tightVertical ? 1 : 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            if (!fullWidthSubtitle)
+                              Text(
+                                subtitleText,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurface
+                                      .withAlpha(isDark ? 195 : 175),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Закрыть',
+                        constraints: const BoxConstraints(
+                          minWidth: 44,
+                          minHeight: 44,
+                        ),
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                if (fullWidthSubtitle)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        subtitleText,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.3,
+                          color: cs.onSurface.withAlpha(isDark ? 195 : 175),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
+                  ),
+                const Divider(height: 1),
+                Flexible(
+                  child: SafeArea(
+                    top: false,
+                    bottom: bottomInset == 0,
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            widget.group.subject,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            'Участников: ${widget.group.participantsCount} · ${widget.group.groupJid}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: cs.onSurface.withAlpha(140),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (widget.group.announceOnly) ...[
-                        Container(
-                          key: const Key('wa_group_sheet_announce_warning'),
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: AppTheme.orange(context).withAlpha(24),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: AppTheme.orange(context).withAlpha(95),
-                            ),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(
-                                Icons.admin_panel_settings_outlined,
-                                size: 18,
-                                color: AppTheme.orange(context),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'В этой группе писать могут только администраторы. Назначьте номер бота администратором группы, иначе он не сможет отвечать и напоминать правила.',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppTheme.orange(context),
-                                  ),
+                          if (widget.group.announceOnly) ...[
+                            Container(
+                              key: const Key('wa_group_sheet_announce_warning'),
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppTheme.orange(context).withAlpha(24),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: AppTheme.orange(context).withAlpha(95),
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-                      if (_error != null) ...[
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: AppTheme.red(context).withAlpha(22),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            _error!,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AppTheme.red(context),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    Icons.admin_panel_settings_outlined,
+                                    size: 18,
+                                    color: warnClr,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'В этой группе писать могут только администраторы. Назначьте номер бота администратором группы, иначе он не сможет отвечать и напоминать правила.',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: warnClr,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                      ],
-                      IosGlassCard(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
-                        child: Column(
-                          children: [
-                            SwitchListTile.adaptive(
-                              key: const Key('wa_group_sheet_monitoring_switch'),
-                              contentPadding: EdgeInsets.zero,
-                              activeTrackColor: _kGroupWaGreen,
-                              title: const Text(
-                                'Мониторинг группы 24/7',
+                            const SizedBox(height: 10),
+                          ],
+                          if (_error != null) ...[
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppTheme.red(context).withAlpha(22),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                _error!,
                                 style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
+                                  color: AppTheme.red(context),
                                 ),
                               ),
-                              subtitle: Text(
-                                widget.group.pulseHourlyEnabled == null
-                                    ? 'Бот круглосуточно читает сообщения в этой группе'
-                                    : 'Нужен для ответов бота, обработки жалоб и антиспама.',
-                                style: const TextStyle(fontSize: 11.5),
-                              ),
-                              value: _monitoringEnabled,
-                              onChanged: _saving ? null : _changeMonitoring,
                             ),
-                            if (widget.group.pulseHourlyEnabled != null) ...[
-                              const Divider(height: 1),
-                              SwitchListTile.adaptive(
-                                key: const Key('wa_group_sheet_pulse_switch'),
-                                contentPadding: EdgeInsets.zero,
-                                activeTrackColor: _kGroupWaGreen,
-                                title: const Text(
-                                  'Pulse AI в группах',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
+                            const SizedBox(height: 10),
+                          ],
+                          IosGlassCard(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                SwitchListTile.adaptive(
+                                  key: const Key(
+                                      'wa_group_sheet_monitoring_switch'),
+                                  contentPadding: EdgeInsets.zero,
+                                  activeTrackColor: _kGroupWaGreen,
+                                  title: const Text(
+                                    'Мониторинг группы 24/7',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
+                                  subtitle: Text(
+                                    widget.group.pulseHourlyEnabled == null
+                                        ? 'Бот круглосуточно читает сообщения в этой группе'
+                                        : 'Нужен для ответов бота, обработки жалоб и антиспама.',
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                  value: _monitoringEnabled,
+                                  onChanged: _saving ? null : _changeMonitoring,
                                 ),
-                                subtitle: Text(
-                                  !_monitoringEnabled
-                                      ? 'Сначала включите мониторинг группы 24/7.'
-                                      : _pulseAutomatic
-                                          ? 'Автоматически, когда бот включён и доступен Pulse AI.'
-                                          : 'Настройка действует только для этой группы.',
-                                  style: const TextStyle(fontSize: 11.5),
-                                ),
-                                value: _pulseHourlyEnabled,
-                                onChanged: _monitoringEnabled && !_saving
-                                    ? _changePulseHourly
-                                    : null,
-                              ),
-                              if (_monitoringEnabled && _pulseAutomatic && !_pulseHourlyEnabled)
-                                TextButton(
-                                  onPressed: _saving ? null : () => _changePulseHourly(false),
-                                  child: const Text('Отключить автозапуск Pulse AI'),
-                                )
-                              else if (_monitoringEnabled && widget.group.pulseHourlyStatus != null)
-                                Text(
-                                  _pulseHourlyEnabled
-                                      ? 'Упомяните бота через @ или напишите «Пульс, …». На прямые вопросы бот отвечает сразу. Для остальных раз в час публикует один ответ с @упоминаниями.'
-                                      : 'Если бот включён, на @упоминание или прямой вопрос сразу ответит встроенный бот. Для общего ответа раз в час включите Pulse AI.',
-                                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-                                ),
-                              if (_monitoringEnabled == widget.group.monitoringEnabled &&
-                                  widget.group.pulseHourlyChange(_pulseChoice) == null)
-                                WhatsappGroupPulseStatus(group: widget.group)
-                              else
-                                const Text(
-                                  'Изменения вступят в силу после сохранения.',
-                                  style: TextStyle(fontSize: 11.5),
-                                ),
-                            ],
-                            const Divider(height: 1),
+                                if (widget.group.pulseHourlyEnabled != null) ...[
+                                  const Divider(height: 1),
+                                  SwitchListTile.adaptive(
+                                    key: const Key(
+                                        'wa_group_sheet_pulse_switch'),
+                                    contentPadding: EdgeInsets.zero,
+                                    activeTrackColor: _kGroupWaGreen,
+                                    title: const Text(
+                                      'Pulse AI в группах',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      !_monitoringEnabled
+                                          ? 'Сначала включите мониторинг группы 24/7.'
+                                          : _pulseAutomatic
+                                              ? 'Автоматически, когда бот включён и доступен Pulse AI.'
+                                              : 'Настройка действует только для этой группы.',
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                    value: _pulseHourlyEnabled,
+                                    onChanged: _monitoringEnabled && !_saving
+                                        ? _changePulseHourly
+                                        : null,
+                                  ),
+                                  Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: cs.surfaceContainerHighest
+                                          .withAlpha(isDark ? 75 : 95),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: cs.onSurface
+                                            .withAlpha(isDark ? 28 : 20),
+                                        width: 0.8,
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        if (_monitoringEnabled &&
+                                            _pulseAutomatic &&
+                                            !_pulseHourlyEnabled)
+                                          TextButton(
+                                            style: TextButton.styleFrom(
+                                              padding: EdgeInsets.zero,
+                                              alignment: Alignment.centerLeft,
+                                            ),
+                                            onPressed: _saving
+                                                ? null
+                                                : () =>
+                                                    _changePulseHourly(false),
+                                            child: const Text(
+                                              'Отключить автозапуск Pulse AI',
+                                            ),
+                                          )
+                                        else if (_monitoringEnabled &&
+                                            widget.group.pulseHourlyStatus !=
+                                                null)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                                bottom: 4),
+                                            child: Text(
+                                              _pulseHourlyEnabled
+                                                  ? 'Упомяните бота через @ или напишите «Пульс, …». На прямые вопросы бот отвечает сразу. Для остальных раз в час публикует один ответ с @упоминаниями.'
+                                                  : 'Если бот включён, на @упоминание или прямой вопрос сразу ответит встроенный бот. Для общего ответа раз в час включите Pulse AI.',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                height: 1.35,
+                                                color: cs.onSurface.withAlpha(
+                                                    isDark ? 205 : 185),
+                                              ),
+                                            ),
+                                          ),
+                                        if (_monitoringEnabled ==
+                                                widget
+                                                    .group.monitoringEnabled &&
+                                            widget.group
+                                                    .pulseHourlyChange(
+                                                        _pulseChoice) ==
+                                                null)
+                                          WhatsappGroupPulseStatus(
+                                              group: widget.group)
+                                        else
+                                          Text(
+                                            'Изменения вступят в силу после сохранения.',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: cs.onSurface.withAlpha(
+                                                  isDark ? 205 : 185),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                const Divider(height: 1),
                             SwitchListTile.adaptive(
                               key: const Key('wa_group_sheet_incidents_switch'),
                               contentPadding: EdgeInsets.zero,
@@ -674,6 +809,7 @@ class _WhatsappGroupSettingsSheetState
                       ),
                       const SizedBox(height: 12),
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Expanded(
                             child: Column(
@@ -797,10 +933,12 @@ class _WhatsappGroupSettingsSheetState
                   ),
                 ),
               ),
+                ),
             ],
           ),
         ),
-      ),
+        );
+      },
     );
   }
 }
@@ -894,113 +1032,190 @@ class _WhatsappGroupActivitySheetState
   }
 
   (String, Color) _classificationBadge(BuildContext context, String cls) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final green = isDark ? const Color(0xFF4ADE80) : const Color(0xFF0B6B60);
+    final warn = isDark ? AppTheme.orange(context) : const Color(0xFFB45309);
     return switch (cls) {
       'jkh_complaint' => ('Жалоба ЖКХ', AppTheme.red(context)),
-      'complaint_detail' => ('Уточнение жильца', AppTheme.orange(context)),
-      'clarification_ask' => ('Вопрос бота', _kGroupWaDarkGreen),
-      'incident_created' => ('Инцидент создан', AppTheme.green(context)),
+      'complaint_detail' => ('Уточнение жильца', warn),
+      'clarification_ask' => ('Вопрос бота', green),
+      'incident_created' => ('Инцидент создан', green),
       'spam' => ('Спам / реклама', Colors.purple),
-      'rules_warning' => ('Правила группы', AppTheme.orange(context)),
-      'pulse_pending' => ('Ожидает ответа за час', AppTheme.orange(context)),
-      'pulse_included' => ('Учтено в ответе за час', _kGroupWaDarkGreen),
-      'pulse_skipped' => ('Пропущено Pulse AI', AppTheme.orange(context)),
-      'pulse_hourly' => ('Pulse AI за час', _kGroupWaDarkGreen),
-      'pulse_direct' => ('Прямой вопрос в работе', AppTheme.orange(context)),
-      'pulse_direct_done' => ('Прямой вопрос обработан', _kGroupWaDarkGreen),
-      'pulse_direct_reply' => ('Прямой ответ Pulse AI', _kGroupWaDarkGreen),
-      'pulse_direct_local' => ('Ответ встроенного бота', _kGroupWaDarkGreen),
-      'info_who_are_you' => ('О боте / УК', _kGroupWaDarkGreen),
-      'info_office_contacts' => ('Контакты УК', _kGroupWaDarkGreen),
-      'info_payment' => ('Оплата / реквизиты', _kGroupWaDarkGreen),
-      'info_meters' => ('Показания ПУ', _kGroupWaDarkGreen),
-      'info_incident_status' => ('Статус аварии', AppTheme.orange(context)),
+      'rules_warning' => ('Правила группы', warn),
+      'pulse_pending' => ('Ожидает ответа за час', warn),
+      'pulse_included' => ('Учтено в ответе за час', green),
+      'pulse_skipped' => ('Пропущено Pulse AI', warn),
+      'pulse_hourly' => ('Pulse AI за час', green),
+      'pulse_direct' => ('Прямой вопрос в работе', warn),
+      'pulse_direct_done' => ('Прямой вопрос обработан', green),
+      'pulse_direct_reply' => ('Прямой ответ Pulse AI', green),
+      'pulse_direct_local' => ('Ответ встроенного бота', green),
+      'info_who_are_you' => ('О боте / УК', green),
+      'info_office_contacts' => ('Контакты УК', green),
+      'info_payment' => ('Оплата / реквизиты', green),
+      'info_meters' => ('Показания ПУ', green),
+      'info_incident_status' => ('Статус аварии', warn),
       'cancelled' => ('Решено / отбой', Colors.grey),
-      _ => ('Чат', Theme.of(context).colorScheme.onSurface.withAlpha(130)),
+      _ => ('Чат', Theme.of(context).colorScheme.onSurface.withAlpha(170)),
     };
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final mq = MediaQuery.of(context);
+    final bottomInset = mq.viewInsets.bottom;
+    final textScale = (mq.textScaler.scale(14) / 14).clamp(1.0, 2.0);
     final act = _activity;
     final sessions = act?.sessions ?? const <WhatsappGroupSessionItem>[];
     final messages = act?.messages ?? const <WhatsappGroupMessageItem>[];
+    final summaryText =
+        'Журнал 24/7 · Инцидентов: ${act?.group.incidentsCreatedCount ?? widget.group.incidentsCreatedCount} · Антиспам: ${act?.group.spamWarningsCount ?? widget.group.spamWarningsCount}';
 
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-        child: Container(
-          height: MediaQuery.of(context).size.height * 0.85,
-          decoration: BoxDecoration(
-            color: cs.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Column(
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: cs.onSurface.withAlpha(45),
-                  borderRadius: BorderRadius.circular(2),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final sheetWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : mq.size.width;
+        final availableH = (constraints.maxHeight.isFinite
+                ? constraints.maxHeight - bottomInset
+                : mq.size.height - bottomInset - mq.padding.top)
+            .clamp(160.0, 1200.0);
+        final tightVertical =
+            availableH < 460 || (bottomInset > 0 && availableH < 560);
+        final sheetHeight = tightVertical
+            ? availableH * 0.96
+            : (availableH * 0.86).clamp(320.0, 760.0);
+        final fullWidthSummary = sheetWidth < 460 || textScale > 1.15;
+
+        return Padding(
+          padding: EdgeInsets.only(bottom: bottomInset),
+          child: Container(
+            height: sheetHeight,
+            decoration: BoxDecoration(
+              color: cs.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            child: Column(
+              children: [
+                SizedBox(height: tightVertical ? 6 : 10),
+                Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: cs.onSurface.withAlpha(isDark ? 85 : 55),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.group.subject,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    tightVertical ? 6 : 10,
+                    8,
+                    fullWidthSummary ? 2 : 8,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                widget.group.subject,
+                                maxLines: tightVertical ? 1 : 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 15.5,
+                                  height: 1.25,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (!fullWidthSummary)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    summaryText,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: cs.onSurface
+                                          .withAlpha(isDark ? 195 : 175),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
-                          Text(
-                            'Журнал 24/7 · Инцидентов: ${act?.group.incidentsCreatedCount ?? widget.group.incidentsCreatedCount} · Антиспам: ${act?.group.spamWarningsCount ?? widget.group.spamWarningsCount}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: cs.onSurface.withAlpha(145),
-                            ),
-                          ),
-                        ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Обновить',
+                        constraints: const BoxConstraints(
+                          minWidth: 44,
+                          minHeight: 44,
+                        ),
+                        onPressed: _load,
+                        icon: const Icon(Icons.refresh_rounded, size: 20),
+                      ),
+                      IconButton(
+                        tooltip: 'Закрыть',
+                        constraints: const BoxConstraints(
+                          minWidth: 44,
+                          minHeight: 44,
+                        ),
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                if (fullWidthSummary)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      0,
+                      16,
+                      tightVertical ? 6 : 8,
+                    ),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        summaryText,
+                        maxLines: tightVertical ? 2 : 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.3,
+                          color: cs.onSurface.withAlpha(isDark ? 195 : 175),
+                        ),
                       ),
                     ),
-                    IconButton(
-                      tooltip: 'Обновить',
-                      onPressed: _load,
-                      icon: const Icon(Icons.refresh_rounded, size: 20),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              Expanded(
-                child: _loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _error != null
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(20),
-                              child: Text(_error!, textAlign: TextAlign.center),
-                            ),
-                          )
-                        : ListView(
-                            padding: const EdgeInsets.all(14),
-                            children: [
+                  ),
+                const Divider(height: 1),
+                Expanded(
+                  child: _loading
+                      ? const Center(child: CircularProgressIndicator())
+                      : _error != null
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(20),
+                                child:
+                                    Text(_error!, textAlign: TextAlign.center),
+                              ),
+                            )
+                          : ListView(
+                              padding: const EdgeInsets.fromLTRB(
+                                14,
+                                12,
+                                14,
+                                16,
+                              ),
+                              children: [
                               WhatsappGroupPulseStatus(
                                 group: act?.group.pulseHourlyStatus != null
                                     ? act!.group
@@ -1134,53 +1349,67 @@ class _WhatsappGroupActivitySheetState
               ),
               if (widget.canSend) ...[
                 const Divider(height: 1),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _msgCtrl,
-                          minLines: 1,
-                          maxLines: 3,
-                          decoration: InputDecoration(
-                            hintText: 'Написать в группу от имени УК...',
-                            isDense: true,
-                            filled: true,
-                            fillColor: cs.surfaceContainerHighest.withAlpha(115),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              borderSide: BorderSide.none,
+                SafeArea(
+                  top: false,
+                  bottom: bottomInset == 0,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      12,
+                      tightVertical ? 6 : 8,
+                      12,
+                      tightVertical ? 8 : 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _msgCtrl,
+                            minLines: 1,
+                            maxLines: tightVertical ? 2 : 3,
+                            decoration: InputDecoration(
+                              hintText: 'Написать в группу от имени УК...',
+                              hintMaxLines: tightVertical ? 1 : 2,
+                              isDense: true,
+                              filled: true,
+                              fillColor:
+                                  cs.surfaceContainerHighest.withAlpha(115),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide.none,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filled(
-                        onPressed: _sending ? null : _send,
-                        style: IconButton.styleFrom(
-                          backgroundColor: _kGroupWaDarkGreen,
-                          foregroundColor: Colors.white,
+                        const SizedBox(width: 8),
+                        IconButton.filled(
+                          tooltip: 'Отправить в группу',
+                          onPressed: _sending ? null : _send,
+                          style: IconButton.styleFrom(
+                            backgroundColor: _kGroupWaDarkGreen,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(44, 44),
+                          ),
+                          icon: _sending
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.send_rounded, size: 18),
                         ),
-                        icon: _sending
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Icon(Icons.send_rounded, size: 18),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ],
             ],
           ),
         ),
-      ),
+        );
+      },
     );
   }
 
@@ -1218,6 +1447,12 @@ class _WhatsappGroupActivitySheetState
 
   Widget _buildMessageBubble(BuildContext context, WhatsappGroupMessageItem m) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final greenAccent = isDark
+        ? const Color(0xFF4ADE80)
+        : const Color(0xFF0B6B60);
+    final warnAccent =
+        isDark ? AppTheme.orange(context) : const Color(0xFFB45309);
     final (badgeLabel, badgeColor) =
         _classificationBadge(context, m.classification);
     final isFailed = m.isOutgoing && m.deliveryStatus == 'failed';
@@ -1264,35 +1499,36 @@ class _WhatsappGroupActivitySheetState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Wrap(
-            alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 6,
+            spacing: 8,
             runSpacing: 4,
             children: [
               Text(
                 author.isNotEmpty ? author : 'Участник',
-                maxLines: 1,
+                maxLines: 3,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12,
+                  height: 1.25,
                   fontWeight: FontWeight.w700,
                   color: isFailed
                       ? AppTheme.red(context)
-                      : (m.isOutgoing ? _kGroupWaDarkGreen : cs.onSurface),
+                      : (m.isOutgoing ? greenAccent : cs.onSurface),
                 ),
               ),
               if (timeStr.isNotEmpty)
                 Text(
                   timeStr,
                   style: TextStyle(
-                    fontSize: 10.5,
-                    color: cs.onSurface.withAlpha(135),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: cs.onSurface.withAlpha(isDark ? 200 : 178),
                   ),
                 ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
-                  color: badgeColor.withAlpha(24),
+                  color: badgeColor.withAlpha(isDark ? 34 : 24),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
@@ -1300,7 +1536,7 @@ class _WhatsappGroupActivitySheetState
                       ? 'Инцидент #${m.incidentId}'
                       : badgeLabel,
                   style: TextStyle(
-                    fontSize: 10.5,
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                     color: badgeColor,
                   ),
@@ -1318,9 +1554,11 @@ class _WhatsappGroupActivitySheetState
             Text(
               delivery,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
-                color: cancelled ? AppTheme.orange(context) : cs.onSurfaceVariant,
+                color: cancelled
+                    ? warnAccent
+                    : cs.onSurface.withAlpha(isDark ? 200 : 180),
               ),
             ),
             if (cancelled && m.errorMessage?.trim().isNotEmpty == true)

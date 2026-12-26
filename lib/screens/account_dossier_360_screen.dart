@@ -230,36 +230,89 @@ class _AccountDossier360ScreenState
     return '${two(l.day)}.${two(l.month)}.${l.year}';
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _readableGreen(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF4CD964) : const Color(0xFF1B7A34);
+  }
+
+  Color _readableOrange(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFFFB85C) : const Color(0xFF9A4E00);
+  }
+
+  Color _readableRed(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFFF6961) : const Color(0xFFC41E1E);
+  }
+
+  Color _readableBlue(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
+  }
+
+  Color _readableNeutralStatus(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
+  }
+
+  Widget _sectionHeader(BuildContext context, String text) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          color: _secondaryTextColor(context),
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.6,
+        ),
+      ),
+    );
+  }
+
   Color _paymentStatusColor(BuildContext context, String code) {
     switch (code) {
       case 'good':
       case 'overpaid':
-        return AppTheme.green(context);
+        return _readableGreen(context);
       case 'chronic_debtor':
-        return AppTheme.red(context);
+        return _readableRed(context);
       case 'irregular':
-        return AppTheme.orange(context);
+        return _readableOrange(context);
       default:
-        return Theme.of(context).colorScheme.onSurface.withAlpha(140);
+        return _readableNeutralStatus(context);
     }
   }
 
   Color _appealActivityColor(BuildContext context, String level) {
     switch (level) {
       case 'high':
-        return AppTheme.red(context);
+        return _readableRed(context);
       case 'medium':
-        return AppTheme.orange(context);
+        return _readableOrange(context);
       case 'low':
-        return AppTheme.accent(context);
+        return _readableBlue(context);
       default:
-        return AppTheme.green(context);
+        return _readableGreen(context);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 440;
+    final canPop = Navigator.of(context).canPop();
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final narrowTabs = width < 420 || textScale >= 1.2;
     final perms = ref.watch(permissionStateProvider);
     final canUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canDossier = perms.hasPermission(PermissionKey.residentDossierRead);
@@ -267,18 +320,29 @@ class _AccountDossier360ScreenState
 
     return Scaffold(
       appBar: AppBar(
+        centerTitle: compact && canPop ? false : null,
+        leadingWidth: compact && canPop ? 44 : null,
+        titleSpacing: compact && canPop ? 4 : null,
         title: Column(
+          crossAxisAlignment: compact && canPop
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.center,
           children: [
-            const Text('Досье жильца 360°'),
+            const Text(
+              'Досье жильца 360°',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
             Text(
               data != null
                   ? 'Л/С ${data.account.accountNumber}${data.account.fio != null ? ' · ${data.account.fio}' : ''}'
                   : (widget.accountTitle ?? 'Лицевой счёт #${widget.accountId}'),
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w400,
-                color: cs.onSurface.withAlpha(145),
+                color: secondaryColor,
               ),
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ],
@@ -295,7 +359,10 @@ class _AccountDossier360ScreenState
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.sync_rounded),
+                  : Icon(
+                      Icons.cloud_download_outlined,
+                      color: _readableBlue(context),
+                    ),
             ),
           IconButton(
             tooltip: 'Обновить',
@@ -307,15 +374,20 @@ class _AccountDossier360ScreenState
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Не удалось загрузить досье',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
+              ? Center(
+                  child: SingleChildScrollView(
+                    child: IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(context),
+                      title: 'Не удалось загрузить досье',
+                      subtitle: _error!,
+                      subtitleColor: secondaryColor,
+                      action: FilledButton.icon(
+                        onPressed: _load,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                      ),
+                    ),
                   ),
                 )
               : data == null
@@ -337,16 +409,25 @@ class _AccountDossier360ScreenState
                                 ),
                               ],
                               const SizedBox(height: 12),
-                              IosSegmentedControl<int>(
-                                key: const Key('dossier360_tabs'),
-                                segments: {
-                                  0: 'Обзор и оплаты',
-                                  1: 'Жалобы ГИС (${data.appealsSummary.totalCount})',
-                                  2: 'Действия (${data.orgActions.timeline.length})',
-                                },
-                                selected: _tabIndex,
-                                onChanged: (v) =>
-                                    setState(() => _tabIndex = v),
+                              Theme(
+                                data: theme.copyWith(
+                                  colorScheme: cs.copyWith(
+                                    onSurface:
+                                        isDark ? Colors.white : Colors.black,
+                                  ),
+                                ),
+                                child: IosSegmentedControl<int>(
+                                  key: const Key('dossier360_tabs'),
+                                  columns: narrowTabs ? 2 : 3,
+                                  segments: {
+                                    0: 'Обзор и оплаты',
+                                    1: 'Жалобы ГИС (${data.appealsSummary.totalCount})',
+                                    2: 'Действия (${data.orgActions.timeline.length})',
+                                  },
+                                  selected: _tabIndex,
+                                  onChanged: (v) =>
+                                      setState(() => _tabIndex = v),
+                                ),
                               ),
                               const SizedBox(height: 14),
                               if (_tabIndex == 0)
@@ -373,12 +454,19 @@ class _AccountDossier360ScreenState
     AccountDossier360Response data,
     bool canDossier,
   ) {
-    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
     final acc = data.account;
     final pay = data.paymentDiscipline;
     final ap = data.appealsSummary;
     final payColor = _paymentStatusColor(context, pay.statusCode);
     final apColor = _appealActivityColor(context, ap.activityLevel);
+    final debtColor =
+        pay.currentDebt > 100 ? _readableRed(context) : _readableGreen(context);
+    final courtColor = data.residentProfile.courtReady
+        ? _readableGreen(context)
+        : _readableOrange(context);
+    final accentBlue = _readableBlue(context);
 
     return IosGlassCard(
       key: const Key('dossier360_hero_card'),
@@ -410,8 +498,9 @@ class _AccountDossier360ScreenState
                     Text(
                       'Л/С ${acc.accountNumber}${acc.address != null && acc.address!.isNotEmpty ? ' · ${acc.address}' : ''}',
                       style: TextStyle(
-                        fontSize: 12.5,
-                        color: cs.onSurface.withAlpha(165),
+                        fontSize: 13,
+                        color: secondaryColor,
+                        height: 1.3,
                       ),
                     ),
                   ],
@@ -429,63 +518,100 @@ class _AccountDossier360ScreenState
                 label: pay.statusLabel,
                 color: payColor,
                 icon: Icons.payments_rounded,
+                maxLines: null,
               ),
               IosStatusPill(
                 key: const Key('dossier360_appeals_activity_pill'),
                 label: '${ap.activityLabel} (${ap.totalCount})',
                 color: apColor,
                 icon: Icons.forum_rounded,
+                maxLines: null,
               ),
               IosStatusPill(
                 label: data.residentProfile.courtReady
                     ? 'Досье для суда готово'
                     : 'Нет данных для суда: ${data.residentProfile.missingCourtFields.length}',
-                color: data.residentProfile.courtReady
-                    ? AppTheme.green(context)
-                    : AppTheme.orange(context),
+                color: courtColor,
                 icon: Icons.badge_outlined,
+                maxLines: null,
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _miniMetric(
-                  context,
-                  'Текущий долг',
-                  _fmtMoney(pay.currentDebt),
-                  pay.currentDebt > 100
-                      ? AppTheme.red(context)
-                      : AppTheme.green(context),
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+              final twoPlusOne =
+                  constraints.maxWidth < 360 || textScale >= 1.25;
+              final debtMetric = _miniMetric(
+                context,
+                'Текущий долг',
+                _fmtMoney(pay.currentDebt),
+                debtColor,
+              );
+              final rateMetric = _miniMetric(
+                context,
+                'Оплата за 12 мес.',
+                '${pay.collectionRate12m.toStringAsFixed(0)}%',
+                payColor,
+              );
+              final appealsMetric = _miniMetric(
+                context,
+                'Жалоб ГИС',
+                '${ap.totalCount} (${ap.last12mCount}/год)',
+                apColor,
+              );
+
+              if (twoPlusOne) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: debtMetric),
+                          const SizedBox(width: 8),
+                          Expanded(child: rateMetric),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    appealsMetric,
+                  ],
+                );
+              }
+              return IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(child: debtMetric),
+                    const SizedBox(width: 8),
+                    Expanded(child: rateMetric),
+                    const SizedBox(width: 8),
+                    Expanded(child: appealsMetric),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _miniMetric(
-                  context,
-                  'Оплата за 12 мес.',
-                  '${pay.collectionRate12m.toStringAsFixed(0)}%',
-                  payColor,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _miniMetric(
-                  context,
-                  'Жалоб ГИС',
-                  '${ap.totalCount} (${ap.last12mCount}/год)',
-                  apColor,
-                ),
-              ),
-            ],
+              );
+            },
           ),
           if (canDossier) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
                 key: const Key('dossier360_open_court_dossier_btn'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: accentBlue,
+                  side: BorderSide(
+                    color: accentBlue.withAlpha(isDark ? 130 : 115),
+                  ),
+                  minimumSize: const Size(0, 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                ),
                 onPressed: () async {
                   await Navigator.of(context).push(
                     MaterialPageRoute(
@@ -512,12 +638,12 @@ class _AccountDossier360ScreenState
     List<PossibleOtherResidentItem> items, {
     required bool canUpdate,
   }) {
-    final cs = Theme.of(context).colorScheme;
-    final orange = AppTheme.orange(context);
+    final secondaryColor = _secondaryTextColor(context);
+    final orange = _readableOrange(context);
 
     return IosGlassCard(
       key: const Key('dossier360_possible_other_residents_card'),
-      tintColor: orange,
+      tintColor: AppTheme.orange(context),
       padding: const EdgeInsets.all(13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -542,9 +668,9 @@ class _AccountDossier360ScreenState
           Text(
             'В обращениях ГИС ЖКХ по этому Л/С указано ФИО, отличное от ФИО в базе. Основное ФИО счёта не изменено автоматически.',
             style: TextStyle(
-              fontSize: 11.5,
-              color: cs.onSurface.withAlpha(170),
-              height: 1.3,
+              fontSize: 12,
+              color: secondaryColor,
+              height: 1.35,
             ),
           ),
           const SizedBox(height: 8),
@@ -577,8 +703,8 @@ class _AccountDossier360ScreenState
                         'Email: ${item.email}',
                     ].join(' · '),
                     style: TextStyle(
-                      fontSize: 11.5,
-                      color: cs.onSurface.withAlpha(175),
+                      fontSize: 12,
+                      color: secondaryColor,
                     ),
                   ),
                   if (canUpdate) ...[
@@ -598,7 +724,7 @@ class _AccountDossier360ScreenState
                           icon: const Icon(Icons.check_rounded, size: 15),
                           label: const Text(
                             'Сделать ФИО счёта',
-                            style: TextStyle(fontSize: 11.5),
+                            style: TextStyle(fontSize: 12),
                           ),
                           style: OutlinedButton.styleFrom(
                             visualDensity: VisualDensity.compact,
@@ -617,7 +743,7 @@ class _AccountDossier360ScreenState
                           ),
                           child: const Text(
                             'Скрыть',
-                            style: TextStyle(fontSize: 11.5),
+                            style: TextStyle(fontSize: 12),
                           ),
                         ),
                       ],
@@ -637,33 +763,42 @@ class _AccountDossier360ScreenState
     String value,
     Color color,
   ) {
-    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       decoration: BoxDecoration(
-        color: color.withAlpha(20),
+        color: color.withAlpha(isDark ? 28 : 18),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withAlpha(65), width: 0.7),
+        border: Border.all(
+          color: color.withAlpha(isDark ? 75 : 58),
+          width: 0.75,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
             title,
-            style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(155)),
-            maxLines: 1,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.25,
+              fontWeight: FontWeight.w500,
+              color: secondaryColor,
+            ),
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 5),
           Text(
             value,
             style: TextStyle(
-              fontSize: 13,
+              fontSize: 14.5,
               fontWeight: FontWeight.w700,
               color: color,
+              height: 1.2,
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
           ),
         ],
       ),
@@ -676,14 +811,14 @@ class _AccountDossier360ScreenState
     required bool canUpdate,
     required bool canDossier,
   }) {
-    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     final acc = data.account;
     final prof = data.residentProfile;
     final pay = data.paymentDiscipline;
 
     return [
       // 1. Контакты и доп. номера
-      const IosSectionHeader('Контакты и телефоны (в т.ч. из ГИС ЖКХ)'),
+      _sectionHeader(context, 'Контакты и телефоны (в т.ч. из ГИС ЖКХ)'),
       IosGlassCard(
         key: const Key('dossier360_contacts_card'),
         padding: const EdgeInsets.all(14),
@@ -719,9 +854,9 @@ class _AccountDossier360ScreenState
               Text(
                 'Дополнительные номера (${acc.extraPhones.length}):',
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  color: cs.onSurface.withAlpha(170),
+                  color: secondaryColor,
                 ),
               ),
               if (acc.extraPhones.any((ep) => ep.isGisCandidate))
@@ -758,8 +893,8 @@ class _AccountDossier360ScreenState
                               Text(
                                 ep.note!,
                                 style: TextStyle(
-                                  fontSize: 11,
-                                  color: cs.onSurface.withAlpha(140),
+                                  fontSize: 12,
+                                  color: secondaryColor,
                                 ),
                               ),
                           ],
@@ -775,6 +910,9 @@ class _AccountDossier360ScreenState
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
                   key: const Key('dossier360_edit_phones_btn'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: _readableBlue(context),
+                  ),
                   onPressed: _openPhoneDialog,
                   icon: const Icon(Icons.add_call, size: 16),
                   label: const Text('Управлять телефонами Л/С'),
@@ -787,7 +925,7 @@ class _AccountDossier360ScreenState
       const SizedBox(height: 14),
 
       // 2. Идентификационные сведения для суда
-      const IosSectionHeader('Сведения собственника (досье для суда)'),
+      _sectionHeader(context, 'Сведения собственника (досье для суда)'),
       IosGlassCard(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -833,8 +971,8 @@ class _AccountDossier360ScreenState
               Text(
                 'Не хватает для судебного приказа: ${prof.missingCourtLabels.join(', ')}',
                 style: TextStyle(
-                  fontSize: 12,
-                  color: AppTheme.orange(context),
+                  fontSize: 12.5,
+                  color: _readableOrange(context),
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -845,7 +983,7 @@ class _AccountDossier360ScreenState
       const SizedBox(height: 14),
 
       // 3. Платёжная дисциплина («Как платит за услуги»)
-      const IosSectionHeader('Как платит за услуги (платёжная дисциплина)'),
+      _sectionHeader(context, 'Как платит за услуги (платёжная дисциплина)'),
       IosGlassCard(
         key: const Key('dossier360_payments_card'),
         padding: const EdgeInsets.all(14),
@@ -880,9 +1018,9 @@ class _AccountDossier360ScreenState
               Text(
                 'Помесячная история (последние ${pay.monthlyHistory.length} мес.):',
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  color: cs.onSurface.withAlpha(170),
+                  color: secondaryColor,
                 ),
               ),
               const SizedBox(height: 8),
@@ -899,7 +1037,7 @@ class _AccountDossier360ScreenState
                             Text(
                               m.periodLabel ?? m.periodDate ?? '—',
                               style: const TextStyle(
-                                fontSize: 12,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -907,10 +1045,10 @@ class _AccountDossier360ScreenState
                             Text(
                               'Нач: ${_fmtMoney(m.charged)} · Опл: ${_fmtMoney(m.paid)}',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12,
                                 color: m.paid > 0.01
-                                    ? AppTheme.green(context)
-                                    : cs.onSurface.withAlpha(155),
+                                    ? _readableGreen(context)
+                                    : secondaryColor,
                               ),
                             ),
                           ],
@@ -920,11 +1058,11 @@ class _AccountDossier360ScreenState
                       Text(
                         _fmtMoney(m.debtEnd),
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w700,
                           color: m.debtEnd > 100
-                              ? AppTheme.red(context)
-                              : AppTheme.green(context),
+                              ? _readableRed(context)
+                              : _readableGreen(context),
                         ),
                       ),
                     ],
@@ -936,9 +1074,9 @@ class _AccountDossier360ScreenState
               Text(
                 'Последние поступления (${pay.recentPayments.length}):',
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  color: cs.onSurface.withAlpha(170),
+                  color: secondaryColor,
                 ),
               ),
               const SizedBox(height: 6),
@@ -952,24 +1090,24 @@ class _AccountDossier360ScreenState
                         child: Text(
                           _fmtDate(rp.date),
                           style: TextStyle(
-                            fontSize: 11.5,
-                            color: cs.onSurface.withAlpha(160),
+                            fontSize: 12,
+                            color: secondaryColor,
                           ),
                         ),
                       ),
                       Expanded(
                         child: Text(
                           '${rp.sourceLabel}${rp.service != null ? ' · ${rp.service}' : ''}',
-                          style: const TextStyle(fontSize: 12),
+                          style: const TextStyle(fontSize: 12.5),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       Text(
                         '+${_fmtMoney(rp.amount)}',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w700,
-                          color: AppTheme.green(context),
+                          color: _readableGreen(context),
                         ),
                       ),
                     ],
@@ -1065,6 +1203,7 @@ class _AccountDossier360ScreenState
           title: 'Жалоб из ГИС ЖКХ не найдено',
           subtitle:
               'Когда вы загрузите выгрузку обращений с портала ГИС ЖКХ, жалобы этого жильца, его телефон, почта и полные тексты появятся здесь автоматически.',
+          subtitleColor: _secondaryTextColor(context),
         )
       else
         for (final item in data.appeals)
@@ -1077,11 +1216,12 @@ class _AccountDossier360ScreenState
     Account360AppealItem item,
     ColorScheme cs,
   ) {
+    final secondaryColor = _secondaryTextColor(context);
     final isResolved = item.status == 'resolved' ||
         item.status == 'closed' ||
         (item.gisAppealStatus ?? '').toLowerCase() == 'исполнено';
     final statusColor =
-        isResolved ? AppTheme.green(context) : AppTheme.orange(context);
+        isResolved ? _readableGreen(context) : _readableOrange(context);
 
     return IosGlassCard(
       key: Key('dossier360_appeal_${item.id}'),
@@ -1110,13 +1250,14 @@ class _AccountDossier360ScreenState
                       '${item.gisAppealNumber != null ? ' · № ${item.gisAppealNumber}' : ''}'
                       '${item.dueDate != null ? ' · срок: ${item.dueDate}' : ''}',
                       style: TextStyle(
-                        fontSize: 11.5,
-                        color: cs.onSurface.withAlpha(155),
+                        fontSize: 12,
+                        color: secondaryColor,
                       ),
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
               IosStatusPill(
                 label: item.gisAppealStatus ?? (isResolved ? 'Исполнено' : 'В работе'),
                 color: statusColor,
@@ -1132,7 +1273,7 @@ class _AccountDossier360ScreenState
                 if (item.collective)
                   IosStatusPill(
                     label: 'Коллективное обращение',
-                    color: AppTheme.red(context),
+                    color: _readableRed(context),
                   ),
                 if (item.applicantOrg != null && item.applicantOrg!.isNotEmpty)
                   IosStatusPill(
@@ -1160,8 +1301,8 @@ class _AccountDossier360ScreenState
                   'Адрес заявителя: ${item.applicantAddress}',
               ].join(' · '),
               style: TextStyle(
-                fontSize: 11.5,
-                color: cs.onSurface.withAlpha(165),
+                fontSize: 12,
+                color: secondaryColor,
               ),
             ),
           ],
@@ -1174,9 +1315,9 @@ class _AccountDossier360ScreenState
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w700,
-                    color: cs.onSurface.withAlpha(175),
+                    color: secondaryColor,
                   ),
                 ),
               ),
@@ -1235,9 +1376,9 @@ class _AccountDossier360ScreenState
                   Text(
                     'Ответ организации${item.answerExecutorName != null ? ' (${item.answerExecutorName})' : ''}:',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: AppTheme.green(context),
+                      color: _readableGreen(context),
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -1265,7 +1406,7 @@ class _AccountDossier360ScreenState
 
     return [
       if (legal != null) ...[
-        const IosSectionHeader('Судебно-претензионная работа'),
+        _sectionHeader(context, 'Судебно-претензионная работа'),
         IosGlassCard(
           tintColor: legal['has_court_decision'] == true
               ? AppTheme.red(context)
@@ -1309,7 +1450,8 @@ class _AccountDossier360ScreenState
       ],
 
       if (act.promises.isNotEmpty) ...[
-        IosSectionHeader(
+        _sectionHeader(
+          context,
           'Обещания оплаты (всего ${pSum['total'] ?? act.promises.length} · выполнено ${pSum['fulfilled'] ?? 0} · нарушено ${pSum['broken'] ?? 0})',
         ),
         IosGlassCard(
@@ -1336,10 +1478,10 @@ class _AccountDossier360ScreenState
                                 ? 'Нарушено'
                                 : 'Ожидает'),
                         color: pr['status'] == 'fulfilled'
-                            ? AppTheme.green(context)
+                            ? _readableGreen(context)
                             : (pr['status'] == 'broken'
-                                ? AppTheme.red(context)
-                                : AppTheme.orange(context)),
+                                ? _readableRed(context)
+                                : _readableOrange(context)),
                       ),
                     ],
                   ),
@@ -1351,7 +1493,8 @@ class _AccountDossier360ScreenState
       ],
 
       if (act.debtNotices.isNotEmpty) ...[
-        IosSectionHeader(
+        _sectionHeader(
+          context,
           'Уведомления и претензии о долге (${act.debtNoticesCount})',
         ),
         IosGlassCard(
@@ -1378,8 +1521,8 @@ class _AccountDossier360ScreenState
                                 ? 'Досудебное'
                                 : 'Предупреждение'),
                         color: dn['notice_type'] == 'court'
-                            ? AppTheme.red(context)
-                            : AppTheme.orange(context),
+                            ? _readableRed(context)
+                            : _readableOrange(context),
                       ),
                     ],
                   ),
@@ -1391,7 +1534,7 @@ class _AccountDossier360ScreenState
       ],
 
       if (act.recalcs.isNotEmpty) ...[
-        IosSectionHeader('Перерасчёты (${act.recalcs.length})'),
+        _sectionHeader(context, 'Перерасчёты (${act.recalcs.length})'),
         IosGlassCard(
           padding: const EdgeInsets.all(12),
           child: Column(
@@ -1426,7 +1569,7 @@ class _AccountDossier360ScreenState
       ],
 
       if (act.whatsappDialogs.isNotEmpty) ...[
-        IosSectionHeader('Переписка в WhatsApp (${act.whatsappDialogs.length})'),
+        _sectionHeader(context, 'Переписка в WhatsApp (${act.whatsappDialogs.length})'),
         IosGlassCard(
           padding: const EdgeInsets.all(12),
           child: Column(
@@ -1459,7 +1602,7 @@ class _AccountDossier360ScreenState
                                 wc['last_message_text'].toString(),
                                 style: TextStyle(
                                   fontSize: 12,
-                                  color: cs.onSurface.withAlpha(165),
+                                  color: _secondaryTextColor(context),
                                 ),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
@@ -1476,14 +1619,15 @@ class _AccountDossier360ScreenState
         const SizedBox(height: 12),
       ],
 
-      const IosSectionHeader('Хронология всех событий и действий'),
+      _sectionHeader(context, 'Хронология всех событий и действий'),
       if (act.timeline.isEmpty)
         IosEmptyState(
           icon: Icons.history_rounded,
-          iconColor: cs.onSurface.withAlpha(120),
+          iconColor: _secondaryTextColor(context),
           title: 'Событий пока нет',
           subtitle:
               'Здесь собираются жалобы ГИС ЖКХ, оплаты, перерасчёты, обещания оплаты и WhatsApp-диалоги.',
+          subtitleColor: _secondaryTextColor(context),
         )
       else
         IosGlassCard(
@@ -1551,8 +1695,8 @@ class _AccountDossier360ScreenState
                   child: Text(
                     item.subtitle,
                     style: TextStyle(
-                      fontSize: 11.5,
-                      color: cs.onSurface.withAlpha(160),
+                      fontSize: 12,
+                      color: _secondaryTextColor(context),
                     ),
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
@@ -1565,8 +1709,8 @@ class _AccountDossier360ScreenState
         Text(
           _fmtDate(item.date),
           style: TextStyle(
-            fontSize: 11,
-            color: cs.onSurface.withAlpha(140),
+            fontSize: 11.5,
+            color: _secondaryTextColor(context),
           ),
         ),
       ],
@@ -1574,28 +1718,63 @@ class _AccountDossier360ScreenState
   }
 
   Widget _kvRow(BuildContext context, String label, String value) {
-    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final stackRow =
+        MediaQuery.sizeOf(context).width < 380 && textScale >= 1.35;
+
+    if (stackRow) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.3,
+                color: secondaryColor,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              value,
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.3,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 7),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 128,
+          Expanded(
+            flex: 50,
             child: Text(
               label,
               style: TextStyle(
-                fontSize: 12,
-                color: cs.onSurface.withAlpha(155),
+                fontSize: 12.5,
+                height: 1.3,
+                color: secondaryColor,
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           Expanded(
+            flex: 50,
             child: Text(
               value,
               style: const TextStyle(
-                fontSize: 12.5,
+                fontSize: 13,
+                height: 1.3,
                 fontWeight: FontWeight.w600,
               ),
             ),

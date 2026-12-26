@@ -717,28 +717,49 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
     final canVerify = perms.hasPermission(PermissionKey.residentDossierVerify);
     final canDelete = perms.hasPermission(PermissionKey.residentDossierDelete);
     final canAnnounce = perms.hasPermission(PermissionKey.announcementCreate);
-    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryTextColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+    final media = MediaQuery.of(context);
+    final textScale = media.textScaler.scale(16) / 16;
+    final compact = media.size.width < 520 * textScale;
+    final canPop = Navigator.of(context).canPop();
     final b = _bundle;
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Досье жильца и документы'),
-            Text(
-              b != null
-                  ? 'ЛС ${b.account.accountNumber}${b.account.fio != null ? ' · ${b.account.fio}' : ''}'
-                  : (widget.accountTitle ?? 'ЛС #${widget.accountId}'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w400,
-                color: cs.onSurface.withAlpha(150),
+        centerTitle: !compact,
+        titleSpacing: compact ? (canPop ? 4 : 16) : null,
+        toolbarHeight: textScale > 1.2 ? 68 : null,
+        title: Padding(
+          padding: EdgeInsets.only(right: compact ? 6 : 0),
+          child: Column(
+            crossAxisAlignment:
+                compact ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                compact ? 'Досье жильца' : 'Досье жильца и документы',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(height: 1.15),
               ),
-            ),
-          ],
+              const SizedBox(height: 2),
+              Text(
+                b != null
+                    ? 'ЛС ${b.account.accountNumber}${b.account.fio != null ? ' · ${b.account.fio}' : ''}'
+                    : (widget.accountTitle ?? 'ЛС #${widget.accountId}'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.2,
+                  fontWeight: FontWeight.w500,
+                  color: secondaryTextColor,
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           IosCircleIconButton(
@@ -754,7 +775,7 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: compact ? 4 : 6),
           if (canAnnounce && b != null) ...[
             IosCircleIconButton(
               icon: Icons.campaign_rounded,
@@ -762,9 +783,23 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
               tooltip: 'Отправить объявление жильцу',
               onPressed: _sendPersonalAnnouncement,
             ),
-            const SizedBox(width: 6),
+            SizedBox(width: compact ? 4 : 6),
           ],
-          if (canUpdate && b != null)
+          if (canUpdate && b != null && compact)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: IconButton.filled(
+                tooltip: 'Сохранить',
+                onPressed: _saving ? null : () => _save(),
+                icon: _saving
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.save_rounded),
+              ),
+            )
+          else if (canUpdate && b != null)
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: FilledButton(
@@ -786,15 +821,25 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Не удалось загрузить досье',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
+              ? LayoutBuilder(
+                  builder: (context, constraints) => SingleChildScrollView(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: constraints.maxHeight,
+                      ),
+                      child: IosEmptyState(
+                        icon: Icons.error_outline_rounded,
+                        iconColor: AppTheme.red(context),
+                        title: 'Не удалось загрузить досье',
+                        subtitle: _error!,
+                        subtitleColor: secondaryTextColor,
+                        action: FilledButton.icon(
+                          onPressed: _load,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Повторить'),
+                        ),
+                      ),
+                    ),
                   ),
                 )
               : RefreshIndicator(
@@ -846,20 +891,29 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
     final comp = b.completeness;
     final stColor = dossierReviewStatusColor(prof.reviewStatus);
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryTextColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+    final readableOrange =
+        isDark ? AppTheme.orange(context) : const Color(0xFFB25000);
+    final readableGreen =
+        isDark ? AppTheme.green(context) : const Color(0xFF146C2E);
 
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               IosStatusPill(
                 label: dossierReviewStatusLabel(prof.reviewStatus),
                 color: stColor,
                 showDot: true,
               ),
-              const SizedBox(width: 8),
               IosStatusPill(
                 label: prof.pdConsentAccepted
                     ? 'Согласие 152-ФЗ: да'
@@ -868,14 +922,11 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
                     ? AppTheme.green(context)
                     : AppTheme.red(context),
               ),
-              const Spacer(),
               Text(
                 'Полнота: ${comp.percent}%',
                 style: TextStyle(
                   fontWeight: FontWeight.w700,
-                  color: comp.percent >= 80
-                      ? AppTheme.green(context)
-                      : AppTheme.orange(context),
+                  color: comp.percent >= 80 ? readableGreen : readableOrange,
                 ),
               ),
             ],
@@ -897,20 +948,32 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: AppTheme.orange(context).withAlpha(28),
+                color: AppTheme.orange(context).withAlpha(isDark ? 34 : 24),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: AppTheme.orange(context).withAlpha(110)),
               ),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.info_outline_rounded, color: AppTheme.orange(context)),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 20,
+                      color: readableOrange,
+                    ),
+                  ),
                   const SizedBox(width: 10),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'Анкета заполнена жильцом и ещё не проверена сотрудником. '
                       'В судебные приказы данные подставляются автоматически с этой пометкой; '
                       'в карточку ЛС попадут после нажатия «Подтвердить».',
-                      style: TextStyle(fontSize: 13),
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.38,
+                        color: cs.onSurface,
+                      ),
                     ),
                   ),
                 ],
@@ -921,7 +984,11 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
             const SizedBox(height: 8),
             Text(
               'Согласие ПДн (${prof.pdConsentVersion ?? '1.0'}): ${_fmtDt(prof.pdConsentAt)}',
-              style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(150)),
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.3,
+                color: secondaryTextColor,
+              ),
             ),
           ],
           if (prof.adminComment != null && prof.adminComment!.isNotEmpty) ...[
@@ -930,7 +997,8 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
               'Комментарий УК: ${prof.adminComment}',
               style: TextStyle(
                 fontSize: 13,
-                color: AppTheme.orange(context),
+                height: 1.35,
+                color: readableOrange,
                 fontWeight: FontWeight.w500,
               ),
             ),
@@ -940,9 +1008,9 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
             Text(
               'Не хватает для полноты досье:',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w600,
-                color: cs.onSurface.withAlpha(160),
+                color: secondaryTextColor,
               ),
             ),
             const SizedBox(height: 6),
@@ -961,7 +1029,8 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
                       m,
                       style: TextStyle(
                         fontSize: 12,
-                        color: AppTheme.orange(context),
+                        fontWeight: FontWeight.w500,
+                        color: readableOrange,
                       ),
                     ),
                   ),
@@ -1014,80 +1083,124 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
     required bool canDelete,
   }) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryTextColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+    final readableOrange =
+        isDark ? AppTheme.orange(context) : const Color(0xFFB25000);
+    final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+
+    Widget buildUploadButton() => FilledButton.tonalIcon(
+          onPressed: _uploading ? null : _uploadDocument,
+          icon: _uploading
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.upload_file_rounded, size: 18),
+          label: const Text('Загрузить'),
+        );
+
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stackUpload = constraints.maxWidth < 380 || textScale > 1.15;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IosSquircleIcon(
-                icon: Icons.folder_shared_rounded,
-                color: AppTheme.accent(context),
-                size: 32,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Документы жильца (${b.documents.length}/${b.maxDocsPerAccount})',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 16,
-                      ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.folder_shared_rounded,
+                    color: AppTheme.accent(context),
+                    size: 32,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Документы жильца (${b.documents.length}/${b.maxDocsPerAccount})',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 16,
+                            height: 1.25,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Приватное хранилище 152-ФЗ (PDF, PNG, JPEG до 15 МБ)',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.35,
+                            color: secondaryTextColor,
+                          ),
+                        ),
+                      ],
                     ),
-                    Text(
-                      'Приватное хранилище 152-ФЗ (PDF, PNG, JPEG до 15 МБ)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurface.withAlpha(140),
-                      ),
-                    ),
+                  ),
+                  if (!stackUpload && canUpdate) ...[
+                    const SizedBox(width: 12),
+                    buildUploadButton(),
                   ],
+                ],
+              ),
+              if (stackUpload && canUpdate) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: buildUploadButton(),
                 ),
-              ),
-              if (canUpdate)
-                FilledButton.tonalIcon(
-                  onPressed: _uploading ? null : _uploadDocument,
-                  icon: _uploading
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.upload_file_rounded, size: 18),
-                  label: const Text('Загрузить'),
+              ],
+              if (b.completeness.missingDocs.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Нет сканов: ${b.completeness.missingDocs.join(', ')}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.35,
+                    fontWeight: FontWeight.w500,
+                    color: readableOrange,
+                  ),
                 ),
+              ],
+              const SizedBox(height: 12),
+              if (b.documents.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.onSurface.withAlpha(isDark ? 16 : 10),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    'Документы пока не загружены.',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1.35,
+                      color: secondaryTextColor,
+                    ),
+                  ),
+                )
+              else
+                for (var i = 0; i < b.documents.length; i++) ...[
+                  if (i > 0) const Divider(height: 16),
+                  _buildDocumentRow(
+                    b.documents[i],
+                    canVerify: canVerify,
+                    canDelete: canDelete,
+                  ),
+                ],
             ],
-          ),
-          if (b.completeness.missingDocs.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Нет сканов: ${b.completeness.missingDocs.join(', ')}',
-              style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
-            ),
-          ],
-          const SizedBox(height: 12),
-          if (b.documents.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                'Документы пока не загружены.',
-                style: TextStyle(color: cs.onSurface.withAlpha(140)),
-              ),
-            )
-          else
-            for (var i = 0; i < b.documents.length; i++) ...[
-              if (i > 0) const Divider(height: 16),
-              _buildDocumentRow(
-                b.documents[i],
-                canVerify: canVerify,
-                canDelete: canDelete,
-              ),
-            ],
-        ],
+          );
+        },
       ),
     );
   }
@@ -1097,13 +1210,16 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
     required bool canVerify,
     required bool canDelete,
   }) {
-    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryTextColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
     final statusColor = docStatusColor(doc.status);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             IosSquircleIcon(
               icon: doc.isPdf
@@ -1124,16 +1240,18 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
                   const SizedBox(height: 2),
                   Text(
                     '${doc.originalFilename} · ${doc.humanSize} · ${doc.uploadedByRole == 'staff' ? 'УК' : 'Жилец'}',
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
-                      color: cs.onSurface.withAlpha(145),
+                      fontSize: 12.5,
+                      height: 1.3,
+                      color: secondaryTextColor,
                     ),
                   ),
                 ],
               ),
             ),
+            const SizedBox(width: 8),
             IosStatusPill(
               label: docStatusLabel(doc.status),
               color: statusColor,
@@ -1186,56 +1304,98 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
 
   Widget _buildFormSections(ResidentDossierBundle b, {required bool enabled}) {
     final ownershipOptions = b.ownershipTypes;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const IosSectionHeader('Личные данные и адреса'),
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            children: [
-              _tf(_lastName, 'Фамилия', enabled: enabled),
-              _tf(_firstName, 'Имя', enabled: enabled),
-              _tf(_middleName, 'Отчество', enabled: enabled),
-              _dateTf(_birthDate, 'Дата рождения (ГГГГ-ММ-ДД)', enabled: enabled),
-              _tf(_birthPlace, 'Место рождения', enabled: enabled),
-              _tf(_regAddress, 'Адрес регистрации (прописки)',
-                  enabled: enabled, maxLines: 2),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Фактический адрес совпадает с регистрацией'),
-                value: _actualSameAsReg,
-                onChanged: enabled
-                    ? (v) => setState(() => _actualSameAsReg = v)
-                    : null,
-              ),
-              if (!_actualSameAsReg)
-                _tf(_actualAddress, 'Адрес фактического проживания',
-                    enabled: enabled, maxLines: 2),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        const IosSectionHeader('Паспорт и идентификаторы'),
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            children: [
-              Row(
+    final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+
+    Widget buildPair({
+      required bool stacked,
+      required Widget left,
+      required Widget right,
+      int leftFlex = 1,
+      int rightFlex = 1,
+    }) {
+      if (stacked) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [left, right],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(flex: leftFlex, child: left),
+          const SizedBox(width: 10),
+          Expanded(flex: rightFlex, child: right),
+        ],
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stackPairs = constraints.maxWidth < 460 || textScale > 1.15;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const IosSectionHeader('Личные данные и адреса'),
+            IosGlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: _tf(
+                  _tf(_lastName, 'Фамилия', enabled: enabled),
+                  _tf(_firstName, 'Имя', enabled: enabled),
+                  _tf(_middleName, 'Отчество', enabled: enabled),
+                  _dateTf(
+                    _birthDate,
+                    'Дата рождения',
+                    hint: 'ГГГГ-ММ-ДД',
+                    enabled: enabled,
+                  ),
+                  _tf(_birthPlace, 'Место рождения', enabled: enabled),
+                  _tf(
+                    _regAddress,
+                    'Адрес регистрации (прописки)',
+                    enabled: enabled,
+                    maxLines: 2,
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Фактический адрес совпадает с регистрацией',
+                    ),
+                    value: _actualSameAsReg,
+                    onChanged: enabled
+                        ? (v) => setState(() => _actualSameAsReg = v)
+                        : null,
+                  ),
+                  if (!_actualSameAsReg)
+                    _tf(
+                      _actualAddress,
+                      'Адрес фактического проживания',
+                      enabled: enabled,
+                      maxLines: 2,
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            const IosSectionHeader('Паспорт и идентификаторы'),
+            IosGlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  buildPair(
+                    stacked: stackPairs,
+                    leftFlex: 1,
+                    rightFlex: 2,
+                    left: _tf(
                       _passportSeries,
                       'Серия (4 цифры)',
                       enabled: enabled,
                       keyboardType: TextInputType.number,
                       validator: DossierValidators.validatePassportSeries,
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    flex: 2,
-                    child: _tf(
+                    right: _tf(
                       _passportNumber,
                       'Номер (6 цифр)',
                       enabled: enabled,
@@ -1243,19 +1403,21 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
                       validator: DossierValidators.validatePassportNumber,
                     ),
                   ),
-                ],
-              ),
-              _tf(_passportIssuedBy, 'Кем выдан паспорт',
-                  enabled: enabled, maxLines: 2),
-              Row(
-                children: [
-                  Expanded(
-                    child: _dateTf(_passportIssueDate, 'Дата выдачи',
-                        enabled: enabled),
+                  _tf(
+                    _passportIssuedBy,
+                    'Кем выдан паспорт',
+                    enabled: enabled,
+                    maxLines: 2,
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _tf(
+                  buildPair(
+                    stacked: stackPairs,
+                    left: _dateTf(
+                      _passportIssueDate,
+                      'Дата выдачи',
+                      hint: 'ГГГГ-ММ-ДД',
+                      enabled: enabled,
+                    ),
+                    right: _tf(
                       _passportDeptCode,
                       'Код подразделения',
                       hint: '052-001',
@@ -1263,110 +1425,134 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
                       validator: DossierValidators.validateDeptCode,
                     ),
                   ),
-                ],
-              ),
-              _tf(
-                _snils,
-                'СНИЛС',
-                hint: 'XXX-XXX-XXX XX',
-                enabled: enabled,
-                validator: DossierValidators.validateSnils,
-              ),
-              _tf(
-                _inn,
-                'ИНН (12 цифр)',
-                enabled: enabled,
-                keyboardType: TextInputType.number,
-                validator: DossierValidators.validateInn,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        const IosSectionHeader('Сведения о собственности и контакты'),
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            children: [
-              DropdownButtonFormField<String?>(
-                initialValue: ownershipOptions.any((o) => o.code == _ownershipType)
-                    ? _ownershipType
-                    : null,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Вид права',
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem<String?>(
-                    value: null,
-                    child: Text('— Не указано —'),
+                  _tf(
+                    _snils,
+                    'СНИЛС',
+                    hint: 'XXX-XXX-XXX XX',
+                    enabled: enabled,
+                    validator: DossierValidators.validateSnils,
                   ),
-                  for (final o in ownershipOptions)
-                    DropdownMenuItem<String?>(
-                      value: o.code,
-                      child: Text(o.label),
-                    ),
+                  _tf(
+                    _inn,
+                    'ИНН (12 цифр)',
+                    enabled: enabled,
+                    keyboardType: TextInputType.number,
+                    validator: DossierValidators.validateInn,
+                  ),
                 ],
-                onChanged: enabled
-                    ? (v) => setState(() => _ownershipType = v)
-                    : null,
               ),
-              const SizedBox(height: 12),
-              Row(
+            ),
+            const SizedBox(height: 14),
+            const IosSectionHeader('Сведения о собственности и контакты'),
+            IosGlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: _tf(
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _fieldLabel('Вид права'),
+                        DropdownButtonFormField<String?>(
+                          initialValue:
+                              ownershipOptions.any(
+                                (o) => o.code == _ownershipType,
+                              )
+                              ? _ownershipType
+                              : null,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          items: [
+                            const DropdownMenuItem<String?>(
+                              value: null,
+                              child: Text('— Не указано —'),
+                            ),
+                            for (final o in ownershipOptions)
+                              DropdownMenuItem<String?>(
+                                value: o.code,
+                                child: Text(o.label),
+                              ),
+                          ],
+                          onChanged: enabled
+                              ? (v) => setState(() => _ownershipType = v)
+                              : null,
+                        ),
+                      ],
+                    ),
+                  ),
+                  buildPair(
+                    stacked: stackPairs,
+                    left: _tf(
                       _ownershipShare,
                       'Размер доли',
                       hint: '1/1 или 1/2',
                       enabled: enabled,
                       validator: DossierValidators.validateShare,
                     ),
+                    right: _dateTf(
+                      _ownershipStartDate,
+                      'Дата возникновения права',
+                      hint: 'ГГГГ-ММ-ДД',
+                      enabled: enabled,
+                    ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _dateTf(_ownershipStartDate, 'Дата возникновения права',
-                        enabled: enabled),
-                  ),
-                ],
-              ),
-              _tf(_egrnNumber, 'Номер записи ЕГРН', enabled: enabled),
-              _tf(_cadastralNumber, 'Кадастровый номер', enabled: enabled),
-              Row(
-                children: [
-                  Expanded(
-                    child: _tf(
+                  _tf(_egrnNumber, 'Номер записи ЕГРН', enabled: enabled),
+                  _tf(_cadastralNumber, 'Кадастровый номер', enabled: enabled),
+                  buildPair(
+                    stacked: stackPairs,
+                    left: _tf(
                       _registeredCount,
                       'Зарегистрировано',
                       enabled: enabled,
                       keyboardType: TextInputType.number,
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _tf(
+                    right: _tf(
                       _residingCount,
                       'Проживает',
                       enabled: enabled,
                       keyboardType: TextInputType.number,
                     ),
                   ),
+                  _tf(
+                    _phone,
+                    'Телефон',
+                    enabled: enabled,
+                    keyboardType: TextInputType.phone,
+                  ),
+                  _tf(
+                    _email,
+                    'Email',
+                    enabled: enabled,
+                    keyboardType: TextInputType.emailAddress,
+                    validator: DossierValidators.validateEmail,
+                  ),
                 ],
               ),
-              _tf(_phone, 'Телефон',
-                  enabled: enabled, keyboardType: TextInputType.phone),
-              _tf(
-                _email,
-                'Email',
-                enabled: enabled,
-                keyboardType: TextInputType.emailAddress,
-                validator: DossierValidators.validateEmail,
-              ),
-            ],
-          ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _fieldLabel(String label) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(left: 2, bottom: 5),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          height: 1.25,
+          color: cs.onSurface,
         ),
-      ],
+      ),
     );
   }
 
@@ -1379,20 +1565,30 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
     TextInputType? keyboardType,
     String? Function(String?)? validator,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hintColor =
+        isDark ? const Color(0xFFA8A8B0) : const Color(0xFF5A5A64);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: TextFormField(
-        controller: ctrl,
-        enabled: enabled,
-        maxLines: maxLines,
-        keyboardType: keyboardType,
-        validator: validator,
-        decoration: InputDecoration(
-          labelText: label,
-          hintText: hint,
-          border: const OutlineInputBorder(),
-          isDense: true,
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _fieldLabel(label),
+          TextFormField(
+            controller: ctrl,
+            enabled: enabled,
+            maxLines: maxLines,
+            keyboardType: keyboardType,
+            validator: validator,
+            decoration: InputDecoration(
+              hintText: hint,
+              hintStyle: TextStyle(color: hintColor),
+              errorMaxLines: 3,
+              border: const OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1400,26 +1596,38 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
   Widget _dateTf(
     TextEditingController ctrl,
     String label, {
+    String? hint,
     bool enabled = true,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hintColor =
+        isDark ? const Color(0xFFA8A8B0) : const Color(0xFF5A5A64);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: TextFormField(
-        controller: ctrl,
-        enabled: enabled,
-        readOnly: true,
-        onTap: enabled ? () => _pickDate(ctrl) : null,
-        decoration: InputDecoration(
-          labelText: label,
-          border: const OutlineInputBorder(),
-          isDense: true,
-          suffixIcon: enabled
-              ? IconButton(
-                  icon: const Icon(Icons.calendar_today_rounded, size: 18),
-                  onPressed: () => _pickDate(ctrl),
-                )
-              : null,
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _fieldLabel(label),
+          TextFormField(
+            controller: ctrl,
+            enabled: enabled,
+            readOnly: true,
+            onTap: enabled ? () => _pickDate(ctrl) : null,
+            decoration: InputDecoration(
+              hintText: hint,
+              hintStyle: TextStyle(color: hintColor),
+              errorMaxLines: 3,
+              border: const OutlineInputBorder(),
+              isDense: true,
+              suffixIcon: enabled
+                  ? IconButton(
+                      icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                      onPressed: () => _pickDate(ctrl),
+                    )
+                  : null,
+            ),
+          ),
+        ],
       ),
     );
   }

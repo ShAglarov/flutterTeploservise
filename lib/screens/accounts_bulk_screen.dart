@@ -344,9 +344,34 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
     return e.toString();
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _placeholderTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
+  }
+
+  Widget _noteText(String text, {double bottom = 14}) => Padding(
+        padding: EdgeInsets.only(bottom: bottom),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12.5,
+            height: 1.4,
+            color: _secondaryTextColor(context),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Создать счета по квартирам')),
@@ -378,27 +403,43 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
                 ),
 
               _header('Какие помещения'),
-              IosSegmentedControl<_Source>(
-                segments: const {
-                  _Source.range: 'Диапазон',
-                  _Source.list: 'Списком',
-                  _Source.file: 'Из файла',
-                },
-                selected: _source,
-                onChanged: (s) {
-                  if (_busy) return;
-                  setState(() => _source = s);
-                },
+              Theme(
+                data: theme.copyWith(
+                  colorScheme: cs.copyWith(
+                    onSurface: isDark ? Colors.white : Colors.black,
+                  ),
+                ),
+                child: IosSegmentedControl<_Source>(
+                  segments: const {
+                    _Source.range: 'Диапазон',
+                    _Source.list: 'Списком',
+                    _Source.file: 'Из файла',
+                  },
+                  selected: _source,
+                  onChanged: (s) {
+                    if (_busy) return;
+                    setState(() => _source = s);
+                  },
+                ),
               ),
           const SizedBox(height: 12),
           if (_source == _Source.range)
-            Row(
-              children: [
-                Expanded(child: _field(_from, 'С квартиры', number: true)),
-                const SizedBox(width: 10),
-                Expanded(child: _field(_to, 'По квартиру', number: true)),
-              ],
-            )
+            if (MediaQuery.sizeOf(context).width < 360 &&
+                MediaQuery.textScalerOf(context).scale(14) / 14 >= 1.35)
+              Column(
+                children: [
+                  _field(_from, 'С квартиры', number: true),
+                  _field(_to, 'По квартиру', number: true),
+                ],
+              )
+            else
+              Row(
+                children: [
+                  Expanded(child: _field(_from, 'С квартиры', number: true)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _field(_to, 'По квартиру', number: true)),
+                ],
+              )
           else if (_source == _Source.list)
             _field(_list, 'Номера через запятую',
                 hint: '1, 2, 3а, 4, 11/1', maxLines: 3)
@@ -424,9 +465,14 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           if (_plannedCount > 0)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: Text('Будет создано до $_plannedCount счетов',
-                  style: TextStyle(
-                      fontSize: 11.5, color: cs.onSurface.withAlpha(150))),
+              child: Text(
+                'Будет создано до $_plannedCount счетов',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.35,
+                  color: secondaryColor,
+                ),
+              ),
             ),
 
           const SizedBox(height: 6),
@@ -439,13 +485,28 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           // Готовые шаблоны: набирать «{house:4}{apt:4}{id:3}» руками
           // никто не станет, а именно он даёт ровно 11 знаков.
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               for (final preset in _numberPresets)
                 ActionChip(
-                  label: Text(preset.label,
-                      style: const TextStyle(fontSize: 11)),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: const VisualDensity(
+                    horizontal: -1,
+                    vertical: -1,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  label: Text(
+                    preset.label,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: cs.onSurface,
+                    ),
+                  ),
                   tooltip: preset.template,
                   onPressed: _busy
                       ? null
@@ -454,31 +515,23 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
                 ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           _field(_jkuTemplate, 'Шаблон идентификатора ЖКУ',
               hint: 'Для новых счетов оставьте пустым'),
           _preview('Идентификатор ЖКУ', _jkuTemplate.text),
           if (_source == _Source.file)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Text(
-                'Если в файле есть своя колонка с номерами лицевых счетов, '
-                'они будут взяты оттуда, а шаблон не применится.',
-                style: TextStyle(
-                    fontSize: 11, color: Theme.of(context).colorScheme.onSurface.withAlpha(140)),
-              ),
+            _noteText(
+              'Если в файле есть своя колонка с номерами лицевых счетов, '
+              'они будут взяты оттуда, а шаблон не применится.',
+              bottom: 10,
             ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Text(
-              '{house} — номер дома из адреса, {apt} — номер квартиры, '
-              '{n} — порядковый в партии, {id} — id дома, {year}/{yy} — год.\n'
-              'ШИРИНА ЧЕРЕЗ ДВОЕТОЧИЕ: {apt:4} даст 0001, {house:4} — 0027. '
-              'Так собирается номер постоянной длины: {house:4}{apt:4}{id:3} '
-              '— ровно 11 знаков.\n'
-              'Без ширины «{house}-{apt}» для дома 27 даёт 27-1, 27-2, 27-3…',
-              style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
-            ),
+          _noteText(
+            '{house} — номер дома из адреса, {apt} — номер квартиры, '
+            '{n} — порядковый в партии, {id} — id дома, {year}/{yy} — год.\n'
+            'ШИРИНА ЧЕРЕЗ ДВОЕТОЧИЕ: {apt:4} даст 0001, {house:4} — 0027. '
+            'Так собирается номер постоянной длины: {house:4}{apt:4}{id:3} '
+            '— ровно 11 знаков.\n'
+            'Без ширины «{house}-{apt}» для дома 27 даёт 27-1, 27-2, 27-3…',
           ),
 
           _header('Данные для ГИС ЖКХ'),
@@ -500,21 +553,17 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           else
             _field(_entrance, 'Подъезд (для всей партии)',
                 hint: _entrancesLoaded ? 'подъезды дома не заведены' : '…'),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Text(
-              _houseEntrances.isEmpty
-                  ? 'Подъезды дома не заведены — номер вписывается руками. '
-                      'Заведите их в карточке дома («Подъезды и лифты»), и '
-                      'здесь появится выбор: портал связывает помещение с '
-                      'подъездом дословно по номеру.'
-                  : 'Колонка C листа «Жилые помещения» шаблона МКД. Пусто — '
-                      'помещение с отдельным входом. Если подъездов '
-                      'несколько, создавайте партию на каждый или '
-                      'распределите квартиры в карточке дома. Колонка '
-                      '«Подъезд» в файле важнее этого значения.',
-              style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
-            ),
+          _noteText(
+            _houseEntrances.isEmpty
+                ? 'Подъезды дома не заведены — номер вписывается руками. '
+                    'Заведите их в карточке дома («Подъезды и лифты»), и '
+                    'здесь появится выбор: портал связывает помещение с '
+                    'подъездом дословно по номеру.'
+                : 'Колонка C листа «Жилые помещения» шаблона МКД. Пусто — '
+                    'помещение с отдельным входом. Если подъездов '
+                    'несколько, создавайте партию на каждый или '
+                    'распределите квартиры в карточке дома. Колонка '
+                    '«Подъезд» в файле важнее этого значения.',
           ),
           // Характеристика помещения обязательна, когда сведения
           // подтверждены поставщиком, — иначе портал отвечает INT004144
@@ -528,28 +577,20 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           ),
           _field(_paymentShare, 'Доля внесения платы, %',
               hint: '100', number: true),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Text(
-              'Характеристика «определяется автоматически» — сервер выведет '
-              'её при выгрузке: общежитие по типу дома, «Квартира '
-              'коммунального заселения» при наличии комнат, иначе '
-              '«Отдельная квартира». Доля платы 100 % — помещение целиком '
-              'за одним счётом.',
-              style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
-            ),
+          _noteText(
+            'Характеристика «определяется автоматически» — сервер выведет '
+            'её при выгрузке: общежитие по типу дома, «Квартира '
+            'коммунального заселения» при наличии комнат, иначе '
+            '«Отдельная квартира». Доля платы 100 % — помещение целиком '
+            'за одним счётом.',
           ),
           if (_source != _Source.file)
             _field(_area, 'Площадь по умолчанию, кв. м', number: true),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Text(
-              'Площадь и ФИО можно уточнить позже в карточке каждого счёта. '
-              'Доля внесения платы ставится 100 % — как требует портал.\n'
-              'Идентификатор ЖКУ обязателен для выгрузки в ГИС: без него '
-              'портал запись не примет.',
-              style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
-            ),
+          _noteText(
+            'Площадь и ФИО можно уточнить позже в карточке каждого счёта. '
+            'Доля внесения платы ставится 100 % — как требует портал.\n'
+            'Идентификатор ЖКУ обязателен для выгрузки в ГИС: без него '
+            'портал запись не примет.',
           ),
 
           if (_error != null)
@@ -575,38 +616,67 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           if (_result != null) _resultBlock(),
 
           const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: SizedBox(
-                  height: 48,
-                  child: OutlinedButton.icon(
-                    onPressed: _busy ? null : () => _generate(dryRun: true),
-                    icon: const Icon(Icons.calculate_outlined),
-                    label: const Text('Предварительный расчёт'),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final textScale =
+                  MediaQuery.textScalerOf(context).scale(14) / 14.0;
+              final stackButtons =
+                  constraints.maxWidth < 380 || textScale >= 1.2;
+              final dryRunBtn = OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: SizedBox(
-                  height: 48,
-                  child: FilledButton.icon(
-                    onPressed: _busy ? null : () => _generate(),
-                    style: _source == _Source.file && _replaceExisting
-                        ? FilledButton.styleFrom(
-                            backgroundColor: AppTheme.orange(context))
-                        : null,
-                    icon: Icon(_source == _Source.file && _replaceExisting
-                        ? Icons.swap_horiz_rounded
-                        : Icons.playlist_add_rounded),
-                    label: Text(_source == _Source.file && _replaceExisting
-                        ? 'Заменить счета'
-                        : 'Создать счета'),
+                onPressed: _busy ? null : () => _generate(dryRun: true),
+                icon: const Icon(Icons.calculate_outlined),
+                label: const Text(
+                  'Предварительный расчёт',
+                  textAlign: TextAlign.center,
+                ),
+              );
+              final createBtn = FilledButton.icon(
+                onPressed: _busy ? null : () => _generate(),
+                style: FilledButton.styleFrom(
+                  backgroundColor: _source == _Source.file && _replaceExisting
+                      ? AppTheme.orange(context)
+                      : null,
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
                   ),
                 ),
-              ),
-            ],
+                icon: Icon(_source == _Source.file && _replaceExisting
+                    ? Icons.swap_horiz_rounded
+                    : Icons.playlist_add_rounded),
+                label: Text(
+                  _source == _Source.file && _replaceExisting
+                      ? 'Заменить счета'
+                      : 'Создать счета',
+                  textAlign: TextAlign.center,
+                ),
+              );
+              if (stackButtons) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    dryRunBtn,
+                    const SizedBox(height: 10),
+                    createBtn,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: dryRunBtn),
+                  const SizedBox(width: 10),
+                  Expanded(child: createBtn),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 20),
         ],
@@ -670,7 +740,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           'Подойдёт обычная таблица: колонка с номерами квартир и, если '
           'есть, площадь, ФИО, число проживающих. Заголовок распознаётся '
           'автоматически.',
-          style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
+          style: TextStyle(
+            fontSize: 12.5,
+            height: 1.4,
+            color: _secondaryTextColor(context),
+          ),
         ),
         if (_selectedFile != null) ...[
           const SizedBox(height: 12),
@@ -924,15 +998,27 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
                   'обновляются. Сначала сделайте предварительный расчёт.'
               : 'Выключено: существующие счета не удаляются, а '
                   'дополняются по правилам ниже',
-          style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(155)),
+          style: TextStyle(
+            fontSize: 12.5,
+            height: 1.35,
+            color: _secondaryTextColor(context),
+          ),
         ),
       ),
     );
   }
 
-  Widget _header(String text) => IosSectionHeader(
-        text,
+  Widget _header(String text) => Padding(
         padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+        child: Text(
+          text.toUpperCase(),
+          style: TextStyle(
+            color: _secondaryTextColor(context),
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.6,
+          ),
+        ),
       );
 
   /// Номер дома из названия — тем же правилом, что и на сервере:
@@ -989,12 +1075,18 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
   /// Строка «получится: … · N знаков».
   Widget _preview(String label, String template) {
     final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     if (template.trim().isEmpty) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 10),
-        child: Text('$label не будет заполнен',
-            style: TextStyle(
-                fontSize: 11.5, color: cs.onSurface.withAlpha(150))),
+        child: Text(
+          '$label не будет заполнен',
+          style: TextStyle(
+            fontSize: 12.5,
+            height: 1.35,
+            color: secondaryColor,
+          ),
+        ),
       );
     }
     final result = _applyTemplate(template);
@@ -1002,16 +1094,16 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         children: [
-          Icon(Icons.arrow_right_alt, size: 16,
-              color: cs.onSurface.withAlpha(140)),
+          Icon(Icons.arrow_right_alt, size: 17, color: secondaryColor),
           const SizedBox(width: 4),
           Expanded(
             child: Text(
               '$label: $result  ·  ${result.length} знаков',
               style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: cs.onSurface.withAlpha(200)),
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface,
+              ),
             ),
           ),
         ],
@@ -1035,36 +1127,49 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
             labelText: label,
+            labelStyle: TextStyle(color: _secondaryTextColor(context)),
             hintText: hint,
+            hintStyle: TextStyle(color: _placeholderTextColor(context)),
             isDense: true,
           ),
         ),
       );
 
   Widget _dropdown(String label, String value, List<String> options,
-          ValueChanged<String?> onChanged) =>
-      Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: DropdownButtonFormField<String>(
-          initialValue: value,
-          isExpanded: true,
+      ValueChanged<String?> onChanged) {
+    final theme = Theme.of(context);
+    final dropdownStyle = theme.textTheme.bodyLarge?.copyWith(
+      fontSize: 14,
+      color: theme.colorScheme.onSurface,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: DropdownButtonFormField<String>(
+        initialValue: value,
+        isExpanded: true,
+        isDense: true,
+        decoration: InputDecoration(
+          labelText: label,
+          labelStyle: TextStyle(color: _secondaryTextColor(context)),
           isDense: true,
-          decoration: InputDecoration(
-            labelText: label,
-            isDense: true,
-          ),
-          style: TextStyle(
-            fontSize: 13.5,
-            color: Theme.of(context).colorScheme.onSurface,
-          ),
-          items: options
-              .map((o) => DropdownMenuItem(
-                  value: o,
-                  child: Text(o, style: const TextStyle(fontSize: 13))))
-              .toList(),
-          onChanged: _busy ? null : onChanged,
         ),
-      );
+        style: dropdownStyle,
+        items: options
+            .map(
+              (o) => DropdownMenuItem(
+                value: o,
+                child: Text(
+                  o,
+                  style: dropdownStyle,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            )
+            .toList(),
+        onChanged: _busy ? null : onChanged,
+      ),
+    );
+  }
 }
 
 

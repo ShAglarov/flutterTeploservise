@@ -262,9 +262,105 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     ));
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _readableAccent(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
+  }
+
+  Widget _navTile({
+    Key? key,
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    Widget? trailing,
+    required VoidCallback onTap,
+  }) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final secondaryColor = _secondaryTextColor(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Material(
+      key: key,
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              IosSquircleIcon(
+                icon: icon,
+                color: iconColor,
+                size: 32,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: -0.15,
+                        height: 1.25,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        color: secondaryColor,
+                        fontSize: 13,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                trailing,
+              ],
+              const SizedBox(width: 4),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: onSurface.withAlpha(isDark ? 130 : 120),
+                size: 20,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionNote(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Text(
+          text,
+          style: TextStyle(
+            color: _secondaryTextColor(context),
+            fontSize: 13,
+            height: 1.38,
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final compact = MediaQuery.sizeOf(context).width < 440;
+    final canPop = Navigator.of(context).canPop();
     final perms = ref.watch(permissionStateProvider);
     final canDossier = perms.hasPermission(PermissionKey.residentDossierRead);
     final canLegal = perms.hasPermission(PermissionKey.legalCaseRead);
@@ -275,17 +371,27 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
 
     return Scaffold(
       appBar: AppBar(
+        centerTitle: compact ? false : null,
+        leadingWidth: compact && canPop ? 44 : null,
+        titleSpacing: compact ? (canPop ? 4 : 16) : null,
         title: Column(
+          crossAxisAlignment: compact
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.center,
           children: [
-            const Text('Сведения ГИС по счёту', maxLines: 1, overflow: TextOverflow.ellipsis),
+            const Text(
+              'Сведения ГИС по счёту',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
             Text(
               widget.accountTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w400,
-                color: cs.onSurface.withAlpha(140),
+                color: secondaryColor,
               ),
             ),
           ],
@@ -295,15 +401,20 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: 'Ошибка загрузки',
-                  subtitle: _error!,
-                  action: FilledButton.icon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Повторить'),
+              ? Center(
+                  child: SingleChildScrollView(
+                    child: IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(context),
+                      title: 'Ошибка загрузки',
+                      subtitle: _error!,
+                      subtitleColor: secondaryColor,
+                      action: FilledButton.icon(
+                        onPressed: _load,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                      ),
+                    ),
                   ),
                 )
               : RefreshIndicator(
@@ -316,16 +427,20 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                           if (perms.hasPermission(PermissionKey.accountRead))
                             IosGlassCard(
                               margin: const EdgeInsets.only(bottom: 14),
-                              child: IosNavTile(
+                              child: _navTile(
                                 icon: Icons.calculate_outlined,
                                 iconColor: AppTheme.accent(context),
                                 title: 'Режимы и расчёт начислений',
-                                subtitle: 'Формулы последнего документа и правила по услугам',
-                                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                                  builder: (_) => ResourceRulesScreen(
-                                    accountId: widget.accountId, accountTitle: widget.accountTitle,
+                                subtitle:
+                                    'Формулы последнего документа и правила по услугам',
+                                onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => ResourceRulesScreen(
+                                      accountId: widget.accountId,
+                                      accountTitle: widget.accountTitle,
+                                    ),
                                   ),
-                                )),
+                                ),
                               ),
                             ),
                           if (canDossier || canLegal || canAnnouncement)
@@ -333,7 +448,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                               margin: const EdgeInsets.only(bottom: 14),
                               child: Column(
                                 children: [
-                                  IosNavTile(
+                                  _navTile(
                                     key: const Key('account_details_dossier_360_tile'),
                                     icon: Icons.person_search_rounded,
                                     iconColor: AppTheme.systemPurple,
@@ -352,7 +467,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                                   if (canDossier || canLegal || canAnnouncement)
                                     const Divider(height: 1, indent: 56),
                                   if (canDossier)
-                                    IosNavTile(
+                                    _navTile(
                                       icon: Icons.badge_rounded,
                                       iconColor: AppTheme.accent(context),
                                       title: 'Досье жильца и документы',
@@ -370,7 +485,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                                   if (canDossier && canLegal)
                                     const Divider(height: 1, indent: 56),
                                   if (canLegal) ...[
-                                    IosNavTile(
+                                    _navTile(
                                       key: const Key('account_details_legal_case_tile'),
                                       icon: Icons.gavel_rounded,
                                       iconColor: lc?.isActiveCourtDecision == true
@@ -423,7 +538,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                                   if ((canDossier || canLegal) && canAnnouncement)
                                     const Divider(height: 1, indent: 56),
                                   if (canAnnouncement)
-                                    IosNavTile(
+                                    _navTile(
                                       icon: Icons.campaign_rounded,
                                       iconColor: AppTheme.orange(context),
                                       title: 'Отправить объявление этому жильцу',
@@ -446,7 +561,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                             ),
                           IosGlassCard(
                             margin: const EdgeInsets.only(bottom: 20),
-                            child: IosNavTile(
+                            child: _navTile(
                               icon: Icons.list_alt_rounded,
                               iconColor: Colors.deepPurple,
                               title: 'Расширенные сведения',
@@ -469,20 +584,18 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                           ),
                           _header('Комнаты', _rooms.length),
                           if (_rooms.isEmpty)
-                            const IosSectionFooter(
+                            _sectionNote(
                               'Комнаты нужны только для коммунальных '
                               'квартир — лист «Комнаты» шаблона.',
-                              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
                             ),
                           ..._rooms.map(_roomTile),
                           _addButton('Добавить комнату', _editRoom),
                           const SizedBox(height: 20),
                           _header('Основания', _bases.length),
                           if (_bases.isEmpty)
-                            const IosSectionFooter(
+                            _sectionNote(
                               'Договор, по которому ведётся счёт — лист '
                               '«Основания» шаблона лицевых счетов.',
-                              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
                             ),
                           ..._bases.map(_basisTile),
                           _addButton('Добавить основание', _editBasis),
@@ -504,23 +617,33 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.6,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
+                color: _secondaryTextColor(context),
               ),
             ),
             const SizedBox(width: 8),
-            IosStatusPill(label: '$count', color: AppTheme.accent(context)),
+            IosStatusPill(label: '$count', color: _readableAccent(context)),
           ],
         ),
       );
 
-  Widget _addButton(String label, VoidCallback onTap) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: OutlinedButton.icon(
-          icon: const Icon(Icons.add_rounded, size: 18),
-          label: Text(label),
-          onPressed: onTap,
+  Widget _addButton(String label, VoidCallback onTap) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = _readableAccent(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: accent,
+          side: BorderSide(color: accent.withAlpha(isDark ? 120 : 105)),
+          minimumSize: const Size(0, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         ),
-      );
+        icon: const Icon(Icons.add_rounded, size: 18),
+        label: Text(label),
+        onPressed: onTap,
+      ),
+    );
+  }
 
   Widget _roomTile(GisRoom item) {
     final details = [
@@ -537,7 +660,9 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         ),
         title: Text('Комната №${item.number}',
             style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: details.isEmpty ? null : Text(details),
+        subtitle: details.isEmpty
+            ? null
+            : Text(details, style: TextStyle(color: _secondaryTextColor(context))),
         trailing: PopupMenuButton<String>(
           onSelected: (value) {
             if (value == 'edit') _editRoom(item);
@@ -585,7 +710,10 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         ),
         title: Text(item.basisType,
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-        subtitle: Text(details.isEmpty ? 'нет номера договора' : details),
+        subtitle: Text(
+          details.isEmpty ? 'нет номера договора' : details,
+          style: TextStyle(color: _secondaryTextColor(context)),
+        ),
         trailing: PopupMenuButton<String>(
           onSelected: (value) {
             if (value == 'edit') _editBasis(item);
@@ -615,98 +743,204 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     final egrpRegNumber =
         TextEditingController(text: item?.gisEgrpRegistrationNumber ?? '');
     final egrpRegDate = TextEditingController(
-      text: item?.gisEgrpRegistrationDate
-              ?.toIso8601String()
-              .split('T')
-              .first ??
-          '',
+      text: item?.gisEgrpRegistrationDate != null
+          ? formatGisDate(item!.gisEgrpRegistrationDate!)
+          : '',
     );
     var confirmed = item?.confirmed ?? true;
     String? egrpError;
+
+    Future<void> pickEgrpDate(
+      BuildContext dialogCtx,
+      StateSetter setDialog,
+    ) async {
+      final firstDate = DateTime(1000, 1, 1);
+      final lastDate = DateTime(9999, 12, 31);
+      DateTime initialDate = parseGisDate(egrpRegDate.text) ?? DateTime.now();
+      if (initialDate.isBefore(firstDate)) initialDate = firstDate;
+      if (initialDate.isAfter(lastDate)) initialDate = lastDate;
+      final picked = await showDatePicker(
+        context: dialogCtx,
+        initialDate: initialDate,
+        firstDate: firstDate,
+        lastDate: lastDate,
+      );
+      if (picked != null && dialogCtx.mounted) {
+        setDialog(() {
+          egrpRegDate.text = formatGisDate(picked);
+          egrpError = null;
+        });
+      }
+    }
 
     final saved = await showControlledDialog<bool>(
       controllers: [number, area, cadastral, egrpConditional, egrpRegNumber, egrpRegDate],
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: Text(item == null ? 'Новая комната' : 'Комната'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: number,
-                  decoration: const InputDecoration(
-                    labelText: 'Номер комнаты *',
-                    helperText: 'Обязательное поле портала',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: area,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  decoration:
-                      const InputDecoration(labelText: 'Площадь, кв.м'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: cadastral,
-                  decoration: const InputDecoration(
-                    labelText: 'Кадастровый номер',
-                    helperText: 'Пусто — выгрузится «отсутствует»',
-                  ),
-                ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Информация подтверждена'),
-                  value: confirmed,
-                  onChanged: (v) => setDialog(() => confirmed = v),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: egrpConditional,
-                  decoration: const InputDecoration(
-                    labelText: 'Условный номер ЕГРП',
-                    helperText: 'лист «Доп критерии поиска в ЕГРП»',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: egrpRegNumber,
-                  decoration: const InputDecoration(
-                    labelText: 'Номер гос. регистрации права',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: egrpRegDate,
-                  decoration: InputDecoration(
-                    errorText: egrpError,
-                    errorMaxLines: 3,
-                    labelText: 'Дата гос. регистрации права',
-                    hintText: 'ГГГГ-ММ-ДД',
-                  ),
-                ),
-              ],
+        builder: (ctx, setDialog) {
+          final theme = Theme.of(ctx);
+          final isDark = theme.brightness == Brightness.dark;
+          final secondaryText =
+              isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+          final hintColor =
+              isDark ? const Color(0xFFA8A8B0) : const Color(0xFF5A5A64);
+          return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 16,
             ),
-          ),
-          actions: [
-            TextButton(
+            title: Text(item == null ? 'Новая комната' : 'Комната'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: number,
+                    decoration: InputDecoration(
+                      labelText: 'Номер комнаты *',
+                      helperText: 'Обязательное поле портала',
+                      helperMaxLines: 2,
+                      helperStyle: TextStyle(color: secondaryText),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: area,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration:
+                        const InputDecoration(labelText: 'Площадь, кв.м'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: cadastral,
+                    decoration: InputDecoration(
+                      labelText: 'Кадастровый номер',
+                      helperText: 'Пусто — выгрузится «отсутствует»',
+                      helperMaxLines: 2,
+                      helperStyle: TextStyle(color: secondaryText),
+                    ),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Информация подтверждена'),
+                    value: confirmed,
+                    onChanged: (v) => setDialog(() => confirmed = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Условный номер ЕГРП',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  TextField(
+                    controller: egrpConditional,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                      helperText: 'лист «Доп критерии поиска в ЕГРП»',
+                      helperMaxLines: 2,
+                      helperStyle: TextStyle(color: secondaryText),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Номер гос. регистрации права',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  TextField(
+                    controller: egrpRegNumber,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Дата гос. регистрации права',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      height: 1.25,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  TextField(
+                    key: const ValueKey('room_egrp_date_field'),
+                    controller: egrpRegDate,
+                    readOnly: true,
+                    onTap: () => pickEgrpDate(ctx, setDialog),
+                    decoration: InputDecoration(
+                      errorText: egrpError,
+                      errorMaxLines: 3,
+                      hintText: 'ДД.ММ.ГГГГ',
+                      hintStyle: TextStyle(color: hintColor),
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (egrpRegDate.text.trim().isNotEmpty)
+                            IconButton(
+                              key: const ValueKey('room_egrp_date_clear_btn'),
+                              tooltip: 'Очистить дату',
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () => setDialog(() {
+                                egrpRegDate.clear();
+                                egrpError = null;
+                              }),
+                            ),
+                          IconButton(
+                            tooltip: 'Выбрать дату',
+                            icon: const Icon(
+                              Icons.calendar_today_rounded,
+                              size: 18,
+                            ),
+                            onPressed: () => pickEgrpDate(ctx, setDialog),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
                 onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Отмена')),
-            FilledButton(
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
                 onPressed: () {
-                  final error = gisEgrpError(egrpConditional.text, egrpRegNumber.text, egrpRegDate.text);
+                  final error = gisEgrpError(
+                    egrpConditional.text,
+                    egrpRegNumber.text,
+                    egrpRegDate.text,
+                  );
                   if (error != null) {
                     setDialog(() => egrpError = error);
                     return;
                   }
                   Navigator.of(ctx).pop(true);
                 },
-                child: const Text('Сохранить')),
-          ],
-        ),
+                child: const Text('Сохранить'),
+              ),
+            ],
+          );
+        },
       ),
     );
     if (!mounted || saved != true) return;

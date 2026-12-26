@@ -22,6 +22,7 @@ import '../utils/upload_file.dart';
 import '../utils/offline_write.dart';
 import '../widgets/copyable_reasons.dart';
 import '../widgets/field_update_policy_card.dart';
+import '../widgets/house_field_label.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/registry_name_field.dart';
 import 'import_center/import_center_screen.dart';
@@ -945,8 +946,21 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   // ─────────────────────── список домов ───────────────────────
 
   Widget _buildHousesHeader() {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final narrow = MediaQuery.sizeOf(context).width < 380;
     final withAccounts = _houses.where((h) => h.hasAccounts).length;
     final withoutRooms = _houses.where((h) => !h.canGenerate).length;
+    final chipPadding = narrow
+        ? const EdgeInsets.symmetric(horizontal: 4)
+        : const EdgeInsets.symmetric(horizontal: 8);
+    final chipLabelPadding = narrow
+        ? const EdgeInsets.only(left: 3, right: 4)
+        : const EdgeInsets.only(left: 4, right: 6);
+    final chipAvatarBox = narrow
+        ? const BoxConstraints.tightFor(width: 18, height: 18)
+        : null;
+    final chipLabelStyle = narrow ? const TextStyle(fontSize: 12.5) : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -962,31 +976,45 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
           onChanged: _onSearch,
           onClear: () => _onSearch(''),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 6),
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: narrow ? 6 : 8,
+          runSpacing: 0,
           children: [
             // Первый набор — то, что нужно почти всегда.
             ActionChip(
-              avatar: const Icon(Icons.playlist_add_check, size: 18),
-              label: Text(MediaQuery.sizeOf(context).width < 460 ? 'Без счетов' : 'Только без счетов'),
+              avatar: Icon(Icons.playlist_add_check, size: narrow ? 16 : 18),
+              avatarBoxConstraints: chipAvatarBox,
+              padding: chipPadding,
+              labelPadding: chipLabelPadding,
+              label: Text(
+                MediaQuery.sizeOf(context).width < 460
+                    ? 'Без счетов'
+                    : 'Только без счетов',
+                style: chipLabelStyle,
+              ),
               onPressed: () => _selectPreset(_Preset.withoutAccounts),
             ),
             ActionChip(
-              avatar: const Icon(Icons.done_all, size: 18),
-              label: const Text('Все'),
+              avatar: Icon(Icons.done_all, size: narrow ? 16 : 18),
+              avatarBoxConstraints: chipAvatarBox,
+              padding: chipPadding,
+              labelPadding: chipLabelPadding,
+              label: Text('Все', style: chipLabelStyle),
               onPressed: () => _selectPreset(_Preset.all),
             ),
             ActionChip(
-              avatar: const Icon(Icons.remove_done, size: 18),
-              label: const Text('Снять все'),
+              avatar: Icon(Icons.remove_done, size: narrow ? 16 : 18),
+              avatarBoxConstraints: chipAvatarBox,
+              padding: chipPadding,
+              labelPadding: chipLabelPadding,
+              label: Text('Снять все', style: chipLabelStyle),
               onPressed: () => _selectPreset(_Preset.none),
             ),
           ],
         ),
         if (withAccounts > 0 || withoutRooms > 0) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
           Text(
             [
               if (withAccounts > 0) 'со счетами: $withAccounts',
@@ -994,8 +1022,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
                 'без количества квартир: $withoutRooms (отметить нельзя)',
             ].join(' • '),
             style: TextStyle(
-              fontSize: 11,
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(130),
+              fontSize: 12,
+              height: 1.35,
+              color: cs.onSurface.withAlpha(isDark ? 195 : 175),
             ),
           ),
         ],
@@ -1006,6 +1035,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   // ─────────────────────── режим «Очистка» ───────────────────────
 
   Widget _buildClearHeader() {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final withAccounts = _houses.where((h) => h.hasAccounts).toList();
     final totalAccounts =
         withAccounts.fold<int>(0, (sum, h) => sum + h.accountsCount);
@@ -1025,10 +1056,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
           onChanged: _onSearch,
           onClear: () => _onSearch(''),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 8,
-          runSpacing: 8,
+          runSpacing: 0,
           children: [
             ActionChip(
               avatar: const Icon(Icons.playlist_add_check, size: 18),
@@ -1048,13 +1079,14 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 4),
         Text(
           'Домов со счетами: ${withAccounts.length} • '
           'счетов всего: $totalAccounts',
           style: TextStyle(
-            fontSize: 11,
-            color: Theme.of(context).colorScheme.onSurface.withAlpha(130),
+            fontSize: 12,
+            height: 1.35,
+            color: cs.onSurface.withAlpha(isDark ? 195 : 175),
           ),
         ),
         const SizedBox(height: 12),
@@ -1237,11 +1269,19 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
             boiler,
             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
           ),
-          subtitle: Text(
-            _mode == _Mode.clear
-                ? 'домов ${houses.length} • счетов $planned'
-                : 'домов ${houses.length} • к созданию $planned',
-            style: const TextStyle(fontSize: 12),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              _mode == _Mode.clear
+                  ? 'домов ${houses.length} • счетов $planned'
+                  : 'домов ${houses.length} • к созданию $planned',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurface.withAlpha(
+                  Theme.of(context).brightness == Brightness.dark ? 195 : 175,
+                ),
+              ),
+            ),
           ),
           children: [
             for (final house in houses.take(visible)) _buildHouseRow(house),
@@ -1258,6 +1298,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
 
   Widget _buildHouseRow(BulkHouse house) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final clearing = _mode == _Mode.clear;
     final ok = _selectable(house);
     final subtitle = clearing
@@ -1269,7 +1310,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
               'квартир ${house.apartments}'
             else
               'не указано количество квартир',
-            if (house.hasAccounts) 'счетов ${house.accountsCount}',
+            if (house.hasAccounts) 'счетов\u00A0${house.accountsCount}',
           ].join(' • ');
 
     final isRemoteChanged = _recentlyChangedHouseIds.contains(house.id);
@@ -1286,6 +1327,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
           : null,
       child: SwitchListTile.adaptive(
         dense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
         controlAffinity: ListTileControlAffinity.leading,
         value: _selected.contains(house.id),
         // Отметить нельзя то, с чем в этом режиме делать нечего: дом без
@@ -1294,7 +1336,17 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         title: Row(
           children: [
             Expanded(
-              child: Text(house.name, style: const TextStyle(fontSize: 13)),
+              child: Text(
+                house.name,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.25,
+                  color: ok
+                      ? cs.onSurface
+                      : cs.onSurface.withAlpha(isDark ? 175 : 160),
+                ),
+              ),
             ),
             if (isRemoteChanged)
               Container(
@@ -1315,13 +1367,19 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
               ),
           ],
         ),
-        subtitle: Text(
-          subtitle,
-          style: TextStyle(
-            fontSize: 11,
-            color: ok
-                ? (clearing ? AppTheme.red(context) : cs.onSurface.withAlpha(140))
-                : cs.onSurface.withAlpha(90),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Text(
+            subtitle,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.3,
+              color: ok
+                  ? (clearing
+                      ? AppTheme.red(context)
+                      : cs.onSurface.withAlpha(isDark ? 195 : 175))
+                  : cs.onSurface.withAlpha(isDark ? 148 : 134),
+            ),
           ),
         ),
         secondary: clearing
@@ -1706,10 +1764,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
                 'в организации: если дома с одинаковым номером на разных '
                 'улицах, добавьте {id}.',
           ),
+          const SizedBox(height: 6),
           TextField(
             controller: _numberTemplate,
             onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
+              floatingLabelStyle: houseFieldLabel(context),
               labelText: 'Шаблон номера лицевого счёта',
               isDense: true,
             ),
@@ -1717,8 +1777,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
           const SizedBox(height: 12),
           TextField(
             controller: _jkuTemplate,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
+              floatingLabelStyle: houseFieldLabel(context),
               labelText: 'Шаблон идентификатора ЖКУ',
+              helperMaxLines: 3,
               helperText: 'Присваивает ГИС ЖКХ. Оставьте пустым для новых счетов',
               isDense: true,
             ),
@@ -1745,10 +1807,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
             hint: 'Уходят в шаблон импорта лицевых счетов. В режиме '
                 '«Из файла» значения из таблицы важнее.',
           ),
+          const SizedBox(height: 6),
           DropdownButtonFormField<String>(
             initialValue: _premisesType,
             isExpanded: true,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
+              floatingLabelStyle: houseFieldLabel(context),
               labelText: 'Тип помещения',
               isDense: true,
             ),
@@ -1762,7 +1826,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
           DropdownButtonFormField<String>(
             initialValue: _accountType,
             isExpanded: true,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
+              floatingLabelStyle: houseFieldLabel(context),
               labelText: 'Тип лицевого счёта',
               isDense: true,
             ),
@@ -2017,9 +2082,14 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
                   if (_busy) const SizedBox(height: 8),
                   Text(
                     summary,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurface.withAlpha(145),
+                      fontSize: 12.5,
+                      color: Theme.of(context).colorScheme.onSurface.withAlpha(
+                        Theme.of(context).brightness == Brightness.dark
+                            ? 205
+                            : 185,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -2032,6 +2102,13 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
                           onPressed: _canRun
                               ? (isClear ? _clearPreview : _preview)
                               : null,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 10,
+                            ),
+                          ),
                           icon: const Icon(Icons.calculate_outlined, size: 18),
                           label: const Text('Проверить'),
                         ),
@@ -2042,13 +2119,18 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
                           onPressed: _canRun && (isClear || canCreate)
                               ? (isClear ? _clear : _create)
                               : null,
-                          style: isClear
-                              ? FilledButton.styleFrom(
-                                  backgroundColor: AppTheme.red(context))
-                              : isFile && _replaceExisting
-                                  ? FilledButton.styleFrom(
-                                      backgroundColor: AppTheme.orange(context))
-                                  : null,
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 10,
+                            ),
+                            backgroundColor: isClear
+                                ? AppTheme.red(context)
+                                : isFile && _replaceExisting
+                                    ? AppTheme.orange(context)
+                                    : null,
+                          ),
                           icon: Icon(
                             isClear
                                 ? Icons.delete_sweep_rounded
@@ -2077,33 +2159,38 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     );
   }
 
-  Widget _sectionTitle(String text, {String? hint}) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+  Widget _sectionTitle(String text, {String? hint}) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            text.toUpperCase(),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+              color: onSurface.withAlpha(isDark ? 198 : 180),
+            ),
+          ),
+          if (hint != null) ...[
+            const SizedBox(height: 4),
             Text(
-              text.toUpperCase(),
+              hint,
               style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.5,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(140),
+                fontSize: 12.5,
+                height: 1.35,
+                color: onSurface.withAlpha(isDark ? 195 : 175),
               ),
             ),
-            if (hint != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                hint,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(130),
-                ),
-              ),
-            ],
           ],
-        ),
-      );
+        ],
+      ),
+    );
+  }
 }
 
 /// Готовые наборы выбора — чаще всего нужен первый.

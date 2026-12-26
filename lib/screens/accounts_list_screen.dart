@@ -752,19 +752,30 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   Widget _gisChip(String label, String value) {
     final filled = value.trim().isNotEmpty;
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = AppTheme.accent(context);
+    final accentText = isDark ? const Color(0xFF54A8FF) : accent;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
         color: filled
-            ? cs.primary.withValues(alpha: 0.10)
-            : cs.onSurface.withAlpha(14),
-        borderRadius: BorderRadius.circular(6),
+            ? accent.withAlpha(isDark ? 34 : 20)
+            : AppTheme.subtleFill(context),
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(
+          color: filled
+              ? accent.withAlpha(isDark ? 70 : 48)
+              : AppTheme.glassBorder(context),
+          width: 0.65,
+        ),
       ),
       child: Text(
         '$label ${filled ? value : '—'}',
         style: TextStyle(
-          fontSize: 10.5,
-          color: filled ? cs.primary : cs.onSurface.withAlpha(110),
+          fontSize: 11.5,
+          fontWeight: filled ? FontWeight.w600 : FontWeight.w500,
+          color: filled ? accentText : cs.onSurfaceVariant,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
     );
@@ -987,75 +998,94 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                   ),
                 ),
               // Поиск
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-                child: IosSearchBar(
-                  controller: _searchController,
-                  hintText: 'Поиск по ФИО, Л/С, адресу...',
-                ),
+              Builder(
+                builder: (context) {
+                  final screenW = MediaQuery.sizeOf(context).width;
+                  final textScale =
+                      (MediaQuery.textScalerOf(context).scale(14) / 14)
+                          .clamp(1.0, 2.0);
+                  final searchHeight = textScale > 1.15
+                      ? (44.0 * textScale.clamp(1.0, 1.35)).ceilToDouble()
+                      : 44.0;
+                  final searchHint = screenW < 420 || textScale > 1.15
+                      ? 'ФИО, Л/С, адрес'
+                      : 'ФИО, Л/С или адрес';
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                    child: IosSearchBar(
+                      controller: _searchController,
+                      hintText: searchHint,
+                      height: searchHeight,
+                    ),
+                  );
+                },
               ),
 
               // Фильтры по контактам, судебным решениям и пробелам в данных ГИС.
-              SizedBox(
-                height: 38,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  children: [
-                    if (_largeList || gisCandidateCount > 0 || _onlyGisCandidates)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: FilterChip(
-                          key: const ValueKey('accounts_filter_gis_candidates'),
-                          visualDensity: VisualDensity.compact,
-                          avatar: const Icon(Icons.phone_in_talk_outlined, size: 15),
-                          label: Text(
-                            _largeList
-                                ? 'Проверить телефоны ГИС'
-                                : 'Проверить телефоны ГИС · $gisCandidateCount',
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                          selected: _onlyGisCandidates,
-                          onSelected: _toggleGisCandidates,
-                        ),
-                      ),
+              _FilterChipsStrip(
+                children: [
+                  if (_largeList || gisCandidateCount > 0 || _onlyGisCandidates)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: FilterChip(
-                        key: const ValueKey('accounts_filter_court_decision'),
+                        key: const ValueKey('accounts_filter_gis_candidates'),
                         visualDensity: VisualDensity.compact,
-                        avatar: Icon(
-                          Icons.gavel_rounded,
-                          size: 15,
-                          color: _onlyCourtDecision ? AppTheme.red(context) : null,
-                        ),
+                        avatar: const Icon(Icons.phone_in_talk_outlined, size: 15),
                         label: Text(
-                          'Судебное решение · '
-                          '${_filteredAccounts.where(_hasActiveCourtDecision).length}',
-                          style: const TextStyle(fontSize: 11.5),
+                          _largeList
+                              ? 'Проверить телефоны ГИС'
+                              : 'Проверить телефоны ГИС · $gisCandidateCount',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelMedium
+                              ?.copyWith(fontSize: 12),
                         ),
-                        selected: _onlyCourtDecision,
-                        selectedColor: AppTheme.red(context).withAlpha(45),
-                        onSelected: (on) => setState(() => _onlyCourtDecision = on),
+                        selected: _onlyGisCandidates,
+                        onSelected: _toggleGisCandidates,
                       ),
                     ),
-                    for (final entry in _gaps.entries)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: FilterChip(
-                          visualDensity: VisualDensity.compact,
-                          label: Text(
-                            '${entry.value} · '
-                            '${_filteredAccounts.where((a) => _isBlank(a, entry.key)).length}',
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                          selected: _gapFilter == entry.key,
-                          onSelected: (on) => setState(
-                              () => _gapFilter = on ? entry.key : null),
-                        ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      key: const ValueKey('accounts_filter_court_decision'),
+                      visualDensity: VisualDensity.compact,
+                      avatar: Icon(
+                        Icons.gavel_rounded,
+                        size: 15,
+                        color: _onlyCourtDecision ? AppTheme.red(context) : null,
                       ),
-                  ],
-                ),
+                      label: Text(
+                        'Судебное решение · '
+                        '${_filteredAccounts.where(_hasActiveCourtDecision).length}',
+                        style: Theme.of(context)
+                            .textTheme
+                            .labelMedium
+                            ?.copyWith(fontSize: 12),
+                      ),
+                      selected: _onlyCourtDecision,
+                      selectedColor: AppTheme.red(context).withAlpha(45),
+                      onSelected: (on) => setState(() => _onlyCourtDecision = on),
+                    ),
+                  ),
+                  for (final entry in _gaps.entries)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: FilterChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(
+                          '${entry.value} · '
+                          '${_filteredAccounts.where((a) => _isBlank(a, entry.key)).length}',
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelMedium
+                              ?.copyWith(fontSize: 12),
+                        ),
+                        selected: _gapFilter == entry.key,
+                        onSelected: (on) => setState(
+                            () => _gapFilter = on ? entry.key : null),
+                      ),
+                    ),
+                ],
               ),
 
               // Предупреждение о выбранных счетах за пределами текущего фильтра (Ф24)
@@ -1104,10 +1134,15 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
               // Счётчик
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 2,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
                         _onlyCourtDecision && _gapFilter == null
                             ? 'С судебным решением: ${visible.length} из ${_filteredAccounts.length}${_hasMore ? '+' : ''}'
                             : _gapFilter == null
@@ -1115,40 +1150,41 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                                 : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
                                     '${visible.length} из ${_filteredAccounts.length}${_hasMore ? '+' : ''}',
                         style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
+                          fontSize: 12.5,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                    if (_hasMore && !_isLoading && _error == null)
-                      IconButton(
-                        key: const Key('accounts_load_more_top_btn'),
-                        tooltip: 'Загрузить ещё лицевые счета',
-                        onPressed: _isLoadingMore ? null : () => _loadAccounts(append: true),
-                        icon: _isLoadingMore
-                            ? const SizedBox.square(
-                                dimension: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.expand_circle_down_outlined),
-                      ),
-                    if (widget.locationId == null && !_selectMode &&
-                        GisContactTransferScreen.available(ref))
-                      TextButton.icon(
-                        icon: const Icon(Icons.import_export_rounded, size: 17),
-                        label: const Text('Телефоны ГИС'),
-                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => GisContactTransferScreen(
-                              onApplied: () {
-                                if (mounted) _loadAccounts(silent: true);
-                              },
+                      if (_hasMore && !_isLoading && _error == null)
+                        IconButton(
+                          key: const Key('accounts_load_more_top_btn'),
+                          tooltip: 'Загрузить ещё лицевые счета',
+                          onPressed: _isLoadingMore ? null : () => _loadAccounts(append: true),
+                          icon: _isLoadingMore
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.expand_circle_down_outlined),
+                        ),
+                      if (widget.locationId == null && !_selectMode &&
+                          GisContactTransferScreen.available(ref))
+                        TextButton.icon(
+                          icon: const Icon(Icons.import_export_rounded, size: 17),
+                          label: const Text('Телефоны ГИС'),
+                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => GisContactTransferScreen(
+                                onApplied: () {
+                                  if (mounted) _loadAccounts(silent: true);
+                                },
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
 
@@ -1184,19 +1220,27 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                                         _gapFilter != null ||
                                         _onlyGisCandidates ||
                                         _onlyCourtDecision
-                                    ? 'Попробуйте изменить запрос или снять фильтр'
-                                    : 'В этом доме пока нет лицевых счетов',
+                                    ? 'Попробуйте изменить запрос или сбросить фильтры'
+                                    : (widget.locationId != null
+                                        ? 'В этом доме пока нет лицевых счетов'
+                                        : 'Лицевые счета пока не добавлены'),
+                                subtitleColor: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               )
                             : RefreshIndicator(
                                 onRefresh: _loadAccounts,
                                 child: ListView.builder(
+                                  keyboardDismissBehavior:
+                                      ScrollViewKeyboardDismissBehavior.onDrag,
                                   // Снизу запас под кнопку «Лицевой счёт»:
                                   // иначе она накрывает последнюю карточку.
                                   padding: EdgeInsets.fromLTRB(16, 2, 16, compact ? 16 : 92),
-                                  itemCount: visible.length + 1 + (_hasMore ? 1 : 0),
+                                  itemCount: visible.length + (compact ? 1 : 0) + (_hasMore ? 1 : 0),
                                   itemBuilder: (context, index) {
-                                    if (index == 0) return _swipeHint();
-                                    if (index > visible.length) {
+                                    if (compact && index == 0) return _swipeHint();
+                                    final itemIndex = compact ? index - 1 : index;
+                                    if (itemIndex >= visible.length) {
                                       return Padding(
                                         padding: const EdgeInsets.symmetric(vertical: 10),
                                         child: Column(
@@ -1248,7 +1292,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                                       );
                                     }
                                     return _buildAccountCard(
-                                        visible[index - 1]);
+                                        visible[itemIndex]);
                                   },
                                 ),
                               ),
@@ -1348,15 +1392,18 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     ];
     final cs = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 2, 6, 8),
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
       child: Row(
         children: [
-          Icon(Icons.swipe, size: 14, color: cs.onSurface.withAlpha(120)),
+          Icon(Icons.swipe, size: 14, color: cs.onSurfaceVariant),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
               'Свайп по карточке: ${parts.join(', ')}',
-              style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
+              style: TextStyle(
+                fontSize: 11.5,
+                color: cs.onSurfaceVariant,
+              ),
             ),
           ),
         ],
@@ -1551,6 +1598,9 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                     if (compact && !_selectMode)
                       PopupMenuButton<VoidCallback>(
                         tooltip: premiseTitle == null ? 'Действия с Л/С $accountNumber' : 'Действия · $premiseTitle',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                        iconSize: 20,
                         icon: const Icon(Icons.more_horiz_rounded),
                         onSelected: (action) => action(),
                         itemBuilder: (_) => [
@@ -1693,63 +1743,72 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                       IosStatusPill(
                         label: 'Нет жильца',
                         icon: Icons.person_outline_rounded,
-                        color: AppTheme.orange(context),
+                        color: isDark
+                            ? AppTheme.orange(context)
+                            : const Color(0xFFC46200),
                       ),
                     if (accountId != null && (accountPhone.isNotEmpty || extraPhonesCount > 0 || canUpdateAccount))
-                      InkWell(
-                        key: Key('phone_account_$accountId'),
-                        onTap: canUpdateAccount
-                            ? () => _editAccountPhone(account)
-                            : null,
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: (accountPhone.isNotEmpty
-                                    ? const Color(0xFF25D366)
-                                    : AppTheme.accent(context))
-                                .withAlpha(isDark ? 34 : 20),
+                      Builder(
+                        builder: (ctx) {
+                          final phoneBase = accountPhone.isNotEmpty
+                              ? const Color(0xFF25D366)
+                              : AppTheme.accent(ctx);
+                          final phoneText = accountPhone.isNotEmpty
+                              ? (isDark
+                                  ? const Color(0xFF34E27A)
+                                  : const Color(0xFF1B7F3A))
+                              : (isDark
+                                  ? const Color(0xFF54A8FF)
+                                  : AppTheme.accent(ctx));
+                          return InkWell(
+                            key: Key('phone_account_$accountId'),
+                            onTap: canUpdateAccount
+                                ? () => _editAccountPhone(account)
+                                : null,
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: (accountPhone.isNotEmpty
-                                      ? const Color(0xFF25D366)
-                                      : AppTheme.accent(context))
-                                  .withAlpha(isDark ? 80 : 55),
-                              width: 0.7,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                accountPhone.isNotEmpty
-                                    ? Icons.phone_rounded
-                                    : Icons.add_call,
-                                size: 11.5,
-                                color: accountPhone.isNotEmpty
-                                    ? const Color(0xFF25D366)
-                                    : AppTheme.accent(context),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
                               ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  accountPhone.isNotEmpty
-                                      ? '${formatRuPhoneDisplay(accountPhone)}${extraPhonesCount > 0 ? ' +$extraPhonesCount' : ''}'
-                                      : (extraPhonesCount > 0
-                                          ? 'Доп. ном.: $extraPhonesCount'
-                                          : '+ Телефон'),
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: accountPhone.isNotEmpty
-                                        ? const Color(0xFF25D366)
-                                        : AppTheme.accent(context),
-                                  ),
+                              decoration: BoxDecoration(
+                                color: phoneBase.withAlpha(isDark ? 36 : 20),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: phoneBase.withAlpha(isDark ? 82 : 55),
+                                  width: 0.7,
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    accountPhone.isNotEmpty
+                                        ? Icons.phone_rounded
+                                        : Icons.add_call,
+                                    size: 12.5,
+                                    color: phoneText,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      accountPhone.isNotEmpty
+                                          ? '${formatRuPhoneDisplay(accountPhone)}${extraPhonesCount > 0 ? ' +$extraPhonesCount' : ''}'
+                                          : (extraPhonesCount > 0
+                                              ? 'Доп. ном.: $extraPhonesCount'
+                                              : '+ Телефон'),
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: phoneText,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     if (appealsCount > 0 && accountId != null)
                       InkWell(
@@ -2012,6 +2071,47 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         ),
       );
     }
+  }
+}
+
+/// Горизонтальная лента фильтров со стандартной прокруткой и тонким
+/// индикатором снизу без наложения на текст.
+class _FilterChipsStrip extends StatefulWidget {
+  final List<Widget> children;
+
+  const _FilterChipsStrip({required this.children});
+
+  @override
+  State<_FilterChipsStrip> createState() => _FilterChipsStripState();
+}
+
+class _FilterChipsStripState extends State<_FilterChipsStrip> {
+  final _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return RawScrollbar(
+      controller: _controller,
+      thumbVisibility: true,
+      thickness: 3,
+      radius: const Radius.circular(2),
+      mainAxisMargin: 16,
+      crossAxisMargin: 1,
+      thumbColor: onSurface.withAlpha(64),
+      child: SingleChildScrollView(
+        controller: _controller,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 2, 10, 9),
+        child: Row(children: widget.children),
+      ),
+    );
   }
 }
 

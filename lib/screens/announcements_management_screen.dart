@@ -230,11 +230,30 @@ class _AnnouncementsManagementScreenState
     final canDelete = perms.hasPermission(PermissionKey.announcementDelete);
     final page = _page;
     final compact = MediaQuery.sizeOf(context).width < 520;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final canPop = ModalRoute.of(context)?.canPop ?? false;
+    final subtitleColor = dark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF48484F);
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('Объявления жильцам', maxLines: 2,
-            style: compact ? const TextStyle(fontSize: 17) : null),
+        centerTitle: !compact,
+        titleSpacing: compact && canPop ? 4 : null,
+        title: Padding(
+          padding: compact ? const EdgeInsets.only(right: 10) : EdgeInsets.zero,
+          child: Text(
+            'Объявления жильцам',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: compact
+                ? Theme.of(context).appBarTheme.titleTextStyle?.copyWith(
+                      fontSize: 16,
+                      height: 1.15,
+                    )
+                : null,
+          ),
+        ),
         actions: [
           if (!compact) ...[
             IosCircleIconButton(
@@ -252,13 +271,15 @@ class _AnnouncementsManagementScreenState
             onPressed: _load,
           ),
           const SizedBox(width: 8),
-          if (canCreate && compact)
-            IconButton(
+          if (canCreate && compact) ...[
+            IosCircleIconButton(
               tooltip: 'Создать объявление',
-              icon: const Icon(Icons.add_rounded),
+              icon: Icons.add_rounded,
+              iconColor: AppTheme.accent(context),
               onPressed: () => _openEditor(),
-            )
-          else if (canCreate)
+            ),
+            const SizedBox(width: 12),
+          ] else if (canCreate)
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: FilledButton.icon(
@@ -266,7 +287,9 @@ class _AnnouncementsManagementScreenState
                 icon: const Icon(Icons.add_rounded, size: 18),
                 label: const Text('Создать'),
               ),
-            ),
+            )
+          else
+            const SizedBox(width: 4),
         ],
       ),
       body: Center(
@@ -302,54 +325,57 @@ class _AnnouncementsManagementScreenState
                               style: TextStyle(
                                 fontWeight: FontWeight.w700,
                                 fontSize: 14,
+                                height: 1.25,
                               ),
                             ),
+                            const SizedBox(height: 3),
                             Text(
                               'Все абоненты с телефоном · фильтр по сумме долга · выборочно или массово',
                               style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurface
-                                    .withAlpha(165),
+                                fontSize: 12.5,
+                                height: 1.32,
+                                color: subtitleColor,
                               ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ),
                       ),
                       const SizedBox(width: 8),
-                      const Icon(
+                      Icon(
                         Icons.chevron_right_rounded,
-                        color: Color(0xFF128C7E),
+                        color: dark
+                            ? const Color(0xFF4CE08A)
+                            : const Color(0xFF128C7E),
                       ),
                     ],
                   ),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    for (final (value, label, count) in [
-                      ('active', 'Активные', page?.activeCount),
-                      ('scheduled', 'Запланированные', page?.scheduledCount),
-                      ('expired', 'Завершённые', page?.expiredCount),
-                    ])
-                      ChoiceChip(
-                        label: Text(count == null ? label : '$label ($count)'),
-                        showCheckmark: false,
-                        selected: _tab == value,
-                        onSelected: (selected) {
-                          if (!selected) return;
-                          setState(() => _tab = value);
-                          _load();
-                        },
-                      ),
-                  ],
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final tab in [
+                        ('active', 'Активные', page?.activeCount),
+                        ('scheduled', 'Запланированные', page?.scheduledCount),
+                        ('expired', 'Завершённые', page?.expiredCount),
+                      ])
+                        ChoiceChip(
+                          label: Text(tab.$3 == null ? tab.$2 : '${tab.$2} (${tab.$3})'),
+                          showCheckmark: false,
+                          selected: _tab == tab.$1,
+                          onSelected: (selected) {
+                            if (!selected) return;
+                            setState(() => _tab = tab.$1);
+                            _load();
+                          },
+                        ),
+                    ],
+                  ),
                 ),
               ),
               Expanded(
@@ -410,7 +436,6 @@ class _AnnouncementsManagementScreenState
     required bool canUpdate,
     required bool canDelete,
   }) {
-    final cs = Theme.of(context).colorScheme;
     final pColor = announcementPriorityColor(item.priority);
 
     return IosGlassCard(
@@ -441,8 +466,10 @@ class _AnnouncementsManagementScreenState
                     Text(
                       item.targetSummary,
                       style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurface.withAlpha(155),
+                        fontSize: 12.5,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFFC7C7CC)
+                            : const Color(0xFF48484F),
                       ),
                     ),
                   ],

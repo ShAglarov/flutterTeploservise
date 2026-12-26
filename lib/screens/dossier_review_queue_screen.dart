@@ -24,6 +24,7 @@ class _DossierReviewQueueScreenState
     with RealtimeScreenMixin<DossierReviewQueueScreen> {
   String _status = 'pending';
   final _searchCtrl = TextEditingController();
+  final _filterScrollCtrl = ScrollController();
   DossierQueuePage? _page;
   bool _loading = true;
   String? _error;
@@ -43,6 +44,7 @@ class _DossierReviewQueueScreenState
   void dispose() {
     _debounce?.cancel();
     _searchCtrl.dispose();
+    _filterScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -84,12 +86,32 @@ class _DossierReviewQueueScreenState
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final page = _page;
+    final screenSize = MediaQuery.sizeOf(context);
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
+    final shortHeight = screenSize.height < 480;
+    final searchHint = screenSize.width < 420 || textScale > 1.15
+        ? 'ЛС, ФИО, адрес'
+        : 'Поиск по ЛС, ФИО или адресу';
+    final useHorizontalFilters =
+        shortHeight || (textScale > 1.25 && screenSize.width < 520);
+    final filterChips = <Widget>[
+      _filterChip(
+        'pending',
+        'На проверке${page != null ? ' (${page.totalPendingAccounts})' : ''}',
+      ),
+      _filterChip('needs_correction', 'На доработке'),
+      _filterChip('verified', 'Подтверждённые'),
+      _filterChip('all', 'Все с досье'),
+    ];
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(MediaQuery.sizeOf(context).width < 460
-            ? 'Досье жильцов'
-            : 'Досье и документы жильцов'),
+        title: Text(
+          screenSize.width < 460 || (textScale > 1.15 && screenSize.width < 600)
+              ? 'Досье жильцов'
+              : 'Досье и документы жильцов',
+        ),
         actions: [
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
@@ -103,74 +125,106 @@ class _DossierReviewQueueScreenState
         child: IosAdaptiveBody(
           maxWidth: 880,
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                child: Column(
-                  children: [
-                    TextField(
-                      controller: _searchCtrl,
-                      onChanged: (_) {
-                        ++_liveRequest;
-                        _debounce?.cancel();
-                        setState(() {});
-                        _debounce = Timer(const Duration(milliseconds: 300), () {
-                          if (mounted) _load();
-                        });
-                      },
-                      onSubmitted: (_) => _load(),
-                      decoration: InputDecoration(
-                        hintText: 'Поиск по ЛС, ФИО или адресу',
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        suffixIcon: _searchCtrl.text.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.clear_rounded),
-                                onPressed: () {
-                                  _searchCtrl.clear();
-                                  _load();
-                                },
-                              )
-                            : null,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        isDense: true,
-                      ),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  shortHeight ? 6 : 10,
+                  16,
+                  shortHeight ? 6 : 10,
+                ),
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: (_) {
+                    ++_liveRequest;
+                    _debounce?.cancel();
+                    setState(() {});
+                    _debounce = Timer(const Duration(milliseconds: 300), () {
+                      if (mounted) _load();
+                    });
+                  },
+                  onSubmitted: (_) => _load(),
+                  decoration: InputDecoration(
+                    hintText: searchHint,
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _searchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear_rounded),
+                            tooltip: 'Очистить поиск',
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              _load();
+                            },
+                          )
+                        : null,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        _filterChip('pending', 'На проверке${page != null ? ' (${page.totalPendingAccounts})' : ''}'),
-                        _filterChip('needs_correction', 'На доработке'),
-                        _filterChip('verified', 'Подтверждённые'),
-                        _filterChip('all', 'Все с досье'),
-                      ],
-                    ),
-                  ],
+                    isDense: true,
+                  ),
                 ),
               ),
+              if (useHorizontalFilters)
+                RawScrollbar(
+                  controller: _filterScrollCtrl,
+                  thumbVisibility: true,
+                  thickness: 3,
+                  radius: const Radius.circular(2),
+                  mainAxisMargin: 16,
+                  crossAxisMargin: 1,
+                  thumbColor: cs.onSurface.withAlpha(64),
+                  child: SingleChildScrollView(
+                    controller: _filterScrollCtrl,
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < filterChips.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          filterChips[i],
+                        ],
+                      ],
+                    ),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: filterChips,
+                  ),
+                ),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
                     : _error != null
-                        ? IosEmptyState(
-                            icon: Icons.error_outline_rounded,
-                            iconColor: AppTheme.red(context),
-                            title: 'Ошибка загрузки очереди',
-                            subtitle: _error!,
-                            action: FilledButton.icon(
-                              onPressed: _load,
-                              icon: const Icon(Icons.refresh_rounded, size: 18),
-                              label: const Text('Повторить'),
+                        ? _buildScrollableState(
+                            IosEmptyState(
+                              icon: Icons.error_outline_rounded,
+                              iconColor: AppTheme.red(context),
+                              title: 'Ошибка загрузки очереди',
+                              subtitle: _error!,
+                              action: FilledButton.icon(
+                                onPressed: _load,
+                                icon: const Icon(
+                                  Icons.refresh_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text('Повторить'),
+                              ),
                             ),
                           )
                         : (page == null || page.items.isEmpty)
-                            ? const IosEmptyState(
-                                icon: Icons.verified_user_outlined,
-                                title: 'Очередь пуста',
-                                subtitle:
-                                    'В выбранной категории пока нет анкет или документов жильцов.',
+                            ? _buildScrollableState(
+                                const IosEmptyState(
+                                  icon: Icons.verified_user_outlined,
+                                  title: 'Очередь пуста',
+                                  subtitle:
+                                      'В выбранной категории пока нет анкет или документов жильцов.',
+                                ),
                               )
                             : RefreshIndicator(
                                 onRefresh: _load,
@@ -208,7 +262,7 @@ class _DossierReviewQueueScreenState
                                             if (item.address != null)
                                               Text(
                                                 item.address!,
-                                                maxLines: 1,
+                                                maxLines: 2,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
                                                   fontSize: 12,
@@ -225,6 +279,7 @@ class _DossierReviewQueueScreenState
                                                   label:
                                                       dossierReviewStatusLabel(
                                                           item.reviewStatus),
+                                                  maxLines: null,
                                                   color:
                                                       dossierReviewStatusColor(
                                                           item.reviewStatus),
@@ -232,6 +287,7 @@ class _DossierReviewQueueScreenState
                                                 IosStatusPill(
                                                   label:
                                                       'Полнота ${item.completenessPercent}%',
+                                                  maxLines: null,
                                                   color: item.completenessPercent >=
                                                           80
                                                       ? AppTheme.green(context)
@@ -241,6 +297,7 @@ class _DossierReviewQueueScreenState
                                                   IosStatusPill(
                                                     label:
                                                         'Новых док.: ${item.pendingDocsCount}',
+                                                    maxLines: null,
                                                     color:
                                                         AppTheme.red(context),
                                                   )
@@ -248,6 +305,7 @@ class _DossierReviewQueueScreenState
                                                   IosStatusPill(
                                                     label:
                                                         'Док.: ${item.docsCount}',
+                                                    maxLines: null,
                                                     color: AppTheme.accent(
                                                         context),
                                                   ),
@@ -279,6 +337,17 @@ class _DossierReviewQueueScreenState
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScrollableState(Widget child) {
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: constraints.maxHeight),
+          child: Center(child: child),
         ),
       ),
     );

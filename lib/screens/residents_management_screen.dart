@@ -124,6 +124,22 @@ class _ResidentsManagementScreenState
     });
   }
 
+  static Color _secondaryTextColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFFD1D1D6)
+          : const Color(0xFF44444C);
+
+  static Color _readableTone(BuildContext context, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (!isDark) {
+      return Color.lerp(color, Colors.black, 0.42)!;
+    }
+    if (color.computeLuminance() < 0.25) {
+      return Color.lerp(color, Colors.white, 0.42)!;
+    }
+    return color;
+  }
+
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
@@ -136,10 +152,210 @@ class _ResidentsManagementScreenState
     final canReadLegal = perms.hasPermission(PermissionKey.legalCaseRead);
     final pendingCount =
         ref.watch(pendingResidentRegistrationsCountProvider).value ?? 0;
+    final size = MediaQuery.sizeOf(context);
+    final narrowBar = size.width < 440;
+    final shortScreen = size.height < 500;
+    final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final secondaryColor = _secondaryTextColor(context);
+
+    final headerControls = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Поиск
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: IosSearchBar(
+            controller: _searchCtrl,
+            hintText: 'ФИО, логин, адрес, Л/С',
+            hintColor: secondaryColor,
+            onChanged: (_) {
+              setState(() {});
+              _onSearchChanged();
+            },
+            onClear: _load,
+          ),
+        ),
+        // Баннер новых заявок на регистрацию
+        if (pendingCount > 0 && _statusFilter != 'PENDING')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: IosGlassCard(
+              tintColor: AppTheme.orange(context),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              onTap: () {
+                setState(() => _statusFilter = 'PENDING');
+                _load();
+              },
+              child: Row(
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.how_to_reg_rounded,
+                    color: AppTheme.orange(context),
+                    size: 34,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Новых заявок на регистрацию: $pendingCount',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        Text(
+                          'Нажмите, чтобы подтвердить или отклонить доступ жильцов',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: secondaryColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: _readableTone(context, AppTheme.orange(context)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        // Фильтры
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    for (final entry in <(String, String)>[
+                      ('all', 'Все'),
+                      (
+                        'PENDING',
+                        pendingCount > 0
+                            ? 'Заявки ($pendingCount)'
+                            : 'Заявки'
+                      ),
+                      ('ACTIVE', 'Активные'),
+                      ('BLOCKED', 'Блок.'),
+                      ('REJECTED', 'Откл.'),
+                    ])
+                      ChoiceChip(
+                        key: ValueKey('residents_filter_${entry.$1}'),
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        label: Text(
+                          entry.$2,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: _statusFilter == entry.$1
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                        selected: _statusFilter == entry.$1,
+                        selectedColor: entry.$1 == 'PENDING'
+                            ? AppTheme.orange(context).withAlpha(55)
+                            : AppTheme.accent(context).withAlpha(45),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) {
+                          if (_statusFilter == entry.$1) return;
+                          setState(() => _statusFilter = entry.$1);
+                          _load();
+                        },
+                      ),
+                    FilterChip(
+                      key: const ValueKey('residents_filter_court_decision'),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                      avatar: Icon(
+                        Icons.gavel_rounded,
+                        size: 15,
+                        color: _onlyCourtDecision
+                            ? _readableTone(context, AppTheme.red(context))
+                            : secondaryColor,
+                      ),
+                      label: const Text('Суд. решение', style: TextStyle(fontSize: 12.5)),
+                      selected: _onlyCourtDecision,
+                      selectedColor: AppTheme.red(context).withAlpha(45),
+                      onSelected: (v) {
+                        setState(() => _onlyCourtDecision = v);
+                        _load();
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                IosStatusPill(
+                  label: (_statusFilter == 'all' &&
+                          !_onlyCourtDecision &&
+                          _searchCtrl.text.trim().isEmpty)
+                      ? 'Всего жильцов: ${_residents.length}'
+                      : 'Найдено: ${_residents.length}',
+                  color: _readableTone(context, AppTheme.accent(context)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final errorState = IosEmptyState(
+      icon: Icons.error_outline_rounded,
+      iconColor: AppTheme.red(context),
+      title: 'Ошибка загрузки',
+      subtitle: _error ?? '',
+      subtitleColor: secondaryColor,
+      action: FilledButton.icon(
+        onPressed: _load,
+        icon: const Icon(Icons.refresh_rounded, size: 18),
+        label: const Text('Повторить'),
+      ),
+    );
+
+    final emptyState = IosEmptyState(
+      icon: Icons.people_outline_rounded,
+      iconColor: AppTheme.accent(context),
+      title: 'Нет жильцов',
+      subtitle: _searchCtrl.text.isNotEmpty
+          ? 'Попробуйте изменить поисковый запрос'
+          : 'Создайте первую учётную запись жильца',
+      subtitleColor: secondaryColor,
+      action: (_searchCtrl.text.isEmpty && canCreate)
+          ? FilledButton.icon(
+              onPressed: () => _editResident(null),
+              icon: const Icon(
+                Icons.person_add_alt_1_rounded,
+                size: 18,
+              ),
+              label: const Text('Добавить жильца'),
+            )
+          : null,
+    );
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(MediaQuery.sizeOf(context).width < 440 ? 'Жильцы' : 'Управление жильцами'),
+        centerTitle: narrowBar ? false : null,
+        titleSpacing: narrowBar ? (hasBack ? 4 : 16) : null,
+        title: Padding(
+          padding: EdgeInsets.only(right: narrowBar ? 8 : 0),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: narrowBar ? Alignment.centerLeft : Alignment.center,
+            child: Text(narrowBar ? 'Жильцы' : 'Управление жильцами'),
+          ),
+        ),
         actions: [
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
@@ -150,7 +366,7 @@ class _ResidentsManagementScreenState
             const SizedBox(width: 8),
             IosCircleIconButton(
               icon: Icons.person_add_alt_1_outlined,
-              iconColor: AppTheme.accent(context),
+              iconColor: _readableTone(context, AppTheme.accent(context)),
               tooltip: 'Добавить жильца',
               onPressed: () => _editResident(null),
             ),
@@ -160,207 +376,88 @@ class _ResidentsManagementScreenState
       ),
       body: Center(
         child: IosAdaptiveBody(
-          child: Column(
-            children: [
-              // Поиск
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: IosSearchBar(
-                  controller: _searchCtrl,
-                  hintText: 'Поиск по ФИО, логину, адресу, Л/С...',
-                  onChanged: (_) {
-                    setState(() {});
-                    _onSearchChanged();
-                  },
-                  onClear: _load,
-                ),
-              ),
-              // Баннер новых заявок на регистрацию
-              if (pendingCount > 0 && _statusFilter != 'PENDING')
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: IosGlassCard(
-                    tintColor: AppTheme.orange(context),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    onTap: () {
-                      setState(() => _statusFilter = 'PENDING');
-                      _load();
-                    },
-                    child: Row(
+          child: shortScreen
+              ? (_isLoading
+                  ? ListView(
                       children: [
-                        IosSquircleIcon(
-                          icon: Icons.how_to_reg_rounded,
-                          color: AppTheme.orange(context),
-                          size: 34,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Новых заявок на регистрацию: $pendingCount',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13.5,
-                                ),
-                              ),
-                              Text(
-                                'Нажмите, чтобы подтвердить или отклонить доступ жильцов',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface
-                                      .withAlpha(155),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          color: AppTheme.orange(context),
+                        headerControls,
+                        const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(child: CircularProgressIndicator()),
                         ),
                       ],
-                    ),
-                  ),
-                ),
-              // Фильтры
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                    )
+                  : _error != null
+                      ? SingleChildScrollView(
+                          child: Column(children: [headerControls, errorState]),
+                        )
+                      : _residents.isEmpty
+                          ? SingleChildScrollView(
+                              child: Column(children: [headerControls, emptyState]),
+                            )
+                          : RefreshIndicator(
+                              onRefresh: _load,
+                              child: CustomScrollView(
+                                controller: _scrollCtrl,
+                                slivers: [
+                                  SliverToBoxAdapter(child: headerControls),
+                                  SliverPadding(
+                                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 32),
+                                    sliver: SliverList.builder(
+                                      itemCount: _residents.length,
+                                      itemBuilder: (ctx, i) => _buildCard(
+                                        _residents[i],
+                                        canUpdate: canUpdate,
+                                        canDelete: canDelete,
+                                        canReadLegal: canReadLegal,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ))
+              : Column(
                   children: [
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        for (final entry in <(String, String)>[
-                          ('all', 'Все'),
-                          (
-                            'PENDING',
-                            pendingCount > 0
-                                ? 'Заявки ($pendingCount)'
-                                : 'Заявки'
-                          ),
-                          ('ACTIVE', 'Активные'),
-                          ('BLOCKED', 'Блок.'),
-                          ('REJECTED', 'Откл.'),
-                        ])
-                          ChoiceChip(
-                            key: ValueKey(
-                                'residents_filter_${entry.$1}'),
-                            label: Text(
-                              entry.$2,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: _statusFilter == entry.$1
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                            selected: _statusFilter == entry.$1,
-                            selectedColor: entry.$1 == 'PENDING'
-                                ? AppTheme.orange(context)
-                                    .withAlpha(55)
-                                : AppTheme.accent(context)
-                                    .withAlpha(45),
-                            visualDensity: VisualDensity.compact,
-                            onSelected: (_) {
-                              if (_statusFilter == entry.$1) return;
-                              setState(
-                                  () => _statusFilter = entry.$1);
-                              _load();
-                            },
-                          ),
-                        FilterChip(
-                          key: const ValueKey('residents_filter_court_decision'),
-                          visualDensity: VisualDensity.compact,
-                          avatar: Icon(
-                            Icons.gavel_rounded,
-                            size: 15,
-                            color: _onlyCourtDecision ? AppTheme.red(context) : null,
-                          ),
-                          label: const Text('Суд. решение', style: TextStyle(fontSize: 12)),
-                          selected: _onlyCourtDecision,
-                          selectedColor: AppTheme.red(context).withAlpha(45),
-                          onSelected: (v) {
-                            setState(() => _onlyCourtDecision = v);
-                            _load();
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    IosStatusPill(
-                      label: (_statusFilter == 'all' &&
-                              !_onlyCourtDecision &&
-                              _searchCtrl.text.trim().isEmpty)
-                          ? 'Всего жильцов: ${_residents.length}'
-                          : 'Найдено: ${_residents.length}',
-                      color: AppTheme.accent(context),
+                    headerControls,
+                    // Список
+                    Expanded(
+                      child: _isLoading
+                          ? const Center(child: CircularProgressIndicator())
+                          : _error != null
+                              ? LayoutBuilder(
+                                  builder: (context, c) => SingleChildScrollView(
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(minHeight: c.maxHeight),
+                                      child: Center(child: errorState),
+                                    ),
+                                  ),
+                                )
+                              : _residents.isEmpty
+                                  ? LayoutBuilder(
+                                      builder: (context, c) => SingleChildScrollView(
+                                        child: ConstrainedBox(
+                                          constraints: BoxConstraints(minHeight: c.maxHeight),
+                                          child: Center(child: emptyState),
+                                        ),
+                                      ),
+                                    )
+                                  : RefreshIndicator(
+                                      onRefresh: _load,
+                                      child: ListView.builder(
+                                        controller: _scrollCtrl,
+                                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 32),
+                                        itemCount: _residents.length,
+                                        itemBuilder: (ctx, i) => _buildCard(
+                                          _residents[i],
+                                          canUpdate: canUpdate,
+                                          canDelete: canDelete,
+                                          canReadLegal: canReadLegal,
+                                        ),
+                                      ),
+                                    ),
                     ),
                   ],
                 ),
-              ),
-              // Список
-              Expanded(
-                child: _isLoading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _error != null
-                        ? SingleChildScrollView(child: IosEmptyState(
-                            icon: Icons.error_outline_rounded,
-                            iconColor: AppTheme.red(context),
-                            title: 'Ошибка загрузки',
-                            subtitle: _error!,
-                            action: FilledButton.icon(
-                              onPressed: _load,
-                              icon: const Icon(Icons.refresh_rounded, size: 18),
-                              label: const Text('Повторить'),
-                            ),
-                          ))
-                        : _residents.isEmpty
-                            ? SingleChildScrollView(child: IosEmptyState(
-                                icon: Icons.people_outline_rounded,
-                                iconColor: AppTheme.accent(context),
-                                title: 'Нет жильцов',
-                                subtitle: _searchCtrl.text.isNotEmpty
-                                    ? 'Попробуйте изменить поисковый запрос'
-                                    : 'Создайте первую учётную запись жильца',
-                                action: (_searchCtrl.text.isEmpty && canCreate)
-                                    ? FilledButton.icon(
-                                        onPressed: () => _editResident(null),
-                                        icon: const Icon(
-                                          Icons.person_add_alt_1_rounded,
-                                          size: 18,
-                                        ),
-                                        label: const Text('Добавить жильца'),
-                                      )
-                                    : null,
-                              ))
-                            : RefreshIndicator(
-                                onRefresh: _load,
-                                child: ListView.builder(
-                                  controller: _scrollCtrl,
-                                  padding:
-                                      const EdgeInsets.fromLTRB(16, 2, 16, 32),
-                                  itemCount: _residents.length,
-                                  itemBuilder: (ctx, i) => _buildCard(
-                                    _residents[i],
-                                    canUpdate: canUpdate,
-                                    canDelete: canDelete,
-                                    canReadLegal: canReadLegal,
-                                  ),
-                                ),
-                              ),
-              ),
-            ],
-          ),
         ),
       ),
     );

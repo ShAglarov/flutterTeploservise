@@ -437,7 +437,9 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
         },
         decoration: InputDecoration(
           labelText: label,
+          labelStyle: TextStyle(color: _secondaryTextColor(context)),
           hintText: 'ДД.ММ.ГГГГ',
+          hintStyle: TextStyle(color: _placeholderTextColor(context)),
           isDense: true,
           suffixIcon: Row(
             mainAxisSize: MainAxisSize.min,
@@ -576,33 +578,171 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
     return e.toString();
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _placeholderTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     final canEdit =
         ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate);
 
+    final screenW = MediaQuery.sizeOf(context).width;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
+    final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final showSaveAction = _saving || canEdit;
+    const titleText = 'Данные ГИС ЖКХ';
+    final titleStyle = theme.appBarTheme.titleTextStyle ??
+        TextStyle(
+          color: cs.onSurface,
+          fontSize: 17,
+          fontWeight: FontWeight.w600,
+        );
+    final saveTextStyle = (theme.textButtonTheme.style?.textStyle?.resolve({}) ??
+            const TextStyle(fontSize: 15))
+        .copyWith(fontWeight: FontWeight.w600);
+
+    Size measureText(
+      String text,
+      TextStyle style, {
+      int maxLines = 1,
+      double maxWidth = double.infinity,
+    }) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: textDirection,
+        textScaler: textScaler,
+        maxLines: maxLines,
+      );
+      try {
+        painter.layout(maxWidth: maxWidth);
+        return painter.size;
+      } finally {
+        painter.dispose();
+      }
+    }
+
+    final singleLineTitleW = measureText(titleText, titleStyle).width;
+    final saveTextSize = showSaveAction
+        ? measureText('Сохранить', saveTextStyle)
+        : Size.zero;
+
+    final leadingW = hasBack ? 48.0 : 16.0;
+    final inlineSaveW = _saving ? 60.0 : (saveTextSize.width + 32.0);
+    final inlineAvailW =
+        screenW - leadingW - (showSaveAction ? inlineSaveW : 16.0) - 20.0;
+    final compactHeader = showSaveAction && singleLineTitleW > inlineAvailW;
+
+    final centeredSideW = leadingW > inlineSaveW ? leadingW : inlineSaveW;
+    final canCenterTitle = !compactHeader &&
+        screenW >= 480 &&
+        singleLineTitleW <= screenW - 2 * centeredSideW - 24.0;
+
+    final titleMaxW = (compactHeader
+            ? screenW - leadingW - 16.0
+            : (canCenterTitle
+                ? screenW - 2 * centeredSideW - 24.0
+                : inlineAvailW))
+        .clamp(120.0, screenW);
+    final titleHeight =
+        measureText(titleText, titleStyle, maxLines: 2, maxWidth: titleMaxW)
+            .height;
+    final neededToolbarH = (titleHeight + 16.0).ceilToDouble();
+    final toolbarHeight =
+        neededToolbarH > kToolbarHeight ? neededToolbarH : kToolbarHeight;
+    final saveBtnHeight = (saveTextSize.height + 18.0) > 40.0
+        ? (saveTextSize.height + 18.0).ceilToDouble()
+        : 40.0;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Данные ГИС ЖКХ'),
+        centerTitle: canCenterTitle,
+        leadingWidth: hasBack && !canCenterTitle ? 44 : null,
+        titleSpacing: canCenterTitle ? null : (hasBack ? 4 : 16),
+        toolbarHeight: toolbarHeight,
+        title: const Text(
+          titleText,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
-          if (_saving)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
-              child: Center(
-                child: SizedBox(
-                    width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+          if (!compactHeader) ...[
+            if (_saving)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20),
+                child: Center(
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              )
+            else if (canEdit)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ListenableBuilder(
+                  listenable: _conflictCtrl,
+                  builder: (context, _) => TextButton(
+                    onPressed: _conflictCtrl.canSave ? _save : null,
+                    child: const Text('Сохранить'),
+                  ),
+                ),
               ),
-            )
-          else if (canEdit)
-            ListenableBuilder(
-              listenable: _conflictCtrl,
-              builder: (context, _) => TextButton(
-                onPressed: _conflictCtrl.canSave ? _save : null,
-                child: const Text('Сохранить'),
-              ),
-            ),
+          ],
         ],
+        bottom: compactHeader
+            ? PreferredSize(
+                preferredSize: Size.fromHeight(saveBtnHeight + 10.0),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: saveBtnHeight,
+                    child: ListenableBuilder(
+                      listenable: _conflictCtrl,
+                      builder: (context, _) => FilledButton(
+                        onPressed:
+                            _saving || !_conflictCtrl.canSave ? null : _save,
+                        style: FilledButton.styleFrom(
+                          minimumSize: Size.fromHeight(saveBtnHeight),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: _saving
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Text(
+                                'Сохранить',
+                                style: TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : null,
       ),
       body: Form(
         key: _formKey,
@@ -636,16 +776,16 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
                                 style: const TextStyle(
                                     fontSize: 15, fontWeight: FontWeight.w700)),
                             if (widget.account.registrySourceLabel case final source?)
-                              Text(source, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+                              Text(source, style: TextStyle(fontSize: 12.5, color: secondaryColor)),
                             PropertyNote(widget.account.notes),
                             if (widget.account.fio != null)
                               Text(widget.account.fio!,
                                   style: TextStyle(
-                                      fontSize: 12.5, color: cs.onSurface.withAlpha(165))),
+                                      fontSize: 13, color: secondaryColor)),
                             if (widget.account.address != null)
                               Text(widget.account.address!,
                                   style: TextStyle(
-                                      fontSize: 12, color: cs.onSurface.withAlpha(135))),
+                                      fontSize: 12.5, color: secondaryColor)),
                             if (widget.account.gisStatus != null) ...[
                               const SizedBox(height: 8),
                               IosStatusPill(
@@ -725,7 +865,10 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
                   'Выберите вид документа — появятся серия, номер и дата '
                   'выдачи. Портал принимает их только все вместе.',
                   style: TextStyle(
-                      fontSize: 11.5, color: cs.onSurface.withAlpha(150)),
+                    fontSize: 12.5,
+                    height: 1.35,
+                    color: secondaryColor,
+                  ),
                 ),
               ),
 
@@ -834,7 +977,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
               )
             else
               Text('Нет прав на изменение лицевых счетов',
-                  style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(150))),
+                  style: TextStyle(fontSize: 12.5, color: secondaryColor)),
             const SizedBox(height: 16),
           ],
             ),
@@ -844,9 +987,17 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
     );
   }
 
-  Widget _header(String text) => IosSectionHeader(
-        text,
+  Widget _header(String text) => Padding(
         padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+        child: Text(
+          text.toUpperCase(),
+          style: TextStyle(
+            color: _secondaryTextColor(context),
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.6,
+          ),
+        ),
       );
 
   Widget _field(
@@ -871,10 +1022,12 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
             labelText: label,
+            labelStyle: TextStyle(color: _secondaryTextColor(context)),
             hintText: hint,
+            hintStyle: TextStyle(color: _placeholderTextColor(context)),
             isDense: true,
             counterText: '',
-            errorStyle: const TextStyle(fontSize: 10.5, height: 1.1),
+            errorStyle: const TextStyle(fontSize: 12, height: 1.25),
           ),
           validator: validator ??
               (number
@@ -908,7 +1061,12 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
           isExpanded: true,
           decoration: InputDecoration(
             labelText: label,
+            labelStyle: TextStyle(color: _secondaryTextColor(context)),
             helperText: emptyHint,
+            helperStyle: TextStyle(
+              fontSize: 12.5,
+              color: _secondaryTextColor(context),
+            ),
             isDense: true,
           ),
           items: [
@@ -923,22 +1081,66 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
         ),
       );
 
-  Widget _tristate(String label, bool? value, ValueChanged<bool?> onChanged) =>
-      Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: Row(
+  Widget _tristate(String label, bool? value, ValueChanged<bool?> onChanged) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final stackControl = width < 480 || textScale >= 1.2;
+
+    final segmented = Theme(
+      data: theme.copyWith(
+        colorScheme: theme.colorScheme.copyWith(
+          onSurface: isDark ? Colors.white : Colors.black,
+        ),
+      ),
+      child: IosSegmentedControl<String>(
+        segments: const {'null': '—', 'yes': 'Да', 'no': 'Нет'},
+        selected: value == null ? 'null' : (value ? 'yes' : 'no'),
+        onChanged: (v) => onChanged(v == 'null' ? null : v == 'yes'),
+      ),
+    );
+
+    if (stackControl) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 14))),
-            const SizedBox(width: 10),
-            SizedBox(
-              width: 168,
-              child: IosSegmentedControl<String>(
-                segments: const {'null': '—', 'yes': 'Да', 'no': 'Нет'},
-                selected: value == null ? 'null' : (value ? 'yes' : 'no'),
-                onChanged: (v) => onChanged(v == 'null' ? null : v == 'yes'),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w500,
+                height: 1.3,
+                color: theme.colorScheme.onSurface,
               ),
             ),
+            const SizedBox(height: 6),
+            segmented,
           ],
         ),
       );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w500,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(width: 210, child: segmented),
+        ],
+      ),
+    );
+  }
 }

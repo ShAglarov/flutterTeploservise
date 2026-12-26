@@ -450,37 +450,153 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         ? perms.hasPermission(PermissionKey.accountUpdate) && _conflictCtrl?.hasWarning != true
         : perms.hasPermission(PermissionKey.accountCreate);
 
+    final theme = Theme.of(context);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
+    final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final showSaveAction = _saving || canSave;
+    final titleText = _isEditing ? 'Лицевой счёт' : 'Новый лицевой счёт';
+    final titleStyle = theme.appBarTheme.titleTextStyle ??
+        TextStyle(
+          color: cs.onSurface,
+          fontSize: 17,
+          fontWeight: FontWeight.w600,
+        );
+    final saveTextStyle = (theme.filledButtonTheme.style?.textStyle?.resolve({}) ??
+            const TextStyle(fontSize: 15))
+        .copyWith(fontWeight: FontWeight.w600);
+
+    Size measureText(
+      String text,
+      TextStyle style, {
+      int maxLines = 1,
+      double maxWidth = double.infinity,
+    }) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: textDirection,
+        textScaler: textScaler,
+        maxLines: maxLines,
+      );
+      try {
+        painter.layout(maxWidth: maxWidth);
+        return painter.size;
+      } finally {
+        painter.dispose();
+      }
+    }
+
+    final singleLineTitleW = measureText(titleText, titleStyle).width;
+    final saveTextSize = showSaveAction
+        ? measureText('Сохранить', saveTextStyle)
+        : Size.zero;
+
+    final leadingW = hasBack ? 56.0 : 16.0;
+    final helpW = _saving ? 0.0 : 48.0;
+    final inlineSaveW = _saving ? 60.0 : (saveTextSize.width + 44.0);
+    final inlineAvailW =
+        screenW - leadingW - helpW - (showSaveAction ? inlineSaveW : 16.0) - 16.0;
+    final compactHeader = showSaveAction && singleLineTitleW > inlineAvailW;
+
+    final centeredActionsW =
+        helpW + (!compactHeader && showSaveAction ? inlineSaveW : 4.0);
+    final centeredSideW =
+        leadingW > centeredActionsW ? leadingW : centeredActionsW;
+    final canCenterTitle = !compactHeader &&
+        screenW >= 640 &&
+        singleLineTitleW <= screenW - 2 * centeredSideW - 16.0;
+
+    final titleMaxW = (compactHeader
+            ? screenW - leadingW - helpW - 12.0
+            : (canCenterTitle
+                ? screenW - 2 * centeredSideW - 16.0
+                : inlineAvailW))
+        .clamp(120.0, screenW);
+    final titleHeight =
+        measureText(titleText, titleStyle, maxLines: 3, maxWidth: titleMaxW)
+            .height;
+    final neededToolbarH = (titleHeight + 16.0).ceilToDouble();
+    final toolbarHeight =
+        neededToolbarH > kToolbarHeight ? neededToolbarH : kToolbarHeight;
+
+    final saveBtnHeight = (saveTextSize.height + 18.0) > 40.0
+        ? (saveTextSize.height + 18.0).ceilToDouble()
+        : 40.0;
+    final bottomActionHeight = saveBtnHeight + 10.0;
+
     return Scaffold(
       appBar: AppBar(
+        centerTitle: canCenterTitle ? true : false,
+        titleSpacing: canCenterTitle ? null : (hasBack ? 0 : 16),
+        toolbarHeight: toolbarHeight,
         title: Text(
-          _isEditing ? 'Лицевой счёт' : 'Новый лицевой счёт',
-          maxLines: 1,
+          titleText,
+          maxLines: 3,
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
           if (!_saving) const AccountantHelpButton(AccountantTopic.account),
-          if (_saving)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
-              child: Center(
-                child: SizedBox(
-                    width: 20, height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2)),
-              ),
-            )
-          else if (canSave)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: FilledButton(
-                onPressed: _save,
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          if (!compactHeader) ...[
+            if (_saving)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20),
+                child: Center(
+                  child: SizedBox(
+                      width: 20, height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2)),
                 ),
-                child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+              )
+            else if (canSave)
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: FilledButton(
+                  onPressed: _save,
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                  ),
+                  child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+                ),
               ),
-            ),
+          ] else
+            const SizedBox(width: 4),
         ],
+        bottom: compactHeader
+            ? PreferredSize(
+                preferredSize: Size.fromHeight(bottomActionHeight),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: saveBtnHeight,
+                    child: FilledButton(
+                      onPressed: _saving ? null : _save,
+                      style: FilledButton.styleFrom(
+                        minimumSize: Size.fromHeight(saveBtnHeight),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 8),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                      ),
+                      child: _saving
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text(
+                              'Сохранить',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                    ),
+                  ),
+                ),
+              )
+            : null,
       ),
       body: Form(
         key: _formKey,
@@ -569,6 +685,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                   icon: Icons.pin, iconColor: Colors.blue,
                   hint: premiseTitle == null ? '00102900170' : 'Номер не присвоен',
                   required: premiseTitle == null,
+                  stackOnNarrow: true,
                   help: 'Уникален внутри организации',
                   validator: (v) => premiseTitle == null && (v == null || v.trim().isEmpty)
                       ? 'Укажите номер счёта'
@@ -576,6 +693,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               _divider(),
               _field(_fio, 'ФИО владельца',
                   icon: Icons.person_outline, iconColor: Colors.indigo,
+                  stackOnNarrow: true,
                   hint: 'Иванова Мария Петровна'),
               if (_possibleOtherResidents.isNotEmpty)
                 Padding(
@@ -637,6 +755,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               _field(_address, 'Адрес помещения',
                   icon: Icons.place_outlined, iconColor: Colors.red,
                   hint: 'ул. Ленина, д. 27, кв. 1', maxLines: 2,
+                  stackOnNarrow: true,
                   help: 'Если указать «кв. N», номер помещения '
                       'подставится в выгрузку ГИС автоматически'),
               _divider(),
@@ -651,6 +770,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               _field(_phone, 'Основной телефон',
                   icon: Icons.phone_outlined, iconColor: Colors.green,
                   hint: '+7 (999) 123-45-67',
+                  stackOnNarrow: true,
                   keyboard: TextInputType.phone,
                   inputFormatters: const [RuPhoneInputFormatter()],
                   validator: validateRuPhoneOptional),
@@ -662,6 +782,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               _field(_email, 'Email',
                   icon: Icons.alternate_email, iconColor: Colors.teal,
                   hint: 'mail@example.ru',
+                  stackOnNarrow: true,
                   keyboard: TextInputType.emailAddress,
                   validator: (v) {
                     final s = v?.trim() ?? '';
@@ -760,17 +881,20 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                       ? null : gisJkuError(v),
                   icon: Icons.qr_code_2, iconColor: Colors.purple,
                   hint: '80РС558347-01',
+                  stackOnNarrow: true,
                   help: 'Присваивает портал ГИС. Можно оставить пустым'),
               if (_isEditing) ...[
                 _divider(),
                 _field(_els, 'Единый лицевой счёт (ЕЛС)',
                     icon: Icons.account_balance_outlined,
-                    iconColor: Colors.indigo),
+                    iconColor: Colors.indigo,
+                    stackOnNarrow: true),
               ],
               _divider(),
               _field(_cadastral, 'Кадастровый номер',
                   icon: Icons.map_outlined, iconColor: Colors.green,
                   hint: '05:40:000123:456',
+                  stackOnNarrow: true,
                   help: 'Помещения, а не дома'),
             ]),
 
@@ -848,6 +972,26 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     );
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
+  Color _placeholderTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFB4B4BC) : const Color(0xFF52525B);
+  }
+
+  Color _readableGreen(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF4CD964) : const Color(0xFF1B7A34);
+  }
+
+  Color _readableOrange(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFFFB85C) : const Color(0xFF9A4E00);
+  }
+
   /// Плашка с домом: оператор должен видеть, куда попадёт счёт.
   Widget _buildHouseBadge(ColorScheme cs) => IosGlassCard(
         tintColor: AppTheme.accent(context),
@@ -867,7 +1011,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                 children: [
                   Text('Дом',
                       style: TextStyle(
-                          fontSize: 11.5, color: cs.onSurface.withAlpha(140))),
+                          fontSize: 12, color: _secondaryTextColor(context))),
                   Text(widget.locationName!,
                       style: const TextStyle(
                           fontSize: 14.5, fontWeight: FontWeight.w600)),
@@ -884,11 +1028,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   /// ширине телефона не влезает, а обрезать название статуса нельзя.
   /// Текущее значение подсвечено цветом — видно без чтения.
   Widget _buildStatusRow(ColorScheme cs) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final placeholderColor = _placeholderTextColor(context);
     final color = switch (_status) {
-      'Активный' => AppTheme.green(context),
+      'Активный' => _readableGreen(context),
       'Закрыт' => AppTheme.red(context),
-      'Приостановлен' => AppTheme.orange(context),
-      _ => cs.onSurface.withAlpha(140),
+      'Приостановлен' => _readableOrange(context),
+      _ => placeholderColor,
     };
     return InkWell(
       onTap: () async {
@@ -904,7 +1050,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         }
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
             _iconChip(Icons.toggle_on_outlined, Colors.amber),
@@ -913,6 +1059,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               child: Text('Статус',
                   style: TextStyle(fontSize: 15, color: cs.onSurface)),
             ),
+            const SizedBox(width: 8),
             if (_status != null)
               IosStatusPill(label: _status!, color: color, showDot: true)
             else
@@ -920,10 +1067,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                   style: TextStyle(
                       fontSize: 14,
                       fontStyle: FontStyle.italic,
-                      color: cs.onSurface.withAlpha(105))),
+                      color: placeholderColor)),
             const SizedBox(width: 4),
             Icon(Icons.unfold_more,
-                size: 17, color: cs.onSurface.withAlpha(100)),
+                size: 18, color: cs.onSurface.withAlpha(isDark ? 155 : 145)),
           ],
         ),
       ),
@@ -1127,8 +1274,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                       Text(
                         'Мать, отец, брат, родственники, квартирант',
                         style: TextStyle(
-                          fontSize: 11.5,
-                          color: cs.onSurface.withAlpha(135),
+                          fontSize: 12,
+                          color: _secondaryTextColor(context),
                         ),
                       ),
                   ],
@@ -1221,8 +1368,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                             Text(
                               ep.note!,
                               style: TextStyle(
-                                fontSize: 11,
-                                color: cs.onSurface.withAlpha(140),
+                                fontSize: 12,
+                                color: _secondaryTextColor(context),
                               ),
                             ),
                         ],
@@ -1405,7 +1552,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   }
 
   Widget _header(String text, {int? filled, int? total}) {
-    final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
     final showCounter = filled != null && total != null && total > 0;
     final complete = showCounter && filled == total;
     return Padding(
@@ -1419,14 +1566,14 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.6,
-                color: cs.onSurface.withAlpha(135),
+                color: secondaryColor,
               ),
             ),
           ),
           if (showCounter)
             IosStatusPill(
               label: complete ? '✓ заполнено' : '$filled из $total',
-              color: complete ? AppTheme.green(context) : cs.onSurface.withAlpha(155),
+              color: complete ? _readableGreen(context) : secondaryColor,
             ),
         ],
       ),
@@ -1446,29 +1593,36 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         color: Theme.of(context).colorScheme.onSurface.withAlpha(16),
       );
 
-  Widget _hint(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(Icons.info_outline_rounded,
-                size: 14,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(125)),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                text,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.35,
-                  color:
-                      Theme.of(context).colorScheme.onSurface.withAlpha(130),
-                ),
+  Widget _hint(String text) {
+    final secondaryColor = _secondaryTextColor(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.info_outline_rounded,
+              size: 15,
+              color: secondaryColor,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.38,
+                color: secondaryColor,
               ),
             ),
-          ],
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _iconChip(IconData icon, Color color) => IosSquircleIcon(
         icon: icon,
@@ -1491,53 +1645,108 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     String? help,
   }) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final secondaryColor = _secondaryTextColor(context);
+    final placeholderColor = _placeholderTextColor(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final stackRow =
+        MediaQuery.sizeOf(context).width < 380 && textScale >= 1.35;
+
+    final valueText = Text(
+      value,
+      textAlign: stackRow ? TextAlign.left : TextAlign.right,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 14,
+        color: isEmpty ? placeholderColor : cs.onSurface,
+        fontWeight: isEmpty ? FontWeight.normal : FontWeight.w500,
+        fontStyle: isEmpty ? FontStyle.italic : FontStyle.normal,
+      ),
+    );
+
     return InkWell(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        child: Row(
-          children: [
-            _iconChip(icon, iconColor),
-            const SizedBox(width: 12),
-            Expanded(
-              flex: 4,
-              child: Column(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: stackRow
+            ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(label,
-                      style: TextStyle(fontSize: 15, color: cs.onSurface)),
-                  if (help != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(help,
-                          style: TextStyle(
-                              fontSize: 10.5,
-                              color: cs.onSurface.withAlpha(130))),
+                  Row(
+                    crossAxisAlignment: help == null
+                        ? CrossAxisAlignment.center
+                        : CrossAxisAlignment.start,
+                    children: [
+                      _iconChip(icon, iconColor),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(label,
+                                style: TextStyle(
+                                    fontSize: 15, color: cs.onSurface)),
+                            if (help != null)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 3),
+                                child: Text(help,
+                                    style: TextStyle(
+                                        fontSize: 12.5,
+                                        height: 1.35,
+                                        color: secondaryColor)),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(Icons.unfold_more,
+                          size: 18,
+                          color: cs.onSurface.withAlpha(isDark ? 155 : 145)),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 42, top: 6),
+                    child: valueText,
+                  ),
+                ],
+              )
+            : Row(
+                children: [
+                  _iconChip(icon, iconColor),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 4,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(label,
+                            style: TextStyle(fontSize: 15, color: cs.onSurface)),
+                        if (help != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text(help,
+                                style: TextStyle(
+                                    fontSize: 12.5,
+                                    height: 1.35,
+                                    color: secondaryColor)),
+                          ),
+                      ],
                     ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 3,
+                    child: valueText,
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.unfold_more,
+                      size: 18,
+                      color: cs.onSurface.withAlpha(isDark ? 155 : 145)),
                 ],
               ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 3,
-              child: Text(
-                value,
-                textAlign: TextAlign.right,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: isEmpty ? cs.onSurface.withAlpha(105) : cs.onSurface,
-                  fontWeight: isEmpty ? FontWeight.normal : FontWeight.w500,
-                  fontStyle: isEmpty ? FontStyle.italic : FontStyle.normal,
-                ),
-              ),
-            ),
-            Icon(Icons.unfold_more,
-                size: 17, color: cs.onSurface.withAlpha(100)),
-          ],
-        ),
       ),
     );
   }
@@ -1579,6 +1788,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     VoidCallback onTap,
   ) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
       onTap: onTap,
       child: Padding(
@@ -1594,16 +1804,17 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                 children: [
                   Text(label,
                       style: TextStyle(fontSize: 15, color: cs.onSurface)),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(description,
                       style: TextStyle(
-                          fontSize: 11.5,
-                          color: cs.onSurface.withAlpha(130))),
+                          fontSize: 12.5,
+                          height: 1.3,
+                          color: _secondaryTextColor(context))),
                 ],
               ),
             ),
             Icon(Icons.chevron_right_rounded,
-                size: 20, color: cs.onSurface.withAlpha(90)),
+                size: 20, color: cs.onSurface.withAlpha(isDark ? 130 : 120)),
           ],
         ),
       ),
@@ -1693,11 +1904,120 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     int maxLines = 1,
     bool number = false,
     bool required = false,
+    bool stackOnNarrow = false,
     TextInputType? keyboard,
     List<TextInputFormatter>? inputFormatters,
     String? Function(String?)? validator,
   }) {
     final cs = Theme.of(context).colorScheme;
+    final secondaryColor = _secondaryTextColor(context);
+    final placeholderColor = _placeholderTextColor(context);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
+    final stacked =
+        (stackOnNarrow && screenW < 520) || (screenW < 400 && textScale >= 1.35);
+    final labelBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text.rich(
+          TextSpan(
+            text: label,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+              color: cs.onSurface,
+            ),
+            children: [
+              // Обязательное поле — звёздочкой цветом ошибки:
+              // так заметнее, чем «*» внутри названия.
+              if (required)
+                TextSpan(
+                  text: ' *',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: cs.error,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (help != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Text(help,
+                style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.35,
+                    color: secondaryColor)),
+          ),
+      ],
+    );
+    final inputField = TextFormField(
+      controller: controller,
+      maxLines: maxLines,
+      textAlign: stacked ? TextAlign.left : TextAlign.right,
+      keyboardType: number
+          ? const TextInputType.numberWithOptions(decimal: true)
+          : keyboard,
+      inputFormatters: inputFormatters,
+      style: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w500,
+          color: cs.onSurface),
+      decoration: InputDecoration(
+        hintText: hint,
+        hintStyle: TextStyle(fontSize: 14, color: placeholderColor),
+        suffixText: suffix,
+        suffixStyle: TextStyle(fontSize: 13.5, color: secondaryColor),
+        isDense: true,
+        contentPadding: stacked
+            ? const EdgeInsets.symmetric(horizontal: 12, vertical: 11)
+            : const EdgeInsets.symmetric(vertical: 10),
+        border: stacked ? null : InputBorder.none,
+        errorStyle: const TextStyle(fontSize: 12, height: 1.25),
+      ),
+      onChanged: (_) {
+        // Счётчик «заполнено N из M» должен меняться сразу.
+        if (controller == _premisesNumber ||
+            controller == _entranceNumber) {
+          setState(() {});
+        }
+      },
+      validator: validator ??
+          (number
+              ? (v) {
+                  final s = v?.trim() ?? '';
+                  if (s.isEmpty) return null;
+                  return double.tryParse(s.replaceAll(',', '.')) == null
+                      ? 'Нужно число'
+                      : null;
+                }
+              : null),
+    );
+    if (stacked) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: help == null
+                  ? CrossAxisAlignment.center
+                  : CrossAxisAlignment.start,
+              children: [
+                _iconChip(icon, iconColor),
+                const SizedBox(width: 12),
+                Expanded(child: labelBlock),
+              ],
+            ),
+            SizedBox(height: help == null ? 8 : 10),
+            inputField,
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       child: Row(
@@ -1712,85 +2032,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             flex: 4,
             child: Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(label,
-                            style:
-                                TextStyle(fontSize: 15, color: cs.onSurface)),
-                      ),
-                      // Обязательное поле — звёздочкой цветом ошибки:
-                      // так заметнее, чем «*» внутри названия.
-                      if (required)
-                        Text(' *',
-                            style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                                color: cs.error)),
-                    ],
-                  ),
-                  if (help != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2, bottom: 2),
-                      child: Text(help,
-                          style: TextStyle(
-                              fontSize: 10.5,
-                              height: 1.3,
-                              color: cs.onSurface.withAlpha(130))),
-                    ),
-                ],
-              ),
+              child: labelBlock,
             ),
           ),
           const SizedBox(width: 8),
           Expanded(
             flex: 3,
-            child: TextFormField(
-              controller: controller,
-              maxLines: maxLines,
-              textAlign: TextAlign.right,
-              keyboardType: number
-                  ? const TextInputType.numberWithOptions(decimal: true)
-                  : keyboard,
-              inputFormatters: inputFormatters,
-              style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                  color: cs.onSurface),
-              decoration: InputDecoration(
-                hintText: hint,
-                hintStyle: TextStyle(
-                    fontSize: 13, color: cs.onSurface.withAlpha(90)),
-                suffixText: suffix,
-                suffixStyle: TextStyle(
-                    fontSize: 13, color: cs.onSurface.withAlpha(140)),
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                border: InputBorder.none,
-                errorStyle: const TextStyle(fontSize: 10.5, height: 1.1),
-              ),
-              onChanged: (_) {
-                // Счётчик «заполнено N из M» должен меняться сразу.
-                if (controller == _premisesNumber ||
-                    controller == _entranceNumber) {
-                  setState(() {});
-                }
-              },
-              validator: validator ??
-                  (number
-                      ? (v) {
-                          final s = v?.trim() ?? '';
-                          if (s.isEmpty) return null;
-                          return double.tryParse(s.replaceAll(',', '.')) == null
-                              ? 'Нужно число'
-                              : null;
-                        }
-                      : null),
-            ),
+            child: inputField,
           ),
         ],
       ),

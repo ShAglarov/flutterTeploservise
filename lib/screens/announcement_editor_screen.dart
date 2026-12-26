@@ -283,83 +283,173 @@ class _AnnouncementEditorScreenState
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setSt) {
-            final compact = MediaQuery.sizeOf(ctx).height - MediaQuery.viewInsetsOf(ctx).bottom < 420;
-            return AlertDialog(
-              insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              title: compact ? null : const Text('Выберите дома'),
-              contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-              content: SizedBox(
-                width: 460,
-                height: 420,
-                child: Column(
-                  children: [
-                    TextField(
-                      decoration: const InputDecoration(
-                        hintText: 'Поиск по адресу дома...',
-                        hintMaxLines: 1,
-                        prefixIcon: Icon(Icons.search_rounded),
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (v) => setSt(() => query = v.trim()),
-                    ),
-                    HouseKindFilter(
-                      value: kind,
-                      padding: const EdgeInsets.only(top: 8),
-                      onChanged: (value) => setSt(() => kind = value),
-                    ),
-                    const SizedBox(height: 8),
-                    Expanded(
-                      child: CustomScrollView(
-                        key: ValueKey((query, kind)),
-                        slivers: [
-                          PagedHouseList(
-                            boilerHouseId: null,
-                            houseKind: kind,
-                            query: query,
-                            itemBuilder: (_, loc) => CheckboxListTile(
-                              value: selected.contains(loc.id),
-                              dense: true,
-                              title: Text(
-                                compactHouseAddress(loc.name, query: query).label,
-                                semanticsLabel: loc.name,
-                              ),
-                              subtitle: Text(houseRegistryLabel(loc)),
-                              onChanged: (v) => setSt(() {
-                                if (v == true) {
-                                  selected.add(loc.id);
-                                  names[loc.id] = loc.name;
-                                } else {
-                                  selected.remove(loc.id);
-                                  names.remove(loc.id);
-                                }
-                              }),
+            final theme = Theme.of(ctx);
+            final isDark = theme.brightness == Brightness.dark;
+            final secondary = _secondaryTextColor(ctx);
+            final hintColor =
+                isDark ? const Color(0xFFA8A8B2) : const Color(0xFF52525C);
+            final media = MediaQuery.of(ctx);
+            final size = media.size;
+            final usableH = size.height - media.viewInsets.bottom;
+            final screenW = size.width;
+            final isNarrow = screenW < 420;
+            final compact = usableH < 420;
+            final isUltraShort = usableH < 250;
+            final dialogWidth = isNarrow
+                ? (screenW - 24).clamp(240.0, 460.0)
+                : 460.0;
+            final compactPad = compact
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                : null;
+            final compactActionSize = compact ? const Size(44, 44) : null;
+
+            return Padding(
+              padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+              child: MediaQuery.removeViewInsets(
+                context: ctx,
+                removeBottom: true,
+                child: AlertDialog(
+                  insetPadding: EdgeInsets.symmetric(
+                    horizontal: isNarrow ? 12 : 20,
+                    vertical: isUltraShort ? 2 : (compact ? 4 : 8),
+                  ),
+                  titlePadding: compact
+                      ? EdgeInsets.zero
+                      : EdgeInsets.fromLTRB(
+                          isNarrow ? 16 : 20,
+                          16,
+                          isNarrow ? 16 : 20,
+                          6,
+                        ),
+                  title: compact ? null : const Text('Выберите дома'),
+                  contentPadding: EdgeInsets.fromLTRB(
+                    isNarrow ? 14 : 16,
+                    compact ? 8 : 12,
+                    isNarrow ? 14 : 16,
+                    compact ? 2 : 4,
+                  ),
+                  actionsPadding: EdgeInsets.fromLTRB(
+                    isNarrow ? 12 : 16,
+                    compact ? 0 : 2,
+                    isNarrow ? 12 : 16,
+                    compact ? 4 : 8,
+                  ),
+                  content: SizedBox(
+                    width: dialogWidth,
+                    height: 420,
+                    child: Column(
+                      children: [
+                        TextField(
+                          decoration: InputDecoration(
+                            hintText: 'Поиск по адресу дома...',
+                            hintMaxLines: 2,
+                            hintStyle: TextStyle(color: hintColor),
+                            prefixIcon: const Icon(
+                              Icons.search_rounded,
+                              size: 20,
                             ),
+                            prefixIconConstraints: const BoxConstraints(
+                              minWidth: 38,
+                              minHeight: 38,
+                            ),
+                            isDense: true,
+                            contentPadding: compactPad,
+                            border: const OutlineInputBorder(),
                           ),
-                        ],
+                          onChanged: (v) => setSt(() => query = v.trim()),
+                        ),
+                        HouseKindFilter(
+                          value: kind,
+                          padding: EdgeInsets.only(top: compact ? 4 : 8),
+                          onChanged: (value) => setSt(() => kind = value),
+                        ),
+                        SizedBox(height: compact ? 4 : 8),
+                        Expanded(
+                          child: CustomScrollView(
+                            key: ValueKey((query, kind)),
+                            slivers: [
+                              PagedHouseList(
+                                boilerHouseId: null,
+                                houseKind: kind,
+                                query: query,
+                                itemBuilder: (_, loc) => CheckboxListTile(
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                  ),
+                                  value: selected.contains(loc.id),
+                                  dense: true,
+                                  title: Text(
+                                    compactHouseAddress(
+                                      loc.name,
+                                      query: query,
+                                    ).label,
+                                    semanticsLabel: loc.name,
+                                    softWrap: true,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      height: 1.3,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    houseRegistryLabel(loc),
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      height: 1.3,
+                                      color: secondary,
+                                    ),
+                                  ),
+                                  onChanged: (v) => setSt(() {
+                                    if (v == true) {
+                                      selected.add(loc.id);
+                                      names[loc.id] = loc.name;
+                                    } else {
+                                      selected.remove(loc.id);
+                                      names.remove(loc.id);
+                                    }
+                                  }),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    if (compact)
+                      IconButton(
+                        tooltip: 'Отмена',
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          minimumSize: compactActionSize,
+                          padding: const EdgeInsets.all(8),
+                        ),
+                        onPressed: () => Navigator.pop(ctx, false),
+                        icon: const Icon(Icons.close),
+                      )
+                    else
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Отмена'),
                       ),
+                    FilledButton(
+                      style: compact
+                          ? FilledButton.styleFrom(
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              minimumSize: compactActionSize,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 6,
+                              ),
+                            )
+                          : null,
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text('Выбрать (${selected.length})'),
                     ),
                   ],
                 ),
               ),
-              actions: [
-                if (compact)
-                  IconButton(
-                    tooltip: 'Отмена',
-                    onPressed: () => Navigator.pop(ctx, false),
-                    icon: const Icon(Icons.close),
-                  )
-                else
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('Отмена'),
-                  ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: Text('Выбрать (${selected.length})'),
-                ),
-              ],
             );
           },
         ),
@@ -407,90 +497,243 @@ class _AnnouncementEditorScreenState
             }
           }
 
-          return AlertDialog(
-            title: const Text('Выберите лицевой счёт'),
-            content: SizedBox(
-              width: 480,
-              height: 420,
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: searchCtrl,
-                          autofocus: true,
-                          onSubmitted: (_) => runSearch(),
-                          onChanged: (_) => setSt(() {
-                            ++generation;
-                            loading = false;
-                            results = [];
-                          }),
-                          decoration: const InputDecoration(
-                            hintText: 'Номер ЛС, ФИО или адрес...',
-                            isDense: true,
-                            border: OutlineInputBorder(),
+          final theme = Theme.of(ctx);
+          final isDark = theme.brightness == Brightness.dark;
+          final cs = theme.colorScheme;
+          final secondary = _secondaryTextColor(ctx);
+          final hintColor =
+              isDark ? const Color(0xFFA8A8B2) : const Color(0xFF52525C);
+          final media = MediaQuery.of(ctx);
+          final size = media.size;
+          final usableH = size.height - media.viewInsets.bottom;
+          final screenW = size.width;
+          final textScale = media.textScaler.scale(1.0);
+          final isNarrow = screenW < 420;
+          final compact = usableH < 420;
+          final isUltraShort = usableH < 250;
+          final dialogWidth = isNarrow
+              ? (screenW - 24).clamp(240.0, 480.0)
+              : (size.height < 420
+                  ? (screenW - 24).clamp(480.0, 540.0)
+                  : 480.0);
+          final compactPad = compact
+              ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+              : null;
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+            child: MediaQuery.removeViewInsets(
+              context: ctx,
+              removeBottom: true,
+              child: AlertDialog(
+                insetPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: isUltraShort ? 2 : (compact ? 4 : 16),
+                ),
+                titlePadding: compact
+                    ? EdgeInsets.zero
+                    : EdgeInsets.fromLTRB(
+                        isNarrow ? 16 : 24,
+                        18,
+                        isNarrow ? 16 : 24,
+                        8,
+                      ),
+                contentPadding: EdgeInsets.fromLTRB(
+                  isNarrow ? 14 : 18,
+                  compact ? 8 : 6,
+                  isNarrow ? 14 : 18,
+                  compact ? 2 : 6,
+                ),
+                actionsPadding: EdgeInsets.fromLTRB(
+                  isNarrow ? 12 : 18,
+                  compact ? 0 : 2,
+                  isNarrow ? 12 : 18,
+                  compact ? 4 : 10,
+                ),
+                title: compact
+                    ? null
+                    : const Text('Выберите лицевой счёт'),
+                content: SizedBox(
+                  width: dialogWidth,
+                  height: compact ? 420 : (usableH * 0.46).clamp(220.0, 380.0),
+                  child: LayoutBuilder(
+                    builder: (bCtx, box) {
+                      final stackSearch =
+                          box.maxWidth < (textScale >= 1.25 ? 390.0 : 320.0);
+                      final searchField = TextField(
+                        controller: searchCtrl,
+                        autofocus: true,
+                        onSubmitted: (_) => runSearch(),
+                        onChanged: (_) => setSt(() {
+                          ++generation;
+                          loading = false;
+                          results = [];
+                        }),
+                        decoration: InputDecoration(
+                          hintText: 'Номер ЛС, ФИО или адрес...',
+                          hintMaxLines: 2,
+                          hintStyle: TextStyle(color: hintColor),
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            size: 20,
+                          ),
+                          prefixIconConstraints: const BoxConstraints(
+                            minWidth: 38,
+                            minHeight: 38,
+                          ),
+                          isDense: true,
+                          contentPadding: compactPad,
+                          border: const OutlineInputBorder(),
+                        ),
+                      );
+                      final searchBtn = FilledButton(
+                        style: FilledButton.styleFrom(
+                          minimumSize: Size(
+                            stackSearch ? double.infinity : 44,
+                            44,
+                          ),
+                          tapTargetSize: compact
+                              ? MaterialTapTargetSize.shrinkWrap
+                              : null,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: compact ? 6 : 8,
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
                         onPressed: loading ? null : runSearch,
                         child: const Text('Найти'),
-                      ),
-                    ],
+                      );
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (stackSearch) ...[
+                            searchField,
+                            SizedBox(height: compact ? 6 : 8),
+                            searchBtn,
+                          ] else
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(child: searchField),
+                                const SizedBox(width: 8),
+                                searchBtn,
+                              ],
+                            ),
+                          SizedBox(height: compact ? 6 : 12),
+                          Expanded(
+                            child: loading
+                                ? const Center(
+                                    child: CircularProgressIndicator(),
+                                  )
+                                : results.isEmpty
+                                    ? SingleChildScrollView(
+                                        child: Container(
+                                          padding: EdgeInsets.all(
+                                            compact ? 10 : 12,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: AppTheme.subtleFill(bCtx),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            border: Border.all(
+                                              color:
+                                                  AppTheme.glassBorder(bCtx),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Icon(
+                                                Icons.person_search_rounded,
+                                                size: 20,
+                                                color: secondary,
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Text(
+                                                  'Введите номер ЛС, ФИО или адрес и нажмите «Найти»',
+                                                  style: TextStyle(
+                                                    fontSize: 13.5,
+                                                    height: 1.4,
+                                                    color: secondary,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      )
+                                    : ListView.separated(
+                                        itemCount: results.length,
+                                        separatorBuilder: (_, _) =>
+                                            const Divider(height: 1),
+                                        itemBuilder: (_, i) {
+                                          final a = results[i];
+                                          final id = (a['id'] as num).toInt();
+                                          final numStr =
+                                              '${a['account_number'] ?? ''}';
+                                          final fio =
+                                              '${a['fio'] ?? ''}'.trim();
+                                          final addr =
+                                              '${a['address'] ?? ''}'.trim();
+                                          return ListTile(
+                                            contentPadding:
+                                                const EdgeInsets.symmetric(
+                                              horizontal: 4,
+                                            ),
+                                            dense: true,
+                                            title: Text(
+                                              'ЛС $numStr${fio.isNotEmpty ? ' · $fio' : ''}',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w600,
+                                                color: cs.onSurface,
+                                              ),
+                                            ),
+                                            subtitle: addr.isNotEmpty
+                                                ? Text(
+                                                    addr,
+                                                    style: TextStyle(
+                                                      color: secondary,
+                                                    ),
+                                                  )
+                                                : null,
+                                            onTap: () {
+                                              setState(() {
+                                                _selectedAccountId = id;
+                                                _selectedAccountLabel =
+                                                    'ЛС $numStr${fio.isNotEmpty ? ' · $fio' : ''}';
+                                              });
+                                              Navigator.pop(ctx);
+                                            },
+                                          );
+                                        },
+                                      ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
-                  const SizedBox(height: 10),
-                  Expanded(
-                    child: loading
-                        ? const Center(child: CircularProgressIndicator())
-                        : results.isEmpty
-                            ? const Center(
-                                child: Text(
-                                  'Введите номер ЛС, ФИО или адрес и нажмите «Найти»',
-                                  textAlign: TextAlign.center,
-                                ),
-                              )
-                            : ListView.separated(
-                                itemCount: results.length,
-                                separatorBuilder: (_, _) =>
-                                    const Divider(height: 1),
-                                itemBuilder: (_, i) {
-                                  final a = results[i];
-                                  final id = (a['id'] as num).toInt();
-                                  final numStr = '${a['account_number'] ?? ''}';
-                                  final fio = '${a['fio'] ?? ''}'.trim();
-                                  final addr = '${a['address'] ?? ''}'.trim();
-                                  return ListTile(
-                                    dense: true,
-                                    title: Text(
-                                      'ЛС $numStr${fio.isNotEmpty ? ' · $fio' : ''}',
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.w600),
-                                    ),
-                                    subtitle:
-                                        addr.isNotEmpty ? Text(addr) : null,
-                                    onTap: () {
-                                      setState(() {
-                                        _selectedAccountId = id;
-                                        _selectedAccountLabel =
-                                            'ЛС $numStr${fio.isNotEmpty ? ' · $fio' : ''}';
-                                      });
-                                      Navigator.pop(ctx);
-                                    },
-                                  );
-                                },
-                              ),
+                ),
+                actions: [
+                  TextButton(
+                    style: compact
+                        ? TextButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            minimumSize: const Size(44, 44),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 6,
+                            ),
+                          )
+                        : null,
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Закрыть'),
                   ),
                 ],
               ),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Закрыть'),
-              ),
-            ],
           );
         },
       ),
@@ -611,26 +854,45 @@ class _AnnouncementEditorScreenState
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final whatsappColor =
+        isDark ? const Color(0xFF25D366) : const Color(0xFF128C7E);
     final isWide = width >= 940;
     final compactActions = width < 500 * MediaQuery.textScalerOf(context).scale(14) / 14;
+    final titleText = _isEditing
+        ? (width < 460 ? 'Правка объявления' : 'Редактировать объявление')
+        : (width < 460 ? 'Новое объявление' : 'Новое объявление жильцам');
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: width < 460 ? 4 : null,
         title: Text(
-          _isEditing ? 'Редактировать объявление' : 'Новое объявление жильцам',
+          titleText,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: width < 380 ? const TextStyle(fontSize: 16) : null,
         ),
         actions: compactActions ? [
           IconButton(
             key: const Key('announcement_editor_whatsapp_btn'),
             tooltip: 'WhatsApp',
             onPressed: _openInWhatsapp,
-            icon: const Icon(Icons.chat_rounded, color: Color(0xFF128C7E)),
+            icon: Icon(Icons.chat_rounded, color: whatsappColor),
           ),
-          IconButton.filled(
-            tooltip: _isEditing ? 'Сохранить' : 'Опубликовать',
-            onPressed: _saving ? null : _submit,
-            icon: _saving
-                ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : Icon(_isEditing ? Icons.save_rounded : Icons.publish_rounded),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: IconButton.filled(
+              tooltip: _isEditing ? 'Сохранить' : 'Опубликовать',
+              onPressed: _saving ? null : _submit,
+              icon: _saving
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Icon(_isEditing ? Icons.save_rounded : Icons.send_rounded),
+            ),
           ),
         ] : [
           Padding(
@@ -638,17 +900,17 @@ class _AnnouncementEditorScreenState
             child: OutlinedButton.icon(
               key: const Key('announcement_editor_whatsapp_btn'),
               onPressed: _openInWhatsapp,
-              icon: const Icon(
+              icon: Icon(
                 Icons.chat_rounded,
                 size: 16,
-                color: Color(0xFF128C7E),
+                color: whatsappColor,
               ),
-              label: const Text(
+              label: Text(
                 'WhatsApp',
-                style: TextStyle(color: Color(0xFF128C7E)),
+                style: TextStyle(color: whatsappColor),
               ),
               style: OutlinedButton.styleFrom(
-                side: const BorderSide(color: Color(0xFF25D366)),
+                side: BorderSide(color: whatsappColor),
                 visualDensity: VisualDensity.compact,
               ),
             ),
@@ -678,6 +940,8 @@ class _AnnouncementEditorScreenState
                   Expanded(
                     flex: 3,
                     child: SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.all(20),
                       child: _buildFormBody(),
                     ),
@@ -685,6 +949,8 @@ class _AnnouncementEditorScreenState
                   SizedBox(
                     width: 390,
                     child: SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.fromLTRB(0, 20, 20, 20),
                       child: _buildPhonePreview(),
                     ),
@@ -692,8 +958,11 @@ class _AnnouncementEditorScreenState
                 ],
               )
             : SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     _buildFormBody(),
                     const SizedBox(height: 18),
@@ -705,226 +974,573 @@ class _AnnouncementEditorScreenState
     );
   }
 
-  Widget _buildFormBody() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (_conflictCtrl != null)
-          LiveConflictBanner(
-            controller: _conflictCtrl!,
-            entityLabel: 'Объявление',
-            onCloseDeleted: () => Navigator.of(context).pop(),
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
+  }
+
+  Widget _sectionHeader(BuildContext context, String text) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          color: _secondaryTextColor(context),
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.6,
+        ),
+      ),
+    );
+  }
+
+  int? _segmentedColumns(
+    BuildContext context,
+    Map<String, String> segments,
+    double availableWidth,
+  ) {
+    if (!availableWidth.isFinite || segments.length <= 1) return null;
+    final innerW = (availableWidth - 6).clamp(80.0, double.infinity);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final style = DefaultTextStyle.of(context).style.merge(
+          const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            fontFeatures: [FontFeature.tabularFigures()],
           ),
-        const IosSectionHeader('Аудитория'),
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
+        );
+
+    double labelW(String text) {
+      final tp = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: textDirection,
+        textScaler: textScaler,
+        maxLines: 1,
+      )..layout();
+      final w = tp.width;
+      tp.dispose();
+      return w;
+    }
+
+    final labels = segments.values.toList();
+    final col3Max = innerW / labels.length - 14;
+    if (labels.every((l) => labelW(l) <= col3Max)) {
+      return null;
+    }
+
+    if (labels.length >= 2) {
+      final col2Max = innerW / 2 - 14;
+      var fitsTwo = true;
+      for (var i = 0; i < labels.length; i += 2) {
+        final rowItems = labels.skip(i).take(2).toList();
+        final slotMax = rowItems.length == 2 ? col2Max : (innerW - 14);
+        if (rowItems.any((l) => labelW(l) > slotMax)) {
+          fitsTwo = false;
+          break;
+        }
+      }
+      if (fitsTwo) return 2;
+    }
+    return 1;
+  }
+
+  bool _fieldLabelFits(
+    BuildContext context,
+    String text,
+    double fieldWidth, {
+    required TextStyle labelStyle,
+    required double horizontalInset,
+  }) {
+    if (!fieldWidth.isFinite) return true;
+    final theme = Theme.of(context);
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
+        .merge(theme.inputDecorationTheme.labelStyle)
+        .merge(labelStyle);
+    final unfloatedMaxW =
+        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
+    final unfloated = TextPainter(
+      text: TextSpan(text: text, style: effectiveLabelStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
+    unfloated.dispose();
+    if (!fitsUnfloated) return false;
+
+    final effectiveFloatingStyle = effectiveLabelStyle
+        .merge(theme.inputDecorationTheme.floatingLabelStyle)
+        .copyWith(
+          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
+        );
+    final floatingMaxW =
+        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
+    final floating = TextPainter(
+      text: TextSpan(text: text, style: effectiveFloatingStyle),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final fitsFloating = floating.width <= floatingMaxW;
+    floating.dispose();
+    return fitsFloating;
+  }
+
+  Widget _buildAdaptiveFormField({
+    required BuildContext context,
+    required double fieldWidth,
+    required double horizontalInset,
+    required TextStyle labelStyle,
+    required TextEditingController controller,
+    required String label,
+    required String hintText,
+    required FormFieldValidator<String> validator,
+    int? maxLength,
+    int? maxLines = 1,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final secondary = _secondaryTextColor(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
+    final useExternal = !_fieldLabelFits(
+      context,
+      label,
+      fieldWidth,
+      labelStyle: labelStyle,
+      horizontalInset: horizontalInset,
+    );
+    final field = TextFormField(
+      controller: controller,
+      maxLines: maxLines,
+      maxLength: maxLength,
+      scrollPadding: EdgeInsets.fromLTRB(
+        20,
+        (useExternal ? 34.0 : 24.0) * textScale,
+        20,
+        20,
+      ),
+      decoration: InputDecoration(
+        labelText: useExternal ? null : label,
+        labelStyle: labelStyle,
+        hintText: useExternal && maxLines == 1 ? null : hintText,
+        hintStyle: TextStyle(
+          color: isDark ? const Color(0xFFA8A8B2) : const Color(0xFF5A5A64),
+        ),
+        helperText: useExternal && maxLines == 1 ? hintText : null,
+        helperMaxLines: useExternal && maxLines == 1 ? 3 : null,
+        helperStyle: TextStyle(fontSize: 12, height: 1.35, color: secondary),
+        counterStyle: TextStyle(fontSize: 12, color: secondary),
+        border: const OutlineInputBorder(),
+      ),
+      validator: validator,
+    );
+    if (!useExternal) return field;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 13.5,
+            height: 1.3,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 6),
+        field,
+      ],
+    );
+  }
+
+  Widget _buildDateTimeRow({
+    required BuildContext context,
+    required double availableWidth,
+    required IconData icon,
+    required String title,
+    required DateTime value,
+    required VoidCallback onPick,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final secondary = _secondaryTextColor(context);
+    final formatted = _fmtDt(value);
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final useCompact = availableWidth < 360 || textScale >= 1.2;
+
+    if (!useCompact) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(icon, color: secondary),
+        title: Text(
+          title,
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: cs.onSurface,
+          ),
+        ),
+        subtitle: Text(
+          formatted,
+          style: TextStyle(
+            color: secondary,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        trailing: TextButton(
+          onPressed: onPick,
+          child: const Text('Изменить'),
+        ),
+      );
+    }
+
+    final parts = formatted.split(' ');
+    final datePart = parts.isNotEmpty ? parts.first : formatted;
+    final timePart = parts.length > 1 ? parts.sublist(1).join(' ') : '';
+    final valueStyle = TextStyle(
+      fontSize: 14,
+      height: 1.3,
+      fontWeight: FontWeight.w500,
+      color: cs.onSurface,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(
-                    value: 'all',
-                    label: Text('Все дома'),
-                    icon: Icon(Icons.apartment_rounded, size: 18),
-                  ),
-                  ButtonSegment(
-                    value: 'location',
-                    label: Text('Дом(а)'),
-                    icon: Icon(Icons.home_work_rounded, size: 18),
-                  ),
-                  ButtonSegment(
-                    value: 'account',
-                    label: Text('Жилец (ЛС)'),
-                    icon: Icon(Icons.person_rounded, size: 18),
-                  ),
-                ],
-                selected: {_targetType},
-                onSelectionChanged: (s) =>
-                    setState(() => _targetType = s.first),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(icon, size: 20, color: secondary),
               ),
-              if (_targetType == 'location') ...[
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: _pickLocations,
-                  icon: const Icon(Icons.search_rounded, size: 18),
-                  label: Text(
-                    _selectedLocationIds.isEmpty
-                        ? 'Выбрать дома...'
-                        : 'Выбрано домов: ${_selectedLocationIds.length} (изменить)',
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    height: 1.3,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
                   ),
                 ),
-                if (_selectedLocationIds.isNotEmpty) ...[
-                  const SizedBox(height: 8),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.only(left: 28),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 4,
+              children: [
+                if (timePart.isNotEmpty)
                   Wrap(
                     spacing: 6,
-                    runSpacing: 6,
+                    runSpacing: 2,
                     children: [
-                      for (final id in _selectedLocationIds)
-                        Chip(
-                          label: Text(_locationNames[id] ?? 'Дом #$id'),
-                          onDeleted: () =>
-                              setState(() => _selectedLocationIds.remove(id)),
+                      Text(datePart, softWrap: false, style: valueStyle),
+                      Text(timePart, softWrap: false, style: valueStyle),
+                    ],
+                  )
+                else
+                  Text(formatted, style: valueStyle),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: onPick,
+                  child: const Text('Изменить'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFormBody() {
+    final theme = Theme.of(context);
+    final secondary = _secondaryTextColor(context);
+    final resolvedContentPad = theme.inputDecorationTheme.contentPadding
+        ?.resolve(Directionality.of(context));
+    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldLabelStyle = TextStyle(
+      fontSize: 14,
+      letterSpacing: 0,
+      color: secondary,
+    );
+    const audienceSegments = {
+      'all': 'Все дома',
+      'location': 'Дома',
+      'account': 'Жилец (ЛС)',
+    };
+    const prioritySegments = {
+      'info': 'Обычное',
+      'warning': 'Важное',
+      'urgent': 'Срочное',
+    };
+
+    return LayoutBuilder(
+      builder: (ctx, box) {
+        final cardInnerW = (box.maxWidth - 28).clamp(160.0, double.infinity);
+        final audienceCols =
+            _segmentedColumns(ctx, audienceSegments, cardInnerW);
+        final priorityCols =
+            _segmentedColumns(ctx, prioritySegments, cardInnerW);
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_conflictCtrl != null)
+              LiveConflictBanner(
+                controller: _conflictCtrl!,
+                entityLabel: 'Объявление',
+                onCloseDeleted: () => Navigator.of(context).pop(),
+              ),
+            _sectionHeader(ctx, 'Аудитория'),
+            IosGlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  IosSegmentedControl<String>(
+                    segments: audienceSegments,
+                    selected: _targetType,
+                    columns: audienceCols,
+                    unselectedTextColor: secondary,
+                    onChanged: (v) => setState(() => _targetType = v),
+                  ),
+                  if (_targetType == 'location') ...[
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: _pickLocations,
+                        icon: const Icon(Icons.search_rounded, size: 18),
+                        label: Text(
+                          _selectedLocationIds.isEmpty
+                              ? 'Выбрать дома...'
+                              : 'Выбрано домов: ${_selectedLocationIds.length} (изменить)',
+                        ),
+                      ),
+                    ),
+                    if (_selectedLocationIds.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final id in _selectedLocationIds)
+                            Chip(
+                              label: Text(_locationNames[id] ?? 'Дом #$id'),
+                              onDeleted: () =>
+                                  setState(() => _selectedLocationIds.remove(id)),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                  if (_targetType == 'account') ...[
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: _pickAccount,
+                        icon: const Icon(Icons.person_search_rounded, size: 18),
+                        label: Text(
+                          _selectedAccountLabel ??
+                              'Найти лицевой счёт / жильца...',
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            _sectionHeader(ctx, 'Содержание и срочность'),
+            IosGlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  IosSegmentedControl<String>(
+                    segments: prioritySegments,
+                    selected: _priority,
+                    columns: priorityCols,
+                    unselectedTextColor: secondary,
+                    onChanged: (v) => setState(() => _priority = v),
+                  ),
+                  const SizedBox(height: 14),
+                  _buildAdaptiveFormField(
+                    context: ctx,
+                    fieldWidth: cardInnerW,
+                    horizontalInset: fieldHorizontalInset,
+                    labelStyle: fieldLabelStyle,
+                    controller: _titleCtrl,
+                    maxLength: 200,
+                    label: 'Заголовок объявления',
+                    hintText: 'Например: Аварийное отключение воды',
+                    validator: (v) => (v == null || v.trim().isEmpty)
+                        ? 'Введите заголовок'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  _buildAdaptiveFormField(
+                    context: ctx,
+                    fieldWidth: cardInnerW,
+                    horizontalInset: fieldHorizontalInset,
+                    labelStyle: fieldLabelStyle,
+                    controller: _bodyCtrl,
+                    maxLines: 5,
+                    maxLength: 5000,
+                    label: 'Текст объявления',
+                    hintText:
+                        'Опишите детали крупно и понятно для жильцов...',
+                    validator: (v) => (v == null || v.trim().isEmpty)
+                        ? 'Введите текст'
+                        : null,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            _sectionHeader(ctx, 'Срок действия и режим показа'),
+            IosGlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Быстрый выбор длительности:',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final (hours, label) in _durationPresets)
+                        ChoiceChip(
+                          label: Text(label),
+                          selected: _selectedPresetHours == hours,
+                          onSelected: (_) => _applyPresetHours(hours),
                         ),
                     ],
                   ),
-                ],
-              ],
-              if (_targetType == 'account') ...[
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: _pickAccount,
-                  icon: const Icon(Icons.person_search_rounded, size: 18),
-                  label: Text(
-                    _selectedAccountLabel ?? 'Найти лицевой счёт / жильца...',
+                  const SizedBox(height: 12),
+                  _buildDateTimeRow(
+                    context: ctx,
+                    availableWidth: cardInnerW,
+                    icon: Icons.play_arrow_rounded,
+                    title: 'Начало показа',
+                    value: _startsAt,
+                    onPick: () => _pickDateTime(isStart: true),
                   ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        const IosSectionHeader('Содержание и срочность'),
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'info', label: Text('Обычное')),
-                  ButtonSegment(value: 'warning', label: Text('Важное')),
-                  ButtonSegment(value: 'urgent', label: Text('Срочное')),
-                ],
-                selected: {_priority},
-                onSelectionChanged: (s) => setState(() => _priority = s.first),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _titleCtrl,
-                maxLength: 200,
-                decoration: const InputDecoration(
-                  labelText: 'Заголовок объявления',
-                  hintText: 'Например: Аварийное отключение воды',
-                  border: OutlineInputBorder(),
-                ),
-                validator: (v) => (v == null || v.trim().isEmpty)
-                    ? 'Введите заголовок'
-                    : null,
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                controller: _bodyCtrl,
-                maxLines: 5,
-                maxLength: 5000,
-                decoration: const InputDecoration(
-                  labelText: 'Текст объявления',
-                  hintText:
-                      'Опишите детали крупно и понятно для жильцов...',
-                  border: OutlineInputBorder(),
-                ),
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Введите текст' : null,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        const IosSectionHeader('Срок действия и режим показа'),
-        IosGlassCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Быстрый выбор длительности:',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final (hours, label) in _durationPresets)
-                    ChoiceChip(
-                      label: Text(label),
-                      selected: _selectedPresetHours == hours,
-                      onSelected: (_) => _applyPresetHours(hours),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.play_arrow_rounded),
-                title: const Text('Начало показа'),
-                subtitle: Text(_fmtDt(_startsAt)),
-                trailing: TextButton(
-                  onPressed: () => _pickDateTime(isStart: true),
-                  child: const Text('Изменить'),
-                ),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.stop_rounded),
-                title: const Text('Окончание показа'),
-                subtitle: Text(_fmtDt(_expiresAt)),
-                trailing: TextButton(
-                  onPressed: () => _pickDateTime(isStart: false),
-                  child: const Text('Изменить'),
-                ),
-              ),
-              const Divider(height: 1),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Показывать при каждом входе пока действует срок'),
-                subtitle: const Text(
-                  'Если выключить — покажется на весь экран только 1 раз до «Ознакомлен», но останется в Колокольчике',
-                ),
-                value: _showOnEveryLaunch,
-                onChanged: (v) => setState(() => _showOnEveryLaunch = v),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Поднимать на весь экран поверх приложения'),
-                value: _forceFullscreen,
-                onChanged: (v) => setState(() => _forceFullscreen = v),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: FilledButton.icon(
-            onPressed: _saving ? null : _submit,
-            icon: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : Icon(
-                    _isEditing ? Icons.save_rounded : Icons.campaign_rounded,
+                  const Divider(height: 1),
+                  _buildDateTimeRow(
+                    context: ctx,
+                    availableWidth: cardInnerW,
+                    icon: Icons.stop_rounded,
+                    title: 'Окончание показа',
+                    value: _expiresAt,
+                    onPick: () => _pickDateTime(isStart: false),
                   ),
-            label: Text(
-              _isEditing ? 'Сохранить изменения' : 'Опубликовать объявление',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  const Divider(height: 1),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Показывать при каждом входе пока действует срок',
+                      style: TextStyle(fontWeight: FontWeight.w500),
+                    ),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        'Если выключить — покажется на весь экран только 1 раз до «Ознакомлен», но останется в Колокольчике',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.38,
+                          color: secondary,
+                        ),
+                      ),
+                    ),
+                    value: _showOnEveryLaunch,
+                    onChanged: (v) => setState(() => _showOnEveryLaunch = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Поднимать на весь экран поверх приложения',
+                      style: TextStyle(fontWeight: FontWeight.w500),
+                    ),
+                    value: _forceFullscreen,
+                    onChanged: (v) => setState(() => _forceFullscreen = v),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
-      ],
+            const SizedBox(height: 18),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 52),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                ),
+                onPressed: _saving ? null : _submit,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Icon(
+                        _isEditing
+                            ? Icons.save_rounded
+                            : Icons.campaign_rounded,
+                      ),
+                label: Text(
+                  _isEditing
+                      ? 'Сохранить изменения'
+                      : 'Опубликовать объявление',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
   Widget _buildPhonePreview() {
     final accent = announcementPriorityColor(_priority);
     final icon = announcementPriorityIcon(_priority);
+    final secondary = _secondaryTextColor(context);
     final title = _titleCtrl.text.trim().isEmpty
         ? 'Заголовок объявления'
         : _titleCtrl.text.trim();
@@ -935,14 +1551,15 @@ class _AnnouncementEditorScreenState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const IosSectionHeader('Предпросмотр экрана жильца (макет)'),
+        _sectionHeader(context, 'Предпросмотр экрана жильца (макет)'),
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 8),
           child: Text(
             'Только макет — так объявление откроется у жильца. Чтобы отправить, нажмите «Опубликовать».',
             style: TextStyle(
-              fontSize: 12,
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
+              fontSize: 12.5,
+              height: 1.38,
+              color: secondary,
             ),
           ),
         ),

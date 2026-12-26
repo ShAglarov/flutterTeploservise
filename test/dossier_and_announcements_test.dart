@@ -62,6 +62,34 @@ void main() {
       expect(formatRemainingTime(7500), 'осталось 2 ч 5 мин');
     });
 
+    testWidgets('Объявление дома на узком экране сохраняет выбор адреса', (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: AnnouncementEditorScreen(
+              initialTargetType: 'location',
+              initialLocationId: 42,
+              initialLocationName: 'Мира, 19',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Новое объявление'), findsOneWidget);
+      expect(find.text('Мира, 19'), findsOneWidget);
+      await tester.tap(find.text('Все дома'));
+      await tester.pumpAndSettle();
+      expect(find.text('Мира, 19'), findsNothing);
+      await tester.tap(find.text('Дома'));
+      await tester.pumpAndSettle();
+      expect(find.text('Мира, 19'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('AnnouncementEditorScreen renders live phone preview', (tester) async {
       await tester.pumpWidget(
         const ProviderScope(

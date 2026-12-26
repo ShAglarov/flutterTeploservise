@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -391,7 +392,17 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     final canManage = perms.hasPermission(PermissionKey.announcementCreate);
     final isAdmin = perms.isAdmin;
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final textScale = media.textScaler.scale(16) / 16;
+    final compactHeader = media.size.width < 460 || textScale > 1.15;
+    final isShortHeight = media.size.height < 420;
+    final canPop = Navigator.of(context).canPop();
     final summary = _summary;
+    final readableErrorColor =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB42318);
+    final unselectedTabColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
 
     final segments = <String, String>{
       'open': summary != null && summary.openCount > 0
@@ -408,7 +419,18 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Очередь Pulse AI'),
+        centerTitle: !compactHeader,
+        titleSpacing: compactHeader ? (canPop ? 4 : 16) : null,
+        toolbarHeight: media.size.width < 460 && textScale > 1.2 ? 64 : null,
+        title: Padding(
+          padding: EdgeInsets.only(right: compactHeader ? 8 : 0),
+          child: Text(
+            'Очередь Pulse AI',
+            maxLines: compactHeader ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: compactHeader ? const TextStyle(height: 1.15) : null,
+          ),
+        ),
         actions: [
           if (isAdmin && canManage && !_unavailable) ...[
             IosCircleIconButton(
@@ -440,16 +462,18 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                   child: _SummaryStrip(summary: summary, onSelect: _selectTab),
                 ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  isShortHeight ? 2 : 6,
+                  16,
+                  isShortHeight ? 6 : 10,
+                ),
                 child: IosSegmentedControl<String>(
                   key: const Key('pulse_review_tabs'),
-                  columns:
-                      MediaQuery.sizeOf(context).width < 400 ||
-                          MediaQuery.textScalerOf(context).scale(13) > 16
-                      ? 2
-                      : 4,
+                  columns: media.size.width < 400 * textScale ? 2 : 4,
                   segments: segments,
                   selected: _tab,
+                  unselectedTextColor: unselectedTabColor,
                   onChanged: _selectTab,
                 ),
               ),
@@ -463,7 +487,10 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                       Expanded(
                         child: Text(
                           _error!,
-                          style: TextStyle(color: theme.colorScheme.error),
+                          style: TextStyle(
+                            color: readableErrorColor,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ),
                       TextButton(
@@ -525,56 +552,212 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     if (_loading && _items.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
+    final isDark = theme.brightness == Brightness.dark;
+    final secondaryTextColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
     if (_unavailable) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.pause_circle_outline_rounded,
-                size: 44,
-                color: theme.colorScheme.onSurfaceVariant,
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final compactVertical = constraints.maxHeight < 250;
+          final horizontalCompact =
+              compactVertical && constraints.maxWidth >= 360;
+          final vPad = compactVertical ? 8.0 : 20.0;
+          final hPad = compactVertical ? 16.0 : 20.0;
+          return SingleChildScrollView(
+            padding: EdgeInsets.symmetric(horizontal: hPad, vertical: vPad),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(0, constraints.maxHeight - vPad * 2),
               ),
-              const SizedBox(height: 12),
-              Text(
-                'Очередь Pulse AI недоступна для этой организации.',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium,
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: horizontalCompact ? 480 : 400,
+                  ),
+                  child: IosGlassCard(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: horizontalCompact ? 16 : 18,
+                      vertical: compactVertical ? 12 : 20,
+                    ),
+                    child: horizontalCompact
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              IosSquircleIcon(
+                                icon: Icons.pause_circle_outline_rounded,
+                                color: secondaryTextColor,
+                                size: 40,
+                                iconSize: 22,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Очередь Pulse AI недоступна для этой организации.',
+                                      style: theme.textTheme.titleMedium
+                                          ?.copyWith(height: 1.25),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Функция активна только при включённом Pulse AI v2 или открытых заданиях.',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            fontSize: 13.5,
+                                            height: 1.35,
+                                            color: secondaryTextColor,
+                                          ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IosSquircleIcon(
+                                icon: Icons.pause_circle_outline_rounded,
+                                color: secondaryTextColor,
+                                size: compactVertical ? 40 : 52,
+                                iconSize: compactVertical ? 22 : 28,
+                              ),
+                              SizedBox(height: compactVertical ? 10 : 14),
+                              Text(
+                                'Очередь Pulse AI недоступна для этой организации.',
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  height: 1.3,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Функция активна только при включённом Pulse AI v2 или открытых заданиях.',
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 13.5,
+                                  height: 1.4,
+                                  color: secondaryTextColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
               ),
-              const SizedBox(height: 6),
-              Text(
-                'Функция активна только при включённом Pulse AI v2 или открытых заданиях.',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       );
     }
     if (_error != null && _items.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                _error!,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: theme.colorScheme.error),
+      final isPermissionError =
+          _error == 'Недостаточно прав для просмотра очереди Pulse AI.';
+      final isOfflineError =
+          _error == 'Для работы с очередью Pulse AI нужно подключение к серверу.';
+      final statusIcon = isPermissionError
+          ? Icons.lock_outline_rounded
+          : isOfflineError
+              ? Icons.cloud_off_rounded
+              : Icons.error_outline_rounded;
+      final statusIconColor = isPermissionError || isOfflineError
+          ? AppTheme.orange(context)
+          : AppTheme.red(context);
+      final messageColor = isPermissionError || isOfflineError
+          ? theme.colorScheme.onSurface
+          : (isDark ? const Color(0xFFFF8A80) : const Color(0xFFB42318));
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final compactVertical = constraints.maxHeight < 250;
+          final horizontalCompact =
+              compactVertical && constraints.maxWidth >= 360;
+          final vPad = compactVertical ? 8.0 : 20.0;
+          final hPad = compactVertical ? 16.0 : 20.0;
+          final retryButton = FilledButton.tonalIcon(
+            onPressed: () => _load(),
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Повторить'),
+          );
+          return SingleChildScrollView(
+            padding: EdgeInsets.symmetric(horizontal: hPad, vertical: vPad),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: math.max(0, constraints.maxHeight - vPad * 2),
               ),
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: () => _load(),
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Повторить'),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: horizontalCompact ? 480 : 400,
+                  ),
+                  child: IosGlassCard(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: horizontalCompact ? 16 : 18,
+                      vertical: compactVertical ? 12 : 20,
+                    ),
+                    child: horizontalCompact
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  IosSquircleIcon(
+                                    icon: statusIcon,
+                                    color: statusIconColor,
+                                    size: 40,
+                                    iconSize: 22,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Text(
+                                      _error!,
+                                      textAlign: TextAlign.start,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        height: 1.35,
+                                        fontWeight: FontWeight.w500,
+                                        color: messageColor,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              retryButton,
+                            ],
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IosSquircleIcon(
+                                icon: statusIcon,
+                                color: statusIconColor,
+                                size: compactVertical ? 38 : 52,
+                                iconSize: compactVertical ? 20 : 28,
+                              ),
+                              SizedBox(height: compactVertical ? 8 : 14),
+                              Text(
+                                _error!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  height: 1.4,
+                                  fontWeight: FontWeight.w500,
+                                  color: messageColor,
+                                ),
+                              ),
+                              SizedBox(height: compactVertical ? 10 : 16),
+                              retryButton,
+                            ],
+                          ),
+                  ),
+                ),
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       );
     }
     if (_items.isEmpty) {
