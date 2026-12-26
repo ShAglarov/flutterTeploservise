@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -473,6 +474,38 @@ void main() {
         'revision': 8,
         'grant_version': 3,
       });
+    },
+  );
+  test(
+    'Веб-клиент ждёт расчёт реестра без изменения тайм-аута обычных запросов',
+    () async {
+      final api = fixture(roles: operator)
+        ..on(
+          'GET',
+          '$prefix/imports/8/preview',
+          (_) => const FakeReply(200, batch),
+        )
+        ..on('GET', '$prefix/changes', (_) => const FakeReply(200, {}))
+        ..on(
+          'POST',
+          '$prefix/imports/8/confirm-addresses',
+          (_) => const FakeReply(200, batch),
+        );
+      const normal = Duration(seconds: 12);
+      const heavy = kIsWeb ? Duration(minutes: 3) : normal;
+      final dio = fakeDio(api)..options.connectTimeout = normal;
+      addTearDown(dio.close);
+      final service = RegistryService(dio);
+      final access = RegistryAccess.fromJson(await service.get('/me'));
+      expect(api.requests.last.connectTimeout, normal);
+      for (final route in ['/imports/8/preview', '/changes']) {
+        await service.get(route);
+        expect(api.requests.last.connectTimeout, heavy);
+      }
+      await service.submit('/imports/8/confirm-addresses', {}, access);
+      expect(api.requests.last.connectTimeout, heavy);
+      expect(api.requests.last.extra[retrySkipExtraKey], isTrue);
+      expect(dio.options.connectTimeout, normal);
     },
   );
   test(

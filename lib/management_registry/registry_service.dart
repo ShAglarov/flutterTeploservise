@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -189,7 +190,20 @@ class RegistryService {
 
   // Never reuse an operator response from an HTTP snapshot. The map has a
   // separate, tenant-scoped offline projection containing public fields only.
-  Options _options({bool write = false, bool download = false}) => Options(
+  Options _options({
+    String route = '',
+    bool write = false,
+    bool download = false,
+  }) => Options(
+    // On Web Dio counts the wait for the first XHR progress event as
+    // connection time. A cold map or import preview can exceed 12 seconds.
+    connectTimeout:
+        kIsWeb &&
+            (route == '/changes' ||
+                route.endsWith('/preview') ||
+                (write && route.startsWith('/imports')))
+        ? const Duration(minutes: 3)
+        : null,
     responseType: download ? ResponseType.bytes : ResponseType.json,
     extra: {
       offlineNoStoreExtraKey: true,
@@ -213,7 +227,7 @@ class RegistryService {
     final response = await _dio.get<RegistryData>(
       '$root$route',
       queryParameters: query,
-      options: _options(),
+      options: _options(route: route),
       cancelToken: token ?? _scope,
     );
     if (_scope.isCancelled) throw StateError('Сеанс изменён');
@@ -237,7 +251,7 @@ class RegistryService {
     final response = await _dio.post<RegistryData>(
       '$root$route',
       data: file == null ? args : FormData.fromMap({...args, 'file': file}),
-      options: _options(write: true),
+      options: _options(route: route, write: true),
       cancelToken: _scope,
       onSendProgress: progress,
     );
