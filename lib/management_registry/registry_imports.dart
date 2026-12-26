@@ -334,7 +334,7 @@ class _UploadState extends ConsumerState<_Upload> {
                     ? 'Если файл уже загружали с этими параметрами, откроется прежняя проверка.'
                     : source == 'docx'
                     ? 'Снова сравним реквизиты и сводку с реестром. Результат появится отдельной строкой в журнале.'
-                    : 'Создадим отдельную проверку. Ручные решения из прошлой сверки не перенесутся.',
+                    : _newAddressCheckHint,
               ),
             ),
             _gap,
@@ -344,10 +344,10 @@ class _UploadState extends ConsumerState<_Upload> {
                         ? 'Сервер проверяет данные…'
                         : 'Загружено ${(progress! * 100).floor()} %')
                   : file == null
-                  ? 'Сначала выберите файл. Изменения появятся только после публикации.'
+                  ? 'Сначала выберите файл. На этом этапе данные реестра и карты не изменятся.'
                   : source != 'docx' && stamp == null
                   ? 'Укажите дату сведений из реестра.'
-                  : 'До публикации на карте ничего не изменится.',
+                  : 'Предпросмотр не меняет данные реестра и карты.',
               style: _muted(context),
             ),
           ],
@@ -701,9 +701,7 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
       final reset = await _confirm(
         context,
         'Начать новую сверку?',
-        const Text(
-          'Предыдущие ручные решения этой загрузки не перенесутся в новую сверку. Исходный файл сохранится.',
-        ),
+        const Text('Исходный файл сохранится. $_newAddressCheckHint'),
         accept: 'Начать заново',
       );
       if (!mounted ||
@@ -828,7 +826,8 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
       retry ? 'Повторить обработку?' : 'Отменить загрузку?',
       Text(
         retry
-            ? 'Сервер заново проверит файл «${r['filename']}». После обработки проверьте результаты перед публикацией.'
+            ? 'Сервер заново проверит файл «${r['filename']}». '
+                  '${requiresAddresses ? _newAddressCheckHint : 'Проверьте результаты перед публикацией.'}'
             : 'Публикации файла «${r['filename']}» не будет. Сведения реестра и карта сохранятся.',
       ),
       accept: retry ? 'Запустить повторно' : 'Отменить загрузку',
@@ -914,6 +913,11 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
             const _ImportStages('published'),
             _gap,
             ..._addressNotices(context, check),
+            if (r['history_only'] != true &&
+                (_integer(check['manual']) ?? 0) > 0)
+              const Text(
+                'Ручные привязки сохраняются только на карте вашей организации. При следующих сверках учтём те из них, которые удалось применить.',
+              ),
             if (r['history_only'] != true && !unchanged)
               Text(
                 'После публикации организация на карте обновится. Для своих МКД сверяйте её с загруженной выгрузкой ГИС ЖКХ.',
@@ -926,7 +930,6 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
             context,
             unchanged
                 ? 'Изменений в общем реестре нет. Сервер повторно проверит данные и сохранит результат в журнале.'
-                      '${requiresAddresses ? ' Ручные решения по адресам применятся только на карте вашей организации.' : ''}'
                 : 'Сведения изменятся для всех организаций. Спорные строки останутся на проверке.',
             warning: !unchanged,
           ),
@@ -960,7 +963,7 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
       _toast(
         context,
         result['unchanged'] == true
-            ? 'Изменений нет. Действующие записи сохранены.'
+            ? 'Проверка завершена. Общий реестр не изменился.'
             : result['duplicate'] == true
             ? 'Выпуск уже был опубликован.'
             : r['history_only'] == true

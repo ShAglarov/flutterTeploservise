@@ -245,7 +245,9 @@ void main() {
       final flow = _Flow();
       await flow.start(t, width: 320, edit: false);
       expect(
-        find.textContaining('только после проверки и публикации'),
+        find.textContaining(
+          'До публикации или завершения проверки новый выбор остаётся черновиком.',
+        ),
         findsOneWidget,
       );
       expect(find.text(_next).hitTestable(), findsOneWidget);

@@ -294,6 +294,14 @@ void main() {
       if (!docx) await tap(t, 'Взять дату из имени файла · 08.12.2026');
       await tap(t, 'Полный срез');
       await tap(t, 'Новая сверка для повторного файла');
+      expect(
+        find.textContaining('учтём ручные привязки вашей организации'),
+        docx ? findsNothing : findsOneWidget,
+      );
+      expect(
+        find.textContaining('Черновые решения сбросятся.'),
+        docx ? findsNothing : findsOneWidget,
+      );
       await tap(t, 'Предпросмотр');
       final body =
           api.requests.singleWhere((r) => r.method == 'POST').data as FormData;

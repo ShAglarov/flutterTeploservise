@@ -201,6 +201,36 @@ Future<void> _search(WidgetTester t, String text) async {
 
 void main() {
   testWidgets(
+    'Прежнее подтверждение видно вместе с примечанием в фильтре ручных решений',
+    (t) async {
+      const reason = 'Ранее подтверждено вручную в вашей организации';
+      final flow = _Flow(status: 'MANUAL')..chosen = _mapAddress;
+      flow.api.on('GET', '$_root/rows', (request) {
+        final include = request.queryParameters['status'] != 'DISPUTED';
+        return FakeReply(200, {
+          'total': include ? 1 : 0,
+          'items': [
+            if (include)
+              {
+                ...flow.row,
+                'reason': reason,
+                'manual_comment': 'Сверен корпус',
+              },
+          ],
+        });
+      });
+      await flow.start(t, width: 320);
+      await _tap(t, find.text('Исправлено вручную (1)'));
+      expect(flow.api.requests.last.queryParameters['status'], 'MANUAL');
+      expect(find.text('Примечание: Сверен корпус'), findsOneWidget);
+      expect(t.widget<Text>(find.text(reason)).maxLines, isNull);
+      expect(find.byTooltip('Редактировать'), findsOneWidget);
+      expect(flow.writes, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'Карточки · полный справочник, выбор вне топа, отмена и повторная попытка',
     (t) async {
       final flow = _Flow();

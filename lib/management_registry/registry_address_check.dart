@@ -1,5 +1,8 @@
 part of 'management_registry_screen.dart';
 
+const _newAddressCheckHint =
+    'В новой сверке учтём ручные привязки вашей организации, сохранённые при публикации или завершении проверки. Черновые решения сбросятся.';
+
 class _ImportStages extends StatelessWidget {
   const _ImportStages(this.status);
   final String status;
@@ -41,10 +44,26 @@ List<Widget> _addressNotices(
   BuildContext context,
   RegistryData check, {
   bool outdated = false,
+  bool showManualFilter = false,
 }) {
+  final manual = _integer(check['manual']);
+  final reused = _integer(check['reused']) ?? 0;
   final unavailable = _integer(check['manual_unavailable']) ?? 0;
   final message = _text(check['message']);
   return [
+    if (reused > 0) ...[
+      Text(
+        'Ранее подтверждено вручную в вашей организации · $reused'
+        '${manual != null && manual >= reused ? ' из $manual' : ''}',
+        style: _strong,
+      ),
+      if (showManualFilter)
+        Text(
+          'Чтобы уточнить выбор, откройте сравнение адресов и выберите фильтр «Исправлено вручную».',
+          style: _muted(context),
+        ),
+      _gap,
+    ],
     if (unavailable > 0)
       Text(
         'Ручные привязки, которые не будут применены · $unavailable',
@@ -144,6 +163,12 @@ class _AddressCheckPanel extends StatelessWidget {
         },
       ),
       _gap,
+      ..._addressNotices(
+        context,
+        check,
+        outdated: outdated,
+        showManualFilter: compare && canOpen && canRun,
+      ),
       if (canOpen)
         Text(
           'Для назначения УК дополнительно проверяем коды домов, повторы и периоды управления. Поэтому итог может отличаться от числа похожих адресов.',
@@ -154,7 +179,6 @@ class _AddressCheckPanel extends StatelessWidget {
           'В числе совпадений уточнено по адресу и периодам · ${check['refined']}',
           style: _muted(context),
         ),
-      ..._addressNotices(context, check, outdated: outdated),
       if (compare) ...[
         for (final message in warnings) _info(context, message, warning: true),
         Wrap(

@@ -74,6 +74,103 @@ class _Scenario {
 }
 
 void main() {
+  testWidgets(
+    'Прежние подтверждения входят в число ручных привязок на всех этапах',
+    (t) async {
+      final upload = _Scenario();
+      var reused = 2;
+      upload.api.on(
+        'GET',
+        '$prefix/imports/2/preview',
+        (_) => FakeReply(200, {
+          ...upload.preview,
+          'address_check': {
+            ...check,
+            'total': 45,
+            'manual': 4,
+            'reused': reused,
+          },
+        }),
+      );
+      await upload.start(t);
+      const notice = 'Ранее подтверждено вручную в вашей организации · 2 из 4';
+      expect(find.text(notice), findsOneWidget);
+      expect(
+        find.textContaining('фильтр «Исправлено вручную»'),
+        findsOneWidget,
+      );
+      final manual = find
+          .ancestor(of: find.text('Вручную'), matching: find.byType(Row))
+          .first;
+      expect(
+        find.descendant(of: manual, matching: find.text('4')),
+        findsOneWidget,
+      );
+      expect(find.text('38'), findsOneWidget);
+      await fixture.tap(t, step);
+      expect(find.text(notice), findsOneWidget);
+      expect(find.textContaining('фильтр «Исправлено вручную»'), findsNothing);
+      await fixture.tap(t, 'Опубликовать');
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(notice),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('только на карте вашей организации'),
+        findsOneWidget,
+      );
+      await fixture.tap(t, 'Назад');
+      reused = 0;
+      await t.tap(find.byTooltip('Обновить'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Ранее подтверждено вручную'), findsNothing);
+      expect(upload.writes, hasLength(1));
+    },
+  );
+
+  for (final historyOnly in [true, false]) {
+    testWidgets(
+      'Завершение проверки учитывает режим загрузки истории · $historyOnly',
+      (t) async {
+        final upload = _Scenario(source: 'admin')..status = 'review';
+        upload.api.on(
+          'GET',
+          '$prefix/imports/2/preview',
+          (_) => FakeReply(200, {
+            ...upload.preview,
+            'history_only': historyOnly,
+            'registry_unchanged': true,
+            'changes': [],
+            'issues': [],
+            'stats': {'changes': 0, 'issues': 0},
+            'address_check': {...check, 'manual_unavailable': 0, 'reused': 1},
+          }),
+        );
+        await upload.start(t);
+        await t.scrollUntilVisible(
+          find.text('Завершить проверку'),
+          300,
+          scrollable: find
+              .ancestor(
+                of: find.textContaining('Новых изменений в общем реестре'),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await fixture.tap(t, 'Завершить проверку');
+        expect(find.text('Завершить проверку?'), findsOneWidget);
+        expect(
+          find.textContaining('только на карте вашей организации'),
+          historyOnly ? findsNothing : findsOneWidget,
+        );
+        expect(upload.writes, isEmpty);
+      },
+    );
+  }
+
   for (final replaced in [false, true]) {
     testWidgets(
       'Переход из сверки проверяет обновлённый результат, смена сессии $replaced',
@@ -179,6 +276,11 @@ void main() {
     await t.pumpAndSettle();
     await fixture.tap(t, restart);
     expect(find.text('Начать новую сверку?'), findsOneWidget);
+    expect(
+      find.textContaining('сохранённые при публикации или завершении проверки'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Черновые решения сбросятся.'), findsOneWidget);
     expect(upload.writes, hasLength(1));
     await fixture.tap(t, 'Начать заново');
     expect(upload.writes.last.uri.queryParameters, isEmpty);

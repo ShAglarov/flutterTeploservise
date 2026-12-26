@@ -44,6 +44,7 @@ class ResultsRowTile extends StatelessWidget {
         : (item.effectiveRefRaw ?? '');
     final topCand = item.topCandidates.isNotEmpty ? item.topCandidates.first : null;
     final reasonHuman = AddressMatcherLabels.humanizeReason(item.reason);
+    final manualLink = registry && item.effectiveStatus == 'MANUAL';
 
     final compact = MediaQuery.sizeOf(context).width < 560;
     final actions = Wrap(
@@ -284,18 +285,25 @@ class ResultsRowTile extends StatelessWidget {
                           color: accent,
                         ),
                       ),
-                    ] else if (reasonHuman.isNotEmpty &&
+                    ],
+                    if ((manualLink || item.manualComment.trim().isEmpty) &&
+                        reasonHuman.isNotEmpty &&
+                        reasonHuman != item.manualComment.trim() &&
                         (item.effectiveStatus != 'AUTO' ||
                             topCand?.matchedVia == 'gar_alias') &&
                         reasonHuman != item.pulseResult?.aiComment) ...[
                       const SizedBox(height: 3),
                       Text(
                         reasonHuman,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        maxLines: manualLink ? null : 2,
+                        overflow: manualLink
+                            ? TextOverflow.visible
+                            : TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11.5,
-                          color: onSurface.withAlpha(145),
+                          color: manualLink
+                              ? Theme.of(context).colorScheme.onSurfaceVariant
+                              : onSurface.withAlpha(145),
                         ),
                       ),
                     ],

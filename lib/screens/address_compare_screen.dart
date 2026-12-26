@@ -79,6 +79,10 @@ class AddressCompareScreen extends ConsumerStatefulWidget {
 
 class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     with RealtimeScreenMixin<AddressCompareScreen> {
+  static const _registryLinkHint =
+      'До публикации или завершения проверки новый выбор остаётся черновиком. '
+      'Сохранённые привязки к карте учтём в следующих сверках вашей организации.';
+
   final FocusNode _workspaceFocusNode = FocusNode();
 
   /// Текущий шаг: 0 = Выбор списков, 1 = Проверка и редактирование, 2 = Скачать отчёт.
@@ -1875,7 +1879,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           'SKIPPED' => 'Строка #$line пропущена',
           _ => 'Выбор для строки #$line сохранён',
         };
-        _showSnack(registry ? 'Сверка · $msg' : msg, showUndo: action != 'COMMENT_ONLY');
+        _showSnack(registry ? 'Черновик сверки · $msg' : msg, showUndo: action != 'COMMENT_ONLY');
       }
       // Выбранный счёт мог быть занят другой строкой или освободиться.
       if (pulseConfirmation) {
@@ -1945,7 +1949,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         scrollable: true,
         title: const Text('На карте нет этого дома?'),
         content: Text(
-          '${item.rawAddress}\n\nПри публикации связь с этим адресом может быть снята для вашей организации. '
+          '${item.rawAddress}\n\nПри публикации или завершении проверки связь с этим адресом может быть снята для вашей организации. '
           'Если ещё не проверили адрес, выберите «Пропустить».',
         ),
         actions: [
@@ -2107,7 +2111,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           'skip' => 'Адрес пропущен',
           _ => 'Выбор сохранён',
         };
-        _showSnack(_inRegistry ? 'Сверка · $msg' : msg, showUndo: true);
+        _showSnack(_inRegistry ? 'Черновик сверки · $msg' : msg, showUndo: true);
       }
 
       setState(() => _applyToStreet = false);
@@ -3584,7 +3588,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 child: const Text('Выбор не сохранён. Обновить сверку'),
               )
             else if (!compact)
-              const Text('Привязки на карте изменятся только после проверки и публикации.'),
+              const Text(_registryLinkHint),
             SizedBox(
               width: compact ? double.infinity : null,
               child: FilledButton.icon(
@@ -4890,7 +4894,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                             ? 'Откройте строку и выберите дом на карте. Спорные адреса не привязываются автоматически.'
                             : 'Только просмотр. Для ручной сверки нужно право изменять дома на карте.'),
                         if (!_registryHandoff || width < 720)
-                          const Text('Привязки на карте изменятся только после проверки и публикации.'),
+                          const Text(_registryLinkHint),
                         if (widget.registryComparison)
                           TextButton.icon(
                             icon: const Icon(Icons.arrow_back_rounded),
