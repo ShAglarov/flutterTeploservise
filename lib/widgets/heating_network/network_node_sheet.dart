@@ -65,6 +65,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
   late TextEditingController _abrisNotesCtrl;
   late TextEditingController _balanceBoundaryCtrl;
   late TextEditingController _lastServiceDateCtrl;
+  late TextEditingController _lastServiceDateDisplayCtrl;
   late NetworkNodeType _nodeType;
   NetworkNodeCondition? _condition;
   late List<ValveItem> _valves;
@@ -88,6 +89,9 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
     _abrisNotesCtrl = TextEditingController(text: widget.node.abrisNotes ?? '');
     _balanceBoundaryCtrl = TextEditingController(text: widget.node.balanceBoundaryPoint ?? '');
     _lastServiceDateCtrl = TextEditingController(text: widget.node.equipment.lastServiceDate ?? '');
+    _lastServiceDateDisplayCtrl = TextEditingController(
+      text: _formatServiceDateDisplay(widget.node.equipment.lastServiceDate ?? ''),
+    );
     _applyModelFields(widget.node);
 
     if (widget.node.backendId != null && widget.node.backendId! > 0) {
@@ -158,7 +162,9 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
       _balanceBoundaryCtrl.text = n.balanceBoundaryPoint ?? '';
     }
     if (changed == null || changed.contains('equipment_data')) {
-      _lastServiceDateCtrl.text = n.equipment.lastServiceDate ?? '';
+      final raw = n.equipment.lastServiceDate ?? '';
+      _lastServiceDateCtrl.text = raw;
+      _lastServiceDateDisplayCtrl.text = _formatServiceDateDisplay(raw);
     }
     if (changed == null || changed.contains('node_type')) {
       _nodeType = n.nodeType;
@@ -185,7 +191,69 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
     _abrisNotesCtrl.dispose();
     _balanceBoundaryCtrl.dispose();
     _lastServiceDateCtrl.dispose();
+    _lastServiceDateDisplayCtrl.dispose();
     super.dispose();
+  }
+
+  static String _formatServiceDateDisplay(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return '';
+    final parts = text.split('T').first.split('-');
+    if (parts.length == 3 && parts[0].length == 4) {
+      return '${parts[2].padLeft(2, '0')}.${parts[1].padLeft(2, '0')}.${parts[0]}';
+    }
+    return text;
+  }
+
+  static DateTime? _parseServiceDate(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    final iso = DateTime.tryParse(text);
+    if (iso != null) return iso;
+    final dot = RegExp(r'^(\d{1,2})\.(\d{1,2})\.(\d{4})$').firstMatch(text);
+    if (dot != null) {
+      final d = int.tryParse(dot.group(1)!);
+      final m = int.tryParse(dot.group(2)!);
+      final y = int.tryParse(dot.group(3)!);
+      if (d != null && m != null && y != null) {
+        final dt = DateTime(y, m, d);
+        if (dt.year == y && dt.month == m && dt.day == d) return dt;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _pickLastServiceDate() async {
+    if (!widget.canWrite) return;
+    final firstDate = DateTime(1970);
+    final lastDate = DateTime(2100);
+    DateTime initialDate =
+        _parseServiceDate(_lastServiceDateCtrl.text) ?? DateTime.now();
+    if (initialDate.isBefore(firstDate)) initialDate = firstDate;
+    if (initialDate.isAfter(lastDate)) initialDate = lastDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+    );
+    if (picked != null && mounted) {
+      final y = picked.year.toString().padLeft(4, '0');
+      final m = picked.month.toString().padLeft(2, '0');
+      final d = picked.day.toString().padLeft(2, '0');
+      setState(() {
+        _lastServiceDateCtrl.text = '$y-$m-$d';
+        _lastServiceDateDisplayCtrl.text = '$d.$m.$y';
+      });
+    }
+  }
+
+  void _clearLastServiceDate() {
+    if (!widget.canWrite) return;
+    setState(() {
+      _lastServiceDateCtrl.text = '';
+      _lastServiceDateDisplayCtrl.text = '';
+    });
   }
 
   Future<void> _loadPhotos() async {
@@ -886,35 +954,65 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                                 );
                               }).toList(),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Дата последней набивки / ревизии',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                height: 1.25,
+                                color: theme.colorScheme.onSurface,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
                             TextField(
                               key: const ValueKey('compensator_last_service_field'),
-                              controller: _lastServiceDateCtrl,
-                              readOnly: readOnly,
+                              controller: _lastServiceDateDisplayCtrl,
+                              readOnly: true,
+                              onTap: readOnly ? null : _pickLastServiceDate,
                               decoration: InputDecoration(
-                                labelText: 'Дата последней набивки / ревизии (ГГГГ-ММ-ДД)',
-                                hintText: '2026-09-15',
+                                hintText: readOnly ? '—' : 'ДД.ММ.ГГГГ',
+                                hintStyle: TextStyle(
+                                  color: theme.brightness == Brightness.dark
+                                      ? const Color(0xFFA8A8B0)
+                                      : const Color(0xFF5A5A64),
+                                ),
                                 isDense: true,
                                 border: const OutlineInputBorder(),
                                 suffixIcon: readOnly
-                                    ? null
-                                    : IconButton(
-                                        tooltip: 'Выбрать дату',
-                                        icon: const Icon(Icons.calendar_today_rounded, size: 18),
-                                        onPressed: () async {
-                                          final picked = await showDatePicker(
-                                            context: context,
-                                            initialDate: DateTime.now(),
-                                            firstDate: DateTime(1970),
-                                            lastDate: DateTime(2100),
-                                          );
-                                          if (picked != null && mounted) {
-                                            final y = picked.year.toString().padLeft(4, '0');
-                                            final m = picked.month.toString().padLeft(2, '0');
-                                            final d = picked.day.toString().padLeft(2, '0');
-                                            setState(() => _lastServiceDateCtrl.text = '$y-$m-$d');
-                                          }
-                                        },
+                                    ? Icon(
+                                        Icons.calendar_today_rounded,
+                                        size: 18,
+                                        color: theme.brightness == Brightness.dark
+                                            ? const Color(0xFFA8A8B0)
+                                            : const Color(0xFF5A5A64),
+                                      )
+                                    : Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (_lastServiceDateCtrl.text
+                                              .trim()
+                                              .isNotEmpty)
+                                            IconButton(
+                                              key: const ValueKey(
+                                                'compensator_last_service_clear_btn',
+                                              ),
+                                              tooltip: 'Очистить дату',
+                                              icon: const Icon(
+                                                Icons.close_rounded,
+                                                size: 18,
+                                              ),
+                                              onPressed: _clearLastServiceDate,
+                                            ),
+                                          IconButton(
+                                            tooltip: 'Выбрать дату',
+                                            icon: const Icon(
+                                              Icons.calendar_today_rounded,
+                                              size: 18,
+                                            ),
+                                            onPressed: _pickLastServiceDate,
+                                          ),
+                                        ],
                                       ),
                               ),
                             ),

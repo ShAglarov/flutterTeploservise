@@ -852,6 +852,157 @@ class NetworkEditorOverlay extends StatelessWidget {
             (state.isDrawingAny3DBuilding && !state.isBuildingContourClosed));
     final isNarrow = MediaQuery.sizeOf(context).width < 560;
 
+    final toolTabs = <Widget>[
+      if (canEditNetwork) ...[
+        _IosSegmentTab(
+          icon: Icons.timeline_rounded,
+          label: 'Участок',
+          selected: state.tool == NetworkEditorTool.drawSegment,
+          isDark: isDark,
+          compact: isNarrow,
+          onTap: () => onSelectTool(NetworkEditorTool.drawSegment),
+        ),
+        _IosSegmentTab(
+          icon: Icons.crop_square_rounded,
+          label: 'ТК',
+          selected: state.tool == NetworkEditorTool.placeChamber,
+          isDark: isDark,
+          compact: isNarrow,
+          onTap: () => onSelectTool(NetworkEditorTool.placeChamber),
+        ),
+        _IosSegmentTab(
+          icon: Icons.content_cut_rounded,
+          label: 'Ножницы',
+          selected: state.tool == NetworkEditorTool.splitScissors,
+          isDark: isDark,
+          compact: isNarrow,
+          onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
+        ),
+      ],
+      if (canEditBoilers)
+        _IosSegmentTab(
+          key: const ValueKey('editor_tool_3d_boiler_tab'),
+          icon: Icons.view_in_ar_rounded,
+          label: '3D-котельная',
+          selected: state.tool == NetworkEditorTool.drawBoilerBuilding,
+          isDark: isDark,
+          compact: isNarrow,
+          onTap: () => onSelectTool(NetworkEditorTool.drawBoilerBuilding),
+        ),
+      if (canEditHouses)
+        _IosSegmentTab(
+          key: const ValueKey('editor_tool_3d_house_tab'),
+          icon: Icons.home_work_rounded,
+          label: '3D-дом',
+          selected: state.tool == NetworkEditorTool.drawHouseBuilding,
+          isDark: isDark,
+          compact: isNarrow,
+          onTap: () => onSelectTool(NetworkEditorTool.drawHouseBuilding),
+        ),
+    ];
+
+    final helpButton = Tooltip(
+      message: 'Как работать с трассами и 3D-зданиями',
+      child: IosMapLiquidGlass(
+        borderRadius: BorderRadius.circular(19),
+        inkWellKey: const ValueKey('editor_help_btn'),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          showNetworkDrawingHelpSheet(context);
+        },
+        child: SizedBox(
+          width: 36,
+          height: 36,
+          child: Icon(
+            Icons.help_outline_rounded,
+            size: 18,
+            color: onSurface.withValues(alpha: 0.85),
+          ),
+        ),
+      ),
+    );
+
+    final exitButton = IosMapLiquidGlass(
+      borderRadius: BorderRadius.circular(19),
+      inkWellKey: const ValueKey('editor_exit_btn'),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onExit();
+      },
+      child: SizedBox(
+        height: 36,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: isNarrow ? 10 : 13),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.close_rounded,
+                size: 15.5,
+                color: onSurface.withValues(alpha: 0.85),
+              ),
+              const SizedBox(width: 3.5),
+              Text(
+                'Выйти',
+                style: TextStyle(
+                  fontSize: isNarrow ? 12.2 : 13,
+                  fontWeight: FontWeight.w600,
+                  color: onSurface,
+                  letterSpacing: -0.15,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final optionsBar = IosMapLiquidGlass(
+      borderRadius: BorderRadius.circular(16),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3.5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _IosMiniToggle(
+              key: const ValueKey('editor_ortho_snap_btn'),
+              icon: Icons.square_foot_rounded,
+              label: '90°/45°',
+              active: state.orthoSnapEnabled,
+              accent: accent,
+              onTap: onToggleOrthoSnap ?? () {},
+            ),
+            _HairlineDivider(onSurface: onSurface),
+            if (canEditNetwork) ...[
+              _IosMiniToggle(
+                key: const ValueKey('editor_hide_schematic_btn'),
+                icon: state.hideSchematicLines
+                    ? Icons.visibility_off_rounded
+                    : Icons.visibility_outlined,
+                label: state.hideSchematicLines
+                    ? 'Пунктиры скрыты'
+                    : 'Скрыть пунктиры',
+                active: state.hideSchematicLines,
+                accent: accent,
+                onTap: onToggleHideSchematicLines,
+              ),
+              _HairlineDivider(onSurface: onSurface),
+            ],
+            _IosMiniToggle(
+              icon: state.aimMode == AimInputMode.directTap
+                  ? Icons.mouse_rounded
+                  : Icons.gps_fixed_rounded,
+              label: state.aimMode == AimInputMode.directTap ? 'Мышь' : 'Прицел',
+              active: false,
+              accent: accent,
+              onTap: onToggleAimMode,
+            ),
+          ],
+        ),
+      ),
+    );
+
     return Stack(
       children: [
         // 1. Центральный прицел — показывается ТОЛЬКО в режиме centerCrosshair (на мобильных)
@@ -883,186 +1034,68 @@ class NetworkEditorOverlay extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // Строка 1: Сегмент 3 инструментов + круглый «?» + отдельная стеклянная пилюля «Выйти»
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Align(
-                          alignment: isNarrow ? Alignment.centerLeft : Alignment.center,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: isNarrow ? Alignment.centerLeft : Alignment.center,
-                            child: IosMapLiquidGlass(
-                              borderRadius: BorderRadius.circular(20),
-                              child: Padding(
-                                padding: const EdgeInsets.all(3),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (canEditNetwork) ...[
-                                      _IosSegmentTab(
-                                        icon: Icons.timeline_rounded,
-                                        label: 'Участок',
-                                        selected: state.tool == NetworkEditorTool.drawSegment,
-                                        isDark: isDark,
-                                        compact: isNarrow,
-                                        onTap: () => onSelectTool(NetworkEditorTool.drawSegment),
-                                      ),
-                                      _IosSegmentTab(
-                                        icon: Icons.crop_square_rounded,
-                                        label: 'ТК',
-                                        selected: state.tool == NetworkEditorTool.placeChamber,
-                                        isDark: isDark,
-                                        compact: isNarrow,
-                                        onTap: () => onSelectTool(NetworkEditorTool.placeChamber),
-                                      ),
-                                      _IosSegmentTab(
-                                        icon: Icons.content_cut_rounded,
-                                        label: 'Ножницы',
-                                        selected: state.tool == NetworkEditorTool.splitScissors,
-                                        isDark: isDark,
-                                        compact: isNarrow,
-                                        onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
-                                      ),
-                                    ],
-                                    if (canEditBoilers)
-                                      _IosSegmentTab(
-                                        key: const ValueKey('editor_tool_3d_boiler_tab'),
-                                        icon: Icons.view_in_ar_rounded,
-                                        label: '3D-котельная',
-                                        selected:
-                                            state.tool == NetworkEditorTool.drawBoilerBuilding,
-                                        isDark: isDark,
-                                        compact: isNarrow,
-                                        onTap: () =>
-                                            onSelectTool(NetworkEditorTool.drawBoilerBuilding),
-                                      ),
-                                    if (canEditHouses)
-                                      _IosSegmentTab(
-                                        key: const ValueKey('editor_tool_3d_house_tab'),
-                                        icon: Icons.home_work_rounded,
-                                        label: '3D-дом',
-                                        selected: state.tool == NetworkEditorTool.drawHouseBuilding,
-                                        isDark: isDark,
-                                        compact: isNarrow,
-                                        onTap: () =>
-                                            onSelectTool(NetworkEditorTool.drawHouseBuilding),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ),
+                  if (isNarrow) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: optionsBar,
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Tooltip(
-                        message: 'Как работать с трассами и 3D-зданиями',
-                        child: IosMapLiquidGlass(
-                          borderRadius: BorderRadius.circular(19),
-                          inkWellKey: const ValueKey('editor_help_btn'),
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            showNetworkDrawingHelpSheet(context);
-                          },
-                          child: SizedBox(
-                            width: 36,
-                            height: 36,
-                            child: Icon(
-                              Icons.help_outline_rounded,
-                              size: 18,
-                              color: onSurface.withValues(alpha: 0.85),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      IosMapLiquidGlass(
-                        borderRadius: BorderRadius.circular(19),
-                        inkWellKey: const ValueKey('editor_exit_btn'),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          onExit();
-                        },
-                        child: SizedBox(
-                          height: 36,
-                          child: Padding(
-                            padding: EdgeInsets.symmetric(horizontal: isNarrow ? 10 : 13),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.close_rounded,
-                                  size: 15.5,
-                                  color: onSurface.withValues(alpha: 0.85),
-                                ),
-                                const SizedBox(width: 3.5),
-                                Text(
-                                  'Выйти',
-                                  style: TextStyle(
-                                    fontSize: isNarrow ? 12.2 : 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: onSurface,
-                                    letterSpacing: -0.15,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-
-                  // Строка 2: Тонкий стеклянный бар вспомогательных переключателей (без скролла и обрезки)
-                  Center(
-                    child: IosMapLiquidGlass(
-                      borderRadius: BorderRadius.circular(16),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3.5),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _IosMiniToggle(
-                              key: const ValueKey('editor_ortho_snap_btn'),
-                              icon: Icons.square_foot_rounded,
-                              label: '90°/45°',
-                              active: state.orthoSnapEnabled,
-                              accent: accent,
-                              onTap: onToggleOrthoSnap ?? () {},
-                            ),
-                            _HairlineDivider(onSurface: onSurface),
-                            if (canEditNetwork) ...[
-                              _IosMiniToggle(
-                                key: const ValueKey('editor_hide_schematic_btn'),
-                                icon: state.hideSchematicLines
-                                    ? Icons.visibility_off_rounded
-                                    : Icons.visibility_outlined,
-                                label: state.hideSchematicLines
-                                    ? 'Пунктиры скрыты'
-                                    : 'Скрыть пунктиры',
-                                active: state.hideSchematicLines,
-                                accent: accent,
-                                onTap: onToggleHideSchematicLines,
-                              ),
-                              _HairlineDivider(onSurface: onSurface),
-                            ],
-                            _IosMiniToggle(
-                              icon: state.aimMode == AimInputMode.directTap
-                                  ? Icons.mouse_rounded
-                                  : Icons.gps_fixed_rounded,
-                              label: state.aimMode == AimInputMode.directTap ? 'Мышь' : 'Прицел',
-                              active: false,
-                              accent: accent,
-                              onTap: onToggleAimMode,
-                            ),
-                          ],
+                        const SizedBox(width: 6),
+                        helpButton,
+                        const SizedBox(width: 6),
+                        exitButton,
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    IosMapLiquidGlass(
+                      borderRadius: BorderRadius.circular(18),
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 2,
+                          runSpacing: 2,
+                          children: toolTabs,
                         ),
                       ),
                     ),
-                  ),
+                  ] else ...[
+                    // Строка 1: Сегмент инструментов + круглый «?» + отдельная стеклянная пилюля «Выйти»
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.center,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.center,
+                              child: IosMapLiquidGlass(
+                                borderRadius: BorderRadius.circular(20),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(3),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: toolTabs,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        helpButton,
+                        const SizedBox(width: 6),
+                        exitButton,
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+
+                    // Строка 2: Тонкий стеклянный бар вспомогательных переключателей
+                    Center(child: optionsBar),
+                  ],
                   const SizedBox(height: 5),
 
                   // Строка 3: Воздушная 2-строчная подсказка + типографический степпер (без кричащих плашек)
@@ -1704,7 +1737,13 @@ class NetworkEditorOverlay extends StatelessWidget {
                         child: ChoiceChip(
                           key: ValueKey('editor_3d_house_kind_${kind.additionalDataKey}'),
                           selected: state.draftHouseKind == kind,
-                          label: Text(kind.label, style: const TextStyle(fontSize: 12)),
+                          label: Text(
+                            kind.label,
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelMedium
+                                ?.copyWith(fontSize: 12),
+                          ),
                           visualDensity: VisualDensity.compact,
                           materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           onSelected: (_) {
@@ -1718,89 +1757,122 @@ class NetworkEditorOverlay extends StatelessWidget {
               ),
               const SizedBox(height: 6),
             ],
-            Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
-                    decoration: BoxDecoration(
-                      color: onSurface.withValues(alpha: isDark ? 0.08 : 0.055),
-                      borderRadius: BorderRadius.circular(13),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          isHouse
-                              ? (state.draftHouseKind == HouseBuildingKind.privateHouse
-                                    ? Icons.cottage_rounded
-                                    : Icons.apartment_rounded)
-                              : Icons.view_in_ar_rounded,
-                          size: 16,
-                          color: isHouse
-                              ? (state.draftHouseKind == HouseBuildingKind.privateHouse
-                                    ? const Color(0xFFD97706)
-                                    : const Color(0xFF059669))
-                              : HeatingNetworkPalette.boiler3dNormal,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            dimensions ??
-                                (pts.isEmpty
-                                    ? (isUpdatingExisting
-                                          ? 'Обведите 3D-контур здания'
-                                          : (isHouse
-                                                ? 'Нажмите на дом или расставьте углы'
-                                                : 'Нажмите на котельную или расставьте углы'))
-                                    : 'Углов: ${pts.length}${areaM2 >= 1 ? ' · ${areaM2.round()} м²' : ''}'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.2,
-                              fontWeight: FontWeight.w600,
-                              color: onSurface,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+            Builder(
+              builder: (context) {
+                final hintBox = Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
+                  decoration: BoxDecoration(
+                    color: onSurface.withValues(alpha: isDark ? 0.08 : 0.055),
+                    borderRadius: BorderRadius.circular(13),
                   ),
-                ),
-                const SizedBox(width: 6),
-                if (dimensions == null)
-                  for (final h in heightOptions) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(left: 2.5),
-                      child: InkWell(
-                        key: ValueKey('editor_3d_height_${h.round()}'),
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          onSelectBuildingHeight?.call(h);
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: (state.draftBuildingHeightM - h).abs() < 0.75
-                                ? HeatingNetworkPalette.boiler3dNormal
-                                : onSurface.withValues(alpha: isDark ? 0.09 : 0.06),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            '${h.round()}м',
-                            style: TextStyle(
-                              fontSize: 11.0,
-                              fontWeight: FontWeight.w700,
-                              color: (state.draftBuildingHeightM - h).abs() < 0.75
-                                  ? Colors.white
-                                  : onSurface.withValues(alpha: 0.78),
-                            ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isHouse
+                            ? (state.draftHouseKind == HouseBuildingKind.privateHouse
+                                  ? Icons.cottage_rounded
+                                  : Icons.apartment_rounded)
+                            : Icons.view_in_ar_rounded,
+                        size: 16,
+                        color: isHouse
+                            ? (state.draftHouseKind == HouseBuildingKind.privateHouse
+                                  ? const Color(0xFFD97706)
+                                  : const Color(0xFF059669))
+                            : HeatingNetworkPalette.boiler3dNormal,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          dimensions ??
+                              (pts.isEmpty
+                                  ? (isUpdatingExisting
+                                        ? 'Обведите 3D-контур здания'
+                                        : (isHouse
+                                              ? 'Нажмите на дом или расставьте углы'
+                                              : 'Нажмите на котельную или расставьте углы'))
+                                  : 'Углов: ${pts.length}${areaM2 >= 1 ? ' · ${areaM2.round()} м²' : ''}'),
+                          maxLines: isNarrow ? 2 : 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.2,
+                            fontWeight: FontWeight.w600,
+                            color: onSurface,
                           ),
                         ),
                       ),
+                    ],
+                  ),
+                );
+
+                Widget heightChip(double h, {bool expanded = false}) {
+                  final active = (state.draftBuildingHeightM - h).abs() < 0.75;
+                  final button = InkWell(
+                    key: ValueKey('editor_3d_height_${h.round()}'),
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      onSelectBuildingHeight?.call(h);
+                    },
+                    child: Container(
+                      alignment: expanded ? Alignment.center : null,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: expanded ? 6 : 7,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? HeatingNetworkPalette.boiler3dNormal
+                            : onSurface.withValues(alpha: isDark ? 0.09 : 0.06),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '${h.round()}м',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: active
+                              ? Colors.white
+                              : onSurface.withValues(alpha: 0.8),
+                        ),
+                      ),
                     ),
+                  );
+                  return expanded ? Expanded(child: button) : button;
+                }
+
+                if (isNarrow && dimensions == null) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      hintBox,
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          for (var i = 0; i < heightOptions.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            heightChip(heightOptions[i], expanded: true),
+                          ],
+                        ],
+                      ),
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Expanded(child: hintBox),
+                    if (dimensions == null) ...[
+                      const SizedBox(width: 6),
+                      for (final h in heightOptions)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2.5),
+                          child: heightChip(h),
+                        ),
+                    ],
                   ],
-              ],
+                );
+              },
             ),
             if (pts.length >= 3 || isHouse) ...[
               const SizedBox(height: 4),
@@ -2570,7 +2642,8 @@ class _IosMiniToggle extends StatelessWidget {
   Widget build(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final fg = active ? accent : onSurface.withValues(alpha: 0.78);
-    return Material(
+    final compact = MediaQuery.sizeOf(context).width < 560;
+    final button = Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
@@ -2585,25 +2658,32 @@ class _IosMiniToggle extends StatelessWidget {
             color: active ? accent.withValues(alpha: 0.14) : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: fg),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                  color: fg,
-                  letterSpacing: -0.1,
+          child: compact
+              ? SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: Icon(icon, size: 18, color: fg),
+                )
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 14, color: fg),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                        color: fg,
+                        letterSpacing: -0.1,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          ),
         ),
       ),
     );
+    return compact ? Tooltip(message: label, child: button) : button;
   }
 }
 

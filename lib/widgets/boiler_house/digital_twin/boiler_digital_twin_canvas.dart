@@ -365,7 +365,6 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
     final screenW = MediaQuery.sizeOf(context).width;
     final isCompact = screenW < 640;
 
@@ -432,7 +431,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                       color: AppTheme.orange(context),
                       label: 'Газ',
                       value: widget.latest.gasPressureKgf != null
-                          ? '${TelemetryFormat.numRu(widget.latest.gasPressureKgf, decimals: 2)} кгс'
+                          ? '${TelemetryFormat.numRu(widget.latest.gasPressureKgf, decimals: 2)} кгс/см²'
                           : null,
                       selected: _selectedPipe == TwinPipeKind.gas,
                       onTap: () => _selectPipe(TwinPipeKind.gas),
@@ -716,7 +715,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
 
               // Короткая подсказка взаимодействия внизу полотна
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 9),
+                padding: const EdgeInsets.fromLTRB(12, 7, 12, 10),
                 child: Text(
                   use3DCutaway && groups.length > 1
                       ? 'Нажмите на котёл, насос или трубу. Остальные котлы доступны в группах над разрезом.'
@@ -727,8 +726,12 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                       : 'Нажмите на котёл (1–${widget.latest.boilers.length}), насосы (Н, П), ГРУ (Г), щит (Э) или на саму трубу',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 11,
-                    color: onSurface.withValues(alpha: 0.56),
+                    fontSize: 12,
+                    height: 1.32,
+                    fontWeight: FontWeight.w500,
+                    color: isDark
+                        ? const Color(0xFFC7C7CC)
+                        : const Color(0xFF42424C),
                   ),
                 ),
               ),
@@ -1447,7 +1450,9 @@ class _ViewModeTogglePill extends StatelessWidget {
               fontWeight: active ? FontWeight.w800 : FontWeight.w600,
               color: active
                   ? (isDark ? Colors.white : accent)
-                  : onSurface.withValues(alpha: 0.62),
+                  : (isDark
+                      ? const Color(0xFFD1D1D6)
+                      : const Color(0xFF3A3A44)),
             ),
           ),
         ),
@@ -1746,11 +1751,14 @@ class _TwinAlertGlassBanner extends StatelessWidget {
                     Expanded(
                       child: Text(
                         event.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        maxLines: overlayOnPhoto ? 2 : null,
+                        overflow: overlayOnPhoto
+                            ? TextOverflow.ellipsis
+                            : TextOverflow.clip,
+                        style: TextStyle(
                           color: Colors.white,
-                          fontSize: 13.2,
+                          fontSize: overlayOnPhoto ? 13.2 : 13.5,
+                          height: 1.25,
                           fontWeight: FontWeight.w800,
                           letterSpacing: -0.15,
                         ),
@@ -1763,59 +1771,71 @@ class _TwinAlertGlassBanner extends StatelessWidget {
                         onTap: onDismiss,
                         child: const Padding(
                           padding: EdgeInsets.all(2),
-                          child: Icon(Icons.close_rounded, size: 16, color: Colors.white70),
+                          child: Icon(Icons.close_rounded, size: 16, color: Colors.white),
                         ),
                       ),
                     ],
                   ],
                 ),
                 if (event.description != null && event.description!.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                  SizedBox(height: overlayOnPhoto ? 4 : 5),
                   Text(
                     event.description!,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: overlayOnPhoto ? 3 : null,
+                    overflow: overlayOnPhoto
+                        ? TextOverflow.ellipsis
+                        : TextOverflow.clip,
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.92),
-                      fontSize: 11.4,
-                      height: 1.28,
+                      color: Colors.white,
+                      fontSize: overlayOnPhoto ? 11.4 : 12,
+                      height: overlayOnPhoto ? 1.28 : 1.32,
                     ),
                   ),
                 ],
                 if (event.recommendation != null && event.recommendation!.isNotEmpty) ...[
-                  const SizedBox(height: 7),
+                  SizedBox(height: overlayOnPhoto ? 7 : 8),
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: overlayOnPhoto ? 9 : 10,
+                      vertical: overlayOnPhoto ? 6.5 : 7.5,
+                    ),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.24),
+                      color: Colors.black.withValues(alpha: 0.28),
                       borderRadius: BorderRadius.circular(11),
                     ),
                     child: Text(
                       'Рекомендация: ${event.recommendation}',
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      maxLines: overlayOnPhoto ? 3 : null,
+                      overflow: overlayOnPhoto
+                          ? TextOverflow.ellipsis
+                          : TextOverflow.clip,
+                      style: TextStyle(
                         color: Colors.white,
-                        fontSize: 11.2,
+                        fontSize: overlayOnPhoto ? 11.2 : 11.8,
                         fontWeight: FontWeight.w600,
-                        height: 1.28,
+                        height: overlayOnPhoto ? 1.28 : 1.32,
                       ),
                     ),
                   ),
                 ],
                 if (onAction != null) ...[
-                  const SizedBox(height: 7),
+                  SizedBox(height: overlayOnPhoto ? 7 : 9),
                   Align(
                     alignment: Alignment.centerRight,
                     child: Material(
-                      color: Colors.white.withValues(alpha: 0.22),
-                      borderRadius: BorderRadius.circular(10),
+                      color: Colors.white,
+                      elevation: 1,
+                      shadowColor: Colors.black.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(overlayOnPhoto ? 10 : 11),
                       child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(overlayOnPhoto ? 10 : 11),
                         onTap: onAction,
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: overlayOnPhoto ? 10 : 12,
+                            vertical: overlayOnPhoto ? 5.5 : 7.5,
+                          ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -1823,18 +1843,25 @@ class _TwinAlertGlassBanner extends StatelessWidget {
                                 event.linkedIncidentId != null
                                     ? Icons.open_in_new_rounded
                                     : Icons.add_alert_rounded,
-                                size: 13.5,
-                                color: Colors.white,
+                                size: overlayOnPhoto ? 13.5 : 15,
+                                color: isCrit
+                                    ? const Color(0xFFB91C1C)
+                                    : const Color(0xFF9A3412),
                               ),
-                              const SizedBox(width: 5),
-                              Text(
-                                event.linkedIncidentId != null
-                                    ? 'Инцидент #${event.linkedIncidentId}'
-                                    : 'Создать инцидент',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  event.linkedIncidentId != null
+                                      ? 'Инцидент #${event.linkedIncidentId}'
+                                      : 'Создать инцидент',
+                                  softWrap: true,
+                                  style: TextStyle(
+                                    color: isCrit
+                                        ? const Color(0xFFB91C1C)
+                                        : const Color(0xFF9A3412),
+                                    fontSize: overlayOnPhoto ? 11.5 : 12.2,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                               ),
                             ],

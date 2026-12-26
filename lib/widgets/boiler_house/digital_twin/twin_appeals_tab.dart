@@ -242,6 +242,11 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
     return LayoutBuilder(
       builder: (context, constraints) {
         final isCompact = constraints.maxWidth < 680;
+        final isDark = theme.brightness == Brightness.dark;
+        final secondaryText =
+            isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
+        final hintColor =
+            isDark ? const Color(0xFFB4B4BC) : const Color(0xFF484850);
 
         return Column(
           key: const ValueKey('twin_tab_appeals_body'),
@@ -254,14 +259,20 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (isCompact) ...[
-                    _buildHeaderTitle(theme, onSurface, accent),
+                    _buildHeaderTitle(
+                      theme,
+                      secondaryText,
+                      accent,
+                      isCompact: true,
+                    ),
                     const SizedBox(height: 10),
                     Row(
                       children: [
                         Expanded(
                           child: IosSearchBar(
                             controller: _searchCtrl,
-                            hintText: 'Поиск по адресу, ГИС №, жалобе...',
+                            hintText: 'Поиск',
+                            hintColor: hintColor,
                             height: 40,
                             onChanged: (v) => setState(() => _search = v),
                             onClear: () => setState(() => _search = ''),
@@ -279,16 +290,33 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
                         ],
                       ],
                     ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Поиск по адресу, №\u00A0ГИС или тексту жалобы',
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.3,
+                        color: secondaryText,
+                      ),
+                    ),
                   ] else
                     Row(
                       children: [
-                        Expanded(child: _buildHeaderTitle(theme, onSurface, accent)),
+                        Expanded(
+                          child: _buildHeaderTitle(
+                            theme,
+                            secondaryText,
+                            accent,
+                            isCompact: false,
+                          ),
+                        ),
                         const SizedBox(width: 12),
                         SizedBox(
                           width: 280,
                           child: IosSearchBar(
                             controller: _searchCtrl,
-                            hintText: 'Поиск по адресу, ГИС №, жалобе...',
+                            hintText: 'Адрес, № ГИС или жалоба',
+                            hintColor: hintColor,
                             height: 40,
                             onChanged: (v) => setState(() => _search = v),
                             onClear: () => setState(() => _search = ''),
@@ -397,18 +425,10 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
                 child: Center(child: CircularProgressIndicator.adaptive()),
               )
             else if (_error != null && data == null)
-              IosGlassCard(
-                child: IosEmptyState(
-                  icon: Icons.cloud_off_rounded,
-                  iconColor: red,
-                  title: 'Не удалось загрузить обращения',
-                  subtitle: _error!,
-                  action: FilledButton.tonalIcon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 17),
-                    label: const Text('Повторить'),
-                  ),
-                ),
+              _buildErrorCard(
+                context,
+                red: red,
+                message: _error!,
               )
             else if (data != null) ...[
               // SLA и пост-контроль сводка (адаптивная сетка 4 / 2 колонки)
@@ -513,34 +533,120 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
     );
   }
 
-  Widget _buildHeaderTitle(ThemeData theme, Color onSurface, Color accent) {
-    return Row(
-      children: [
-        IosSquircleIcon(
-          icon: Icons.support_agent_rounded,
-          color: accent,
-          size: 38,
-        ),
-        const SizedBox(width: 11),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Обращения жителей и верификация по телеметрии',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.25,
-                ),
-              ),
-              const SizedBox(height: 1),
-              Text(
-                '01 Привязка → 02 Анализ → 03 Вердикт → 04 Устранение → 05 Пост-контроль',
-                style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.60)),
-              ),
-            ],
+  Widget _buildErrorCard(
+    BuildContext context, {
+    required Color red,
+    required String message,
+  }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bodyColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+    final shortHeight = MediaQuery.sizeOf(context).height < 400;
+
+    return IosGlassCard(
+      padding: EdgeInsets.symmetric(
+        horizontal: 20,
+        vertical: shortHeight ? 16 : 24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IosSquircleIcon(
+            icon: Icons.cloud_off_rounded,
+            color: red,
+            size: shortHeight ? 46 : 54,
           ),
+          SizedBox(height: shortHeight ? 12 : 16),
+          Text(
+            'Не удалось загрузить обращения',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14,
+                height: 1.45,
+                color: bodyColor,
+              ),
+            ),
+          ),
+          SizedBox(height: shortHeight ? 14 : 18),
+          FilledButton.icon(
+            onPressed: _load,
+            icon: const Icon(Icons.refresh_rounded, size: 17),
+            label: const Text('Повторить'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(156, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeaderTitle(
+    ThemeData theme,
+    Color secondaryText,
+    Color accent, {
+    required bool isCompact,
+  }) {
+    final stagesText = Text(
+      '01\u00A0Привязка\u00A0→ 02\u00A0Анализ\u00A0→ 03\u00A0Вердикт\u00A0→ 04\u00A0Устранение\u00A0→ 05\u00A0Пост\u2011контроль',
+      style: TextStyle(
+        fontSize: 12.5,
+        height: 1.38,
+        fontWeight: FontWeight.w500,
+        color: secondaryText,
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            IosSquircleIcon(
+              icon: Icons.support_agent_rounded,
+              color: accent,
+              size: 38,
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Обращения жителей и верификация по телеметрии',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.25,
+                    ),
+                  ),
+                  if (!isCompact) ...[
+                    const SizedBox(height: 3),
+                    stagesText,
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
+        if (isCompact) ...[
+          const SizedBox(height: 8),
+          stagesText,
+        ],
       ],
     );
   }

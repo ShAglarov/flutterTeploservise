@@ -430,101 +430,199 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab>
         final w = constraints.maxWidth;
         final isDesktop = w >= 920;
         final isCompact = w < 640;
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final hasActions = widget.initialJournal == null;
+        final singleHeaderRow = w >= 860 && textScale <= 1.25;
+        final inlineControls = w >= 340 * textScale.clamp(1.0, 1.8);
+
+        final headerTitle = Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const IosSquircleIcon(
+              icon: Icons.event_note_rounded,
+              color: AppTheme.errorRedLight,
+              size: 34,
+              iconSize: 18,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Журнал событий и реагирования',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.25,
+                    ),
+                  ),
+                  Text(
+                    'Событие → Уведомление → Квитирование → Эскалация',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+
+        final scopeControl = IosSegmentedControl<bool>(
+          segments: const {
+            false: 'Эта котельная',
+            true: 'Все котельные',
+          },
+          selected: _allBoilerHouses,
+          onChanged: (val) {
+            HapticFeedback.selectionClick();
+            setState(() => _allBoilerHouses = val);
+            _load();
+          },
+        );
+
+        final refreshButton = IosCircleIconButton(
+          icon: Icons.refresh_rounded,
+          tooltip: 'Обновить журнал',
+          size: 36,
+          iconSize: 18,
+          onPressed: _loading ? null : () => _load(offset: _offset),
+        );
+
+        Widget buildExcelButton({bool expand = false}) => Tooltip(
+              message: 'Выгрузить журнал в Excel',
+              child: Material(
+                key: const ValueKey('journal_export_xlsx_btn'),
+                color: green.withAlpha(isDark ? 34 : 22),
+                borderRadius: BorderRadius.circular(18),
+                child: InkWell(
+                  onTap: _exporting ? null : _handleExportXlsx,
+                  borderRadius: BorderRadius.circular(18),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: green.withAlpha(isDark ? 72 : 52),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (_exporting)
+                          SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: green,
+                            ),
+                          )
+                        else
+                          Icon(Icons.table_view_rounded, size: 15, color: green),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            'Excel',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: green,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+
+        final Widget controlsBar;
+        if (!hasActions) {
+          controlsBar = w >= 640
+              ? Align(
+                  alignment: Alignment.centerLeft,
+                  child: SizedBox(
+                    width: (244 * textScale.clamp(1.0, 1.5)).clamp(244.0, 380.0),
+                    child: scopeControl,
+                  ),
+                )
+              : scopeControl;
+        } else if (w >= 640) {
+          controlsBar = Row(
+            children: [
+              SizedBox(
+                width: (244 * textScale.clamp(1.0, 1.5)).clamp(244.0, 380.0),
+                child: scopeControl,
+              ),
+              const Spacer(),
+              buildExcelButton(),
+              const SizedBox(width: 6),
+              refreshButton,
+            ],
+          );
+        } else if (inlineControls) {
+          controlsBar = Row(
+            children: [
+              Expanded(child: scopeControl),
+              const SizedBox(width: 8),
+              buildExcelButton(),
+              const SizedBox(width: 6),
+              refreshButton,
+            ],
+          );
+        } else {
+          controlsBar = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              scopeControl,
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(child: buildExcelButton(expand: true)),
+                  const SizedBox(width: 8),
+                  refreshButton,
+                ],
+              ),
+            ],
+          );
+        }
 
         return Column(
           key: const ValueKey('twin_tab_journal_body'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // ── Шапка журнала + iOS Segmented охвата + Excel ──
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const IosSquircleIcon(
-                      icon: Icons.event_note_rounded,
-                      color: AppTheme.errorRedLight,
-                      size: 34,
-                      iconSize: 18,
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Журнал событий и реагирования',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.25,
-                            ),
-                          ),
-                          Text(
-                            'Событие → Уведомление → Квитирование → Эскалация',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: onSurface.withValues(alpha: 0.6),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+            // ── Шапка журнала + адаптивная панель охвата, Excel и обновления ──
+            if (singleHeaderRow)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(child: headerTitle),
+                  const SizedBox(width: 12),
+                  SizedBox(width: 244, child: scopeControl),
+                  if (hasActions) ...[
+                    const SizedBox(width: 8),
+                    buildExcelButton(),
+                    const SizedBox(width: 6),
+                    refreshButton,
                   ],
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    SizedBox(
-                      width: 244,
-                      child: IosSegmentedControl<bool>(
-                        segments: const {
-                          false: 'Эта котельная',
-                          true: 'Все котельные',
-                        },
-                        selected: _allBoilerHouses,
-                        onChanged: (val) {
-                          HapticFeedback.selectionClick();
-                          setState(() => _allBoilerHouses = val);
-                          _load();
-                        },
-                      ),
-                    ),
-                    if (widget.initialJournal == null) ...[
-                      IosCircleIconButton(
-                        icon: Icons.refresh_rounded,
-                        tooltip: 'Обновить журнал',
-                        size: 36,
-                        onPressed: _loading ? null : () => _load(offset: _offset),
-                      ),
-                      FilledButton.tonalIcon(
-                        key: const ValueKey('journal_export_xlsx_btn'),
-                        onPressed: _exporting ? null : _handleExportXlsx,
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        icon: _exporting
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.table_view_rounded, size: 16),
-                        label: const Text('Excel', style: TextStyle(fontSize: 12.2)),
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ),
+                ],
+              )
+            else ...[
+              headerTitle,
+              const SizedBox(height: 10),
+              controlsBar,
+            ],
             const SizedBox(height: 12),
 
             // ── 3 карточки-фильтра уровней (Слайд 9 PDF, iOS 27.2.1 Liquid Glass) ──
@@ -609,7 +707,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab>
                           width: 240,
                           child: IosSearchBar(
                             controller: _searchCtrl,
-                            hintText: 'Поиск события или объекта...',
+                            hintText: 'Событие или объект',
                             height: 36,
                             onChanged: _onSearchChanged,
                           ),
@@ -619,7 +717,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab>
                   else ...[
                     IosSearchBar(
                       controller: _searchCtrl,
-                      hintText: 'Поиск события или объекта...',
+                      hintText: 'Событие или объект',
                       height: 38,
                       onChanged: _onSearchChanged,
                     ),

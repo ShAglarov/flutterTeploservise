@@ -57,10 +57,10 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab>
 
   Map<String, String> get _filterLabels => {
     'open': 'Актуальные',
-    'overdue': 'Просроч.',
+    'overdue': 'Просроченные',
     if (_taskFilter == 'due_soon') 'due_soon': 'Ближайшие',
     if (_taskFilter == 'scheduled') 'scheduled': 'В графике',
-    'completed': 'Выполн.',
+    'completed': 'Выполненные',
     'all': 'Все',
   };
 
@@ -244,7 +244,9 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab>
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isCompact = constraints.maxWidth < 680;
+        final w = constraints.maxWidth;
+        final isCompact = w < 680;
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
 
         return Column(
           key: const ValueKey('twin_tab_maintenance_body'),
@@ -455,65 +457,64 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (isCompact) ...[
-                      Row(
-                        children: [
-                          IosSquircleIcon(
-                            icon: Icons.checklist_rounded,
-                            color: accent,
-                            size: 30,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'График регламентных работ',
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w800,
+                    Builder(
+                      builder: (_) {
+                        final labels = _filterLabels;
+                        final filterMinInlineW =
+                            (labels.length > 4 ? 540.0 : 440.0) *
+                                textScale.clamp(1.0, 1.8);
+                        final inlineHeader =
+                            !isCompact && w >= filterMinInlineW + 300;
+                        final singleRowFilter = w >= filterMinInlineW + 28;
+                        final filterControl = IosSegmentedControl<String>(
+                          segments: labels,
+                          selected: _taskFilter,
+                          columns: singleRowFilter ? null : 2,
+                          onChanged: (code) {
+                            HapticFeedback.selectionClick();
+                            setState(() => _taskFilter = code);
+                          },
+                        );
+                        final titleRow = Row(
+                          children: [
+                            IosSquircleIcon(
+                              icon: Icons.checklist_rounded,
+                              color: accent,
+                              size: 30,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'График регламентных работ',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      IosSegmentedControl<String>(
-                        segments: _filterLabels,
-                        selected: _taskFilter,
-                        onChanged: (code) {
-                          HapticFeedback.selectionClick();
-                          setState(() => _taskFilter = code);
-                        },
-                      ),
-                    ] else
-                      Row(
-                        children: [
-                          IosSquircleIcon(
-                            icon: Icons.checklist_rounded,
-                            color: accent,
-                            size: 30,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'График регламентных работ',
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w800,
+                          ],
+                        );
+                        if (inlineHeader) {
+                          return Row(
+                            children: [
+                              Expanded(child: titleRow),
+                              const SizedBox(width: 12),
+                              SizedBox(
+                                width: labels.length > 4 ? 540 : 460,
+                                child: filterControl,
                               ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          SizedBox(
-                            width: 340,
-                            child: IosSegmentedControl<String>(
-                              segments: _filterLabels,
-                              selected: _taskFilter,
-                              onChanged: (code) {
-                                HapticFeedback.selectionClick();
-                                setState(() => _taskFilter = code);
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
+                            ],
+                          );
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            titleRow,
+                            const SizedBox(height: 10),
+                            filterControl,
+                          ],
+                        );
+                      },
+                    ),
                     const SizedBox(height: 12),
                     Builder(
                       builder: (ctx) {

@@ -379,18 +379,13 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
                 child: Center(child: CircularProgressIndicator.adaptive()),
               )
             else if (_error != null && report == null)
-              IosGlassCard(
-                child: IosEmptyState(
-                  icon: Icons.cloud_off_rounded,
-                  iconColor: red,
-                  title: 'Не удалось загрузить отчёт',
-                  subtitle: _error!,
-                  action: FilledButton.tonalIcon(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 17),
-                    label: const Text('Повторить'),
-                  ),
-                ),
+              _buildErrorCard(
+                context,
+                icon: Icons.cloud_off_rounded,
+                iconColor: red,
+                title: 'Не удалось загрузить отчёт',
+                message: _error!,
+                onRetry: _load,
               )
             else if (report == null || !report.hasData)
               IosGlassCard(
@@ -437,41 +432,106 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
     required Color orange,
   }) {
     final theme = Theme.of(context);
-    final onSurface = theme.colorScheme.onSurface;
+    final isDark = theme.brightness == Brightness.dark;
+    final secondaryText =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
+    final readableGreen =
+        isDark ? const Color(0xFF4CD964) : const Color(0xFF147A38);
+    final readableAccent =
+        isDark ? const Color(0xFF5AC8FA) : const Color(0xFF005EC4);
 
-    final titleBlock = Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IosSquircleIcon(
-          icon: Icons.bolt_rounded,
-          color: accent,
-          size: 38,
-        ),
-        const SizedBox(width: 11),
-        Flexible(
-          child: Column(
+    final subtitleText = Text(
+      'Расход газа, электроэнергии и воды на 1\u00A0Гкал · ГОСТ\u00A05542\u20112014',
+      style: TextStyle(
+        fontSize: 12.5,
+        height: 1.35,
+        fontWeight: FontWeight.w500,
+        color: secondaryText,
+      ),
+    );
+
+    final titleStyle = theme.textTheme.titleMedium?.copyWith(
+      fontWeight: FontWeight.w800,
+      letterSpacing: -0.25,
+    );
+    final titleText = Text(
+      'Энергоэффективность и удельные расходы',
+      style: titleStyle,
+    );
+
+    final titleBlock = LayoutBuilder(
+      builder: (ctx, box) {
+        var stackTitleIcon = false;
+        if (box.maxWidth.isFinite) {
+          final resolvedStyle =
+              DefaultTextStyle.of(ctx).style.merge(titleStyle);
+          final wordPainter = TextPainter(
+            text: TextSpan(
+              text: 'Энергоэффективность',
+              style: resolvedStyle,
+            ),
+            textDirection: Directionality.of(ctx),
+            textScaler: MediaQuery.textScalerOf(ctx),
+            maxLines: 1,
+          )..layout();
+          final wordWidth = wordPainter.width;
+          wordPainter.dispose();
+          stackTitleIcon = wordWidth + 2 > (box.maxWidth - 38 - 11);
+        }
+
+        if (stackTitleIcon) {
+          return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                'Энергоэффективность и удельные расходы',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.25,
-                ),
+              IosSquircleIcon(
+                icon: Icons.bolt_rounded,
+                color: accent,
+                size: 36,
               ),
-              const SizedBox(height: 1),
-              Text(
-                'Расход газа, электроэнергии и воды на 1 Гкал · ГОСТ 5542-2014',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: onSurface.withValues(alpha: 0.60),
-                ),
-              ),
+              const SizedBox(height: 8),
+              titleText,
+              const SizedBox(height: 6),
+              subtitleText,
             ],
-          ),
-        ),
-      ],
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IosSquircleIcon(
+                  icon: Icons.bolt_rounded,
+                  color: accent,
+                  size: 38,
+                ),
+                const SizedBox(width: 11),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      titleText,
+                      if (!isCompact) ...[
+                        const SizedBox(height: 2),
+                        subtitleText,
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (isCompact) ...[
+              const SizedBox(height: 6),
+              subtitleText,
+            ],
+          ],
+        );
+      },
     );
 
     final periodControl = ConstrainedBox(
@@ -497,9 +557,9 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
             key: const ValueKey('eff_custom_range_btn'),
             icon: Icons.date_range_rounded,
             tooltip: 'Произвольный период',
-            iconColor: _period == 'custom' ? accent : null,
-            size: 34,
-            iconSize: 17,
+            iconColor: _period == 'custom' ? readableAccent : null,
+            size: 36,
+            iconSize: 18,
             onPressed: _pickCustomRange,
           ),
         if (widget.canWrite && report != null)
@@ -507,7 +567,7 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
             key: const ValueKey('eff_benchmarks_btn'),
             icon: Icons.tune_rounded,
             label: 'Нормативы',
-            color: accent,
+            color: readableAccent,
             onTap: () => _openBenchmarksDialog(report.benchmark),
           ),
         if (widget.initialReport == null)
@@ -515,7 +575,7 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
             key: const ValueKey('eff_export_xlsx_btn'),
             icon: Icons.table_view_rounded,
             label: 'Excel',
-            color: green,
+            color: readableGreen,
             isLoading: _exporting,
             onTap: _exporting ? null : _exportXlsx,
           ),
@@ -523,7 +583,7 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить отчёт',
-            size: 34,
+            size: 36,
             iconSize: 18,
             onPressed: (_loading || _loadingSummary) ? null : _refreshActiveView,
           ),
@@ -942,6 +1002,72 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
     );
   }
 
+  Widget _buildErrorCard(
+    BuildContext context, {
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String message,
+    required VoidCallback onRetry,
+  }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bodyColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3A3A44);
+    final shortHeight = MediaQuery.sizeOf(context).height < 400;
+
+    return IosGlassCard(
+      padding: EdgeInsets.symmetric(
+        horizontal: 20,
+        vertical: shortHeight ? 16 : 24,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IosSquircleIcon(
+            icon: icon,
+            color: iconColor,
+            size: shortHeight ? 46 : 54,
+          ),
+          SizedBox(height: shortHeight ? 12 : 16),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14,
+                height: 1.45,
+                color: bodyColor,
+              ),
+            ),
+          ),
+          SizedBox(height: shortHeight ? 14 : 18),
+          FilledButton.icon(
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh_rounded, size: 17),
+            label: const Text('Повторить'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(156, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildOrgRatingView(
     BuildContext context, {
     required bool isCompact,
@@ -960,18 +1086,13 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
       );
     }
     if (_summaryError != null && _summary == null) {
-      return IosGlassCard(
-        child: IosEmptyState(
-          icon: Icons.leaderboard_rounded,
-          iconColor: red,
-          title: 'Не удалось загрузить рейтинг котельных',
-          subtitle: _summaryError!,
-          action: FilledButton.tonalIcon(
-            onPressed: _loadSummary,
-            icon: const Icon(Icons.refresh_rounded, size: 17),
-            label: const Text('Повторить'),
-          ),
-        ),
+      return _buildErrorCard(
+        context,
+        icon: Icons.leaderboard_rounded,
+        iconColor: red,
+        title: 'Не удалось загрузить рейтинг котельных',
+        message: _summaryError!,
+        onRetry: _loadSummary,
       );
     }
     final items = _summary ?? const <BoilerEfficiencySummaryItemModel>[];
@@ -1571,7 +1692,6 @@ class _DailyEfficiencyChartState extends State<DailyEfficiencyChart> {
       ),
     );
   }
-
 }
 
 /// iOS 27.2.1 Liquid Glass Segmented Control с поддержкой ValueKey на каждом сегменте.
@@ -1592,6 +1712,8 @@ class _IosKeyedSegmentedControl<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final unselectedColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF363640);
 
     return Container(
       padding: const EdgeInsets.all(3),
@@ -1614,19 +1736,25 @@ class _IosKeyedSegmentedControl<T> extends StatelessWidget {
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
+                constraints: const BoxConstraints(minHeight: 34),
                 padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
                 decoration: BoxDecoration(
                   color: isSelected
                       ? (isDark ? AppTheme.quaternaryDarkBackground : Colors.white)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(9),
-                  border: isSelected && isDark
-                      ? Border.all(color: Colors.white.withAlpha(24), width: 0.75)
+                  border: isSelected
+                      ? Border.all(
+                          color: isDark
+                              ? Colors.white.withAlpha(32)
+                              : Colors.black.withAlpha(18),
+                          width: 0.75,
+                        )
                       : null,
                   boxShadow: isSelected && !isDark
                       ? [
                           BoxShadow(
-                            color: Colors.black.withAlpha(18),
+                            color: Colors.black.withAlpha(22),
                             blurRadius: 4,
                             offset: const Offset(0, 1),
                           ),
@@ -1640,9 +1768,9 @@ class _IosKeyedSegmentedControl<T> extends StatelessWidget {
                     entry.value,
                     maxLines: 1,
                     style: TextStyle(
-                      color: isSelected ? onSurface : onSurface.withAlpha(145),
+                      color: isSelected ? onSurface : unselectedColor,
                       fontSize: 12.5,
-                      fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                      fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -1676,16 +1804,20 @@ class _IosActionPillButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Material(
-      color: color.withAlpha(isDark ? 34 : 22),
+      color: color.withAlpha(isDark ? 38 : 26),
       borderRadius: BorderRadius.circular(18),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(18),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          constraints: const BoxConstraints(minHeight: 36),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: color.withAlpha(isDark ? 72 : 52), width: 0.8),
+            border: Border.all(
+              color: color.withAlpha(isDark ? 88 : 76),
+              width: 0.9,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1702,7 +1834,7 @@ class _IosActionPillButton extends StatelessWidget {
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13,
                   fontWeight: FontWeight.w700,
                   color: color,
                 ),

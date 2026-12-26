@@ -582,8 +582,10 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Параметры и тренды · $address',
-                              maxLines: 1,
+                              widget.embedded
+                                  ? 'Параметры и тренды'
+                                  : 'Параметры и тренды · $address',
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: (widget.embedded
                                       ? theme.textTheme.titleLarge
@@ -1599,23 +1601,24 @@ class _ParamCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: onSurface,
-                    letterSpacing: -0.15,
-                  ),
+              Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: onSurface,
+                  letterSpacing: -0.15,
                 ),
               ),
-              if (badge != null) ...[
-                const SizedBox(width: 6),
+              if (badge != null)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
@@ -1631,7 +1634,6 @@ class _ParamCard extends StatelessWidget {
                     ),
                   ),
                 ),
-              ],
             ],
           ),
           const SizedBox(height: 8),
@@ -1644,20 +1646,25 @@ class _ParamCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 7),
               child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
                 children: [
-                  Expanded(
-                    child: Text(
-                      rows[i].label,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: onSurface.withValues(alpha: 0.64),
+                  Flexible(
+                    flex: 5,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: Text(
+                        rows[i].label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: onSurface.withValues(alpha: 0.64),
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
                   Flexible(
+                    flex: 4,
                     child: Text(
                       rows[i].value,
                       textAlign: TextAlign.right,

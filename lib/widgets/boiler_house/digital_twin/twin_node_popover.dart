@@ -379,7 +379,7 @@ class TwinNodePopoverCard extends StatelessWidget {
           (
             label: 'Давление',
             value: unit.gasPressureKgf != null
-                ? '${TelemetryFormat.numRu(unit.gasPressureKgf, decimals: 2)} кгс'
+                ? '${TelemetryFormat.numRu(unit.gasPressureKgf, decimals: 2)} кгс/см²'
                 : '—',
             alert: isFault || isWarning,
             valueColor: const Color(0xFFFBBF24),

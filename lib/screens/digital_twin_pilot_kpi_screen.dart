@@ -181,54 +181,98 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
     return m > 0 ? '$h ч $m мин' : '$h ч';
   }
 
+  Color _secondaryTextColor(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final onSurface = theme.colorScheme.onSurface;
+    final secondaryColor = _secondaryTextColor(context);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final canPop = ModalRoute.of(context)?.canPop ?? false;
+    final hasActions = widget.initialReport == null;
+    final actionsInBottom =
+        hasActions &&
+        (screenW < 360 && textScale >= 1.2 ||
+            screenW < 420 && textScale >= 1.3);
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final rep = _report;
 
+    final actionButtons = <Widget>[
+      Padding(
+        padding: EdgeInsets.symmetric(horizontal: actionsInBottom ? 4 : 3),
+        child: IosCircleIconButton(
+          key: const ValueKey('pilot_kpi_xlsx_btn'),
+          icon: _exportingXlsx
+              ? Icons.hourglass_top_rounded
+              : Icons.table_view_rounded,
+          iconColor: green,
+          tooltip: 'Выгрузить Excel (.xlsx)',
+          onPressed: _exportingXlsx ? null : _exportXlsx,
+        ),
+      ),
+      Padding(
+        padding: EdgeInsets.symmetric(horizontal: actionsInBottom ? 4 : 3),
+        child: IosCircleIconButton(
+          key: const ValueKey('pilot_kpi_pdf_btn'),
+          icon: _exportingPdf
+              ? Icons.hourglass_top_rounded
+              : Icons.picture_as_pdf_rounded,
+          iconColor: red,
+          tooltip: 'Выгрузить PDF (.pdf)',
+          onPressed: _exportingPdf ? null : _exportPdf,
+        ),
+      ),
+      Padding(
+        padding: EdgeInsets.only(
+          left: actionsInBottom ? 4 : 3,
+          right: actionsInBottom ? 0 : 10,
+        ),
+        child: IosCircleIconButton(
+          icon: Icons.refresh_rounded,
+          tooltip: 'Обновить KPI',
+          onPressed: _loading ? null : _load,
+        ),
+      ),
+    ];
+
     return Scaffold(
       key: const ValueKey('digital_twin_pilot_kpi_screen'),
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: false,
       appBar: AppBar(
-        title: const Text('Эффекты и KPI (Пилот)'),
-        actions: [
-          if (widget.initialReport == null) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: IosCircleIconButton(
-                key: const ValueKey('pilot_kpi_xlsx_btn'),
-                icon: _exportingXlsx ? Icons.hourglass_top_rounded : Icons.table_view_rounded,
-                iconColor: green,
-                tooltip: 'Выгрузить Excel (.xlsx)',
-                onPressed: _exportingXlsx ? null : _exportXlsx,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: IosCircleIconButton(
-                key: const ValueKey('pilot_kpi_pdf_btn'),
-                icon: _exportingPdf ? Icons.hourglass_top_rounded : Icons.picture_as_pdf_rounded,
-                iconColor: red,
-                tooltip: 'Выгрузить PDF (.pdf)',
-                onPressed: _exportingPdf ? null : _exportPdf,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(left: 4, right: 12),
-              child: IosCircleIconButton(
-                icon: Icons.refresh_rounded,
-                tooltip: 'Обновить KPI',
-                onPressed: _loading ? null : _load,
-              ),
-            ),
-          ],
-        ],
+        titleSpacing: canPop ? 4 : 16,
+        title: Text(
+          'Эффекты и\u00A0KPI (Пилот)',
+          semanticsLabel: 'Эффекты и KPI (Пилот)',
+          maxLines: 2,
+          softWrap: true,
+          overflow: TextOverflow.ellipsis,
+          style: theme.appBarTheme.titleTextStyle?.copyWith(
+            fontSize: screenW < 380 && !actionsInBottom ? 16 : null,
+            height: 1.18,
+          ),
+        ),
+        actions: hasActions && !actionsInBottom ? actionButtons : null,
+        bottom: actionsInBottom
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(44),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: actionButtons,
+                  ),
+                ),
+              )
+            : null,
       ),
       body: IosAmbientBackdrop(
         child: IosAdaptiveBody(
@@ -237,9 +281,9 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
           child: SafeArea(
             child: SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(
-                AppTheme.pageHorizontalPadding(MediaQuery.sizeOf(context).width),
+                AppTheme.pageHorizontalPadding(screenW),
                 12,
-                AppTheme.pageHorizontalPadding(MediaQuery.sizeOf(context).width),
+                AppTheme.pageHorizontalPadding(screenW),
                 28,
               ),
               child: LayoutBuilder(
@@ -270,6 +314,7 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
                             iconColor: red,
                             title: 'Не удалось загрузить KPI пилота',
                             subtitle: _error!,
+                            subtitleColor: secondaryColor,
                             action: FilledButton.tonalIcon(
                               onPressed: _load,
                               icon: const Icon(Icons.refresh_rounded, size: 17),
@@ -325,39 +370,74 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
     required Color green,
   }) {
     final theme = Theme.of(context);
-    final onSurface = theme.colorScheme.onSurface;
+    final secondaryColor = _secondaryTextColor(context);
+    final subtitleText = rep != null
+        ? 'Подключено котельных: ${rep.connectedBoilerHousesCount} из ${rep.boilerHousesCount}'
+        : 'Мониторинг · Обращения · Эксплуатация · Энергоэффективность';
+    final subtitleWidget = Text(
+      subtitleText,
+      style: TextStyle(
+        fontSize: 12.5,
+        height: 1.38,
+        color: secondaryColor,
+      ),
+    );
 
-    final titleRow = Row(
-      children: [
-        IosSquircleIcon(
-          icon: Icons.analytics_rounded,
-          color: accent,
-          size: 38,
-        ),
-        const SizedBox(width: 11),
-        Expanded(
-          child: Column(
+    final titleBlock = isCompact
+        ? Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Измеримые эффекты Цифрового двойника',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.25,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.analytics_rounded,
+                    color: accent,
+                    size: 38,
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Text(
+                      'Измеримые эффекты Цифрового двойника',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.25,
+                        height: 1.24,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              subtitleWidget,
+            ],
+          )
+        : Row(
+            children: [
+              IosSquircleIcon(
+                icon: Icons.analytics_rounded,
+                color: accent,
+                size: 38,
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Измеримые эффекты Цифрового двойника',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.25,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    subtitleWidget,
+                  ],
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                rep != null
-                    ? 'Подключено котельных: ${rep.connectedBoilerHousesCount} из ${rep.boilerHousesCount}'
-                    : 'Мониторинг · Обращения · Эксплуатация · Энергоэффективность',
-                style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.60)),
-              ),
             ],
-          ),
-        ),
-      ],
-    );
+          );
 
     final periodControl = ConstrainedBox(
       constraints: BoxConstraints(
@@ -376,19 +456,19 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
     );
 
     return IosGlassCard(
-      padding: EdgeInsets.all(isCompact ? 12 : 14),
+      padding: EdgeInsets.all(isCompact ? 14 : 14),
       child: isCompact
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                titleRow,
-                const SizedBox(height: 10),
+                titleBlock,
+                const SizedBox(height: 12),
                 periodControl,
               ],
             )
           : Row(
               children: [
-                Expanded(child: titleRow),
+                Expanded(child: titleBlock),
                 const SizedBox(width: 14),
                 periodControl,
               ],
@@ -811,7 +891,7 @@ class _PilotKeyedSegmentedControl extends StatelessWidget {
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
-                padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
                 decoration: BoxDecoration(
                   color: active
                       ? (isDark ? AppTheme.quaternaryDarkBackground : Colors.white)
@@ -837,9 +917,13 @@ class _PilotKeyedSegmentedControl extends StatelessWidget {
                     e.value,
                     maxLines: 1,
                     style: TextStyle(
-                      color: active ? onSurface : onSurface.withAlpha(145),
-                      fontSize: 12.5,
-                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      color: active
+                          ? onSurface
+                          : (isDark
+                              ? const Color(0xFFC7C7CC)
+                              : const Color(0xFF42424A)),
+                      fontSize: 13,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
                     ),
                   ),
                 ),

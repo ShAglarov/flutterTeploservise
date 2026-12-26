@@ -154,11 +154,23 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     final theme = Theme.of(context);
     final onSurface = theme.colorScheme.onSurface;
     final brightness = theme.brightness;
+    final isDark = brightness == Brightness.dark;
+    final secondaryColor = isDark
+        ? const Color(0xFFC7C7CC)
+        : const Color(0xFF484850);
+    final offlineDotColor = isDark
+        ? const Color(0xFF8E8E93)
+        : const Color(0xFF6E6E73);
     final twin = state.twin;
     final latest = twin?.latest;
+    final isEmptyState = twin == null || latest == null;
     final screenW = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final isCompact = screenW < 640;
+    final pullStatusBelow =
+        isCompact && !isEmptyState && screenW < 420 && textScale > 1.15;
     final showDesktopSidebar = screenW >= 960;
+    final source = latest?.source == 'passport' ? 'Паспорт и инциденты' : latest?.sourceLabel;
     final sidebarWidth = screenW >= 1280 ? 240.0 : 212.0;
     final useSingleWindowOverview = screenW >= 1120;
     final hPad = AppTheme.pageHorizontalPadding(screenW);
@@ -234,89 +246,105 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                 children: [
                   // ── Верхний стеклянный iOS 27.2.1 бар ──
                   Padding(
-                    padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 6),
-                    child: Row(
+                    padding: EdgeInsets.fromLTRB(
+                      hPad,
+                      isEmptyState ? 10 : 8,
+                      hPad,
+                      isEmptyState ? 8 : 6,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        IosMapLiquidGlass(
-                          borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-                          inkWellKey: const ValueKey('twin_back_to_map_btn'),
-                          onTap: () => Navigator.of(context).pop(),
-                          child: Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: isCompact ? 10 : 12,
-                              vertical: 7.5,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.arrow_back_ios_new_rounded,
-                                  size: 14,
-                                  color: onSurface,
+                        Row(
+                          children: [
+                            IosMapLiquidGlass(
+                              borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                              inkWellKey: const ValueKey('twin_back_to_map_btn'),
+                              onTap: () => Navigator.of(context).pop(),
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: isCompact ? (isEmptyState ? 11 : 10) : 12,
+                                  vertical: isEmptyState ? 9.5 : 7.5,
                                 ),
-                                if (!isCompact) ...[
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    'Назад',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.arrow_back_ios_new_rounded,
+                                      size: isEmptyState ? 16 : 14,
                                       color: onSurface,
                                     ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                twin?.boilerHouseAddress ??
-                                    initialTitle ??
-                                    'Котельная #$boilerHouseId',
-                                softWrap: true,
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontSize: isCompact ? 13.0 : 14.0,
-                                  height: 1.18,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: -0.2,
+                                    if (!isCompact) ...[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'Назад',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: onSurface,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
-                              Row(
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: BoxDecoration(
-                                      color: (latest?.isOnline == true)
-                                          ? AppTheme.green(context)
-                                          : onSurface.withValues(alpha: 0.35),
-                                      shape: BoxShape.circle,
+                                  Text(
+                                    twin?.boilerHouseAddress ??
+                                        initialTitle ??
+                                        'Котельная #$boilerHouseId',
+                                    softWrap: true,
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontSize: isEmptyState
+                                          ? (isCompact ? 16.0 : 17.0)
+                                          : (isCompact ? 13.0 : 14.0),
+                                      height: 1.2,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.2,
                                     ),
                                   ),
-                                  const SizedBox(width: 5),
-                                  Flexible(
-                                    child: Text(
-                                      latest != null
-                                          ? '${latest.source == 'passport' ? 'Паспорт и инциденты' : latest.sourceLabel} · Цифровой двойник'
-                                          : 'Технологическая схема',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11.2,
-                                        color: onSurface.withValues(alpha: 0.62),
-                                      ),
+                                  if (!pullStatusBelow) ...[
+                                    SizedBox(height: isEmptyState ? 2 : 1),
+                                    Row(
+                                      children: [
+                                        Container(
+                                          width: isEmptyState ? 7.5 : 7,
+                                          height: isEmptyState ? 7.5 : 7,
+                                          decoration: BoxDecoration(
+                                            color: (latest?.isOnline == true)
+                                                ? AppTheme.green(context)
+                                                : offlineDotColor,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            source == null
+                                                ? 'Технологическая схема'
+                                                : isCompact
+                                                    ? source
+                                                    : '$source · Цифровой двойник',
+                                            softWrap: true,
+                                            style: TextStyle(
+                                              fontSize: isEmptyState ? 12.5 : 12.0,
+                                              height: 1.24,
+                                              fontWeight: FontWeight.w500,
+                                              color: secondaryColor,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ),
+                                  ],
                                 ],
                               ),
-                            ],
-                          ),
-                        ),
+                            ),
                         if (twin != null && !isCompact) ...[
                           if (canWrite) ...[
                             const SizedBox(width: 6),
@@ -473,19 +501,55 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                           borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
                           onTap: () => notifier.refresh(),
                           child: Padding(
-                            padding: const EdgeInsets.all(7.5),
+                            padding: EdgeInsets.all(isEmptyState ? 9.5 : 7.5),
                             child: state.isSubmitting
                                 ? const SizedBox(
                                     width: 17,
                                     height: 17,
                                     child: CircularProgressIndicator(strokeWidth: 2),
                                   )
-                                : Icon(Icons.refresh_rounded, size: 17.5, color: onSurface),
+                                : Icon(
+                                    Icons.refresh_rounded,
+                                    size: isEmptyState ? 18.5 : 17.5,
+                                    color: onSurface,
+                                  ),
                           ),
                         ),
                       ],
                     ),
-                  ),
+                    if (pullStatusBelow) ...[
+                      const SizedBox(height: 5),
+                      Row(
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: latest.isOnline
+                                  ? AppTheme.green(context)
+                                  : offlineDotColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              source ?? 'Технологическая схема',
+                              softWrap: true,
+                              style: TextStyle(
+                                fontSize: 12.0,
+                                height: 1.24,
+                                fontWeight: FontWeight.w500,
+                                color: secondaryColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
 
                   // Неблокирующий стеклянный баннер ошибки (если обновление/действие не прошло)
                   if (state.errorMessage != null && twin != null)
@@ -537,16 +601,77 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                     child: state.isLoading && twin == null
                         ? const Center(child: CircularProgressIndicator(strokeWidth: 2.2))
                         : twin == null || latest == null
-                            ? IosEmptyState(
-                                icon: Icons.sensors_off_rounded,
-                                iconColor: AppTheme.orange(context),
-                                title: 'Нет данных по котельной',
-                                subtitle: state.errorMessage ??
-                                    'Не удалось получить состояние цифрового двойника.',
-                                action: FilledButton.icon(
-                                  onPressed: notifier.refresh,
-                                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                                  label: const Text('Повторить'),
+                            ? LayoutBuilder(
+                                builder: (context, constraints) =>
+                                    SingleChildScrollView(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 24,
+                                    vertical: 20,
+                                  ),
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      minHeight: (constraints.maxHeight - 40)
+                                          .clamp(0.0, double.infinity),
+                                    ),
+                                    child: Center(
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 380,
+                                        ),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            IosSquircleIcon(
+                                              icon: Icons.sensors_off_rounded,
+                                              color: AppTheme.orange(context),
+                                              size: 58,
+                                              iconSize: 30,
+                                            ),
+                                            const SizedBox(height: 18),
+                                            Text(
+                                              'Нет данных по котельной',
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                color: onSurface,
+                                                fontSize: 19,
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: -0.3,
+                                                height: 1.25,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 10),
+                                            Text(
+                                              state.errorMessage ??
+                                                  'Не удалось получить состояние цифрового двойника.',
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                color: secondaryColor,
+                                                fontSize: 14,
+                                                height: 1.45,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 22),
+                                            FilledButton.icon(
+                                              onPressed: notifier.refresh,
+                                              style: FilledButton.styleFrom(
+                                                minimumSize: const Size(148, 46),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 20,
+                                                  vertical: 12,
+                                                ),
+                                              ),
+                                              icon: const Icon(
+                                                Icons.refresh_rounded,
+                                                size: 18,
+                                              ),
+                                              label: const Text('Повторить'),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               )
                             : Row(
@@ -1295,23 +1420,28 @@ class _StatusAndScenarioBar extends StatelessWidget {
           showDot: true,
           color: statusColor,
           label: _headline,
+          maxLines: null,
         ),
         if (activeScenario != null && activeScenario.isNotEmpty)
           IosGlassCard(
-            borderRadius: AppTheme.pillCornerRadius,
+            borderRadius: 14,
             tintColor: AppTheme.orange(context),
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Icon(Icons.science_rounded, size: 14, color: AppTheme.orange(context)),
-                const SizedBox(width: 5),
+                Icon(Icons.science_rounded, size: 15, color: AppTheme.orange(context)),
+                const SizedBox(width: 6),
                 Flexible(
                   child: Text(
                     'Сценарий: ${_scenarioTitle(activeScenario)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                    softWrap: true,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      height: 1.25,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
                 if (canWrite) ...[
@@ -1421,29 +1551,44 @@ class _TopKpiCardsRow extends StatelessWidget {
     );
 
     if (isCompact) {
+      final screenW = MediaQuery.sizeOf(context).width;
+      final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+      final stackNarrowCards = screenW < 380 && textScale >= 1.3;
       return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(child: powerCard),
-              const SizedBox(width: 8),
-              Expanded(child: effCard),
-            ],
-          ),
+          if (stackNarrowCards) ...[
+            powerCard,
+            const SizedBox(height: 8),
+            effCard,
+          ] else
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: powerCard),
+                  const SizedBox(width: 8),
+                  Expanded(child: effCard),
+                ],
+              ),
+            ),
           const SizedBox(height: 8),
           tempCard,
         ],
       );
     }
 
-    return Row(
-      children: [
-        Expanded(child: powerCard),
-        const SizedBox(width: 10),
-        Expanded(child: effCard),
-        const SizedBox(width: 10),
-        Expanded(child: tempCard),
-      ],
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: powerCard),
+          const SizedBox(width: 10),
+          Expanded(child: effCard),
+          const SizedBox(width: 10),
+          Expanded(child: tempCard),
+        ],
+      ),
     );
   }
 }
@@ -1476,68 +1621,81 @@ class _KpiGlassTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final labelColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
+    final subtitleColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3E3E48);
     return IosGlassCard(
       onTap: onTap,
       padding: const EdgeInsets.fromLTRB(13, 12, 13, 12),
       borderRadius: AppTheme.cardCornerRadius,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          IosSquircleIcon(icon: icon, color: iconColor, size: 28, soft: true),
-          const SizedBox(height: 8),
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
-              color: onSurface.withValues(alpha: 0.55),
-            ),
-          ),
-          const SizedBox(height: 2),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(
-                  value,
-                  style: TextStyle(
-                    fontSize: 23,
-                    fontWeight: FontWeight.w800,
-                    color: valueColor ?? onSurface,
-                    letterSpacing: -0.5,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IosSquircleIcon(icon: icon, color: iconColor, size: 28, soft: true),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                softWrap: true,
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.2,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4,
+                  color: labelColor,
                 ),
-                if (unit.isNotEmpty) ...[
-                  const SizedBox(width: 4),
-                  Text(
-                    unit,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: onSurface.withValues(alpha: 0.62),
+              ),
+              const SizedBox(height: 2),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(
+                      value,
+                      style: TextStyle(
+                        fontSize: 23,
+                        fontWeight: FontWeight.w800,
+                        color: valueColor ?? onSurface,
+                        letterSpacing: -0.5,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11,
-              color: onSurface.withValues(alpha: 0.58),
-            ),
+                    if (unit.isNotEmpty) ...[
+                      const SizedBox(width: 4),
+                      Text(
+                        unit,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: subtitleColor,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                softWrap: true,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.28,
+                  color: subtitleColor,
+                ),
+              ),
+            ],
           ),
           if (progress != null) ...[
             const SizedBox(height: 7),
@@ -1547,7 +1705,7 @@ class _KpiGlassTile extends StatelessWidget {
                 minHeight: 4.5,
                 value: progress,
                 color: progressColor ?? iconColor,
-                backgroundColor: onSurface.withValues(alpha: 0.09),
+                backgroundColor: onSurface.withValues(alpha: 0.11),
               ),
             ),
           ],
@@ -1587,75 +1745,238 @@ class _PipelineStripCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final labelColor =
+        isDark ? const Color(0xFFC7C7CC) : const Color(0xFF42424C);
+    final captionColor =
+        isDark ? const Color(0xFFD1D1D6) : const Color(0xFF3E3E48);
+
+    final titleStyle = TextStyle(
+      fontSize: 11,
+      height: 1.2,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 0.5,
+      color: labelColor,
+    );
+    final captionStyle = TextStyle(
+      fontSize: 11.5,
+      height: 1.24,
+      color: captionColor,
+    );
+
+    Widget buildMetricColumn(_StripMetric m) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              m.value,
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: m.accentColor,
+                letterSpacing: -0.4,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(height: 1),
+          Text(
+            m.caption,
+            softWrap: true,
+            style: captionStyle,
+          ),
+        ],
+      );
+    }
+
     return IosGlassCard(
       onTap: onTap,
       borderRadius: AppTheme.cardCornerRadius,
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-      child: Row(
-        children: [
-          IosSquircleIcon(icon: icon, color: iconColor, size: 34, soft: true),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      child: LayoutBuilder(
+        builder: (ctx, box) {
+          final textScaler = MediaQuery.textScalerOf(ctx);
+          final textDirection = Directionality.of(ctx);
+          final baseStyle = DefaultTextStyle.of(ctx).style;
+          final resolvedCaptionStyle = baseStyle.merge(captionStyle);
+          final resolvedValueStyle = baseStyle.merge(
+            const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.4,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          );
+
+          double measureSingleLine(String text, TextStyle style) {
+            final tp = TextPainter(
+              text: TextSpan(text: text, style: style),
+              textDirection: textDirection,
+              textScaler: textScaler,
+              maxLines: 1,
+            )..layout();
+            final w = tp.width;
+            tp.dispose();
+            return w;
+          }
+
+          bool captionFitsCleanly(String text, TextStyle style, double maxWidth) {
+            final tp = TextPainter(
+              text: TextSpan(text: text, style: style),
+              textDirection: textDirection,
+              textScaler: textScaler,
+            )..layout(maxWidth: maxWidth);
+            final lines = tp.computeLineMetrics().length;
+            var tokenSplit = false;
+            if (lines <= 2) {
+              for (final match in RegExp(r'\S+').allMatches(text)) {
+                final boxes = tp.getBoxesForSelection(
+                  TextSelection(baseOffset: match.start, extentOffset: match.end),
+                );
+                if (boxes.length > 1 &&
+                    boxes.map((b) => b.top.round()).toSet().length > 1) {
+                  tokenSplit = true;
+                  break;
+                }
+              }
+            }
+            tp.dispose();
+            return lines <= 2 && !tokenSplit;
+          }
+
+          double maxRequiredColW = 0;
+          for (final m in metrics) {
+            final valW = measureSingleLine(m.value, resolvedValueStyle);
+            if (valW > maxRequiredColW) maxRequiredColW = valW;
+            for (final word in m.caption.split(RegExp(r'\s+'))) {
+              if (word.isEmpty) continue;
+              final wordW = measureSingleLine(word, resolvedCaptionStyle) + 2;
+              if (wordW > maxRequiredColW) maxRequiredColW = wordW;
+            }
+          }
+
+          bool fitsColumns(double totalWidth, int cols, double gap) {
+            if (cols <= 1 || !totalWidth.isFinite) return true;
+            final colW = (totalWidth - gap * (cols - 1)) / cols;
+            if (colW < maxRequiredColW) return false;
+            for (final m in metrics) {
+              if (!captionFitsCleanly(m.caption, resolvedCaptionStyle, colW)) {
+                return false;
+              }
+            }
+            return true;
+          }
+
+          final count = metrics.length;
+          const sideChromeWidth = 34.0 + 12.0 + 18.0;
+          final canKeepSideBySide = count > 0 &&
+              box.maxWidth.isFinite &&
+              box.maxWidth > sideChromeWidth &&
+              fitsColumns(box.maxWidth - sideChromeWidth, count, 10);
+
+          if (canKeepSideBySide) {
+            return Row(
               children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.5,
-                    color: onSurface.withValues(alpha: 0.52),
+                IosSquircleIcon(icon: icon, color: iconColor, size: 34, soft: true),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, softWrap: true, style: titleStyle),
+                      const SizedBox(height: 4),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (int i = 0; i < metrics.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 10),
+                            Expanded(child: buildMetricColumn(metrics[i])),
+                          ],
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 4),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: onSurface.withValues(alpha: 0.45),
+                ),
+              ],
+            );
+          }
+
+          int cols = 1;
+          for (int candidate = count.clamp(1, 3); candidate >= 2; candidate--) {
+            if (fitsColumns(box.maxWidth, candidate, 12)) {
+              cols = candidate;
+              break;
+            }
+          }
+
+          final rows = <Widget>[];
+          for (int i = 0; i < metrics.length; i += cols) {
+            final rowItems = metrics.sublist(
+              i,
+              (i + cols) > metrics.length ? metrics.length : i + cols,
+            );
+            if (rows.isNotEmpty) rows.add(const SizedBox(height: 10));
+            if (cols == 1 || rowItems.length == 1) {
+              rows.add(buildMetricColumn(rowItems.first));
+            } else {
+              rows.add(
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (int i = 0; i < metrics.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 10),
+                    for (int j = 0; j < cols; j++) ...[
+                      if (j > 0) const SizedBox(width: 12),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                metrics[i].value,
-                                style: TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w800,
-                                  color: metrics[i].accentColor,
-                                  letterSpacing: -0.4,
-                                  fontFeatures: const [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                            ),
-                            Text(
-                              metrics[i].caption,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10.8,
-                                color: onSurface.withValues(alpha: 0.58),
-                              ),
-                            ),
-                          ],
-                        ),
+                        child: j < rowItems.length
+                            ? buildMetricColumn(rowItems[j])
+                            : const SizedBox.shrink(),
                       ),
                     ],
                   ],
                 ),
-              ],
-            ),
-          ),
-          Icon(
-            Icons.chevron_right_rounded,
-            size: 18,
-            color: onSurface.withValues(alpha: 0.35),
-          ),
-        ],
+              );
+            }
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  IosSquircleIcon(
+                    icon: icon,
+                    color: iconColor,
+                    size: 30,
+                    iconSize: 16,
+                    soft: true,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(title, softWrap: true, style: titleStyle),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: onSurface.withValues(alpha: 0.45),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ...rows,
+            ],
+          );
+        },
       ),
     );
   }

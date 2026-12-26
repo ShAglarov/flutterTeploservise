@@ -382,6 +382,47 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
     final totalAlerts = _items.fold<int>(0, (s, e) => s + e.activeAlertsCount);
     final totalIncidents = _items.fold<int>(0, (s, e) => s + e.activeIncidentsCount);
 
+    final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14)
+        .clamp(1.0, 2.0);
+    final compactHeader =
+        screenW < 520 || (textScale > 1.25 && screenW < 640);
+    final stackedHeaderTitle = compactHeader && textScale > 1.2;
+    final isErrorState = !_loading && _error != null && _items.isEmpty;
+    final errorSecondaryColor = isDark
+        ? const Color(0xFFC7C7CC)
+        : const Color(0xFF484850);
+
+    final headerTitleBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Сравнение котельных',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.25,
+          ),
+        ),
+        if (isErrorState) const SizedBox(height: 2),
+        Text(
+          _lastLoaded == null
+              ? 'Режимы, КПД, газ, тревоги и заявки'
+              : 'Загружено ${DateFormat('dd.MM.yyyy HH:mm:ss').format(_lastLoaded!)}',
+          key: const ValueKey('cmp_loaded_at'),
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: isErrorState ? 12.5 : 11.5,
+            height: isErrorState ? 1.28 : null,
+            color: isErrorState
+                ? errorSecondaryColor
+                : onSurface.withValues(alpha: 0.6),
+          ),
+        ),
+      ],
+    );
+
     return Scaffold(
       key: const ValueKey('boiler_houses_comparison_screen'),
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -392,83 +433,76 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
               // ── Верхняя стеклянная шапка iOS 27.2.1 ──
               Padding(
                 padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 8),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    IosMapLiquidGlass(
-                      borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-                      onTap: () => Navigator.of(context).pop(),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7.5),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.arrow_back_ios_new_rounded, size: 14, color: onSurface),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Назад',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: onSurface,
+                    Row(
+                      children: [
+                        if (compactHeader)
+                          IosCircleIconButton(
+                            icon: Icons.arrow_back_ios_new_rounded,
+                            tooltip: 'Назад',
+                            onPressed: () => Navigator.of(context).pop(),
+                          )
+                        else
+                          IosMapLiquidGlass(
+                            borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                            onTap: () => Navigator.of(context).pop(),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7.5),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.arrow_back_ios_new_rounded, size: 14, color: onSurface),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Назад',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: onSurface,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 11),
-                    if (screenW >= 480) ...[
-                      IosSquircleIcon(
-                        icon: Icons.compare_arrows_rounded,
-                        color: accent,
-                        size: 34,
-                        iconSize: 18,
-                      ),
-                      const SizedBox(width: 10),
-                    ],
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Сравнение котельных',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.25,
-                            ),
                           ),
-                          Text(
-                            _lastLoaded == null
-                                ? 'Сводка режимов, КПД, расхода газа, тревог и заявок'
-                                : 'Загружено ${DateFormat('dd.MM.yyyy HH:mm:ss').format(_lastLoaded!)}',
-                            key: const ValueKey('cmp_loaded_at'),
-                            maxLines: _lastLoaded != null ? 2 : 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: onSurface.withValues(alpha: 0.6),
+                        if (stackedHeaderTitle)
+                          const Spacer()
+                        else ...[
+                          SizedBox(width: compactHeader ? 10 : 11),
+                          if (!compactHeader) ...[
+                            IosSquircleIcon(
+                              icon: Icons.compare_arrows_rounded,
+                              color: accent,
+                              size: 34,
+                              iconSize: 18,
                             ),
+                            const SizedBox(width: 10),
+                          ],
+                          Expanded(child: headerTitleBlock),
+                        ],
+                        if (screenW >= 620 && !_loading && !_stale) ...[
+                          const SizedBox(width: 8),
+                          IosStatusPill(
+                            showDot: true,
+                            color: onlineCount > 0 ? green : onSurface.withValues(alpha: 0.5),
+                            label: 'Онлайн: $onlineCount / ${_items.length}',
                           ),
                         ],
-                      ),
+                        if (widget.initialItems == null) ...[
+                          const SizedBox(width: 8),
+                          IosCircleIconButton(
+                            icon: Icons.refresh_rounded,
+                            tooltip: 'Обновить сводку',
+                            onPressed: _load,
+                          ),
+                        ],
+                      ],
                     ),
-                    if (screenW >= 620 && !_loading && !_stale) ...[
-                      const SizedBox(width: 8),
-                      IosStatusPill(
-                        showDot: true,
-                        color: onlineCount > 0 ? green : onSurface.withValues(alpha: 0.5),
-                        label: 'Онлайн: $onlineCount / ${_items.length}',
-                      ),
-                    ],
-                    if (widget.initialItems == null) ...[
-                      const SizedBox(width: 8),
-                      IosCircleIconButton(
-                        icon: Icons.refresh_rounded,
-                        tooltip: 'Обновить сводку',
-                        onPressed: _load,
-                      ),
+                    if (stackedHeaderTitle) ...[
+                      const SizedBox(height: 6),
+                      headerTitleBlock,
                     ],
                   ],
                 ),
@@ -499,15 +533,78 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                 child: _loading
                     ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
                     : _error != null && _items.isEmpty
-                        ? IosEmptyState(
-                            icon: Icons.cloud_off_rounded,
-                            iconColor: red,
-                            title: 'Ошибка загрузки',
-                            subtitle: _error,
-                            action: FilledButton.icon(
-                              onPressed: _load,
-                              icon: const Icon(Icons.refresh_rounded, size: 18),
-                              label: const Text('Повторить'),
+                        ? LayoutBuilder(
+                            builder: (context, constraints) =>
+                                SingleChildScrollView(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                                vertical: 20,
+                              ),
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  minHeight: (constraints.maxHeight - 40)
+                                      .clamp(0.0, double.infinity),
+                                ),
+                                child: Center(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 400,
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IosSquircleIcon(
+                                          icon: Icons.cloud_off_rounded,
+                                          color: red,
+                                          size: 58,
+                                          iconSize: 30,
+                                        ),
+                                        const SizedBox(height: 18),
+                                        Text(
+                                          'Ошибка загрузки',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: onSurface,
+                                            fontSize: 19,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: -0.3,
+                                            height: 1.25,
+                                          ),
+                                        ),
+                                        if (_error != null &&
+                                            _error!.isNotEmpty) ...[
+                                          const SizedBox(height: 10),
+                                          Text(
+                                            _error!,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: errorSecondaryColor,
+                                              fontSize: 14,
+                                              height: 1.45,
+                                            ),
+                                          ),
+                                        ],
+                                        const SizedBox(height: 22),
+                                        FilledButton.icon(
+                                          onPressed: _load,
+                                          style: FilledButton.styleFrom(
+                                            minimumSize: const Size(148, 46),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 20,
+                                              vertical: 12,
+                                            ),
+                                          ),
+                                          icon: const Icon(
+                                            Icons.refresh_rounded,
+                                            size: 18,
+                                          ),
+                                          label: const Text('Повторить'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           )
                         : RefreshIndicator(
@@ -575,24 +672,33 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                                             onChanged: (v) => setState(() => _query = v),
                                           ),
                                           const SizedBox(height: 8),
-                                          Row(
-                                            children: [
-                                              Expanded(
-                                                child: SingleChildScrollView(
-                                                  scrollDirection: Axis.horizontal,
-                                                  physics: const BouncingScrollPhysics(),
-                                                  child: _buildFilterPills(
-                                                    context,
-                                                    accent,
-                                                    onSurface,
-                                                    isDark,
+                                          if (MediaQuery.sizeOf(context).height < 650)
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: SingleChildScrollView(
+                                                    scrollDirection: Axis.horizontal,
+                                                    physics: const BouncingScrollPhysics(),
+                                                    child: _buildFilterPills(
+                                                      context,
+                                                      accent,
+                                                      onSurface,
+                                                      isDark,
+                                                    ),
                                                   ),
                                                 ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              _buildSortControl(context, onSurface, isDark),
-                                            ],
-                                          ),
+                                                const SizedBox(width: 8),
+                                                _buildSortControl(context, onSurface, isDark),
+                                              ],
+                                            )
+                                          else ...[
+                                            _buildFilterPills(context, accent, onSurface, isDark),
+                                            const SizedBox(height: 8),
+                                            Align(
+                                              alignment: Alignment.centerRight,
+                                              child: _buildSortControl(context, onSurface, isDark),
+                                            ),
+                                          ],
                                         ],
                                       ],
                                     ),
@@ -695,6 +801,23 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
       ),
     ];
 
+    if (!isWide && MediaQuery.sizeOf(context).height < 650) {
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final card in cards) ...[
+                SizedBox(width: 210, child: card),
+                const SizedBox(width: 10),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     if (isWide) {
       return IntrinsicHeight(
         child: Row(
@@ -749,7 +872,8 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
       ('online', _stale ? 'Были онлайн' : 'Онлайн'),
     ];
     return Wrap(
-      runSpacing: 4,
+      spacing: 6,
+      runSpacing: 6,
       children: [
         for (final f in filters) ...[
           GestureDetector(
@@ -784,7 +908,6 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
               ),
             ),
           ),
-          const SizedBox(width: 6),
         ],
       ],
     );
@@ -807,7 +930,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
               key: const ValueKey('cmp_sort_dropdown'),
               value: _sortBy,
               isDense: true,
-              style: TextStyle(
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: onSurface,
@@ -1216,7 +1339,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                       children: [
                         Text(
                           it.source == 'simulator' ? 'Тренажёр · ${it.address}' : it.address,
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 14,
@@ -1425,8 +1548,6 @@ class _SummaryKpiCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11.2,
                     fontWeight: FontWeight.w600,
@@ -1454,8 +1575,6 @@ class _SummaryKpiCard extends StatelessWidget {
           const SizedBox(height: 2),
           Text(
             sub,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 10.8, color: onSurface.withValues(alpha: 0.54)),
           ),
         ],

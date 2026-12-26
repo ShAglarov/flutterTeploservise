@@ -12,6 +12,7 @@ import 'package:teploservice_flutter/screens/boiler_houses_comparison_screen.dar
 import 'package:teploservice_flutter/screens/digital_twin_pilot_kpi_screen.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_shell_sections.dart';
 import 'package:teploservice_flutter/utils/boiler_thermal_math.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/boiler_digital_twin_canvas.dart';
@@ -189,6 +190,28 @@ class _StubPermissionNotifier extends PermissionStateNotifier {
 }
 
 void main() {
+  testWidgets('Активная вкладка видна при открытии и смене раздела', (t) async {
+    t.view.physicalSize = const Size(320, 568);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    for (final section in [TwinSection.appeals, TwinSection.overview]) {
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: TwinCompactNavBar(
+            active: section,
+            activeAlertsCount: 1,
+            activeIncidentsCount: 2,
+            onSelect: (_) {},
+            onOpenComparison: () {},
+          ),
+        ),
+      ));
+      await t.pumpAndSettle();
+      final tab = find.byKey(ValueKey('twin_nav_${section.name}'));
+      expect(tab.hitTestable(), findsOneWidget);
+    }
+  });
+
   test('TelemetryFormat formats Russian decimals, signed temperatures, and hours', () {
     expect(TelemetryFormat.numRu(61.6), '61,6');
     expect(TelemetryFormat.numRu(4.9, decimals: 2), '4,90');

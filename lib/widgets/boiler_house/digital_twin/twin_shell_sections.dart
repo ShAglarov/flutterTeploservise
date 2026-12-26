@@ -338,7 +338,7 @@ class _NavTile extends StatelessWidget {
 }
 
 /// Горизонтальная капсульная iOS 27.2.1 лента разделов для Mobile / Tablet (`< 960px`).
-class TwinCompactNavBar extends StatelessWidget {
+class TwinCompactNavBar extends StatefulWidget {
   final TwinSection active;
   final int activeAlertsCount;
   final int activeIncidentsCount;
@@ -355,6 +355,34 @@ class TwinCompactNavBar extends StatelessWidget {
   });
 
   @override
+  State<TwinCompactNavBar> createState() => _TwinCompactNavBarState();
+}
+
+class _TwinCompactNavBarState extends State<TwinCompactNavBar> {
+  final _selected = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _revealActive();
+  }
+
+  @override
+  void didUpdateWidget(TwinCompactNavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active != oldWidget.active) _revealActive();
+  }
+
+  void _revealActive() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _selected.currentContext;
+      if (mounted && target != null) {
+        Scrollable.ensureVisible(target, alignment: 0.5);
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final surface = Theme.of(context).colorScheme.surface;
@@ -365,23 +393,24 @@ class TwinCompactNavBar extends StatelessWidget {
     return SizedBox(
       key: const ValueKey('twin_compact_navbar'),
       height: 44,
-      child: ListView(
+      child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        children: [
+        child: Row(children: [
           for (final sec in TwinSection.values) ...[
             Builder(
+              key: sec == widget.active ? _selected : null,
               builder: (_) {
-                final isSelected = sec == active;
+                final isSelected = sec == widget.active;
                 final badge = sec == TwinSection.journal
-                    ? activeAlertsCount
-                    : (sec == TwinSection.appeals ? activeIncidentsCount : 0);
+                    ? widget.activeAlertsCount
+                    : (sec == TwinSection.appeals ? widget.activeIncidentsCount : 0);
                 return GestureDetector(
                   key: ValueKey('twin_nav_${sec.name}'),
                   onTap: () {
                     HapticFeedback.selectionClick();
-                    onSelect(sec);
+                    widget.onSelect(sec);
                   },
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 160),
@@ -459,7 +488,7 @@ class TwinCompactNavBar extends StatelessWidget {
             key: const ValueKey('twin_open_comparison_btn'),
             onTap: () {
               HapticFeedback.selectionClick();
-              onOpenComparison();
+              widget.onOpenComparison();
             },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -486,7 +515,7 @@ class TwinCompactNavBar extends StatelessWidget {
               ),
             ),
           ),
-        ],
+        ]),
       ),
     );
   }
@@ -901,12 +930,15 @@ class _HeroKpiTile extends StatelessWidget {
                   Expanded(
                     child: Text(
                       label,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: onSurface.withValues(alpha: 0.65),
+                        fontSize: 11.5,
+                        height: 1.2,
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFFC7C7CC)
+                            : const Color(0xFF42424C),
                       ),
                     ),
                   ),
@@ -937,7 +969,9 @@ class _HeroKpiTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
-                          color: onSurface.withValues(alpha: 0.58),
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFFD1D1D6)
+                              : const Color(0xFF3E3E48),
                         ),
                       ),
                     ],
@@ -947,11 +981,13 @@ class _HeroKpiTile extends StatelessWidget {
               const SizedBox(height: 3),
               Text(
                 caption,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                softWrap: true,
                 style: TextStyle(
-                  fontSize: 10.5,
-                  color: onSurface.withValues(alpha: 0.54),
+                  fontSize: 11,
+                  height: 1.26,
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFFD1D1D6)
+                      : const Color(0xFF3E3E48),
                 ),
               ),
               if (progress != null) ...[

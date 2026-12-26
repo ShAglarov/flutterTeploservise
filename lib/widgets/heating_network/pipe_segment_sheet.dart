@@ -75,6 +75,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
   int _heatRequest = 0;
   int _incidentRequest = 0;
   static const _uuid = Uuid();
+  static const int _pipeYearMin = 1900;
+  static const int _pipeYearMax = 2100;
 
   late TextEditingController _nameCtrl;
   late TextEditingController _manualLenCtrl;
@@ -823,6 +825,218 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
       return 'Необязательно — состояние, износ %, глубина, стенка, давление, фото';
     }
     return parts.join(' • ');
+  }
+
+  Future<({bool cleared, int? year})?> _showPipeYearPicker({
+    required String title,
+    required int? currentYear,
+    required bool canClear,
+    int? fallbackYear,
+  }) {
+    final nowYear = DateTime.now().year.clamp(_pipeYearMin, _pipeYearMax);
+    final seedYear = (currentYear != null &&
+            currentYear >= _pipeYearMin &&
+            currentYear <= _pipeYearMax)
+        ? currentYear
+        : ((fallbackYear != null &&
+                fallbackYear >= _pipeYearMin &&
+                fallbackYear <= _pipeYearMax)
+            ? fallbackYear
+            : nowYear);
+
+    return showDialog<({bool cleared, int? year})>(
+      context: context,
+      builder: (dialogCtx) {
+        final dialogTheme = Theme.of(dialogCtx);
+        final media = MediaQuery.sizeOf(dialogCtx);
+        final pickerHeight = (media.height * 0.45).clamp(120.0, 280.0);
+        final pickerWidth = (media.width - 72).clamp(220.0, 320.0);
+
+        return AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 12,
+          ),
+          titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+          contentPadding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+          actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          title: Text(
+            title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: dialogTheme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          content: SizedBox(
+            width: pickerWidth,
+            height: pickerHeight,
+            child: YearPicker(
+              firstDate: DateTime(_pipeYearMin),
+              lastDate: DateTime(_pipeYearMax),
+              currentDate: DateTime(nowYear),
+              selectedDate: DateTime(seedYear),
+              onChanged: (date) => Navigator.of(dialogCtx).pop(
+                (cleared: false, year: date.year),
+              ),
+            ),
+          ),
+          actions: [
+            if (canClear)
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(
+                  (cleared: true, year: null),
+                ),
+                child: const Text('Очистить'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text('Отмена'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _pickInstallYear() async {
+    if (!widget.canWrite) return;
+    final raw = _installYearCtrl.text.trim();
+    final result = await _showPipeYearPicker(
+      title: 'Год прокладки',
+      currentYear: int.tryParse(raw),
+      canClear: raw.isNotEmpty,
+      fallbackYear: int.tryParse(_overhaulYearCtrl.text.trim()),
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _installYearCtrl.text = result.cleared ? '' : '${result.year}';
+    });
+  }
+
+  Future<void> _pickOverhaulYear() async {
+    if (!widget.canWrite) return;
+    final raw = _overhaulYearCtrl.text.trim();
+    final result = await _showPipeYearPicker(
+      title: 'Год капремонта',
+      currentYear: int.tryParse(raw),
+      canClear: raw.isNotEmpty,
+      fallbackYear: int.tryParse(_installYearCtrl.text.trim()),
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _overhaulYearCtrl.text = result.cleared ? '' : '${result.year}';
+    });
+  }
+
+  Widget _buildYearPickerField({
+    required Key fieldKey,
+    required TextEditingController controller,
+    required String label,
+    required bool readOnly,
+    required VoidCallback onPick,
+    bool externalLabel = false,
+  }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final mutedColor =
+        isDark ? const Color(0xFFA8A8B0) : const Color(0xFF5A5A64);
+    final field = TextField(
+      key: fieldKey,
+      controller: controller,
+      readOnly: true,
+      onTap: readOnly ? null : onPick,
+      decoration: InputDecoration(
+        labelText: externalLabel ? null : label,
+        hintText: readOnly ? '—' : 'Выберите год',
+        hintStyle: TextStyle(color: mutedColor),
+        floatingLabelBehavior: externalLabel || readOnly
+            ? FloatingLabelBehavior.auto
+            : FloatingLabelBehavior.always,
+        isDense: true,
+        border: const OutlineInputBorder(),
+        suffixIcon: readOnly
+            ? Icon(
+                Icons.calendar_month_rounded,
+                size: 18,
+                color: mutedColor,
+              )
+            : IconButton(
+                tooltip: 'Выбрать год',
+                icon: const Icon(Icons.calendar_month_rounded, size: 19),
+                onPressed: onPick,
+              ),
+      ),
+    );
+    if (!externalLabel) return field;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.82),
+            ),
+          ),
+        ),
+        field,
+      ],
+    );
+  }
+
+  Widget _buildYearOrderHint({required double topPadding}) {
+    final installY = int.tryParse(_installYearCtrl.text.trim());
+    final overhaulY = int.tryParse(_overhaulYearCtrl.text.trim());
+    if (installY == null || overhaulY == null || overhaulY >= installY) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = isDark ? const Color(0xFFFFB340) : const Color(0xFFB25000);
+    return Padding(
+      padding: EdgeInsets.only(top: topPadding),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: isDark ? 0.16 : 0.10),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: accent.withValues(alpha: isDark ? 0.45 : 0.38),
+            width: 0.75,
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(
+                Icons.warning_amber_rounded,
+                size: 16,
+                color: accent,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Перепроверьте годы: капремонт ($overhaulY) раньше года прокладки ($installY).',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.35,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   PipeSegmentModel _buildResultModel() {
@@ -1864,91 +2078,129 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     ],
                     const SizedBox(height: 10),
 
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const _SectionTitle('Трубность'),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final textScale =
+                            MediaQuery.textScalerOf(context).scale(16) / 16;
+                        final isDark = theme.brightness == Brightness.dark;
+                        final stackYear =
+                            constraints.maxWidth < 340 || textScale > 1.2;
+
+                        final pipeCountBlock = Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const _SectionTitle('Трубность'),
+                            Wrap(
+                              spacing: 6,
+                              children: kAllowedPipeCounts.map((cnt) {
+                                return ChoiceChip(
+                                  label: Text('$cnt-тр'),
+                                  selected: _pipeCount == cnt,
+                                  visualDensity: VisualDensity.compact,
+                                  onSelected: readOnly
+                                      ? null
+                                      : (_) => setState(() => _pipeCount = cnt),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                        );
+
+                        final installYearBlock = Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildYearPickerField(
+                              fieldKey: const ValueKey(
+                                'pipe_install_year_field',
+                              ),
+                              controller: _installYearCtrl,
+                              label: 'Год прокладки',
+                              readOnly: readOnly,
+                              onPick: _pickInstallYear,
+                            ),
+                            if (!readOnly) ...[
+                              const SizedBox(height: 4),
                               Wrap(
-                                spacing: 6,
-                                children: kAllowedPipeCounts.map((cnt) {
-                                  return ChoiceChip(
-                                    label: Text('$cnt-тр'),
-                                    selected: _pipeCount == cnt,
-                                    visualDensity: VisualDensity.compact,
-                                    onSelected: readOnly
-                                        ? null
-                                        : (_) => setState(() => _pipeCount = cnt),
+                                spacing: 4,
+                                runSpacing: 4,
+                                children: [
+                                  DateTime.now().year,
+                                  2020,
+                                  2010,
+                                  1995,
+                                ].map((yr) {
+                                  final isCur =
+                                      _installYearCtrl.text.trim() == '$yr';
+                                  return InkWell(
+                                    borderRadius: BorderRadius.circular(6),
+                                    onTap: () => setState(
+                                      () => _installYearCtrl.text = '$yr',
+                                    ),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: isCur
+                                            ? HeatingNetworkPalette.steelPpuPe
+                                                .withValues(alpha: 0.16)
+                                            : theme.colorScheme
+                                                .surfaceContainerHighest
+                                                .withValues(alpha: 0.55),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: isCur
+                                              ? HeatingNetworkPalette
+                                                  .steelPpuPe
+                                                  .withValues(alpha: 0.5)
+                                              : theme.colorScheme.outline
+                                                  .withValues(alpha: 0.25),
+                                          width: 0.75,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '$yr',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: isCur
+                                              ? HeatingNetworkPalette
+                                                  .steelPpuPe
+                                              : (isDark
+                                                  ? const Color(0xFFD1D1D6)
+                                                  : const Color(0xFF3A3A44)),
+                                        ),
+                                      ),
+                                    ),
                                   );
                                 }).toList(),
                               ),
                             ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          ],
+                        );
+
+                        if (stackYear) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              TextField(
-                                controller: _installYearCtrl,
-                                readOnly: readOnly,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Год прокладки',
-                                  hintText: 'Напр. 2020',
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                                onChanged: (_) => setState(() {}),
-                              ),
-                              if (!readOnly) ...[
-                                const SizedBox(height: 4),
-                                Wrap(
-                                  spacing: 4,
-                                  runSpacing: 4,
-                                  children: [DateTime.now().year, 2020, 2010, 1995].map((yr) {
-                                    final isCur = _installYearCtrl.text.trim() == '$yr';
-                                    return InkWell(
-                                      borderRadius: BorderRadius.circular(6),
-                                      onTap: () => setState(() => _installYearCtrl.text = '$yr'),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: isCur
-                                              ? HeatingNetworkPalette.steelPpuPe
-                                                  .withValues(alpha: 0.16)
-                                              : theme.colorScheme.surfaceContainerHighest
-                                                  .withValues(alpha: 0.5),
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: Text(
-                                          '$yr',
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700,
-                                            color: isCur
-                                                ? HeatingNetworkPalette.steelPpuPe
-                                                : theme.colorScheme.onSurface
-                                                    .withValues(alpha: 0.72),
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  }).toList(),
-                                ),
-                              ],
+                              pipeCountBlock,
+                              const SizedBox(height: 12),
+                              installYearBlock,
                             ],
-                          ),
-                        ),
-                      ],
+                          );
+                        }
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: pipeCountBlock),
+                            const SizedBox(width: 12),
+                            Expanded(child: installYearBlock),
+                          ],
+                        );
+                      },
                     ),
+                    _buildYearOrderHint(topPadding: 10),
 
                     const SizedBox(height: 14),
 
@@ -2116,17 +2368,16 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                         style: theme.textTheme.bodySmall,
                       ),
                       children: [
-                        TextField(
+                        const SizedBox(height: 6),
+                        _buildYearPickerField(
+                          fieldKey: const ValueKey('pipe_overhaul_year_field'),
                           controller: _overhaulYearCtrl,
+                          label: 'Год капремонта',
                           readOnly: readOnly,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Год капремонта',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                          onChanged: (_) => setState(() {}),
+                          onPick: _pickOverhaulYear,
+                          externalLabel: true,
                         ),
+                        _buildYearOrderHint(topPadding: 8),
                         const SizedBox(height: 10),
 
                         _SectionTitle('Техническое состояние'),
@@ -2799,19 +3050,60 @@ class _AddInspectionDialogState extends State<_AddInspectionDialog> {
   CorrosionState? _corrosion;
   String? _errorText;
 
+  late String _dateIso;
   late final TextEditingController _dateCtrl;
   late final TextEditingController _pressureCtrl;
   late final TextEditingController _wallCtrl;
   late final TextEditingController _insulCtrl;
   late final TextEditingController _noteCtrl;
 
+  static String _formatIsoToDdMmYyyy(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return '';
+    final parts = text.split('T').first.split('-');
+    if (parts.length == 3 && parts[0].length == 4) {
+      return '${parts[2].padLeft(2, '0')}.${parts[1].padLeft(2, '0')}.${parts[0]}';
+    }
+    return text;
+  }
+
+  static DateTime? _parseIsoDate(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    return DateTime.tryParse(text);
+  }
+
+  Future<void> _pickInspectionDate() async {
+    final firstDate = DateTime(1990);
+    final lastDate = DateTime(2100);
+    DateTime initialDate = _parseIsoDate(_dateIso) ?? DateTime.now();
+    if (initialDate.isBefore(firstDate)) initialDate = firstDate;
+    if (initialDate.isAfter(lastDate)) initialDate = lastDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
+    );
+    if (picked != null && mounted) {
+      final y = picked.year.toString().padLeft(4, '0');
+      final m = picked.month.toString().padLeft(2, '0');
+      final d = picked.day.toString().padLeft(2, '0');
+      setState(() {
+        _dateIso = '$y-$m-$d';
+        _dateCtrl.text = '$d.$m.$y';
+        _errorText = null;
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     final now = DateTime.now();
-    final todayStr =
+    _dateIso =
         '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-    _dateCtrl = TextEditingController(text: todayStr);
+    _dateCtrl = TextEditingController(text: _formatIsoToDdMmYyyy(_dateIso));
     _pressureCtrl = TextEditingController(text: '1.6');
     _wallCtrl = TextEditingController();
     _insulCtrl = TextEditingController();
@@ -2836,7 +3128,13 @@ class _AddInspectionDialogState extends State<_AddInspectionDialog> {
         ? ((parsedResWall / nominalWall) * 100.0).clamp(0.0, 200.0)
         : null;
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final mutedColor =
+        isDark ? const Color(0xFFA8A8B0) : const Color(0xFF5A5A64);
+
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       title: const Text('Добавить проверку (опрессовка / шурфовка)'),
       content: SingleChildScrollView(
         child: Column(
@@ -2856,28 +3154,47 @@ class _AddInspectionDialogState extends State<_AddInspectionDialog> {
               }).toList(),
             ),
             const SizedBox(height: 10),
+            Text(
+              'Дата проверки',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+            const SizedBox(height: 6),
             TextField(
               key: const ValueKey('insp_date_input'),
               controller: _dateCtrl,
+              readOnly: true,
+              onTap: _pickInspectionDate,
               decoration: InputDecoration(
-                labelText: 'Дата проверки (ГГГГ-ММ-ДД)',
+                hintText: 'ДД.ММ.ГГГГ',
+                hintStyle: TextStyle(color: mutedColor),
                 errorText: _errorText,
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.calendar_today_rounded, size: 18),
-                  onPressed: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: DateTime.now(),
-                      firstDate: DateTime(1990),
-                      lastDate: DateTime(2100),
-                    );
-                    if (picked != null && mounted) {
-                      setState(() {
-                        _dateCtrl.text =
-                            '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
-                      });
-                    }
-                  },
+                isDense: true,
+                border: const OutlineInputBorder(),
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_dateIso.isNotEmpty)
+                      IconButton(
+                        key: const ValueKey('insp_date_clear_btn'),
+                        tooltip: 'Очистить дату',
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () => setState(() {
+                          _dateIso = '';
+                          _dateCtrl.text = '';
+                          _errorText = null;
+                        }),
+                      ),
+                    IconButton(
+                      tooltip: 'Выбрать дату',
+                      icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                      onPressed: _pickInspectionDate,
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -2974,7 +3291,7 @@ class _AddInspectionDialogState extends State<_AddInspectionDialog> {
         FilledButton(
           key: const ValueKey('insp_save_btn'),
           onPressed: () {
-            final dateVal = _dateCtrl.text.trim();
+            final dateVal = _dateIso.trim();
             if (dateVal.isEmpty) {
               setState(() => _errorText = 'Укажите дату');
               return;

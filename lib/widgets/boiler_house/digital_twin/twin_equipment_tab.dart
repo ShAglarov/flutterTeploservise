@@ -569,8 +569,8 @@ class _PowerBalanceTile extends StatelessWidget {
             : Colors.black.withValues(alpha: 0.03),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: AppTheme.glassBorder(context).withValues(alpha: 0.7),
-          width: 0.7,
+          color: AppTheme.glassBorder(context),
+          width: 0.75,
         ),
       ),
       child: Row(
@@ -584,7 +584,7 @@ class _PowerBalanceTile extends StatelessWidget {
               children: [
                 Text(
                   label,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.60)),
                 ),
