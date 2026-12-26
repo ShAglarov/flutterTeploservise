@@ -102,7 +102,7 @@ class _RegistryNavigation extends StatelessWidget {
                                     (issueCount ?? 0) > 0) ...[
                                   const SizedBox(width: 5),
                                   Semantics(
-                                    label: 'Открытые вопросы · $issueCount',
+                                    label: 'Открытые замечания · $issueCount',
                                     child: Icon(
                                       Icons.circle,
                                       size: 7,
@@ -343,8 +343,8 @@ class _RegistryGuide extends ConsumerWidget {
                         task(
                           _RegistryTask.issues,
                           Icons.fact_check_outlined,
-                          'Разобрать вопросы по реестру',
-                          'Откройте строку, чтобы увидеть причину и документы по спорной записи.',
+                          'Проверить замечания к данным',
+                          'Программа отмечает пропуски и расхождения. Выберите источник и откройте запись, чтобы увидеть причину и порядок проверки.',
                         ),
                       const Divider(),
                       const Text('Кто видит изменения', style: _strong),
@@ -398,7 +398,7 @@ class _RegistryGuide extends ConsumerWidget {
                                 ? 'Дата не указана'
                                 : _date(entry.value),
                           if (rights.allows('curate'))
-                            'Открытые вопросы': info['open_issues'],
+                            'Открытые замечания': info['open_issues'],
                         }),
                     ],
                   ),

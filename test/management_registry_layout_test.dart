@@ -1068,6 +1068,160 @@ void main() {
     },
   );
 
+  const firstReview = 'ООО «Морской квартал»';
+  const licenseAddress = 'г. Дербент, ул. Лазурная, 14';
+  void reviewFixture(FakeAdapter api) {
+    const word = {
+      'source': 'docx',
+      'category': 'Сводка',
+      'batch': 2,
+      'filename': 'Реестр управляющих организаций Республики Дагестан.docx',
+      'published_at': '2026-12-26T19:57:00Z',
+      'can_open_batch': true,
+      'status': 'open',
+      'age_days': 1,
+    };
+    const excel = {
+      'source': 'gji',
+      'batch': 1,
+      'filename': 'Реестр лицензий Республики Дагестан на 08.12.2026.xlsx',
+      'published_at': '2026-12-26T19:55:00Z',
+      'as_of': '2026-12-08',
+      'can_open_batch': true,
+      'status': 'open',
+      'age_days': 1,
+    };
+    api.on(
+      'GET',
+      '$_prefix/version',
+      (_) => const FakeReply(200, {'revision': 8, 'open_issues': 1490}),
+    );
+    api.on(
+      'GET',
+      '$_prefix/issues',
+      (_) => FakeReply(200, {
+        'revision': 8,
+        'total': 1490,
+        'source_counts': {'gji': 1479, 'docx': 11},
+        'status_counts': {'open': 1490, 'resolved': 0, 'deferred': 0},
+        'category_counts': {
+          'Адрес': 1142,
+          'Срок': 229,
+          'Лицензия': 66,
+          'Разные УК': 28,
+          'Компания': 14,
+          'Сводка': 11,
+        },
+        'items': [
+          {
+            ...word,
+            'id': 2000172,
+            'row': 366,
+            'territory': 'Дербентский район',
+            'company_id': 9,
+            'company_name': firstReview,
+            'details': {'inn': '0000000000'},
+            'message': 'В сводке отсутствуют все три счётчика домов',
+            'summary': {
+              'licensed': null,
+              'temporary': null,
+              'total': null,
+              'area': null,
+            },
+          },
+          {
+            ...word,
+            'id': 2000171,
+            'row': 361,
+            'territory': 'Каспийск',
+            'company_id': 10,
+            'company_name': 'ООО «Светлый двор»',
+            'details': {'inn': '0000000011'},
+            'message': 'Текст вместо числа в графе J',
+            'summary': {
+              'licensed': 5,
+              'temporary': 0,
+              'total': 5,
+              'area': null,
+            },
+          },
+          {
+            ...word,
+            'id': 2000170,
+            'row': 178,
+            'territory': 'Махачкала',
+            'company_id': 12,
+            'company_name': 'МУП «Учебный микрорайон»',
+            'details': {'inn': '0000000022'},
+            'message': 'Сумма двух граф не совпадает с общим количеством домов',
+            'summary': {
+              'licensed': 12,
+              'temporary': 12,
+              'total': 12,
+              'area': 27500,
+            },
+          },
+          for (var i = 0; i < 37; i++)
+            {
+              ...excel,
+              'id': 1001045 - i,
+              'row': 4957 - i,
+              'category': 'Адрес',
+              'address': i == 0
+                  ? licenseAddress
+                  : 'г. Дербент, ул. Учебная, ${i + 1}',
+              'territory': 'Дербент',
+              'company_id': 7,
+              'company_name': 'Учебная УК',
+              'details': {'inn': '0000000033', 'number': 'Л-100'},
+              'message': 'Необходимо проверить лицензию',
+              'license_issue': {
+                'id': 1000864,
+                'row': 4776,
+                'message': 'Проверьте дату и основание прекращения лицензии',
+                'affected_count': 181,
+              },
+            },
+        ],
+      }),
+    );
+  }
+
+  for (final size in [
+    const Size(320, 568),
+    const Size(702, 868),
+    const Size(1360, 950),
+  ]) {
+    testWidgets('Проверки реестра, источник и причина на $size', (t) async {
+      final key = await open(
+        t,
+        size,
+        dark: size.width < 940,
+        scale: size.width == 320 ? 1.3 : 1,
+        configure: reviewFixture,
+      );
+      final suffix = size.width.toInt();
+      await fixture.tap(t, 'На проверке');
+      expect(find.textContaining(firstReview), findsWidgets);
+      expect(find.textContaining('Вопрос №'), findsNothing);
+      await _capture(t, key, 'registry_review_list_$suffix');
+      // Wide screens already show row 366 alongside the list.
+      if (size.width < 940) {
+        await fixture.tap(t, firstReview);
+        expect(
+          find.textContaining('Не указано количество домов'),
+          findsWidgets,
+        );
+      } else {
+        await fixture.tap(t, licenseAddress);
+        expect(find.textContaining('181'), findsWidgets);
+      }
+      expect(find.text('Что проверить'), findsOneWidget);
+      await _capture(t, key, 'registry_review_detail_$suffix');
+      expect(t.takeException(), isNull);
+    });
+  }
+
   const companyName = 'ООО «Учебная управляющая компания»';
   void companyFixture(FakeAdapter api) {
     final row = {

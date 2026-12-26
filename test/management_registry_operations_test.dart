@@ -629,8 +629,15 @@ void main() {
       await tap(t, 'Проверить');
       await tap(t, 'Подтвердить');
       expect(find.byType(Checkbox), findsNothing);
-      await tap(t, 'Лицензия · 1');
-      await tap(t, 'Нужны документы · 1');
+      await t.tap(find.byTooltip('Фильтры'));
+      await t.pumpAndSettle();
+      await tap(t, 'Все типы');
+      await tap(t, 'Сведения о лицензии · 1');
+      await tap(t, 'Применить');
+      await t.tap(find.byTooltip('Состояние проверки'));
+      await t.pumpAndSettle();
+      await t.tap(find.byType(CheckedPopupMenuItem<String>).at(1));
+      await t.pumpAndSettle();
       expect(
         api.requests.last.queryParameters,
         containsPair('status', 'deferred'),

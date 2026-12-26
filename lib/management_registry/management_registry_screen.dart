@@ -31,6 +31,7 @@ part 'registry_imports.dart';
 part 'registry_address_check.dart';
 part 'registry_history.dart';
 part 'registry_curation.dart';
+part 'registry_review.dart';
 part 'registry_monitor.dart';
 part 'registry_workspace.dart';
 part 'registry_city.dart';
@@ -164,7 +165,8 @@ class _WorkspaceState extends ConsumerState<_Workspace>
   bool _restoringCity = false;
   String sort = 'address';
   int days = 30;
-  String category = '', issueState = 'open';
+  String category = '', issueState = 'open', issueSource = '';
+  bool selectingIssues = false;
   bool exporting = false;
   final chosenIssues = <int>{};
   int? chosenRevision;
@@ -182,7 +184,10 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       widget.screen._companyId ??
       widget.screen._importId;
   List<String> get activeFilters => [
-    if (section == _Section.issues && category.isNotEmpty) category,
+    if (section == _Section.issues && category.isNotEmpty)
+      _reviewCategories[category] ?? category,
+    if (section == _Section.issues && issueSource.isNotEmpty)
+      _reviewSource(issueSource),
     if (section == _Section.issues && issueState != 'open')
       _issueStates[issueState]!,
     if (section.directory && knownAt != null)
@@ -255,6 +260,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     debounce?.cancel();
     setState(() {
       section = value;
+      selectingIssues = false;
       chosenIssues.clear();
       if (!states.containsKey(status)) status = null;
       selected = null;
@@ -297,6 +303,8 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       q = search.text.trim();
       category = '';
       issueState = 'open';
+      issueSource = '';
+      selectingIssues = false;
       basis = status = legalForm = knownAt = asOf = null;
       sort = 'address';
       days = 30;
@@ -425,14 +433,23 @@ class _WorkspaceState extends ConsumerState<_Workspace>
 
   Future<void> filters() async {
     if (section == _Section.issues) {
-      final result = await _dialog<(String, String)>(
+      final data = ref.read(registryPageProvider(_listRequest)).value;
+      final result = await _dialog<(String, String, String)>(
         context,
-        _IssueFilters(category, issueState),
+        _IssueFilters(
+          category,
+          issueState,
+          issueSource,
+          _map(data?['category_counts']),
+          _map(data?['source_counts']),
+        ),
       );
       if (mounted && result != null) {
         setState(() {
           category = result.$1;
           issueState = result.$2;
+          issueSource = result.$3;
+          selectingIssues = false;
           offset = 0;
           chosenIssues.clear();
           selected = null;
@@ -556,6 +573,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     if (query.isNotEmpty) 'q': query,
     if (section == _Section.issues) ...{
       if (category.isNotEmpty) 'category': category,
+      if (issueSource.isNotEmpty) 'source': issueSource,
       'status': issueState,
     },
     if (section.directory) ...{
@@ -782,7 +800,9 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                                             wide,
                                           ),
                                         )
-                                      else if (!typing && box.maxHeight >= 600)
+                                      else if (!typing &&
+                                          (box.maxHeight >= 600 ||
+                                              section == _Section.issues))
                                         _hint(context, rights, version, wide),
                                       _toolbar(
                                         permissions,
@@ -859,9 +879,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     bool wide,
   ) {
     final historical = section.directory && (asOf != null || knownAt != null);
-    final open = rights.allows('curate')
-        ? _integer(version?['open_issues'])
-        : null;
+    if (section == _Section.issues) return _reviewIntro(context);
     final hint = historical
         ? 'Вы смотрите архив. Вернитесь к текущим данным, чтобы увидеть последние изменения.'
         : switch (section) {
@@ -877,10 +895,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
               'Выберите новый файл или откройте начатую загрузку, чтобы продолжить проверку.',
             _Section.imports =>
               'Откройте загрузку, чтобы посмотреть результат проверки файла.',
-            _Section.issues => [
-              if (open != null) 'Открытых вопросов — $open.',
-              'Выберите запись, чтобы узнать причину и проверить документы.',
-            ].join(' '),
+            _Section.issues => '',
           };
     return Padding(
       padding: EdgeInsets.fromLTRB(5, wide ? 12 : 4, 5, 3),
@@ -922,7 +937,13 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       child: LayoutBuilder(
         builder: (context, box) {
           final space = box.maxWidth / scale;
-          final labels = space >= (canAdd ? 805 : 690);
+          final labels =
+              space >=
+              (canAdd
+                  ? 805
+                  : section == _Section.issues
+                  ? 580
+                  : 690);
           final inlineAction = space >= (canAdd ? 655 : 530);
           final small = space < 460;
           final action = canAdd
@@ -1053,7 +1074,9 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                         _Section.imports =>
                           small ? 'Найти файл' : 'Файл или территория',
                         _Section.issues =>
-                          small ? 'Адрес или ИНН' : 'Вопрос, адрес или ИНН',
+                          small
+                              ? 'УК или адрес'
+                              : 'УК, адрес, ИНН, лицензия или строка',
                       },
                     ),
                   ),
@@ -1127,18 +1150,29 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     );
   }
 
+  RegistryRequest get _listRequest => registryRequest(section.route, {
+    'limit': limit,
+    'offset': offset,
+    ..._parameters(q),
+  });
+
+  void _reviewBy({String? source, String? status}) => setState(() {
+    issueSource = source ?? issueSource;
+    issueState = status ?? issueState;
+    offset = 0;
+    selected = null;
+    selectingIssues = false;
+    chosenIssues.clear();
+  });
+
   Widget _results(RegistryAccess rights, bool wide, int? revision) {
-    final request = registryRequest(section.route, {
-      'limit': limit,
-      'offset': offset,
-      ..._parameters(q),
-    });
+    final request = _listRequest;
     return _Load(
       request: request,
       builder: (response) {
         final rows = _items(response['items']);
         final total = _integer(response['total']) ?? rows.length;
-        if (rows.isEmpty) {
+        if (rows.isEmpty && (section != _Section.issues || offset > 0)) {
           final inCity = section.directory && territory != null;
           final filtered =
               q.isNotEmpty ||
@@ -1151,7 +1185,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     _Section.houses => 'Домов пока нет',
                     _Section.organizations => 'Организаций пока нет',
                     _Section.imports => 'Загрузок пока нет',
-                    _Section.issues => 'Открытых вопросов нет',
+                    _Section.issues => 'Нет открытых замечаний',
                   },
             inCity
                 ? (mine && local
@@ -1169,7 +1203,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     _Section.imports =>
                       'Здесь появятся доступные вам загрузки и результаты их проверки.',
                     _Section.issues =>
-                      'Все открытые вопросы разобраны. Закрытые можно найти через фильтры.',
+                      'Закрытые замечания можно найти через фильтры.',
                     _ => 'Записи появятся после публикации реестра.',
                   },
             icon: filtered || inCity ? Icons.search_off_rounded : section.icon,
@@ -1197,12 +1231,14 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                 : null,
           );
         }
-        final item = rows.firstWhere(
-          (r) => r['id'] == selected,
-          orElse: () => rows.first,
-        );
+        final item = rows.isEmpty
+            ? <String, dynamic>{}
+            : rows.firstWhere(
+                (r) => r['id'] == selected,
+                orElse: () => rows.first,
+              );
         final current = _integer(response['revision']) ?? revision;
-        final categories = _map(response['category_counts']);
+        final sources = _map(response['source_counts']);
         final stages = _map(response['status_counts']);
         final curate =
             section == _Section.issues &&
@@ -1210,147 +1246,166 @@ class _WorkspaceState extends ConsumerState<_Workspace>
             rights.canPublish &&
             rights.allows('curate');
         final group = [
-          if (curate && chosenRevision == current)
+          if (curate && selectingIssues && chosenRevision == current)
             for (final r in rows)
               if (chosenIssues.contains(r['id']) && _canGroup(r, rights)) r,
         ];
+        final bar =
+            section == _Section.issues &&
+            MediaQuery.viewInsetsOf(context).bottom == 0 &&
+            MediaQuery.sizeOf(context).height >= 440;
+        final pager = rows.isEmpty
+            ? null
+            : _Pager(
+                total: total,
+                offset: offset,
+                limit: limit,
+                label: section == _Section.issues ? 'Замечаний' : section.title,
+                onPage: (next) => setState(() {
+                  offset = next;
+                  selected = null;
+                  chosenIssues.clear();
+                }),
+              );
         final list = IosGlassCard(
           child: Column(
             children: [
-              if (section == _Section.issues &&
-                  (categories.isNotEmpty || stages.isNotEmpty) &&
-                  MediaQuery.viewInsetsOf(context).bottom == 0 &&
-                  MediaQuery.sizeOf(context).height >= 540)
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final entry in [
-                        ...stages.entries,
-                        ...categories.entries,
-                      ])
-                        Padding(
-                          padding: const EdgeInsets.only(left: 8),
-                          child: ChoiceChip(
-                            label: Text(
-                              '${_issueStates[entry.key] ?? entry.key} · ${entry.value}',
-                            ),
-                            selected:
-                                issueState == entry.key ||
-                                category == entry.key,
-                            onSelected: (v) => setState(() {
-                              if (_issueStates.containsKey(entry.key)) {
-                                issueState = v ? entry.key : 'all';
-                              } else {
-                                category = v ? entry.key : '';
-                              }
-                              offset = 0;
-                              selected = null;
-                              chosenIssues.clear();
-                            }),
-                          ),
-                        ),
-                    ],
-                  ),
+              if (bar)
+                _ReviewFiltersBar(
+                  pager: pager,
+                  sources: sources,
+                  stages: stages,
+                  status: issueState,
+                  source: issueSource,
+                  selectSource: (v) => _reviewBy(source: v),
+                  selectStatus: (v) => _reviewBy(status: v),
+                  selecting: selectingIssues,
+                  onGroup:
+                      curate &&
+                          (selectingIssues ||
+                              rows.any((r) => _canGroup(r, rights)))
+                      ? () => setState(() {
+                          chosenIssues.clear();
+                          selectingIssues = !selectingIssues;
+                        })
+                      : null,
                 ),
               if (group.isNotEmpty)
                 _GroupAction(
                   rows: group,
                   rights: rights,
                   revision: current!,
-                  clear: () => setState(chosenIssues.clear),
+                  clear: () => setState(() {
+                    chosenIssues.clear();
+                    selectingIssues = false;
+                  }),
                 ),
-              _Pager(
-                total: total,
-                offset: offset,
-                limit: limit,
-                label: section.title,
-                onPage: (next) => setState(() {
-                  offset = next;
-                  selected = null;
-                  chosenIssues.clear();
-                }),
-              ),
+              if (!bar && pager != null) pager,
               const Divider(height: 1),
               Expanded(
-                child: ListView.separated(
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  key: PageStorageKey(request),
-                  itemCount: rows.length,
-                  separatorBuilder: (_, _) =>
-                      const Divider(height: 1, indent: 16),
-                  itemBuilder: (context, index) {
-                    final row = rows[index];
-                    final id = _integer(row['id'])!;
-                    final card = _RegistryRow(
-                      territory: section == _Section.organizations
-                          ? territory
-                          : null,
-                      canSeeLocal: local,
-                      section: section,
-                      row: row,
-                      selected: wide && item['id'] == id,
-                      onTap: () {
-                        if (wide) {
-                          setState(() => selected = id);
-                          return;
-                        }
-                        if (section == _Section.issues) {
-                          _issuePage(context, row, rights, current);
-                        } else {
-                          _open(
-                            context,
-                            houseId: section == _Section.houses ? id : null,
-                            companyId: section == _Section.organizations
-                                ? id
-                                : null,
-                            importId: section == _Section.imports ? id : null,
-                            territory: section.directory ? territory : null,
-                            asOf: section.directory ? asOf : null,
-                            knownAt: section.directory ? knownAt : null,
-                          );
-                        }
-                      },
-                    );
-                    if (!curate || !_canGroup(row, rights)) return card;
-                    final homogeneous =
-                        group.isEmpty || _groupOf(group.first) == _groupOf(row);
-                    return Row(
-                      children: [
-                        Tooltip(
-                          message: homogeneous
-                              ? 'Выбрать вопрос № $id'
-                              : 'Выберите ту же категорию, источник и территорию',
-                          child: Checkbox(
-                            value:
-                                chosenRevision == current &&
-                                chosenIssues.contains(id),
-                            onChanged: !homogeneous
-                                ? null
-                                : (v) => setState(() {
-                                    if (chosenRevision != current) {
-                                      chosenIssues.clear();
-                                    }
-                                    chosenRevision = current;
-                                    if (v == true) {
-                                      chosenIssues.add(id);
-                                    } else {
-                                      chosenIssues.remove(id);
-                                    }
-                                  }),
-                          ),
+                child: rows.isEmpty
+                    ? _empty(
+                        q.isEmpty &&
+                                category.isEmpty &&
+                                issueSource.isEmpty &&
+                                issueState == 'open'
+                            ? 'Нет открытых замечаний'
+                            : 'Нет замечаний по этим условиям',
+                        'Выберите другой источник или состояние проверки.',
+                        action: OutlinedButton(
+                          onPressed: () => _startOver(),
+                          child: const Text('Сбросить поиск и фильтры'),
                         ),
-                        Expanded(child: card),
-                      ],
-                    );
-                  },
-                ),
+                      )
+                    : ListView.separated(
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        key: PageStorageKey(request),
+                        itemCount: rows.length,
+                        separatorBuilder: (_, _) =>
+                            const Divider(height: 1, indent: 16),
+                        itemBuilder: (context, index) {
+                          final row = rows[index];
+                          final id = _integer(row['id'])!;
+                          final card = _RegistryRow(
+                            territory: section == _Section.organizations
+                                ? territory
+                                : null,
+                            canSeeLocal: local,
+                            section: section,
+                            row: row,
+                            selected: wide && item['id'] == id,
+                            onTap: () {
+                              if (wide) {
+                                setState(() => selected = id);
+                                return;
+                              }
+                              if (section == _Section.issues) {
+                                _issuePage(context, row, rights, current);
+                              } else {
+                                _open(
+                                  context,
+                                  houseId: section == _Section.houses
+                                      ? id
+                                      : null,
+                                  companyId: section == _Section.organizations
+                                      ? id
+                                      : null,
+                                  importId: section == _Section.imports
+                                      ? id
+                                      : null,
+                                  territory: section.directory
+                                      ? territory
+                                      : null,
+                                  asOf: section.directory ? asOf : null,
+                                  knownAt: section.directory ? knownAt : null,
+                                );
+                              }
+                            },
+                          );
+                          if (!curate ||
+                              !selectingIssues ||
+                              !_canGroup(row, rights)) {
+                            return card;
+                          }
+                          final homogeneous =
+                              group.isEmpty ||
+                              _groupOf(group.first) == _groupOf(row);
+                          return Row(
+                            children: [
+                              Tooltip(
+                                message: homogeneous
+                                    ? 'Выбрать замечание № $id'
+                                    : 'Выберите ту же категорию, источник и территорию',
+                                child: Checkbox(
+                                  value:
+                                      chosenRevision == current &&
+                                      chosenIssues.contains(id),
+                                  onChanged: !homogeneous
+                                      ? null
+                                      : (v) => setState(() {
+                                          if (chosenRevision != current) {
+                                            chosenIssues.clear();
+                                          }
+                                          chosenRevision = current;
+                                          if (v == true) {
+                                            chosenIssues.add(id);
+                                          } else {
+                                            chosenIssues.remove(id);
+                                          }
+                                        }),
+                                ),
+                              ),
+                              Expanded(child: card),
+                            ],
+                          );
+                        },
+                      ),
               ),
             ],
           ),
         );
-        if (!wide) return list;
+        if (!wide || rows.isEmpty) return list;
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

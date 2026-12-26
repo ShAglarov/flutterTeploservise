@@ -283,40 +283,42 @@ class _RegistryRow extends StatelessWidget {
     ];
   }
 
-  List<Widget> _issue(BuildContext context) => [
-    _rowMeta(
-      context,
-      _cardLine([
-        _text(row['category']),
-        _text(row['message']),
-        if (row['age_days'] != null) 'В очереди, дней · ${row['age_days']}',
-      ]),
-    ),
-    const SizedBox(height: 6),
-    Wrap(
-      spacing: 6,
-      runSpacing: 5,
-      children: [
-        if (row['assigned'] == true)
-          _badge(
-            row['mine'] == true ? 'У меня в работе' : 'У куратора',
-            Colors.teal,
-          ),
-        if (row['status'] != null && row['status'] != 'open')
-          _badge(
-            row['status'] == 'resolved' ? 'Закрыт' : 'Нужны документы',
-            AppTheme.accent(context),
-          ),
-        _badge(
-          _cardLine([
-            _source(row['source']),
-            if (row['row'] != null) 'Строка ${row['row']}',
-          ]),
-          AppTheme.orange(context),
+  List<Widget> _issue(BuildContext context) {
+    final review = _Review(row);
+    final linked = review.parent['row'];
+    return [
+      if (review.contextLine.isNotEmpty) _rowMeta(context, review.contextLine),
+      const SizedBox(height: 6),
+      Text(
+        review.reason,
+        style: const TextStyle(
+          fontSize: 14,
+          height: 1.35,
+          fontWeight: FontWeight.w500,
         ),
-      ],
-    ),
-  ];
+      ),
+      if (linked != null)
+        _rowMeta(context, 'Начало раздела лицензии в Excel · строка $linked'),
+      const SizedBox(height: 7),
+      Wrap(
+        spacing: 6,
+        runSpacing: 5,
+        children: [
+          if (row['assigned'] == true)
+            _badge(
+              row['mine'] == true ? 'У меня в работе' : 'У другого куратора',
+              Colors.teal,
+            ),
+          if (row['status'] != null && row['status'] != 'open')
+            _badge(
+              row['status'] == 'resolved' ? 'Закрыто' : 'Нужны документы',
+              AppTheme.accent(context),
+            ),
+          _badge(review.origin, _accentText(context)),
+        ],
+      ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -334,8 +336,8 @@ class _RegistryRow extends StatelessWidget {
         'Открыть загрузку',
       ),
       _Section.issues => (
-        _text(row['address'], 'Вопрос № ${row['id']}'),
-        'Открыть вопрос',
+        _Review(row).title,
+        'Открыть причину и порядок проверки',
       ),
     };
     final accent = AppTheme.accent(context);

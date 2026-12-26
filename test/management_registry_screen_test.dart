@@ -477,7 +477,7 @@ void main() {
         );
       await mount(t, api);
       await tap(t, 'На проверке');
-      await tap(t, 'Закрыть без назначения');
+      await tap(t, 'Закрыть с пояснением');
       await t.enterText(find.byType(TextFormField).last, 'Итог проверен');
       await tap(t, 'Проверить');
       await tap(t, 'Подтвердить');

@@ -4,21 +4,31 @@ const _issueStates = {
   'open': 'Открытые',
   'deferred': 'Нужны документы',
   'resolved': 'Закрытые',
-  'all': 'Все вопросы',
+  'all': 'Все состояния',
 };
 
 class _IssueFilters extends StatefulWidget {
-  const _IssueFilters(this.category, this.status);
+  const _IssueFilters(
+    this.category,
+    this.status,
+    this.source,
+    this.categories,
+    this.sources,
+  );
+  final String source;
+  final RegistryData categories, sources;
   final String category, status;
   @override
   State<_IssueFilters> createState() => _IssueFiltersState();
 }
 
 class _IssueFiltersState extends State<_IssueFilters> {
-  late String category = widget.category, status = widget.status;
+  late String category = widget.category,
+      status = widget.status,
+      source = widget.source;
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Отбор вопросов'),
+    title: const Text('Фильтры замечаний'),
     content: SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -29,17 +39,40 @@ class _IssueFiltersState extends State<_IssueFilters> {
             _issueStates,
             (v) => setState(() => status = v),
           ),
-          _dropdown('Категория', category, const {
-            '': 'Все категории',
-            'Компания': 'Компания',
-            'Лицензия': 'Лицензия',
-            'Адрес': 'Адрес',
-            'Срок': 'Срок',
-            'Разные УК': 'Разные УК',
-            'Разные основания': 'Разные основания',
-            'Пропала строка': 'Пропала строка',
-            'Сводка': 'Сводка не сходится',
-          }, (v) => setState(() => category = v)),
+          _dropdown(
+            'Источник',
+            source,
+            {
+              '': 'Все источники',
+              for (final k in {
+                ..._reviewSources.keys,
+                ...widget.sources.keys,
+                if (source.isNotEmpty) source,
+              })
+                k: _reviewSource(k),
+            },
+            (v) => setState(() => source = v),
+            multiline: true,
+          ),
+          _dropdown(
+            'Тип записи',
+            category,
+            {
+              '': 'Все типы',
+              for (final k in {
+                ..._reviewCategories.keys,
+                ...widget.categories.keys,
+                if (category.isNotEmpty) category,
+              })
+                k: _cardLine([
+                  _reviewCategories[k] ?? k,
+                  if (source == widget.source && status == widget.status)
+                    _text(widget.categories[k]),
+                ]),
+            },
+            (v) => setState(() => category = v),
+            multiline: true,
+          ),
         ],
       ),
     ),
@@ -49,11 +82,11 @@ class _IssueFiltersState extends State<_IssueFilters> {
         child: const Text('Отмена'),
       ),
       TextButton(
-        onPressed: () => Navigator.pop(context, ('', 'open')),
+        onPressed: () => Navigator.pop(context, ('', 'open', '')),
         child: const Text('Сбросить'),
       ),
       FilledButton(
-        onPressed: () => Navigator.pop(context, (category, status)),
+        onPressed: () => Navigator.pop(context, (category, status, source)),
         child: const Text('Применить'),
       ),
     ],
@@ -97,7 +130,7 @@ class _GroupAction extends StatelessWidget {
             final ok = await _dialog<bool>(
               context,
               _TextCommand(
-                title: 'Закрыть вопросы · ${rows.length}',
+                title: 'Закрыть замечания · ${rows.length}',
                 route: '/issues/resolve-group',
                 rights: rights,
                 revision: revision,
@@ -108,10 +141,10 @@ class _GroupAction extends StatelessWidget {
             );
             if (ok == true && context.mounted) {
               clear();
-              _toast(context, 'Закрыто вопросов · ${rows.length}');
+              _toast(context, 'Закрыто замечаний · ${rows.length}');
             }
           },
-          child: const Text('Закрыть с пояснением'),
+          child: const Text('Закрыть выбранные'),
         ),
       ),
       IconButton(
@@ -139,13 +172,12 @@ Widget _chosenRows(BuildContext context, List<RegistryData> group) => Column(
       const Divider(),
       Text(
         [
-          '№ ${item['id']}',
+          _Review(item).title,
           if (item['row'] != null) 'строка ${item['row']}',
-          _text(item['address']),
         ].where((s) => s.isNotEmpty).join(' · '),
         style: _muted(context),
       ),
-      Text(_text(item['message'])),
+      Text(_Review(item).reason),
     ],
     _gap,
   ],
@@ -180,7 +212,12 @@ class _IssueClaimState extends ConsumerState<_IssueClaim> {
       );
       if (!mounted) return;
       refreshRegistry(ref);
-      _toast(context, claim ? 'Вопрос принят в работу' : 'Вопрос освобождён');
+      _toast(
+        context,
+        claim
+            ? 'Проверка закреплена за вами'
+            : 'Проверка доступна другим кураторам',
+      );
       if (widget.standalone) Navigator.pop(context);
     } catch (e) {
       if (!mounted) return;

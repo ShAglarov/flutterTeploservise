@@ -370,13 +370,16 @@ void main() {
         );
       await fixture.mount(t, api);
       await fixture.tap(t, 'На проверке');
+      expect(find.byType(Checkbox), findsNothing);
+      await t.tap(find.byTooltip('Выбрать несколько'));
+      await t.pumpAndSettle();
       expect(find.byType(Checkbox), findsNWidgets(3));
-      await t.tap(find.byTooltip('Выбрать вопрос № 1'));
+      await t.tap(find.byTooltip('Выбрать замечание № 1'));
       await t.pumpAndSettle();
       expect(t.widget<Checkbox>(find.byType(Checkbox).last).onChanged, isNull);
-      await t.tap(find.byTooltip('Выбрать вопрос № 2'));
+      await t.tap(find.byTooltip('Выбрать замечание № 2'));
       await t.pumpAndSettle();
-      await fixture.tap(t, 'Закрыть с пояснением');
+      await fixture.tap(t, 'Закрыть выбранные');
       await t.enterText(
         find.byType(TextFormField).last,
         'Проверено по выписке',
@@ -410,7 +413,7 @@ void main() {
       await fixture.tap(t, 'На проверке');
       expect(find.byType(Checkbox), findsNothing);
       expect(find.text('Взять в работу'), findsNothing);
-      expect(find.text('Закрыть без назначения'), findsNothing);
+      expect(find.text('Закрыть с пояснением'), findsNothing);
     },
   );
 }
