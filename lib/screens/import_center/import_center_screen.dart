@@ -2107,7 +2107,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   ),
                 ],
               ],
-              const SizedBox(height: 18),
+              const SizedBox(height: 12),
               _actionButtons(cs, accent),
             ],
           ),
@@ -2269,7 +2269,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       );
       return IosGlassCard(
         tintColor: accent,
-        padding: const EdgeInsets.all(13),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
         child: LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth >= 520) {
@@ -2344,7 +2344,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       );
       return IosGlassCard(
         tintColor: accent,
-        padding: const EdgeInsets.all(13),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
         child: LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth >= 520) {
@@ -2847,7 +2847,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
             ),
           ],
           Divider(
-            height: 16,
+            height: 12,
             thickness: 0.75,
             color: AppTheme.glassBorder(context),
           ),
