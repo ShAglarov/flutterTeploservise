@@ -315,10 +315,13 @@ void main() {
           'linked_gis_number': 'Xyx06488',
           'link_blocked_reason': reason,
           'can_confirm_same_house': true,
+          'merged_count': 1,
         },
       );
       expect(find.text('Привязка недоступна'), findsNothing);
+      expect(find.textContaining('Варианты адреса объединены'), findsNothing);
       await fixture.tap(t, 'Это один дом');
+      expect(find.textContaining('Варианты адреса объединены'), findsNothing);
       expect(find.text(reason), findsOneWidget);
       expect(find.textContaining('сохранятся обе карточки'), findsOneWidget);
       expect(find.textContaining('Снять связь'), findsOneWidget);

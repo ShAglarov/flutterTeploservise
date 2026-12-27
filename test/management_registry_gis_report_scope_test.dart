@@ -17,6 +17,7 @@ const _unconfirmed = <String, dynamic>{
   'gis_company_name': 'УК Нур Плюс',
   'gis_ogrn': '1220500005197',
   'gis_source': 'export',
+  'gis_imported_on': '2026-12-21',
   'territory': _city,
   'status': 'gis_unconfirmed',
   'link_status': 'manual',
@@ -167,6 +168,10 @@ void main() {
         findsOneWidget,
       );
       await gis.tap(t, find.byKey(const Key('gis-filter-gis_unconfirmed')));
+      expect(
+        find.textContaining('Полная выгрузка МКД загружена 21.12.2026'),
+        findsOneWidget,
+      );
       await gis.tap(t, find.byKey(const Key('gis-location-421')));
       expect(find.text('УК Нур Плюс'), findsWidgets);
       expect(

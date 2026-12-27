@@ -834,13 +834,15 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
 
   Widget _summary(BuildContext context, bool offline) {
     final theme = Theme.of(context);
-    final datedRows = _items
+    // Older GIS observations on unrelated cards must not date a filtered export.
+    final visible = _selection.shown > 0 ? _selection.rows : _items;
+    final datedRows = visible
         .map((r) => _text(r['gis_date']))
         .where((v) => v.isNotEmpty)
         .toList();
     final dates = datedRows.toSet().toList()..sort();
     final fullImports =
-        _items
+        visible
             .where((r) => r['gis_source'] == 'export')
             .map((r) => _text(r['gis_imported_on']))
             .where((v) => v.isNotEmpty)
@@ -859,8 +861,8 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       1 => 'Сведения ГИС на ${_day(dates.first)}',
       _ => 'Сведения ГИС с ${_day(dates.first)} по ${_day(dates.last)}',
     };
-    final period = datedRows.isNotEmpty && datedRows.length < _items.length
-        ? '$range · дата известна для ${datedRows.length} из ${_items.length} домов'
+    final period = datedRows.isNotEmpty && datedRows.length < visible.length
+        ? '$range · дата известна для ${datedRows.length} из ${visible.length} домов'
         : range;
     final compact = MediaQuery.sizeOf(context).width < 620;
     final hideChecks = compact || _hasRegistry;
@@ -924,12 +926,15 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             child: FilledButton.tonalIcon(
               key: const Key('gis-filter-gis_unconfirmed'),
               style: FilledButton.styleFrom(
-                backgroundColor: _showUnconfirmed
-                    ? theme.colorScheme.tertiary
-                    : theme.colorScheme.tertiaryContainer,
-                foregroundColor: _showUnconfirmed
-                    ? theme.colorScheme.onTertiary
-                    : theme.colorScheme.onTertiaryContainer,
+                backgroundColor: AppTheme.orange(
+                  context,
+                ).withAlpha(_showUnconfirmed ? 46 : 20),
+                foregroundColor: theme.colorScheme.onSurface,
+                side: BorderSide(
+                  color: AppTheme.orange(
+                    context,
+                  ).withAlpha(_showUnconfirmed ? 190 : 90),
+                ),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
                   vertical: 12,

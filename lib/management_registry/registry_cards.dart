@@ -563,11 +563,7 @@ class RegistryGisCard extends ConsumerWidget {
             RegistryGisCandidate.available(gis));
     final placed = status == 'match';
     final issue = const {'absent', 'missing', 'mismatch'}.contains(status);
-    final foreground = issue
-        ? colors.onErrorContainer
-        : unconfirmed
-        ? colors.onTertiaryContainer
-        : colors.onSurface;
+    final foreground = issue ? colors.onErrorContainer : colors.onSurface;
     final reason = matched
         ? assignmentReason(gis)
         : _text(gis['reason'], switch (status) {
@@ -624,8 +620,11 @@ class RegistryGisCard extends ConsumerWidget {
           color: issue
               ? colors.errorContainer
               : unconfirmed
-              ? colors.tertiaryContainer
+              ? AppTheme.orange(context).withAlpha(22)
               : colors.surfaceContainerHigh,
+          border: unconfirmed
+              ? Border.all(color: AppTheme.orange(context).withAlpha(90))
+              : null,
           borderRadius: BorderRadius.circular(12),
         ),
         child: DefaultTextStyle(
@@ -643,7 +642,11 @@ class RegistryGisCard extends ConsumerWidget {
                         : placed
                         ? Icons.check_circle_outline
                         : Icons.info_outline,
-                    color: placed ? AppTheme.green(context) : foreground,
+                    color: placed
+                        ? AppTheme.green(context)
+                        : unconfirmed
+                        ? AppTheme.orange(context)
+                        : foreground,
                     size: 20,
                   ),
                   const SizedBox(width: 6),

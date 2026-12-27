@@ -8,6 +8,7 @@ import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/permission_service.dart';
+import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import 'management_registry_screen.dart';
@@ -687,13 +688,14 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
       margin: const EdgeInsets.symmetric(vertical: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: colors.tertiaryContainer,
+        color: AppTheme.orange(context).withAlpha(19),
+        border: Border.all(color: AppTheme.orange(context).withAlpha(100)),
         borderRadius: BorderRadius.circular(12),
       ),
       child: DefaultTextStyle(
         style: Theme.of(
           context,
-        ).textTheme.bodyMedium!.copyWith(color: colors.onTertiaryContainer),
+        ).textTheme.bodyMedium!.copyWith(color: colors.onSurface),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -707,7 +709,12 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
               _mayConfirmSameHouse(row)
                   ? 'Нужно ваше подтверждение'
                   : 'Привязка недоступна',
-              style: const TextStyle(fontWeight: FontWeight.w700),
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? AppTheme.orange(context)
+                    : colors.onSurface,
+              ),
             ),
             Text(_blocked(row)),
             if (row['linked_gis_number'] is String &&
@@ -717,6 +724,7 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
               const Text(
                 'Если вы уверены, что это один дом, подтвердите связь вручную. Обе карточки сохранятся.',
               ),
+              const SizedBox(height: 8),
               FilledButton.icon(
                 onPressed: version == null
                     ? null
@@ -731,6 +739,9 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
               ),
             ],
             OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: colors.onSurface,
+              ),
               onPressed: () => _openLinked(row),
               icon: const Icon(Icons.open_in_new, size: 18),
               label: Text(
@@ -752,8 +763,8 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
     if (row['territory'] is String &&
         !row['address'].toString().contains(row['territory'] as String))
       row['territory'],
-    row['match_reason'],
-    if ((row['merged_count'] as int? ?? 0) > 0)
+    if (!_mayConfirmSameHouse(row)) row['match_reason'],
+    if (!_mayConfirmSameHouse(row) && (row['merged_count'] as int? ?? 0) > 0)
       'Варианты адреса объединены. История УК сохранена.',
     if (!addressOnly && row['status'] == 'conflict')
       'В реестре указаны разные УК. Нужна проверка.'
@@ -797,13 +808,14 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: colors.secondaryContainer,
+        color: AppTheme.green(context).withAlpha(23),
+        border: Border.all(color: AppTheme.green(context).withAlpha(88)),
         borderRadius: BorderRadius.circular(12),
       ),
       child: DefaultTextStyle(
         style: Theme.of(
           context,
-        ).textTheme.bodyMedium!.copyWith(color: colors.onSecondaryContainer),
+        ).textTheme.bodyMedium!.copyWith(color: colors.onSurface),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
