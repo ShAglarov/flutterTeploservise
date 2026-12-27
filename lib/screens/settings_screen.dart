@@ -16,6 +16,8 @@ import '../providers/app_update_provider.dart';
 import '../providers/auth_providers.dart';
 import '../providers/map_providers.dart';
 import '../providers/user_presence_provider.dart';
+import '../providers/work_location_requests.dart';
+import '../widgets/work_location_result.dart';
 import '../widgets/user_profile_sheet.dart' show watchUserRemoval;
 import '../providers/theme_provider.dart';
 import '../providers/map_tile_provider.dart';
@@ -56,6 +58,7 @@ import 'cashier_help_screen.dart';
 import 'gis_contact_transfer_screen.dart';
 import 'incident_ai_settings_screen.dart';
 import 'ios_push_settings_screen.dart';
+import 'work_location_settings.dart';
 import 'action_log_list_screen.dart';
 import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
@@ -1972,6 +1975,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (kIsWeb)
         _webDownloads(hostContext, r),
 
+      if (AppPlatform.isMobile && r.watch(myWorkLocationProvider).value?.enabled == true)
+        SettingsCategory(
+          id: 'work_location',
+          title: 'Геопозиция по графику',
+          shortSummary: 'Рабочее время и доступ к геопозиции на телефоне',
+          introDescription: 'График устанавливает администратор на основании вашего согласия.',
+          icon: Icons.location_on_outlined,
+          color: Colors.teal,
+          groupIndex: 2,
+          subgroups: [
+            SettingsSubgroup(entries: [
+              SettingsEntry(
+                id: 'work_location_status',
+                title: 'Геопозиция по графику',
+                subtitle: 'График, последний запрос и разрешение устройства',
+                icon: Icons.location_on_outlined,
+                iconColor: Colors.teal,
+                keywords: const ['геолокация', 'gps', 'местоположение', 'смена'],
+                customBuilder: (_) => const WorkLocationInfoPanel(),
+              ),
+            ]),
+          ],
+        ),
+
       if (AppPlatform.isIOS)
         SettingsCategory(
           id: 'ios_notifications',
@@ -3617,41 +3644,42 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
               ),
               const SizedBox(height: 14),
 
-              // Show on map toggle
-              IosGlassCard(
-                child: ListTileTheme(
-                  data: const ListTileThemeData(
-                    minLeadingWidth: 0,
-                    horizontalTitleGap: 8,
-                  ),
-                  child: SwitchListTile.adaptive(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 2,
+              if (ref.watch(workLocationViewerProvider) != null) ...[
+                IosGlassCard(
+                  child: ListTileTheme(
+                    data: const ListTileThemeData(
+                      minLeadingWidth: 0,
+                      horizontalTitleGap: 8,
                     ),
-                    value: ref.watch(mapShowUsersOnMapProvider),
-                    onChanged: (v) =>
-                        ref.read(mapShowUsersOnMapProvider.notifier).setValue(v),
-                    secondary: IosSquircleIcon(
-                      icon: Icons.location_on_rounded,
-                      color: AppTheme.green(context),
-                      size: 30,
-                      iconSize: 17,
-                    ),
-                    title: const Text(
-                      'Показывать пользователей на карте',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        letterSpacing: -0.15,
-                        height: 1.25,
+                    child: SwitchListTile.adaptive(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 2,
+                      ),
+                      value: ref.watch(mapShowUsersOnMapProvider),
+                      onChanged: (v) =>
+                          ref.read(mapShowUsersOnMapProvider.notifier).setValue(v),
+                      secondary: IosSquircleIcon(
+                        icon: Icons.location_on_rounded,
+                        color: AppTheme.green(context),
+                        size: 30,
+                        iconSize: 17,
+                      ),
+                      title: const Text(
+                        'Показывать на карте запрошенные точки',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: -0.15,
+                          height: 1.25,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
 
-              const SizedBox(height: 20),
+                const SizedBox(height: 20),
+              ],
 
               if (activeUsers.isEmpty && deactivatedUsers.isEmpty && blockedUsers.isEmpty)
                 IosEmptyState(
@@ -3995,20 +4023,6 @@ class UserProfileScreen extends ConsumerWidget {
   }
 
 
-  void _open2GIS(BuildContext context, double lat, double lng) {
-    if (lat == 0 && lng == 0) return;
-    final uri = Uri.parse('https://2gis.ru/search/$lat,$lng');
-    launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) {
-      // catchError срабатывает после await внутри launchUrl — экран к тому
-      // моменту может быть уже закрыт, тогда обращение к context упадёт.
-      if (!context.mounted) return false;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Не удалось открыть 2GIS')),
-      );
-      return false;
-    });
-  }
-
   Future<void> _pickAndUploadAvatar(BuildContext context, WidgetRef ref) async {
     try {
       final picker = ImagePicker();
@@ -4097,9 +4111,27 @@ class UserProfileScreen extends ConsumerWidget {
         usersState.users.where((u) => u.id == user.id).firstOrNull ?? user;
     final isOnline = usersState.isUserOnline(currentUser.id);
     final lastSeen = usersState.lastSeenFor(currentUser.id);
-    final hasLocation = usersState.hasLocationFor(currentUser.id);
-    final lat = usersState.lastLatFor(currentUser.id) ?? 0;
-    final lng = usersState.lastLngFor(currentUser.id) ?? 0;
+    final viewer = ref.watch(workLocationViewerProvider);
+    final manager = ref.watch(workLocationManagerProvider);
+    final canManage = manager != null && manager != currentUser.id;
+    final canRequest = viewer != null && viewer != currentUser.id &&
+        canLocateStaffMember(currentUser);
+    final location = canRequest
+        ? ref.watch(workLocationRequestsProvider.select((requests) => requests[currentUser.id]))
+        : null;
+    final point = location?.visiblePoint;
+    final waiting = location?.waiting == true;
+    final locationTitle = waiting
+        ? 'Ждём ответ телефона'
+        : point == null ? 'Запросить координаты' : 'Показать на карте';
+
+    void openLocation() {
+      if (!canRequest || ref.read(workLocationViewerProvider) != viewer) return;
+      if (point == null && !waiting) {
+        ref.read(workLocationRequestsProvider.notifier).request(currentUser.id);
+      }
+      showWorkLocation(context, currentUser.id);
+    }
 
     // Определяем текст «Последний вход»
     final lastSeenText = TimeFormatter.formatActivitySummary(
@@ -4113,51 +4145,40 @@ class UserProfileScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('Профиль'),
         actions: [
-          IosCirclePopupMenuButton<String>(
-            icon: Icons.more_horiz_rounded,
-            tooltip: 'Действия',
-            onSelected: (value) {
-              if (value == 'activity') {
-                _showUserAccountActivity(context, ref);
-              } else if (value == 'ping_gps') {
-                _pingUserLocation(context, ref);
-              } else if (value == 'refresh_gps') {
-                _refreshLatestLocation(context, ref);
-              }
-            },
-            itemBuilder: (ctx) => [
-              if (perms.hasPermission(PermissionKey.userRead)) ...[
-                const PopupMenuItem(
-                  value: 'ping_gps',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.my_location, color: Colors.teal),
-                    title: Text('Запросить GPS (Ping)'),
+          if (canRequest || perms.hasPermission(PermissionKey.actionLogRead))
+            IosCirclePopupMenuButton<String>(
+              icon: Icons.more_horiz_rounded,
+              tooltip: 'Действия',
+              onSelected: (value) {
+                if (value == 'activity') {
+                  _showUserAccountActivity(context, ref);
+                } else if (value == 'ping_gps') {
+                  openLocation();
+                }
+              },
+              itemBuilder: (ctx) => [
+                if (canRequest)
+                  PopupMenuItem(
+                    value: 'ping_gps',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.my_location, color: Colors.teal),
+                      title: Text(locationTitle),
+                    ),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'refresh_gps',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.gps_fixed, color: AppTheme.accent(ctx)),
-                    title: const Text('Обновить координаты'),
+                if (perms.hasPermission(PermissionKey.actionLogRead))
+                  const PopupMenuItem(
+                    value: 'activity',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.manage_history, color: Colors.indigo),
+                      title: Text('История учётной записи'),
+                    ),
                   ),
-                ),
               ],
-              if (perms.hasPermission(PermissionKey.actionLogRead))
-                const PopupMenuItem(
-                  value: 'activity',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.manage_history, color: Colors.indigo),
-                    title: Text('История учётной записи'),
-                  ),
-                ),
-            ],
-          ),
+            ),
           const SizedBox(width: 12),
         ],
       ),
@@ -4276,24 +4297,15 @@ class UserProfileScreen extends ConsumerWidget {
                           () => _showEditUserDialog(ctx, currentUser),
                           tooltip: 'Редактировать профиль',
                         ),
-                      _buildActionButton(
-                        ctx,
-                        Icons.map_rounded,
-                        'На карте',
-                        hasLocation
-                            ? AppTheme.accent(ctx)
-                            : Theme.of(ctx).colorScheme.onSurface.withAlpha(90),
-                        hasLocation
-                            ? () => _open2GIS(ctx, lat, lng)
-                            : () {
-                                ScaffoldMessenger.of(ctx).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Местоположение пока неизвестно'),
-                                  ),
-                                );
-                              },
-                        tooltip: 'Показать на карте',
-                      ),
+                      if (canRequest)
+                        _buildActionButton(
+                          ctx,
+                          Icons.map_rounded,
+                          waiting ? 'Ожидание' : point == null ? 'Запрос GPS' : 'На карте',
+                          AppTheme.accent(ctx),
+                          openLocation,
+                          tooltip: locationTitle,
+                        ),
                       if (perms.hasPermission(PermissionKey.userUpdate))
                         _buildActionButton(
                           ctx,
@@ -4426,21 +4438,36 @@ class UserProfileScreen extends ConsumerWidget {
                         lastSeenText,
                         valueColor: isOnline ? AppTheme.green(context) : null,
                       ),
-                      // Кнопка «Последнее местоположение» — если есть координаты
-                      if (hasLocation) ...[
+                      if (canManage) ...[
                         _buildRowDivider(context),
-                        _buildLocationRow(context, lat, lng),
+                        IosNavTile(
+                          icon: Icons.calendar_month_rounded,
+                          iconColor: Colors.teal,
+                          title: 'Геопозиция по графику',
+                          subtitle: 'Оформленное согласие и рабочее время',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => WorkLocationPolicyScreen(
+                                userId: currentUser.id,
+                                name: _getFullName(currentUser),
+                              ),
+                            ),
+                          ),
+                        ),
                       ],
-                      if (perms.hasPermission(PermissionKey.userRead)) ...[
+                      if (canRequest) ...[
                         _buildRowDivider(context),
                         IosNavTile(
                           icon: Icons.my_location_rounded,
                           iconColor: Colors.teal,
-                          title: 'Запросить координаты',
-                          subtitle: 'Отправить запрос геопозиции на устройство',
-                          trailing: const Icon(Icons.send_rounded, color: Colors.teal, size: 16),
-                          showChevron: false,
-                          onTap: () => _pingUserLocation(context, ref),
+                          title: locationTitle,
+                          subtitle: point != null
+                              ? 'Замер ${workLocationTime(point.timestamp)} · ±${point.accuracy.ceil()} м'
+                              : waiting
+                                  ? 'До 90 секунд'
+                                  : location?.message ?? 'По графику при наличии согласия',
+                          onTap: openLocation,
                         ),
                       ],
                       if (perms.hasPermission(PermissionKey.actionLogRead)) ...[
@@ -4464,146 +4491,6 @@ class UserProfileScreen extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  Future<void> _pingUserLocation(BuildContext context, WidgetRef ref) async {
-    try {
-      final res = await ref.read(userServiceProvider).pingUserLocation(user.id);
-      if (!context.mounted) return;
-
-      final isOnline = res['is_online'] == true;
-      final apnsDevices = (res['apns_devices'] as num?)?.toInt() ?? 0;
-
-      late final String title;
-      late final String subtitle;
-      late final Color color;
-      late final IconData icon;
-
-      if (isOnline && apnsDevices > 0) {
-        title = 'Запрос координат отправлен';
-        subtitle = 'Сотрудник онлайн — координаты обновятся через несколько секунд. '
-            'Дополнительно push на $apnsDevices устр.';
-        color = AppTheme.green(context);
-        icon = Icons.check_circle_outline_rounded;
-      } else if (isOnline) {
-        title = 'Запрос координат отправлен';
-        subtitle = 'Сотрудник онлайн — координаты обновятся через несколько секунд';
-        color = AppTheme.green(context);
-        icon = Icons.check_circle_outline_rounded;
-      } else if (apnsDevices > 0) {
-        title = 'Push-уведомление отправлено';
-        subtitle = 'Сотрудник не в сети — тихий push на $apnsDevices устр. '
-            'Координаты придут, когда приложение проснётся (до 15 мин)';
-        color = AppTheme.orange(context);
-        icon = Icons.notifications_active_outlined;
-      } else {
-        title = 'Запрос отправлен';
-        subtitle = 'Координаты обновятся при следующем подключении устройства';
-        color = AppTheme.accent(context);
-        icon = Icons.wifi_rounded;
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, color: Colors.white, size: 22),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                    const SizedBox(height: 3),
-                    Text(subtitle, style: const TextStyle(fontSize: 12.5, color: Colors.white70)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: color,
-          duration: const Duration(seconds: 5),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-      );
-      await Future.delayed(const Duration(seconds: 2));
-      if (!context.mounted) return;
-      await _refreshLatestLocation(context, ref, silentIfMissing: true);
-    } on DioException catch (e) {
-      if (!context.mounted) return;
-      final statusCode = e.response?.statusCode;
-      String msg;
-      if (statusCode == 404) {
-        msg = 'Сотрудник не в сети и устройства для push не найдены';
-      } else {
-        final detail = e.response?.data is Map
-            ? (e.response?.data['detail'] ?? e.message)
-            : e.message;
-        msg = 'Не удалось запросить координаты: $detail';
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              const Icon(Icons.location_off_rounded, color: Colors.white, size: 20),
-              const SizedBox(width: 10),
-              Expanded(child: Text(msg)),
-            ],
-          ),
-          backgroundColor: AppTheme.orange(context),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-      );
-    } catch (e) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Ошибка: $e'), backgroundColor: AppTheme.red(context)),
-      );
-    }
-  }
-
-  Future<void> _refreshLatestLocation(
-    BuildContext context,
-    WidgetRef ref, {
-    bool silentIfMissing = false,
-  }) async {
-    try {
-      final loc = await ref.read(userServiceProvider).getLatestUserLocation(user.id);
-      final lat = (loc['latitude'] as num?)?.toDouble();
-      final lng = (loc['longitude'] as num?)?.toDouble();
-      DateTime? ts;
-      if (loc['timestamp'] != null) {
-        ts = DateTime.tryParse(loc['timestamp'].toString());
-      }
-      if (lat != null && lng != null) {
-        ref.read(usersWithPresenceProvider.notifier).updateUserLocation(user.id, lat, lng, timestamp: ts);
-        if (!context.mounted || silentIfMissing) return;
-        final device = [loc['device_model'], loc['device_os']]
-            .where((x) => x != null && x.toString().isNotEmpty)
-            .join(' · ');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '📍 ${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}'
-              '${device.isNotEmpty ? ' ($device)' : ''}',
-            ),
-            backgroundColor: AppTheme.green(context),
-          ),
-        );
-      }
-    } on DioException catch (e) {
-      if (silentIfMissing || !context.mounted) return;
-      final detail = e.response?.data is Map
-          ? (e.response?.data['detail'] ?? e.message)
-          : e.message;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Координаты недоступны: $detail'), backgroundColor: AppTheme.orange(context)),
-      );
-    } catch (_) {}
   }
 
   Future<void> _showUserAccountActivity(BuildContext context, WidgetRef ref) async {
@@ -4751,23 +4638,6 @@ class UserProfileScreen extends ConsumerWidget {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildLocationRow(BuildContext context, double lat, double lng) {
-    final accent = AppTheme.accent(context);
-    return IosNavTile(
-      icon: Icons.location_on_rounded,
-      iconColor: accent,
-      title: 'Последнее местоположение',
-      subtitle: '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}',
-      showChevron: false,
-      trailing: IosStatusPill(
-        label: '2GIS',
-        icon: Icons.open_in_new_rounded,
-        color: accent,
-      ),
-      onTap: () => _open2GIS(context, lat, lng),
     );
   }
 

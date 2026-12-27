@@ -90,6 +90,7 @@ final class NotificationOpens: NSObject, FlutterStreamHandler {
   private var registration = PushRegistration()
   private var audience: PushAudience?
   private let opens = NotificationOpens()
+  let workLocation = WorkLocation()
 
   func clearBadge() {
     if #available(iOS 16.0, *) {
@@ -110,6 +111,10 @@ final class NotificationOpens: NSObject, FlutterStreamHandler {
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let location = FlutterMethodChannel(
+      name: "pulse/work_location", binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    location.setMethodCallHandler(workLocation.handle)
     let tokens = FlutterEventChannel(
       name: "pulse/apns", binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
@@ -241,6 +246,16 @@ final class NotificationOpens: NSObject, FlutterStreamHandler {
     registration.receive(deviceToken)
     super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)
     publishToken()
+  }
+
+  override func application(_ application: UIApplication,
+                            didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                            fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+    guard userInfo["action"] as? String == "ping_location" else {
+      super.application(application, didReceiveRemoteNotification: userInfo, fetchCompletionHandler: completionHandler)
+      return
+    }
+    workLocation.receive(userInfo, completion: completionHandler)
   }
 
   private func publishToken() {

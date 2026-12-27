@@ -13,6 +13,7 @@ import '../utils/app_logger.dart';
 import '../utils/platform_info.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
+import 'work_location_device.dart';
 import 'realtime_transport.dart' show httpOnlyExtraKey;
 
 final mobilePushServiceProvider = Provider<MobilePushService>((ref) {
@@ -170,6 +171,10 @@ class _AndroidPush {
 
   void _show(RemoteMessage message) {
     if (!_listening) return;
+    if (message.data['action'] == 'ping_location') {
+      unawaited(handleWorkLocationRequest(message.data));
+      return;
+    }
     final session = _session();
     final alert = message.notification;
     final id = message.messageId;
@@ -193,6 +198,7 @@ class _AndroidPush {
   Future<void> _initialize() async {
     if (Firebase.apps.isEmpty) await Firebase.initializeApp(options: _options);
     if (_disposed) return;
+    FirebaseMessaging.onBackgroundMessage(handleBackgroundLocationMessage);
     _taps = FirebaseMessaging.onMessageOpenedApp.listen(_open);
     _messages = FirebaseMessaging.onMessage.listen(_show);
     // Cold start only. Calling getInitialMessage on every resume replays taps.

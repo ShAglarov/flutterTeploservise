@@ -54,7 +54,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Phase 4: UsersNotifier, usersProvider, canEditOfflineProvider, GPS', () {
-    test('handles delete without entityData, user_location GPS, and live canEditOfflineProvider', () async {
+    test('ignores shared GPS, handles delete and live canEditOfflineProvider', () async {
       await TenantService.setOrganization(1);
       addTearDown(() => TenantService.setOrganization(null));
 
@@ -131,7 +131,8 @@ void main() {
       expect(container.read(usersMapProvider).value?.containsKey(11), isTrue);
       expect(container.read(canEditOfflineProvider), isFalse);
 
-      // 1. Live GPS user_location updates presence without HTTP
+      // Общая рассылка GPS не должна попадать в профиль или менять онлайн-статус.
+      final beforeGps = container.read(usersWithPresenceProvider);
       fakeWs.emitMessage({
         'type': 'user_location',
         'organization_id': 1,
@@ -143,10 +144,10 @@ void main() {
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(container.read(usersWithPresenceProvider).lastLatFor(10), 55.751244);
-      expect(container.read(usersWithPresenceProvider).lastLngFor(10), 37.618423);
+      expect(container.read(usersWithPresenceProvider), same(beforeGps));
+      expect(adapter.calls, isNot(contains('GET /api/v1/users/active')));
 
-      // 2. User update for current user enables canEditOffline & preserves GPS
+      // 2. User update for current user enables canEditOffline.
       fakeWs.emitMessage({
         'type': 'action_sync',
         'organization_id': 1,
@@ -169,7 +170,7 @@ void main() {
       });
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(container.read(canEditOfflineProvider), isTrue);
-      expect(container.read(usersWithPresenceProvider).lastLatFor(10), 55.751244);
+      expect(container.read(usersWithPresenceProvider).isUserOnline(10), isTrue);
 
       // 3. Delete user with entityData == null still removes colleague
       fakeWs.emitMessage({

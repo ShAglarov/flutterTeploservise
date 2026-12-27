@@ -16,7 +16,7 @@ import 'realtime_transport.dart';
 import 'package:uuid/uuid.dart';
 import 'device_id_service.dart';
 import 'dart:developer' as dev;
-import 'package:geolocator/geolocator.dart';
+import 'work_location_device.dart';
 import '../utils/app_logger.dart';
 
 final realtimeServiceProvider = Provider<RealtimeService>((ref) {
@@ -99,9 +99,8 @@ class RealtimeService {
   final _chatReadController = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get onChatRead => _chatReadController.stream;
 
-  /// Stream that emits live staff GPS updates (`type == 'user_location'`).
-  final _userLocationController = StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get onUserLocation => _userLocationController.stream;
+  final _locationPolicy = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get onLocationPolicyChanged => _locationPolicy.stream;
 
   /// Stream that emits live ephemeral boiler house telemetry (`type == 'boiler_telemetry'`).
   final _boilerTelemetryController = StreamController<Map<String, dynamic>>.broadcast();
@@ -168,8 +167,7 @@ class RealtimeService {
   Timer? _heartbeatTimer; // ADDED: Client-side active heartbeat
   DateTime? _lastPongReceived;
 
-  // GPS: Защита от параллельных запросов разрешений
-  Future<Position?>? _pendingGpsRequest;
+
 
   /// Сервис уничтожен — контроллеры закрыты, добавлять в них нельзя.
   /// Без этого флага отложенный reconnect-таймер, сработавший после
@@ -517,7 +515,7 @@ class RealtimeService {
       // КРИТИЧНО: Отправляем device info СРАЗУ при подключении.
       // Не ждём первого ping от сервера — иначе при resume сессии
       // (без вызова login()) device info никогда не попадёт на сервер.
-      _sendPongWithLocation();
+      _sendDevicePong();
 
       // ADDED: ANTI-DDOS — deferred backoff reset.
       // Only reset retry counter after 5s of proven stability.
@@ -534,8 +532,8 @@ class RealtimeService {
         dev.log('RealtimeService: Reconnected — firing onReconnect', name: 'WS');
         _emit(_reconnectController, null);
       }
-      // device info + GPS уже отправлены выше. Второй вызов здесь был
-      // дублем: на каждое подключение уходило два pong и два запроса GPS.
+      // device info уже отправлены выше. Второй вызов здесь был
+      // дублем: на каждое подключение уходило два pong.
     } catch (e) {
       if (generation != _connectionGeneration) return;
       dev.log('RealtimeService: Failed to connect: $e', name: 'WS');
@@ -592,6 +590,10 @@ class RealtimeService {
       final decoded = jsonDecode(data as String);
       
       if (decoded is Map<String, dynamic>) {
+        if (decoded['type'] == 'work_location_request') {
+          unawaited(handleWorkLocationRequest(decoded));
+          return;
+        }
         if (transport?.handle(decoded) == true) return;
         if (decoded['type'] == 'organization_switched') {
           transport?.switchOrganization();
@@ -618,10 +620,10 @@ class RealtimeService {
           return;
         }
 
-        // Respond to server pings immediately with JSON pong + GPS coordinates
+        // Respond to server pings immediately with JSON pong
         if (decoded['type'] == 'ping') {
-          dev.log('RealtimeService: Server ping received, sending pong with GPS', name: 'WS');
-          _sendPongWithLocation();
+          dev.log('RealtimeService: Server ping received, sending pong', name: 'WS');
+          _sendDevicePong();
           // ADDED: Update watchdog timestamp — server is alive
           _lastPongReceived = DateTime.now();
           if (_nudgePingCompleter != null && !_nudgePingCompleter!.isCompleted) {
@@ -653,19 +655,14 @@ class RealtimeService {
           _emit(_chatReadController, payload);
           return;
         }
-        // Live GPS-координаты сотрудников организации
+        if (decoded['type'] == 'work_location_policy_changed') {
+          _enqueueAck(msgId);
+          _emit(_locationPolicy, decoded);
+          return;
+        }
+        // Never forward coordinates broadcast by an older server to sync or caches.
         if (decoded['type'] == 'user_location') {
-          final payload = decoded['data'] as Map<String, dynamic>? ?? decoded;
-          final eventOrg = decoded['organization_id'] ?? payload['organization_id'];
-          if (!TenantService.belongsToCurrentOrg(eventOrg)) {
-            _enqueueAck(msgId);
-            return;
-          }
-          _emit(_userLocationController, payload);
-          if (!_messageController.hasListener) {
-            _enqueueAck(msgId);
-          }
-          _emit(_messageController, decoded);
+          _enqueueAck(msgId);
           return;
         }
         // Ephemeral live-телеметрия котельной (без ACK и без засорения serial sync queue)
@@ -842,8 +839,8 @@ class RealtimeService {
     dev.log('RealtimeService: Server-ping watchdog started (check: 15s, timeout: 120s)', name: 'WS');
   }
 
-  // ADDED: Send pong with GPS coordinates and device info
-  void _sendPongWithLocation() {
+  // ADDED: Send pong with device info
+  void _sendDevicePong() {
     _sendPongAsync();
   }
 
@@ -864,18 +861,6 @@ class RealtimeService {
       // Отправляем pong без device info — но хотя бы не теряем pong
     }
 
-    // 2. GPS — отдельно, не ломает device info при ошибке
-    try {
-      final position = await _safeGetLastPosition();
-      if (position != null) {
-        pongData['latitude'] = position.latitude;
-        pongData['longitude'] = position.longitude;
-      }
-    } catch (e) {
-      logDebug('⚠️ [Pong] GPS FAILED (non-critical): $e');
-    }
-
-    // 3. Отправляем
     try {
       _channel?.sink.add(jsonEncode(pongData));
     } catch (e) {
@@ -883,59 +868,7 @@ class RealtimeService {
     }
   }
 
-  /// Безопасно получает позицию GPS.
-  /// Защита от параллельных вызовов — второй вызов ждёт первого.
-  Future<Position?> _safeGetLastPosition() async {
-    // Если уже идёт запрос GPS — ждём его результат
-    if (_pendingGpsRequest != null) {
-      return _pendingGpsRequest!;
-    }
-    _pendingGpsRequest = _doGetPosition();
-    try {
-      return await _pendingGpsRequest!;
-    } finally {
-      _pendingGpsRequest = null;
-    }
-  }
-
-  /// Внутренняя реализация получения GPS-координат.
-  Future<Position?> _doGetPosition() async {
-    try {
-      // На Web / Windows / Linux / macOS Desktop фоновый GPS в pong не запрашиваем
-      if (AppPlatform.isWeb ||
-          AppPlatform.isWindows ||
-          AppPlatform.isLinux ||
-          AppPlatform.isMacOS) {
-        return null;
-      }
-
-      // Проверяем разрешения (без requestPermission — не блокируем pong)
-      final permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        // Не запрашиваем разрешение в pong — это должно происходить
-        // на экране карты, где пользователь видит контекст.
-        return null;
-      }
-
-      // Сначала кэш — мгновенно
-      final cached = await Geolocator.getLastKnownPosition();
-      if (cached != null) return cached;
-
-      // Кэша нет — запрашиваем актуальную позицию с таймаутом
-      return await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.medium,
-          timeLimit: Duration(seconds: 5),
-        ),
-      );
-    } catch (e) {
-      logDebug('⚠️ [GPS] _doGetPosition error: $e');
-      return null;
-    }
-  }
-
-  /// Last Gasp: публичный метод для отправки финального pong с GPS и device info.
+  /// Last Gasp: публичный метод для отправки финального pong с device info.
   /// Вызывается при logout и при закрытии приложения (AppLifecycleState.detached).
   /// Fire-and-forget — не ждёт ответа.
   void sendLastPong() {
@@ -943,8 +876,8 @@ class RealtimeService {
       dev.log('⚠️ [LastGasp] WebSocket не подключён — финальный pong не отправлен', name: 'WS');
       return;
     }
-    dev.log('🚨 [LastGasp] Отправляем финальный pong с GPS...', name: 'WS');
-    _sendPongWithLocation();
+    dev.log('🚨 [LastGasp] Отправляем финальный pong...', name: 'WS');
+    _sendDevicePong();
   }
 
   // ADDED: Active Client Heartbeat. Proactively sends a ping every 20s.
@@ -981,7 +914,7 @@ class RealtimeService {
     _forceLogoutController.close();
     _permissionUpdateController.close();
     _chatReadController.close();
-    _userLocationController.close();
+    _locationPolicy.close();
     _boilerTelemetryController.close();
     _boilerTelemetryAlertController.close();
     _connectionStateController.close();

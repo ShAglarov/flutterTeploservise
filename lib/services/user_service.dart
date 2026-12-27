@@ -12,6 +12,7 @@ import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
 import 'offline_cache_store.dart';
 import 'user_cache_service.dart';
+import 'work_location_service.dart' show workLocationOptions;
 import '../utils/constants.dart';
 import '../utils/network_errors.dart';
 
@@ -203,24 +204,30 @@ class UserService {
     await _dio.delete('/users/$userId');
   }
 
-  /// Активные геолокации сотрудников за последние 12 часов (GET /users/active)
+  /// Совместимость со старым API собственной геопозиции (GET /users/active)
   Future<List<Map<String, dynamic>>> getActiveUserLocations() async {
-    final response = await _dio.get('/users/active');
+    final response = await _dio.get('/users/active',
+      options: workLocationOptions('GET'),
+    );
     return (response.data as List? ?? [])
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
   }
 
-  /// Последняя сохранённая геопозиция сотрудника (GET /users/{id}/latest-location)
+  /// Собственная последняя сохранённая геопозиция (GET /users/{id}/latest-location)
   Future<Map<String, dynamic>> getLatestUserLocation(int userId) async {
-    final response = await _dio.get('/users/$userId/latest-location');
+    final response = await _dio.get('/users/$userId/latest-location',
+      options: workLocationOptions('GET'),
+    );
     return Map<String, dynamic>.from(response.data as Map);
   }
 
   /// Запросить актуальную геопозицию сотрудника через WS/Push (POST /users/{id}/ping-location)
   Future<Map<String, dynamic>> pingUserLocation(int userId) async {
-    final response = await _dio.post('/users/$userId/ping-location');
+    final response = await _dio.post('/users/$userId/ping-location',
+      options: workLocationOptions('POST'),
+    );
     return Map<String, dynamic>.from(response.data as Map);
   }
 

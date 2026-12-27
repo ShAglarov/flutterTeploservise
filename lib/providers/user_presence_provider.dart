@@ -11,7 +11,6 @@ import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
-import 'connectivity_provider.dart';
 
 /// ─────────────────────────────────────────────────
 /// Presence data for a single user
@@ -19,21 +18,8 @@ import 'connectivity_provider.dart';
 class UserPresence {
   final bool isOnline;
   final DateTime? lastSeen;
-  final double? lastLatitude;
-  final double? lastLongitude;
 
-  const UserPresence({this.isOnline = false, this.lastSeen, this.lastLatitude, this.lastLongitude});
-
-  UserPresence copyWith({bool? isOnline, DateTime? lastSeen, double? lastLatitude, double? lastLongitude}) {
-    return UserPresence(
-      isOnline: isOnline ?? this.isOnline,
-      lastSeen: lastSeen ?? this.lastSeen,
-      lastLatitude: lastLatitude ?? this.lastLatitude,
-      lastLongitude: lastLongitude ?? this.lastLongitude,
-    );
-  }
-
-  bool get hasLocation => (lastLatitude ?? 0) != 0 || (lastLongitude ?? 0) != 0;
+  const UserPresence({this.isOnline = false, this.lastSeen});
 }
 
 /// ─────────────────────────────────────────────────
@@ -95,37 +81,6 @@ class UsersState {
       } catch (_) {}
     }
     return null;
-  }
-
-  /// Get last latitude for a user
-  double? lastLatFor(int userId) {
-    if (presence.containsKey(userId) && presence[userId]!.lastLatitude != null) {
-      return presence[userId]!.lastLatitude;
-    }
-    final user = users.cast<APIUserResponse?>().firstWhere(
-      (u) => u?.id == userId,
-      orElse: () => null,
-    );
-    return user?.lastLatitude;
-  }
-
-  /// Get last longitude for a user
-  double? lastLngFor(int userId) {
-    if (presence.containsKey(userId) && presence[userId]!.lastLongitude != null) {
-      return presence[userId]!.lastLongitude;
-    }
-    final user = users.cast<APIUserResponse?>().firstWhere(
-      (u) => u?.id == userId,
-      orElse: () => null,
-    );
-    return user?.lastLongitude;
-  }
-
-  /// Check if user has a known location
-  bool hasLocationFor(int userId) {
-    final lat = lastLatFor(userId) ?? 0;
-    final lng = lastLngFor(userId) ?? 0;
-    return lat != 0 || lng != 0;
   }
 }
 
@@ -223,75 +178,18 @@ class UsersNotifier extends Notifier<UsersState> {
         presenceMap[user.id] = UserPresence(
           isOnline: user.isOnline == true,
           lastSeen: lastSeen,
-          lastLatitude: user.lastLatitude,
-          lastLongitude: user.lastLongitude,
         );
       }
 
-      final liveIds = <int>{};
-      // Список и роли нужны сразу, второй запрос нужен только для карты.
-      // До его завершения подписчики видят уже актуальный состав сотрудников.
+      // Не теряем поступившее во время запроса состояние сети.
+      // Геопозиция доступна только в личном ответе инициатору запроса.
       for (final user in users) {
         final current = state.presence[user.id];
         if (current != null && !identical(before[user.id], current)) {
-          liveIds.add(user.id);
           presenceMap[user.id] = current;
         }
       }
-      state = state.copyWith(users: users, presence: Map.of(presenceMap), isLoading: false);
-      _refreshing = false;
-      final published = state.presence;
-      final knownLocations = <int>{};
-
-      // Подгружаем свежие координаты активных сотрудников за 12 ч (GET /users/active)
-      // только при живой связи и открытом BackgroundProcessGate.
-      try {
-        final isOffline = ref.read(isOfflineProvider);
-        final allowed = ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed;
-        if (!isOffline && allowed) {
-          final activeLocs = await userService.getActiveUserLocations();
-          if (!ref.mounted || request != _request || TenantService.currentOrganizationId != requestedOrg) {
-            return;
-          }
-          if (activeLocs.isEmpty) return;
-          for (final loc in activeLocs) {
-            final uid = int.tryParse(loc['user_id']?.toString() ?? '');
-            final lat = (loc['latitude'] as num?)?.toDouble();
-            final lng = (loc['longitude'] as num?)?.toDouble();
-            if (uid == null || lat == null || lng == null || !presenceMap.containsKey(uid)) continue;
-            DateTime? ts;
-            final tsRaw = loc['timestamp']?.toString();
-            if (tsRaw != null) {
-              try {
-                ts = DateTime.parse(tsRaw);
-              } catch (_) {}
-            }
-            final prev = presenceMap[uid];
-            knownLocations.add(uid);
-            presenceMap[uid] = UserPresence(
-              isOnline: prev?.isOnline ?? false,
-              lastSeen: ts ?? prev?.lastSeen,
-              lastLatitude: lat,
-              lastLongitude: lng,
-            );
-          }
-        }
-      } catch (_) {}
-
-      if (!ref.mounted || request != _request || TenantService.currentOrganizationId != requestedOrg) {
-        return;
-      }
-
-      // Не возвращаем удалённых, не затираем входящие изменения ролей
-      // и координаты, пришедшие с начала запроса активных сотрудников.
-      if (knownLocations.isEmpty) return;
-      final merged = Map<int, UserPresence>.of(state.presence);
-      for (final id in knownLocations) {
-        if (!liveIds.contains(id) && merged.containsKey(id) && identical(merged[id], published[id])) {
-          merged[id] = presenceMap[id]!;
-        }
-      }
-      state = state.copyWith(presence: merged);
+      state = state.copyWith(users: users, presence: presenceMap, isLoading: false);
       dev.log('UsersNotifier: Loaded ${users.length} users', name: 'PRESENCE');
     } catch (e) {
       if (!ref.mounted || request != _request || TenantService.currentOrganizationId != requestedOrg) {
@@ -375,25 +273,9 @@ class UsersNotifier extends Notifier<UsersState> {
       return;
     }
 
-    if (type == 'user_location') {
-      final data = message['data'] as Map<String, dynamic>?;
-      if (data != null) {
-        final uid = int.tryParse(data['user_id']?.toString() ?? '');
-        final lat = (data['latitude'] as num?)?.toDouble();
-        final lng = (data['longitude'] as num?)?.toDouble();
-        if (uid != null && lat != null && lng != null) {
-          DateTime? ts;
-          final tsRaw = data['timestamp']?.toString();
-          if (tsRaw != null) {
-            try {
-              ts = DateTime.parse(tsRaw);
-            } catch (_) {}
-          }
-          updateUserLocation(uid, lat, lng, timestamp: ts);
-        }
-      }
-      return;
-    }
+    // Старые серверы рассылали координаты всем участникам организации.
+    // Такие события не являются ответом на личный запрос.
+    if (type == 'user_location') return;
 
     // Старые серверы присылают профиль без позиции в журнале.
     // Версионные кадры поступают через шину после применения в DataSync.
@@ -413,8 +295,6 @@ class UsersNotifier extends Notifier<UsersState> {
     final userId = data['user_id'] as int?;
     final isOnline = data['is_online'] as bool?;
     final lastSeenStr = data['last_seen'] as String?;
-    final lastLat = (data['last_latitude'] as num?)?.toDouble();
-    final lastLng = (data['last_longitude'] as num?)?.toDouble();
 
     if (userId == null || isOnline == null) return;
 
@@ -426,7 +306,7 @@ class UsersNotifier extends Notifier<UsersState> {
     }
 
     dev.log(
-      'UsersNotifier: PRESENCE update: user=$userId, online=$isOnline, lastSeen=$lastSeenStr, lat=$lastLat, lng=$lastLng',
+      'UsersNotifier: PRESENCE update: user=$userId, online=$isOnline, lastSeen=$lastSeenStr',
       name: 'PRESENCE',
     );
 
@@ -436,8 +316,6 @@ class UsersNotifier extends Notifier<UsersState> {
     newPresence[userId] = UserPresence(
       isOnline: isOnline,
       lastSeen: lastSeen ?? existing?.lastSeen,
-      lastLatitude: lastLat ?? existing?.lastLatitude,
-      lastLongitude: lastLng ?? existing?.lastLongitude,
     );
 
     state = state.copyWith(presence: newPresence);
@@ -463,8 +341,6 @@ class UsersNotifier extends Notifier<UsersState> {
       if (userId == null || isOnline == null) continue;
 
       final lastSeenStr = userEntry['last_seen'] as String?;
-      final lastLat = (userEntry['last_latitude'] as num?)?.toDouble();
-      final lastLng = (userEntry['last_longitude'] as num?)?.toDouble();
 
       DateTime? lastSeen;
       if (lastSeenStr != null) {
@@ -477,8 +353,6 @@ class UsersNotifier extends Notifier<UsersState> {
       newPresence[userId] = UserPresence(
         isOnline: isOnline,
         lastSeen: lastSeen ?? existing?.lastSeen,
-        lastLatitude: lastLat ?? existing?.lastLatitude,
-        lastLongitude: lastLng ?? existing?.lastLongitude,
       );
 
       if (isOnline) onlineCount++;
@@ -544,7 +418,7 @@ class UsersNotifier extends Notifier<UsersState> {
         }
       }
 
-      // Also update presence from entity_data (сохраняем накопленные GPS-координаты)
+      // Also update presence from entity_data
       final changes = data['changes'] as Map<String, dynamic>?;
       final newPresence = Map<int, UserPresence>.from(state.presence);
 
@@ -564,8 +438,6 @@ class UsersNotifier extends Notifier<UsersState> {
           newPresence[userId] = UserPresence(
             isOnline: isOnline ?? prevPresence?.isOnline ?? false,
             lastSeen: lastSeen ?? prevPresence?.lastSeen,
-            lastLatitude: prevPresence?.lastLatitude,
-            lastLongitude: prevPresence?.lastLongitude,
           );
         }
       }
@@ -576,19 +448,6 @@ class UsersNotifier extends Notifier<UsersState> {
       dev.log('UsersNotifier: Error parsing user update: $e', name: 'PRESENCE');
       return false;
     }
-  }
-
-  /// Точечно обновить координаты пользователя (например, после GET /users/{id}/latest-location).
-  void updateUserLocation(int userId, double lat, double lng, {DateTime? timestamp}) {
-    final existing = state.presence[userId];
-    final newPresence = Map<int, UserPresence>.from(state.presence);
-    newPresence[userId] = UserPresence(
-      isOnline: existing?.isOnline ?? false,
-      lastSeen: timestamp ?? existing?.lastSeen,
-      lastLatitude: lat,
-      lastLongitude: lng,
-    );
-    state = state.copyWith(presence: newPresence);
   }
 
   /// Force refresh from API
@@ -620,13 +479,10 @@ class UsersNotifier extends Notifier<UsersState> {
 
       final newPresence = Map<int, UserPresence>.from(state.presence);
       if (!activate) {
-        // User deactivated → they'll be force-disconnected → mark offline (preserving GPS)
-        final prevPresence = newPresence[userId];
+        // User deactivated → they'll be force-disconnected → mark offline
         newPresence[userId] = UserPresence(
           isOnline: false,
           lastSeen: DateTime.now(),
-          lastLatitude: prevPresence?.lastLatitude,
-          lastLongitude: prevPresence?.lastLongitude,
         );
       }
 

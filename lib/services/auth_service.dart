@@ -117,20 +117,15 @@ class AuthService {
     try {
       final deviceInfo = await _deviceIdService.getDeviceInfo();
       final deviceId = await _deviceIdService.getDeviceId();
-      final position = await _deviceIdService.quickLocationFix();
       if (session != null && await _storage.getAccessToken() != session) return;
       
       await _dio.post('/auth/session-event', data: {
         'event': event,
-        'latitude': position?.latitude,
-        'longitude': position?.longitude,
         'device_id': deviceId,
         ...deviceInfo.toJson(),
       });
       
-      logDebug('📋 [AuthService] Session event "$event" sent '
-          '(lat: ${position?.latitude ?? "null"}, '
-          'lon: ${position?.longitude ?? "null"})');
+      logDebug('📋 [AuthService] Session event "$event" sent');
     } catch (e) {
       logDebug('⚠️ [AuthService] Session event "$event" failed: $e');
       // Best-effort: не прокидываем ошибку — login/logout не должен блокироваться

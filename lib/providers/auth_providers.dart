@@ -7,6 +7,7 @@ import 'connectivity_provider.dart';
 import '../models/organization_models.dart';
 import '../services/auth_service.dart';
 import '../services/mobile_push_service.dart';
+import '../services/work_location_service.dart';
 import '../utils/platform_info.dart';
 import '../services/background_process_gate.dart';
 import '../services/base_api_service.dart';
@@ -168,6 +169,9 @@ class Auth extends _$Auth {
     // Пока адрес и авторизация ещё принадлежат старому серверу.
     if (state.status == AuthStatus.authenticated &&
         (AppPlatform.isMobile || AppPlatform.isWindows)) {
+      if (AppPlatform.isMobile) {
+        await ref.read(workLocationServiceProvider).disconnect(remote: true);
+      }
       await ref.read(mobilePushServiceProvider).unregister();
     }
     await Future.wait([
@@ -177,6 +181,7 @@ class Auth extends _$Auth {
   });
 
   Future<void> _resetSession(String reason) async {
+    if (AppPlatform.isMobile) await ref.read(workLocationServiceProvider).disconnect();
     ref.read(tokenRefreshCoordinatorProvider).invalidateSession();
     final revoke = reason == 'auth_event_logout' || reason == 'startup_refresh_rejected' ||
         reason == 'inactive_user';
@@ -503,7 +508,7 @@ class Auth extends _$Auth {
       _changeSession(() => _logout(clearOfflineVault));
 
   Future<void> _logout(bool clearOfflineVault) async {
-    // >>> LAST GASP: Отправляем финальный pong с GPS ДО очистки токенов
+    // >>> LAST GASP: Отправляем финальный pong ДО очистки токенов
     try {
       final realtimeService = ref.read(realtimeServiceProvider);
       if (realtimeService.isConnected) {
@@ -522,6 +527,9 @@ class Auth extends _$Auth {
       reason: 'logout',
     );
     if (AppPlatform.isMobile || AppPlatform.isWindows) {
+      if (AppPlatform.isMobile) {
+        await ref.read(workLocationServiceProvider).disconnect(remote: true);
+      }
       await ref.read(mobilePushServiceProvider).unregister();
     }
     try {

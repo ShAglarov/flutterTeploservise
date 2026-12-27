@@ -41,6 +41,13 @@
 	<string>Микрофон нужен для записи голосовых сообщений в чате инцидента, вопросов Pulse AI и диктовки ответов жильцам.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Распознавание речи превращает ваши слова в текст для подготовки и доработки ответа жильцу. Аудио может обрабатываться сервисом Apple.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+		<string>location</string>
+	</array>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>С вашего согласия Pulse передаёт текущую геопозицию по запросу диспетчера только в рабочие часы, в том числе при заблокированном экране. Доступ можно отключить в настройках iPhone.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Геолокация используется во время работы приложения для отображения вашего положения на карте объектов, котельных и аварийных заявок, а также передачи координат выезда диспетчеру.</string>
 	<key>NSLocalNetworkUsageDescription</key>

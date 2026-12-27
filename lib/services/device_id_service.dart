@@ -2,7 +2,6 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
 import '../utils/platform_info.dart';
 import 'secure_storage_service.dart';
@@ -199,57 +198,6 @@ class DeviceIdService {
     return _cachedDeviceInfo!;
   }
 
-  /// Быстрый запрос координат для session events (login/logout).
-  /// Возвращает Position или null за ≤5 секунд.
-  /// НИКОГДА не блокирует вход/выход.
-  ///
-  /// На Windows/Linux GPS недоступен — всегда возвращает null.
-  Future<Position?> quickLocationFix() async {
-    // На Web / Windows / Linux не запрашиваем GPS при login/logout
-    if (AppPlatform.isWeb || AppPlatform.isWindows || AppPlatform.isLinux) {
-      return null;
-    }
-
-    try {
-      // 1. Проверка разрешения (не запрашиваем — это login/logout flow)
-      final permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return null;
-      }
-
-      // 2. Проверка сервиса
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        return null;
-      }
-
-      // 3. Попытка кэша (если < 5 минут и accuracy < 500м)
-      final cached = await Geolocator.getLastKnownPosition();
-      if (cached != null) {
-        final age = DateTime.now().difference(cached.timestamp);
-        if (age.inMinutes < 5 && cached.accuracy < 500) {
-          return cached;
-        }
-      }
-
-      // 4. Разовый запрос с таймаутом 5 секунд
-      return await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.medium,
-          timeLimit: Duration(seconds: 5),
-        ),
-      );
-    } catch (_) {
-      // Любая ошибка → null, не блокируем login/logout
-      return null;
-    }
-  }
-
-  /// Определяет тип мобильного устройства: Phone или Tablet.
-  /// Использует shortestSide экрана: >= 600dp считается планшетом.
-  /// Определяет, запущено ли iOS-приложение на Mac через "Designed for iPad".
-  /// Dart-аналог Swift ProcessInfo.processInfo.isiOSAppOnMac.
-  ///
   /// Проверяет наличие директории /Users — она существует ТОЛЬКО на macOS.
   /// На реальном iOS-устройстве /Users не существует.
   /// Platform.environment не работает — iOS sandbox блокирует доступ.

@@ -51,7 +51,8 @@ import '../services/tenant_service.dart';
 import '../management_registry/map_navigation.dart';
 import '../management_registry/map_registry.dart';
 import '../management_registry/registry_map_filter.dart';
-import '../services/user_service.dart';
+import '../providers/work_location_requests.dart';
+import '../widgets/work_location_result.dart';
 import '../utils/app_theme.dart';
 import '../utils/boiler_hover_scope.dart';
 import '../utils/compact_house_address.dart';
@@ -3998,8 +3999,12 @@ class MapScreenState extends ConsumerState<MapScreen>
                           if (!ref.watch(mapShowUsersOnMapProvider)) {
                             return const SizedBox.shrink();
                           }
-                          final usersState = ref.watch(usersWithPresenceProvider);
-                          final markers = _buildUserMarkers(usersState);
+                          if (ref.watch(workLocationViewerProvider) == null) {
+                            return const SizedBox.shrink();
+                          }
+                          final requests = ref.watch(workLocationRequestsProvider);
+                          if (requests.isEmpty) return const SizedBox.shrink();
+                          final markers = _buildUserMarkers(ref.watch(usersWithPresenceProvider), requests);
                           if (markers.isEmpty) return const SizedBox.shrink();
                           return MarkerLayer(markers: markers, rotate: true);
                         },
@@ -5589,36 +5594,33 @@ class MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   // User location markers
   // --------------------------------------------------------------------------
-  List<Marker> _buildUserMarkers(UsersState usersState) {
+  List<Marker> _buildUserMarkers(UsersState usersState, Map<int, WorkLocationRequest> requests) {
     final markers = <Marker>[];
-    final green = AppTheme.green(context);
+    final color = AppTheme.accent(context);
     
     for (final user in usersState.users) {
-      if (!usersState.hasLocationFor(user.id)) continue;
-      
-      final lat = usersState.lastLatFor(user.id)!;
-      final lng = usersState.lastLngFor(user.id)!;
-      final isOnline = usersState.isUserOnline(user.id);
+      final point = requests[user.id]?.visiblePoint;
+      if (point == null || !canLocateStaffMember(user)) continue;
       final initials = _getUserInitials(user.formattedDisplayName);
       
       markers.add(
         Marker(
-          point: LatLng(lat, lng),
+          point: LatLng(point.latitude, point.longitude),
           width: 40,
           height: 40,
           child: GestureDetector(
-            onTap: () => _showUserLocationPopup(user, isOnline, usersState.lastSeenFor(user.id)),
+            onTap: () => showWorkLocation(context, user.id),
             child: Container(
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: isOnline ? green : Colors.grey.shade600,
+                color: color,
                 border: Border.all(
                   color: Colors.white,
                   width: 2.5,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: (isOnline ? green : Colors.grey).withAlpha(100),
+                    color: color.withAlpha(100),
                     blurRadius: 8,
                     spreadRadius: 2,
                   ),
@@ -5648,135 +5650,6 @@ class MapScreenState extends ConsumerState<MapScreen>
     if (parts.isEmpty) return '?';
     if (parts.length == 1) return parts[0].substring(0, 1).toUpperCase();
     return '${parts[0].substring(0, 1)}${parts[1].substring(0, 1)}'.toUpperCase();
-  }
-
-  void _showUserLocationPopup(dynamic user, bool isOnline, DateTime? lastSeen) {
-    final theme = Theme.of(context);
-    final green = AppTheme.green(context);
-    final orange = AppTheme.orange(context);
-    final statusLabel = isOnline
-        ? 'Онлайн'
-        : (lastSeen != null ? 'Был(а) ${_formatLastSeen(lastSeen)}' : 'Оффлайн');
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: theme.colorScheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(AppTheme.sheetCornerRadius),
-        ),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            IosSheetHeader(
-              title: user.formattedDisplayName,
-              subtitle: statusLabel,
-              icon: Icons.person_pin_circle_rounded,
-              iconColor: isOnline ? green : Colors.grey,
-              onClose: () => Navigator.pop(ctx),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: isOnline ? green : Colors.grey.shade600,
-                    child: Text(
-                      _getUserInitials(user.formattedDisplayName),
-                      style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  IosStatusPill(
-                    label: statusLabel,
-                    color: isOnline ? green : Colors.grey,
-                    showDot: true,
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.my_location_rounded, size: 18),
-                          label: const Text('Запросить GPS'),
-                          onPressed: () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            Navigator.pop(ctx);
-                            try {
-                              final res = await ref.read(userServiceProvider).pingUserLocation(user.id as int);
-                              messenger.showSnackBar(
-                                SnackBar(
-                                  content: Text('📍 ${res['message'] ?? 'Запрос GPS отправлен'}'),
-                                  backgroundColor: Colors.teal,
-                                ),
-                              );
-                            } catch (e) {
-                              messenger.showSnackBar(
-                                SnackBar(content: Text('Не удалось запросить GPS: $e'), backgroundColor: orange),
-                              );
-                            }
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton.icon(
-                          icon: const Icon(Icons.refresh, size: 18),
-                          label: const Text('Обновить'),
-                          onPressed: () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            Navigator.pop(ctx);
-                            try {
-                              final loc = await ref.read(userServiceProvider).getLatestUserLocation(user.id as int);
-                              final newLat = (loc['latitude'] as num?)?.toDouble();
-                              final newLng = (loc['longitude'] as num?)?.toDouble();
-                              if (newLat != null && newLng != null) {
-                                ref.read(usersWithPresenceProvider.notifier).updateUserLocation(
-                                      user.id as int,
-                                      newLat,
-                                      newLng,
-                                      timestamp: loc['timestamp'] != null
-                                          ? DateTime.tryParse(loc['timestamp'].toString())
-                                          : null,
-                                    );
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                    content: Text('📍 ${newLat.toStringAsFixed(5)}, ${newLng.toStringAsFixed(5)}'),
-                                    backgroundColor: green,
-                                  ),
-                                );
-                              }
-                            } catch (e) {
-                              messenger.showSnackBar(
-                                SnackBar(content: Text('Координаты недоступны: $e'), backgroundColor: orange),
-                              );
-                            }
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  String _formatLastSeen(DateTime dt) {
-    final now = DateTime.now();
-    final diff = now.difference(dt);
-    if (diff.inMinutes < 1) return 'только что';
-    if (diff.inMinutes < 60) return '${diff.inMinutes} мин. назад';
-    if (diff.inHours < 24) return '${diff.inHours} ч. назад';
-    return '${diff.inDays} дн. назад';
   }
 
   // --------------------------------------------------------------------------

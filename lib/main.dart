@@ -29,6 +29,8 @@ import 'services/data_sync_service.dart';
 import 'services/sync_service.dart';
 import 'services/wns_push_service.dart';
 import 'services/mobile_push_service.dart';
+import 'services/work_location_service.dart';
+import 'screens/work_location_settings.dart' show myWorkLocationProvider;
 import 'services/chat_read_service.dart';
 import 'services/boiler_house_service.dart';
 import 'services/incident_service.dart';
@@ -140,6 +142,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   OfflineIdentity? _syncIdentity;
   int _sessionEpoch = 0;
   bool get _syncInitialized => _syncIdentity != null;
+  StreamSubscription<Map<String, dynamic>>? _locationPolicySub;
   StreamSubscription<Map<String, dynamic>>? _permissionSub;
   StreamSubscription<String>? _forceLogoutSub;
   StreamSubscription<void>? _wsReconnectSub;
@@ -226,7 +229,10 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     );
     logDebug('🌐 [Main] Server reachable again — catching up (gen=$gen)');
     try {
-      if (AppPlatform.isMobile) ref.read(mobilePushServiceProvider).start();
+      if (AppPlatform.isMobile) {
+        ref.read(mobilePushServiceProvider).start();
+        ref.read(workLocationServiceProvider).status().ignore();
+      }
       await _resumeQueues(gate, gen);
       if (!mounted || !gate.isGenerationCurrent(gen)) return;
       final realtime = ref.read(realtimeServiceProvider);
@@ -391,6 +397,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     _wasOffline = false;
     _permissionSub?.cancel();
     _permissionSub = null;
+    _locationPolicySub?.cancel();
+    _locationPolicySub = null;
     _forceLogoutSub?.cancel();
     _forceLogoutSub = null;
     _wsReconnectSub?.cancel();
@@ -446,6 +454,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       if (AppPlatform.isMobile && pausedAt != null && !offlineNow &&
           ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
         ref.read(mobilePushServiceProvider).start();
+        ref.read(workLocationServiceProvider).status().ignore();
       }
 
       // На macOS/Web простое переключение фокуса окна (без сна, < 5s) при живом
@@ -622,6 +631,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           onError: (Object error) => logDebug('Уведомления (${error.runtimeType})'),
         );
         push.start();
+        if (!initialOffline) ref.read(workLocationServiceProvider).status().ignore();
       }
 
       // 0. Force fresh re-read from local DB
@@ -790,6 +800,21 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         }
       });
 
+      _locationPolicySub?.cancel();
+      if (AppPlatform.isMobile) {
+        _locationPolicySub = realtimeService.onLocationPolicyChanged.listen((event) async {
+          if (!currentSession() || event['user_id'] != identity.user ||
+              event['organization_id'] != identity.org) {
+            return;
+          }
+          final service = ref.read(workLocationServiceProvider);
+          await service.finishPendingSync();
+          if (!currentSession()) return;
+          ref.invalidate(myWorkLocationProvider);
+          ref.read(myWorkLocationProvider.future).ignore();
+        });
+      }
+
       // 2.8 Listen for WS reconnects → gap detection (debounced)
       DateTime? lastReconnectHandled;
       _wsReconnectSub?.cancel();
@@ -803,6 +828,10 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           return;
         }
         lastReconnectHandled = now;
+        if (AppPlatform.isMobile) {
+          ref.invalidate(myWorkLocationProvider);
+          ref.read(myWorkLocationProvider.future).ignore();
+        }
         logDebug('🔄 [Main] WS reconnected — checking for gap');
         await ref.read(syncServiceProvider).checkAndFillGap(
           ref.read(dataSyncServiceProvider).lastWSActionLogId,

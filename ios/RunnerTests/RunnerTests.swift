@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Runner
 
@@ -75,4 +76,169 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(count, 2)
   }
 
+}
+
+import CoreLocation
+
+final class WorkLocationTests: XCTestCase {
+  private let now = Date(timeIntervalSince1970: 1_800_000_000)
+  private let shiftID = UUID().uuidString
+  private let requestID = UUID().uuidString
+  private let secret = String(repeating: "bc", count: 32)
+
+  private var configuration: [String: Any] {
+    ["user": 7, "organization": 12, "device_id": "phone", "api_base_url": "https://pulse.example/api/v1",
+     "share_id": shiftID, "secret": secret, "expires_at": 1_800_000_060]
+  }
+
+  private var payload: [String: Any] {
+    ["type": "action", "action": "ping_location", "organization_id": 12, "recipient_ids": [7],
+     "target_device_id": "phone", "share_id": shiftID, "request_id": requestID, "expires_at": 1_800_000_040]
+  }
+
+  func testGrantMustBeExplicitUnexpiredAndOverHTTPS() throws {
+    let share = try XCTUnwrap(WorkLocationShare(configuration, at: now))
+    XCTAssertNil(share.summary["secret"])
+    XCTAssertNil(WorkLocationShare(share.summary, at: now))
+    XCTAssertNil(WorkLocationShare(configuration, at: now.addingTimeInterval(60)))
+    for base in ["http://pulse.example/api/v1", "https://user@pulse.example/api/v1",
+                 "https://pulse.example/api/v1?q=1", "https://pulse.example/unrelated"] {
+      var data = configuration
+      data["api_base_url"] = base
+      XCTAssertNil(WorkLocationShare(data, at: now))
+    }
+    var data = configuration
+    data["secret"] = String(repeating: "s", count: 64)
+    XCTAssertNil(WorkLocationShare(data, at: now))
+  }
+
+  func testInvitationMustMatchEmployeeOrganizationDeviceAndCurrentShift() throws {
+    let share = try XCTUnwrap(WorkLocationShare(configuration, at: now))
+    let badValues: [String: Any] = [
+      "action": "unrelated", "recipient_ids": [8, 7], "organization_id": 13,
+      "target_device_id": "tablet", "share_id": UUID().uuidString,
+      "request_id": "invalid", "expires_at": 1_800_000_000,
+    ]
+    for (field, value) in badValues {
+      var data = payload
+      data[field] = value
+      XCTAssertNil(WorkLocationPing(data, share: share, at: now), field)
+      data.removeValue(forKey: field)
+      XCTAssertNil(WorkLocationPing(data, share: share, at: now), field)
+    }
+    XCTAssertNil(WorkLocationPing(["action": "ping_location"], share: share, at: now))
+    var data = payload
+    data["api_base_url"] = "https://other.example/api/v1"
+    data["secret"] = String(repeating: "d", count: 64)
+    let ping = try XCTUnwrap(WorkLocationPing(data, share: share, at: now))
+    XCTAssertEqual(ping.share.api.host, "pulse.example")
+    XCTAssertEqual(ping.credentials["secret"] as? String, secret)
+    XCTAssertNil(ping.credentials["latitude"])
+    XCTAssertNil(ping.credentials["longitude"])
+  }
+
+  func testWhileInUseCannotCollectFromBackground() {
+    XCTAssertFalse(WorkLocationPing.allowed(.denied, foreground: true))
+    XCTAssertFalse(WorkLocationPing.allowed(.restricted, foreground: true))
+    XCTAssertFalse(WorkLocationPing.allowed(.notDetermined, foreground: true))
+    XCTAssertFalse(WorkLocationPing.allowed(.authorizedWhenInUse, foreground: false))
+    XCTAssertTrue(WorkLocationPing.allowed(.authorizedWhenInUse, foreground: true))
+    XCTAssertTrue(WorkLocationPing.allowed(.authorizedAlways, foreground: false))
+  }
+
+  func testOnlyFreshFixAfterRequestAndBeforeDeadlinesCanBeSent() throws {
+    let share = try XCTUnwrap(WorkLocationShare(configuration, at: now))
+    let ping = try XCTUnwrap(WorkLocationPing(payload, share: share, at: now))
+    func fix(_ delta: Double, latitude: Double = 51.1, accuracy: Double = 12.5) -> CLLocation {
+      CLLocation(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: 2.2),
+                 altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: -1,
+                 timestamp: now.addingTimeInterval(delta))
+    }
+    let time = now.addingTimeInterval(5)
+    XCTAssertNil(ping.response(for: fix(-1), at: time))
+    XCTAssertNil(ping.response(for: fix(6), at: time))
+    XCTAssertNil(ping.response(for: fix(1, latitude: 102), at: time))
+    XCTAssertNil(ping.response(for: fix(1, accuracy: -1), at: time))
+    XCTAssertNil(ping.response(for: fix(1), at: now.addingTimeInterval(17)))
+    XCTAssertNil(ping.response(for: fix(39), at: now.addingTimeInterval(40)))
+    let body = try XCTUnwrap(ping.response(for: fix(4), at: time))
+    XCTAssertEqual(body["timestamp"] as? Int, 1_800_000_004)
+    XCTAssertEqual(body["request_id"] as? String, requestID)
+    XCTAssertEqual(body["latitude"] as? Double, 51.1)
+    XCTAssertEqual(body["accuracy"] as? Double, 12.5)
+    var late = payload
+    late["expires_at"] = 1_800_000_120
+    let latePing = try XCTUnwrap(WorkLocationPing(late, share: share, at: now))
+    XCTAssertNil(latePing.response(for: fix(59), at: now.addingTimeInterval(60)))
+  }
+}
+
+private final class FakeWorkLocationManager: CLLocationManager {
+  var fixes = 0
+  var onFix: (() -> Void)?
+  override var authorizationStatus: CLAuthorizationStatus { .authorizedAlways }
+  override var allowsBackgroundLocationUpdates: Bool { get { true } set {} }
+  override var showsBackgroundLocationIndicator: Bool { get { true } set {} }
+  override func requestLocation() {
+    fixes += 1
+    onFix?()
+    let fix = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 51, longitude: 2), altitude: 0,
+                         horizontalAccuracy: 7, verticalAccuracy: -1, timestamp: Date())
+    delegate?.locationManager?(self, didUpdateLocations: [fix])
+  }
+  override func stopUpdatingLocation() {}
+}
+
+/// Every HTTP request in these tests terminates in memory.
+private final class WorkLocationProtocol: URLProtocol {
+  static var active = true
+  static var requests: [String] = []
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+  override func startLoading() {
+    let url = request.url!
+    Self.requests.append(url.path)
+    let check = Self.active ? "{\"active\":true}" : "{\"active\":false}"
+    let body = url.lastPathComponent == "check" ? check : "{\"status\":\"received\"}"
+    let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                   headerFields: ["Content-Type": "application/json"])!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
+extension WorkLocationTests {
+  func testPreflightDeduplicatesSilentPushAndSocketAndStopsOnRevocation() throws {
+    for scenario in ["approved", "denied", "revoked"] {
+      let now = Date()
+      var local = configuration
+      local["expires_at"] = Int(now.timeIntervalSince1970) + 3600
+      var share = WorkLocationShare(local, at: now)
+      var request = payload
+      request["expires_at"] = Int(now.timeIntervalSince1970) + 60
+      let config = URLSessionConfiguration.ephemeral
+      config.protocolClasses = [WorkLocationProtocol.self]
+      WorkLocationProtocol.requests = []
+      WorkLocationProtocol.active = scenario != "denied"
+      let manager = FakeWorkLocationManager()
+      if scenario == "revoked" { manager.onFix = { share = nil } }
+      let handler = WorkLocation(currentShare: { share }, newManager: { manager }, config: config)
+      let done = expectation(description: scenario)
+      done.expectedFulfillmentCount = 2
+      let reply: (UIBackgroundFetchResult) -> Void = { state in
+        XCTAssertEqual(state, scenario == "approved" ? .newData : .noData)
+        done.fulfill()
+      }
+      XCTAssertTrue(handler.receive(request, completion: reply))
+      XCTAssertTrue(handler.receive(request, completion: reply))
+      wait(for: [done], timeout: 5)
+      XCTAssertEqual(manager.fixes, scenario == "denied" ? 0 : 1)
+      let routes = ["/api/v1/users/work-location/check"]
+      XCTAssertEqual(WorkLocationProtocol.requests, scenario == "approved"
+                     ? routes + ["/api/v1/users/work-location/respond"] : routes)
+      XCTAssertFalse(handler.receive(request))
+    }
+  }
 }

@@ -4,7 +4,9 @@ import UIKit
 class SceneDelegate: FlutterSceneDelegate {
   override func sceneDidBecomeActive(_ scene: UIScene) {
     super.sceneDidBecomeActive(scene)
-    (UIApplication.shared.delegate as? AppDelegate)?.clearBadge()
+    let delegate = UIApplication.shared.delegate as? AppDelegate
+    delegate?.clearBadge()
+    delegate?.workLocation.resolvePermission()
   }
 
   override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
