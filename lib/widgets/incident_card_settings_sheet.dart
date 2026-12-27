@@ -35,15 +35,21 @@ class IncidentCardSettingsSheet extends ConsumerWidget {
     final isDark = theme.brightness == Brightness.dark;
     final onSurface = theme.colorScheme.onSurface;
     final secondary = isDark
-        ? const Color(0xFFD1D1D6)
-        : const Color(0xFF44444C);
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
     final accent = AppTheme.accent(context);
+    final actionBlue = isDark ? const Color(0xFF6CB8FF) : accent;
     final screenSize = MediaQuery.sizeOf(context);
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final narrowLarge = screenSize.width < 460 && textScale > 1.15;
     final compactHeader = narrowLarge || screenSize.width < 380;
     final shortH = screenSize.height < 420;
     final hPad = narrowLarge ? 12.0 : 16.0;
+    final dividerColor = onSurface.withAlpha(isDark ? 28 : 22);
+    final buttonTextStyle = theme.textTheme.labelLarge?.copyWith(
+      fontSize: compactHeader ? 14 : 15,
+      fontWeight: FontWeight.w600,
+    );
 
     return Container(
       constraints: BoxConstraints(
@@ -62,37 +68,46 @@ class IncidentCardSettingsSheet extends ConsumerWidget {
             if (compactHeader)
               _CompactFieldsHeader(
                 title: 'Поля карточки',
+                icon: Icons.tune_rounded,
+                iconColor: accent,
+                dividerColor: dividerColor,
+                onClose: () => Navigator.pop(context),
+              )
+            else
+              _WideFieldsHeader(
+                title: 'Поля карточки',
                 subtitle: 'Заголовок и статус показываются всегда',
                 subtitleColor: secondary,
                 icon: Icons.tune_rounded,
                 iconColor: accent,
+                actionColor: actionBlue,
+                dividerColor: dividerColor,
                 onReset: notifier.resetToDefaults,
                 onClose: () => Navigator.pop(context),
-              )
-            else
-              IosSheetHeader(
-                title: 'Поля карточки',
-                subtitle: 'Заголовок и статус показываются всегда',
-                subtitleMaxLines: 2,
-                icon: Icons.tune_rounded,
-                iconColor: accent,
-                actions: [
-                  TextButton(
-                    onPressed: notifier.resetToDefaults,
-                    child: const Text('Сбросить'),
-                  ),
-                ],
               ),
             Flexible(
               child: ListView(
                 shrinkWrap: true,
                 padding: EdgeInsets.fromLTRB(
                   hPad,
-                  shortH ? 8 : 12,
+                  shortH ? 8 : 10,
                   hPad,
                   shortH ? 8 : 12,
                 ),
                 children: [
+                  if (compactHeader)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                      child: Text(
+                        'Заголовок и статус показываются всегда',
+                        style: TextStyle(
+                          color: secondary,
+                          fontSize: 12.5,
+                          height: 1.32,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
                   IosGroupedSection(
                     dividerIndent: narrowLarge ? 48 : 56,
                     children: [
@@ -103,17 +118,20 @@ class IncidentCardSettingsSheet extends ConsumerWidget {
                                   horizontal: 10,
                                   vertical: 4,
                                 )
-                              : null,
-                          horizontalTitleGap: narrowLarge ? 10 : null,
+                              : const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 4,
+                                ),
+                          horizontalTitleGap: narrowLarge ? 10 : 12,
                           value: visibility[field.key] ?? true,
                           onChanged: (value) => notifier.toggle(field.key, value),
                           title: Text(
                             field.label,
                             style: TextStyle(
                               color: onSurface,
-                              fontSize: narrowLarge ? 14.5 : 15,
+                              fontSize: narrowLarge ? 14.5 : 15.5,
                               height: 1.25,
-                              fontWeight: FontWeight.w500,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                           subtitle: Padding(
@@ -122,8 +140,8 @@ class IncidentCardSettingsSheet extends ConsumerWidget {
                               field.description,
                               style: TextStyle(
                                 color: secondary,
-                                fontSize: 12.5,
-                                height: 1.32,
+                                fontSize: narrowLarge ? 12.5 : 13.5,
+                                height: 1.34,
                               ),
                             ),
                           ),
@@ -138,17 +156,64 @@ class IncidentCardSettingsSheet extends ConsumerWidget {
                 ],
               ),
             ),
+            Divider(height: 0.75, thickness: 0.75, color: dividerColor),
             Padding(
               padding: EdgeInsets.fromLTRB(
                 hPad,
-                shortH ? 6 : 4,
+                shortH ? 8 : 10,
                 hPad,
-                shortH ? 10 : 16,
+                shortH ? 10 : 14,
               ),
-              child: FilledButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Готово'),
-              ),
+              child: compactHeader
+                  ? Row(
+                      children: [
+                        OutlinedButton(
+                          onPressed: notifier.resetToDefaults,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: actionBlue,
+                            side: BorderSide(
+                              color: actionBlue.withAlpha(isDark ? 125 : 95),
+                              width: 1,
+                            ),
+                            backgroundColor:
+                                actionBlue.withAlpha(isDark ? 24 : 14),
+                            minimumSize: const Size(0, 44),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            textStyle: buttonTextStyle,
+                          ),
+                          child: const Text('Сбросить'),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: () => Navigator.pop(context),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 44),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              textStyle: buttonTextStyle,
+                            ),
+                            child: const Text('Готово'),
+                          ),
+                        ),
+                      ],
+                    )
+                  : FilledButton(
+                      onPressed: () => Navigator.pop(context),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 46),
+                        textStyle: buttonTextStyle,
+                      ),
+                      child: const Text('Готово'),
+                    ),
             ),
           ],
         ),
@@ -157,13 +222,15 @@ class IncidentCardSettingsSheet extends ConsumerWidget {
   }
 }
 
-class _CompactFieldsHeader extends StatelessWidget {
-  const _CompactFieldsHeader({
+class _WideFieldsHeader extends StatelessWidget {
+  const _WideFieldsHeader({
     required this.title,
     required this.subtitle,
     required this.subtitleColor,
     required this.icon,
     required this.iconColor,
+    required this.actionColor,
+    required this.dividerColor,
     required this.onReset,
     required this.onClose,
   });
@@ -173,15 +240,17 @@ class _CompactFieldsHeader extends StatelessWidget {
   final Color subtitleColor;
   final IconData icon;
   final Color iconColor;
+  final Color actionColor;
+  final Color dividerColor;
   final VoidCallback onReset;
   final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final onSurface = theme.colorScheme.onSurface;
     return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Center(
           child: Container(
@@ -195,15 +264,112 @@ class _CompactFieldsHeader extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 4, 12, 4),
+          padding: const EdgeInsets.fromLTRB(16, 4, 12, 12),
           child: Row(
             children: [
-              IosSquircleIcon(icon: icon, color: iconColor, size: 34),
+              IosSquircleIcon(icon: icon, color: iconColor, size: 36),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: onSurface,
+                        fontSize: 17.5,
+                        height: 1.2,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.25,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: subtitleColor,
+                        fontSize: 13.5,
+                        height: 1.32,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: onReset,
+                style: TextButton.styleFrom(
+                  foregroundColor: actionColor,
+                  textStyle: theme.textTheme.labelLarge?.copyWith(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                child: const Text('Сбросить'),
+              ),
+              const SizedBox(width: 4),
+              IosCircleIconButton(
+                icon: Icons.close_rounded,
+                tooltip: 'Закрыть',
+                size: 32,
+                iconSize: 18,
+                onPressed: onClose,
+              ),
+            ],
+          ),
+        ),
+        Divider(height: 0.75, thickness: 0.75, color: dividerColor),
+      ],
+    );
+  }
+}
+
+class _CompactFieldsHeader extends StatelessWidget {
+  const _CompactFieldsHeader({
+    required this.title,
+    required this.icon,
+    required this.iconColor,
+    required this.dividerColor,
+    required this.onClose,
+  });
+
+  final String title;
+  final IconData icon;
+  final Color iconColor;
+  final Color dividerColor;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Container(
+            margin: const EdgeInsets.only(top: 8, bottom: 4),
+            width: 38,
+            height: 4,
+            decoration: BoxDecoration(
+              color: onSurface.withAlpha(55),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 10, 8),
+          child: Row(
+            children: [
+              IosSquircleIcon(icon: icon, color: iconColor, size: 32),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   title,
-                  maxLines: 2,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: onSurface,
@@ -225,35 +391,7 @@ class _CompactFieldsHeader extends StatelessWidget {
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 2, 14, 2),
-          child: Text(
-            subtitle,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: subtitleColor,
-              fontSize: 12.5,
-              height: 1.3,
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 0, 12, 6),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton(
-              onPressed: onReset,
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                minimumSize: const Size(0, 36),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: const Text('Сбросить'),
-            ),
-          ),
-        ),
-        Divider(height: 0.75, thickness: 0.75, color: onSurface.withAlpha(18)),
+        Divider(height: 0.75, thickness: 0.75, color: dividerColor),
       ],
     );
   }
