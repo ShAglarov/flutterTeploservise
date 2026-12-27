@@ -1440,7 +1440,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                   color: AppTheme.green(ctx),
                   size: 28,
                 ),
-                title: Text(inc.isGisAppeal ? 'Закрыть в Teplo4' : 'Завершить'),
+                title: Text(inc.isGisAppeal ? 'Закрыть инцидент' : 'Завершить'),
               ),
             ),
           if (canChangeStatus && inc.isClosedInApp)

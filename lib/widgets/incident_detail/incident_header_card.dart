@@ -33,6 +33,7 @@ class IncidentHeaderCard extends ConsumerWidget {
   final VoidCallback? onStatusToggle;
   final VoidCallback? onEdit;
   final VoidCallback? onOpenGisAppeal;
+  final bool gisOnRight;
   final bool isTogglingStatus;
 
   const IncidentHeaderCard({
@@ -42,6 +43,7 @@ class IncidentHeaderCard extends ConsumerWidget {
     this.onStatusToggle,
     this.onEdit,
     this.onOpenGisAppeal,
+    this.gisOnRight = false,
     this.isTogglingStatus = false,
   });
 
@@ -130,9 +132,9 @@ class IncidentHeaderCard extends ConsumerWidget {
     final isScheduled = incident.isScheduledLocal;
     final isClosed = incident.isClosedInApp;
     final isActive = !isScheduled && !isClosed;
-    final toggleLabel = incident.isGisAppeal
-        ? (isActive ? 'Закрыть в Teplo4' : 'Возобновить в Teplo4')
-        : (isActive ? 'Закрыть инцидент' : 'Открыть повторно');
+    final toggleLabel = isActive
+        ? 'Закрыть инцидент'
+        : (incident.isGisAppeal ? 'Возобновить в Teplo4' : 'Открыть повторно');
     final isOverdue = !isScheduled && incident.isOverdue;
     final gisBadge = gisJournalBadge(context, incident);
 
@@ -172,7 +174,7 @@ class IncidentHeaderCard extends ConsumerWidget {
     final resolvedStr = _formatDate(incident.resolvedAt);
 
     final timelineItems = <_TimelineEntry>[
-      if (createdStr != null)
+      if (!gisOnRight && createdStr != null)
         _TimelineEntry(
           label: incident.isGisAppeal ? 'Регистрация в ГИС' : 'Создан',
           value: createdStr,
@@ -279,7 +281,12 @@ class IncidentHeaderCard extends ConsumerWidget {
                         FilledButton.tonalIcon(
                           key: const Key('incident_gis_jump'),
                           onPressed: onOpenGisAppeal,
-                          icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                          icon: Icon(
+                            gisOnRight
+                                ? Icons.arrow_forward_rounded
+                                : Icons.arrow_downward_rounded,
+                            size: 16,
+                          ),
                           label: const Text('К обращению ГИС ЖКХ'),
                           style: FilledButton.styleFrom(
                             visualDensity: VisualDensity.compact,

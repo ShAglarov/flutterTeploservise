@@ -35,8 +35,14 @@ import 'gis_pretrial_confirmation.dart';
 class GisAppealCard extends ConsumerStatefulWidget {
   final IncidentResponse incident;
   final Key? originalTextKey;
+  final bool showRegistration;
 
-  const GisAppealCard({super.key, required this.incident, this.originalTextKey});
+  const GisAppealCard({
+    super.key,
+    required this.incident,
+    this.originalTextKey,
+    this.showRegistration = true,
+  });
 
   @override
   ConsumerState<GisAppealCard> createState() => _GisAppealCardState();
@@ -960,15 +966,17 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         ),
       );
     }
-    final registered = inc.gisRegisteredAt;
+    if (widget.showRegistration) {
+      final registered = inc.gisRegisteredAt;
+      rows.add(
+        _metadataRow(
+          icon: Icons.event_rounded,
+          label: 'Регистрация в ГИС',
+          value: registered == null ? 'Дата не указана' : gisAppealTime(registered),
+        ),
+      );
+    }
     final deadline = inc.gisReplyDeadline;
-    rows.add(
-      _metadataRow(
-        icon: Icons.event_rounded,
-        label: 'Регистрация в ГИС',
-        value: registered == null ? 'Дата не указана' : gisAppealTime(registered),
-      ),
-    );
     if (deadline != null) {
       final overdue = inc.isOverdue;
       final deadlineAccent = overdue

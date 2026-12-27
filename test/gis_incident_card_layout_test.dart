@@ -25,6 +25,8 @@ import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/incident_attachments_card.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/incident_chat_card.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/incident_header_card.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/gis_appeal_card.dart';
 
 import 'offline/fake_adapter.dart';
@@ -35,9 +37,7 @@ class _Read extends UnreadCountsNotifier {
   @override
   Future<void> fetchAll() async {}
   @override
-  Future<void> enterIncident(int id) async {}
-  @override
-  void leaveIncident(int id) {}
+  Future<void> markAsRead(int id) async {}
 }
 
 class _Schedule implements IncidentScheduleManager {
@@ -146,6 +146,7 @@ void main() {
   });
 
   late FakeAdapter api;
+  late _Read read;
   final copied = <String>[];
   Future<void> open(
     WidgetTester tester,
@@ -173,6 +174,7 @@ void main() {
       () => channels.setMockMethodCallHandler(SystemChannels.platform, null),
     );
     api = FakeAdapter();
+    read = _Read();
     api.on('GET', _path, (_) {
       if (failFirst) {
         failFirst = false;
@@ -227,7 +229,7 @@ void main() {
             42,
           ).overrideWithBuild((_, _) async => []),
           isOfflineProvider.overrideWithValue(false),
-          unreadCountsProvider.overrideWith(_Read.new),
+          unreadCountsProvider.overrideWith(() => read),
           incidentChatProvider(42).overrideWith(_Chat.new),
         ],
         child: MaterialApp(
@@ -255,6 +257,40 @@ void main() {
     expect(paragraph.didExceedMaxLines, isFalse, reason: text);
   }
 
+  testWidgets('В двух колонках ГИС справа, чат под описанием до документов', (
+    tester,
+  ) async {
+    await open(tester, const Size(1020, 400));
+    final marker = find.text('ГИС ЖКХ');
+    await show(tester, marker);
+    await tester.tap(marker);
+    await _settle(tester);
+
+    final header = tester.getRect(find.byType(IncidentHeaderCard));
+    final gis = find.byType(GisAppealCard);
+    final chat = find.byType(IncidentChatCard);
+    final files = find.byType(IncidentAttachmentsCard);
+    expect(tester.getRect(gis).left, greaterThan(header.right));
+    expect(tester.getRect(gis).top, header.top);
+    expect(tester.getRect(chat).left, header.left);
+    expect(tester.getRect(chat).top, greaterThan(header.bottom));
+    expect(tester.getRect(chat).bottom, lessThan(tester.getRect(files).top));
+    expect(find.text('Чат и история').hitTestable(), findsNothing);
+    expect(read.isIncidentOpen(42), isFalse);
+    await show(tester, find.text('Чат и история'));
+    expect(read.isIncidentOpen(42), isTrue);
+
+    await show(tester, find.text('Открыть исходный текст'));
+    await tester.tap(find.text('Открыть исходный текст'));
+    await _settle(tester);
+    expect(find.text('ТЕКСТ ОБРАЩЕНИЯ').hitTestable(), findsOneWidget);
+
+    tester.view.physicalSize = const Size(1019, 800);
+    await _settle(tester);
+    expect(tester.getRect(gis).bottom, lessThan(tester.getRect(files).top));
+    expect(tester.getRect(files).bottom, lessThan(tester.getRect(chat).top));
+  });
+
   for (final size in const [Size(320, 568), Size(568, 300), Size(1200, 800)]) {
     testWidgets('Из журнала в импортированное обращение и обратно, $size', (
       tester,
@@ -272,6 +308,9 @@ void main() {
       expect(find.byType(IncidentDetailScreen), findsOneWidget);
       expect(find.byType(GisAppealCard), findsOneWidget);
       expect(find.text(_title), findsOneWidget);
+      fullText(tester, 'Закрыть инцидент');
+      expect(find.text('Регистрация в ГИС'), findsOneWidget);
+      expect(find.text('15.12.2026 17:57'), findsOneWidget);
 
       final jump = find.byKey(const Key('incident_gis_jump'));
       expect(jump.hitTestable(), findsOneWidget);
@@ -287,7 +326,9 @@ void main() {
       expect(find.text('Срок в файле ГИС'), findsOneWidget);
       for (final date in ['15.12.2026 17:57', '25.12.2026 17:57', _due]) {
         final field = find.descendant(
-          of: find.byType(GisAppealCard),
+          of: date == '15.12.2026 17:57' && size.width < 1020
+              ? find.byType(IncidentHeaderCard)
+              : find.byType(GisAppealCard),
           matching: find.text(date),
         );
         await show(tester, field);
@@ -472,6 +513,15 @@ void main() {
     );
   }
 
+  testWidgets('В меню активного обращения ГИС можно закрыть инцидент', (
+    tester,
+  ) async {
+    await open(tester, const Size(390, 844));
+    await tester.tap(find.byTooltip('Действия'));
+    await _settle(tester);
+    expect(find.text('Закрыть инцидент').hitTestable(), findsOneWidget);
+  });
+
   for (final status in [IncidentStatus.open, IncidentStatus.closed]) {
     testWidgets('Отозвано — нет смены статуса в журнале и карточке ($status)', (
       tester,
@@ -492,7 +542,7 @@ void main() {
       expect(find.byType(IncidentDetailScreen), findsOneWidget);
       expect(find.text('Отозвано'), findsWidgets);
       expect(find.text('Редактировать'), findsOneWidget);
-      expect(find.text('Закрыть в Teplo4'), findsNothing);
+      expect(find.text('Закрыть инцидент'), findsNothing);
       expect(find.text('Возобновить в Teplo4'), findsNothing);
       expect(find.text('Отметить обращение исполненным'), findsNothing);
       expect(find.text('Ответ просрочен'), findsNothing);
@@ -502,7 +552,7 @@ void main() {
       await tester.tap(find.byTooltip('Действия'));
       await _settle(tester);
       expect(find.text('Редактировать'), findsOneWidget);
-      expect(find.text('Закрыть в Teplo4'), findsNothing);
+      expect(find.text('Закрыть инцидент'), findsNothing);
       expect(find.text('Возобновить в Teplo4'), findsNothing);
       await tester.tapAt(const Offset(10, 10));
       await _settle(tester);
@@ -562,7 +612,7 @@ void main() {
       expect(find.text('Закрыт'), findsNothing);
       expect(find.text('Решён'), findsNothing);
       expect(find.text('Возобновить в Teplo4'), findsOneWidget);
-      expect(find.text('24.12.2020 08:30:45'), findsNWidgets(2));
+      expect(find.text('24.12.2020 08:30:45'), findsOneWidget);
       expect(find.text('03.01.2021 08:30:45'), findsNWidgets(2));
       expect(find.textContaining('08.01.2021'), findsNothing);
       expect(find.textContaining('Проверьте отправку'), findsNWidgets(2));
@@ -624,6 +674,14 @@ void main() {
       await _settle(tester);
       expect(find.byType(IncidentDetailScreen), findsOneWidget);
       expect(find.byKey(const Key('incident_gis_jump')), findsNothing);
+      expect(find.byType(GisAppealCard), findsNothing);
+
+      tester.view.physicalSize = const Size(1200, 800);
+      await _settle(tester);
+      final header = tester.getRect(find.byType(IncidentHeaderCard));
+      final chat = tester.getRect(find.byType(IncidentChatCard));
+      expect(chat.left, greaterThan(header.right));
+      expect(chat.top, header.top);
       expect(find.byType(GisAppealCard), findsNothing);
     },
   );

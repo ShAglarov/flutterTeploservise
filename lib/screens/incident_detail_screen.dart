@@ -72,7 +72,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   final GlobalKey _gisSectionKey = GlobalKey();
   final GlobalKey _gisTextKey = GlobalKey();
   bool _chatEntered = false;
-  bool _isWideLayout = false;
+  bool _chatOnRight = false;
   bool _emptyHousesExpanded = false;
   bool _noBoilerExpanded = false;
 
@@ -99,7 +99,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
 
   void _checkChatVisibility() {
     if (!mounted) return;
-    if (_isWideLayout) {
+    if (_chatOnRight) {
       _setChatVisible(true);
       return;
     }
@@ -1294,7 +1294,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
               : LayoutBuilder(
                   builder: (context, constraints) {
                     final isWide = constraints.maxWidth >= 1020;
-                    _isWideLayout = isWide;
+                    final gisOnRight = isWide && incident.isGisAppeal;
+                    _chatOnRight = isWide && !gisOnRight;
                     _scheduleChatVisibilityCheck();
                     final hPad =
                         AppTheme.pageHorizontalPadding(constraints.maxWidth);
@@ -1308,6 +1309,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     final headerCard = IncidentHeaderCard(
                       incident: incident,
                       showRsoDetails: hasRso,
+                      gisOnRight: gisOnRight,
                       onOpenGisAppeal: incident.isGisAppeal ? _openGisAppeal : null,
                       onStatusToggle:
                           canEdit ? () => _toggleStatus(incident) : null,
@@ -1320,6 +1322,17 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                             ref
                                 .watch(permissionStateProvider)
                                 .hasPermission(PermissionKey.heatingNetworkWrite));
+
+                    final chatCard = KeyedSubtree(
+                      key: _chatSectionKey,
+                      child: IncidentChatCard(incidentId: widget.incidentId),
+                    );
+                    GisAppealCard gisCard() => GisAppealCard(
+                      key: _gisSectionKey,
+                      incident: incident,
+                      showRegistration: gisOnRight,
+                      originalTextKey: _gisTextKey,
+                    );
 
                     final leftCards = <Widget>[
                       headerCard,
@@ -1487,11 +1500,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       ],
                       if (incident.isGisAppeal) ...[
                         const SizedBox(height: 14),
-                        GisAppealCard(
-                          key: _gisSectionKey,
-                          incident: incident,
-                          originalTextKey: _gisTextKey,
-                        ),
+                        gisOnRight ? chatCard : gisCard(),
                       ],
                       const SizedBox(height: 14),
                       IncidentAttachmentsCard(
@@ -1508,10 +1517,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     ];
 
                     final rightCards = <Widget>[
-                      KeyedSubtree(
-                        key: _chatSectionKey,
-                        child: IncidentChatCard(incidentId: widget.incidentId),
-                      ),
+                      gisOnRight ? gisCard() : chatCard,
                       const SizedBox(height: 14),
                       IncidentActivityCard(incidentId: widget.incidentId),
                     ];
