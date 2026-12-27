@@ -16,6 +16,7 @@ import '../models/equipment_models.dart';
 import '../utils/heating_network_geometry.dart';
 import 'package:latlong2/latlong.dart';
 import '../utils/constants.dart';
+import '../utils/appeal_brief.dart';
 import '../utils/app_logger.dart';
 import '../utils/offline_write.dart' show isOfflineReplay;
 import '../utils/single_flight_cache.dart';
@@ -225,6 +226,41 @@ class SyncRepository {
   // ----------------------------------------------------------------------
   // Incidents
   // ----------------------------------------------------------------------
+
+  /// A manual Pulse request returns just the brief. Do not write an entire
+  /// incident from the old UI snapshot over a newer answer, note or upload.
+  Future<bool> applyAppealBrief(
+    IncidentResponse previous,
+    GeneratedAppealBrief result,
+  ) => _db.transaction(() async {
+    _ensureActive();
+    final table = _db.incidents;
+    final row = await (_db.select(table)
+          ..where((i) => i.backendId.equals(previous.id)))
+        .getSingleOrNull();
+    if (row == null || row.gisAppealGuid != previous.gisAppealGuid ||
+        row.gisText != previous.gisText || row.localPendingAck == true ||
+        (await pendingIds('incident')).contains(previous.id)) {
+      return false;
+    }
+    final updatedAt = DateTime.parse(result.updatedAt);
+    final current = DateTime.tryParse(row.gisServerUpdatedAt ?? '') ?? row.lastServerUpdateAt;
+    if (current != null && current.isAfter(updatedAt)) return false;
+    _ensureActive();
+    invalidateSnapshot('incident');
+    await (_db.update(table)..where((i) => i.backendId.equals(previous.id)))
+        .write(IncidentsCompanion(
+      gisTopic: Value(result.topic),
+      gisSummary: Value(result.summary),
+      gisBriefSource: const Value('pulse'),
+      details: row.details == previous.description
+          ? Value(result.description)
+          : const Value.absent(),
+      gisServerUpdatedAt: Value(result.updatedAt),
+      lastServerUpdateAt: Value(updatedAt),
+    ));
+    return true;
+  });
 
   Future<void> upsertIncidents(
     List<IncidentResponse> incidents, {

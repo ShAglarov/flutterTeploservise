@@ -16,6 +16,7 @@ import 'base_api_service.dart';
 import 'gis_pd_components.dart';
 import 'offline_cache_interceptor.dart' show offlineNoStoreExtraKey;
 import 'retry_interceptor.dart' show retrySkipExtraKey;
+import 'tenant_service.dart';
 
 final gisServiceProvider = Provider<GisService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -689,9 +690,18 @@ class GisService {
     bool? createMissingHouses,
     bool? createMissingAccounts,
     bool dryRun = false,
+    bool prepareBriefs = false,
     int? previewLimit,
     ProgressCallback? onSendProgress,
   }) async {
+    final session = TenantService.sessionGeneration;
+    if (prepareBriefs &&
+        (kind != 'appeals' ||
+            dryRun ||
+            boilerHouseId == null ||
+            boilerHouseId <= 0)) {
+      throw ArgumentError('Для разбора обращений выберите котельную.');
+    }
     final endpoint = {
       'mkd': '/gis/import/houses',
       'ls': '/gis/import/accounts',
@@ -732,6 +742,9 @@ class GisService {
       formMap['create_missing_accounts'] = '$createMissingAccounts';
     }
 
+    if (prepareBriefs && session != TenantService.sessionGeneration) {
+      throw StateError('Сессия изменилась. Выберите файл заново.');
+    }
     final form = FormData.fromMap(formMap);
     final response = await _dio.post(
       endpoint,
@@ -739,6 +752,7 @@ class GisService {
       onSendProgress: onSendProgress,
       queryParameters: {
         'fill_empty_only': fillEmptyOnly,
+        if (prepareBriefs) 'prepare_briefs': true,
         // `?` — элемент опускается, когда значение null: котельную
         // передаём только если оператор её выбрал.
         'boiler_house_id': ?boilerHouseId,
@@ -749,7 +763,10 @@ class GisService {
       // Разбор большого файла на сервере (10k+ ЛС) может занять несколько минут.
       options: Options(
         // Потеря ответа не означает откат записи. Проверяем журнал заданий.
-        extra: {if (kind == 'mkd' && !dryRun) retrySkipExtraKey: true},
+        extra: {
+          if ((kind == 'mkd' && !dryRun) || prepareBriefs) retrySkipExtraKey: true,
+          if (prepareBriefs) skipAuthReplayExtraKey: true,
+        },
         sendTimeout: const Duration(minutes: 5),
         receiveTimeout: const Duration(minutes: 10),
       ),

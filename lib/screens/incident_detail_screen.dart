@@ -16,13 +16,16 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/appeal_brief.dart';
 import '../utils/offline_write.dart';
 import '../widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import '../widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
 import '../widgets/boiler_house/digital_twin/twin_shell_sections.dart';
 import '../widgets/equipment/incident_equipment_defects_card.dart';
 import '../widgets/gis_appeal_deadline.dart';
+import '../widgets/gis_appeal_sync.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
+import '../widgets/incident_detail/appeal_brief_button.dart';
 import '../widgets/incident_detail/boiler_house_info_card.dart';
 import '../widgets/incident_detail/gis_appeal_card.dart';
 import '../widgets/incident_detail/incident_activity_card.dart';
@@ -67,11 +70,13 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   final ScrollController _detailScrollController = ScrollController();
   final GlobalKey _chatSectionKey = GlobalKey();
   final GlobalKey _gisSectionKey = GlobalKey();
+  final GlobalKey _gisTextKey = GlobalKey();
   bool _chatEntered = false;
   bool _isWideLayout = false;
 
-  void _openGisAppeal() {
-    final target = _gisSectionKey.currentContext;
+  void _openGisAppeal({bool original = false}) {
+    final target = (original ? _gisTextKey.currentContext : null) ??
+        _gisSectionKey.currentContext;
     if (target == null) return;
     Scrollable.ensureVisible(
       target,
@@ -654,6 +659,9 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     final incidentAsync = ref.watch(singleIncidentProvider(widget.incidentId));
     final currentIncident = incidentAsync.asData?.value;
     if (currentIncident != null) {
+      if (preparingAppealBrief(currentIncident.gisBriefSource)) {
+        ref.watch(appealBriefRefreshProvider(currentIncident.id));
+      }
       final deadline = currentIncident.gisReplyDeadline;
       if (currentIncident.needsGisReply && deadline != null) {
         ref.watch(gisDeadlinePassedProvider(deadline));
@@ -988,7 +996,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           canResolve: canResolveClamp,
                         ),
                       ],
-                      if ((incident.description?.trim().isNotEmpty ?? false) ||
+                      if (incident.isGisAppeal ||
+                          (incident.description?.trim().isNotEmpty ?? false) ||
                           incident.gisSummary != null || incident.gisTopic != null) ...[
                         const SizedBox(height: 14),
                         IncidentDescriptionCard(
@@ -996,6 +1005,14 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           topic: incident.gisTopic,
                           summary: incident.gisSummary,
                           source: incident.gisBriefSource,
+                          original: incident.isGisAppeal ? incident.gisText ?? '' : null,
+                          onOpenOriginal: incident.isGisAppeal &&
+                                  (incident.gisText?.trim().isNotEmpty ?? false)
+                              ? () => _openGisAppeal(original: true)
+                              : null,
+                          action: incident.isGisAppeal
+                              ? AppealBriefButton(incident: incident)
+                              : null,
                         ),
                       ],
                       if (hasRso && incident.boilerHouse != null) ...[
@@ -1181,7 +1198,11 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       ],
                       if (incident.isGisAppeal) ...[
                         const SizedBox(height: 14),
-                        GisAppealCard(key: _gisSectionKey, incident: incident),
+                        GisAppealCard(
+                          key: _gisSectionKey,
+                          incident: incident,
+                          originalTextKey: _gisTextKey,
+                        ),
                       ],
                       const SizedBox(height: 14),
                       IncidentAttachmentsCard(

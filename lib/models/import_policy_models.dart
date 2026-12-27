@@ -1954,6 +1954,8 @@ class ImportExecutionResult {
       _statInt(_backfillMap, 'accounts_processed');
   int get appealsAccountsMatched => _statInt(raw, 'accounts_matched');
   int get appealsAccountsEnriched => _statInt(raw, 'accounts_enriched');
+  int? get briefsReady => (raw['briefs_ready'] as num?)?.toInt();
+  int? get briefsPending => (raw['briefs_pending'] as num?)?.toInt();
 
   factory ImportExecutionResult.fromJson(
     Map<String, dynamic> json, {

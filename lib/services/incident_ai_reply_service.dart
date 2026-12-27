@@ -12,6 +12,7 @@ import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/incident_ai_reply.dart';
 import '../models/location_models.dart' show HouseBuildingKind;
+import '../utils/appeal_brief.dart';
 import '../utils/pulse_ai.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
@@ -697,12 +698,46 @@ class IncidentAiReplyService {
     return IncidentAiDraft.fromJson(result);
   }
 
+  /// The server masks this one letter. Never submit cached text, drafts or
+  /// notes to the model, and do not replay this action in the background.
+  Future<GeneratedAppealBrief> generateAppealBrief(
+    int id, {
+    required CancelToken cancelToken,
+    required void Function(IncidentAiVerificationFrame?) onVerification,
+  }) async {
+    if (id <= 0) throw const FormatException('Обращение не синхронизировано');
+    final result = await _postAi(
+      '/incidents/$id',
+      endpoint: 'ai/brief',
+      data: null,
+      cancelToken: cancelToken,
+      onVerification: onVerification,
+    );
+    if (result case {
+      'gis_brief_source': 'pulse',
+      'gis_topic': String topic,
+      'gis_summary': String summary,
+      'description': String? description,
+      'updated_at': String updatedAt,
+    } when topic.trim().isNotEmpty &&
+        summary.trim().isNotEmpty &&
+        DateTime.tryParse(updatedAt) != null) {
+      return (
+        topic: topic,
+        summary: summary,
+        description: description,
+        updatedAt: updatedAt,
+      );
+    }
+    throw const FormatException('Нет краткой сути обращения');
+  }
+
   Future<Map<String, dynamic>> _postAi(
     String path, {
     required String endpoint,
     bool draftReview = false,
     String? requestId,
-    required Map<String, dynamic> data,
+    required Map<String, dynamic>? data,
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?)? onVerification,
   }) async {
@@ -714,17 +749,27 @@ class IncidentAiReplyService {
     final manualWait =
         verification != null ||
         requestId != null ||
-        data['provider'] == IncidentAiEngine.browser.id;
+        data?['provider'] == IncidentAiEngine.browser.id;
     try {
+      final options = _options(
+        manualWait: manualWait,
+        draftReview: draftReview,
+        verificationId: verification?.id,
+        requestId: requestId,
+      );
+      if (endpoint == 'ai/brief') {
+        options.receiveTimeout = const Duration(seconds: 165);
+        options.followRedirects = false;
+        options.extra = {
+          ...?options.extra,
+          httpOnlyExtraKey: true,
+          skipAuthReplayExtraKey: true,
+        };
+      }
       final response = await _dio.post<Map<String, dynamic>>(
         '$path/$endpoint',
         data: data,
-        options: _options(
-          manualWait: manualWait,
-          draftReview: draftReview,
-          verificationId: verification?.id,
-          requestId: requestId,
-        ),
+        options: options,
         cancelToken: cancelToken,
       );
       // После первых пробелов в потоке HTTP-статус уже нельзя изменить.

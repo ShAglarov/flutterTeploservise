@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/incident_models.dart';
+import '../utils/appeal_brief.dart';
 import '../utils/app_theme.dart';
 import 'gis_appeal_deadline.dart';
 import 'incident_detail/appeal_topic.dart';
@@ -613,11 +614,19 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
 
     // 1. Описание — мягкая iOS-вставка
     if (_shows('description')) {
-      final summary = widget.gisAppeal?.gisSummary?.trim() ?? '';
-      final note = widget.description?.trim() ?? '';
-      if (summary.isNotEmpty || note.isNotEmpty) {
+      final appeal = widget.gisAppeal;
+      final brief = appealBrief(
+        isAppeal: appeal != null,
+        description: widget.description ?? appeal?.description,
+        summary: appeal?.gisSummary,
+        original: appeal?.gisText,
+        source: appeal?.gisBriefSource,
+      );
+      if (brief.summary.isNotEmpty || brief.note.isNotEmpty ||
+          (appeal?.gisText?.trim().isNotEmpty ?? false) ||
+          preparingAppealBrief(appeal?.gisBriefSource)) {
         out.add(const SizedBox(height: 10));
-        out.add(_buildDescriptionSection(context, summary, note));
+        out.add(_buildDescriptionSection(context, brief));
       }
     }
 
@@ -974,7 +983,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     );
   }
 
-  Widget _buildDescriptionSection(BuildContext context, String summary, String note) {
+  Widget _buildDescriptionSection(BuildContext context, AppealBrief brief) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     return Container(
       width: double.infinity,
@@ -999,16 +1008,26 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  summary.isNotEmpty ? summary : note,
-                  style: TextStyle(color: onSurface.withAlpha(215), fontSize: 13.5, height: 1.38),
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (summary.isNotEmpty && note.isNotEmpty && note != summary) ...[
+                if (brief.label case final label?) ...[
+                  Text(
+                    label,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (brief.summary.isNotEmpty) const SizedBox(height: 4),
+                ],
+                if (brief.summary.isNotEmpty || brief.label == null)
+                  Text(
+                    brief.label == null ? brief.note : brief.summary,
+                    style: TextStyle(color: onSurface.withAlpha(215), fontSize: 13.5, height: 1.38),
+                    maxLines: brief.label == null ? 3 : null,
+                    overflow: brief.label == null ? TextOverflow.ellipsis : null,
+                  ),
+                if (brief.label != null && brief.note.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
-                    'Заметка · $note',
+                    'Заметка · ${brief.note}',
                     style: TextStyle(color: onSurface.withAlpha(175), fontSize: 12.5),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,

@@ -12,7 +12,6 @@ import '../screens/gis_screen.dart';
 import '../screens/import_center/import_center_screen.dart';
 import '../services/file_export_helper.dart';
 import '../services/gis_service.dart';
-import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/upload_file.dart';
 import 'gis_appeal_sync.dart';
@@ -377,26 +376,27 @@ class _SheetDateRow extends StatelessWidget {
 }
 
 /// Загрузить обращения из ГИС ЖКХ напрямую из «Журнала инцидентов»:
-/// сразу открывает выбор файла на устройстве (`.xlsx`, `.xlsm`, `.zip`),
-/// после чего переходит в экран загрузки «Обращения и ответы (ГИС ЖКХ)»
-/// с уже прикреплённым файлом.
+/// сразу открывает выбор файла на устройстве (`.xlsx`, `.xlsm`, `.zip`).
+/// Если котельная однозначно задана, загрузка начинается сразу после выбора.
 Future<void> pickAndOpenGisAppealsImport(
-  BuildContext context, {
+  BuildContext context,
+  WidgetRef ref, {
   int? initialBoilerHouseId,
   VoidCallback? onCompleted,
 }) async {
-  final session = TenantService.sessionGeneration;
+  final journal = GisAppealSync(ref);
+  if (!journal.allowed(PermissionKey.dataImport)) return;
   try {
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: gisImportAllowedExtensions,
-      dialogTitle: 'Выберите выгрузку обращений ГИС ЖКХ (.xlsx, .xlsm или .zip)',
+      dialogTitle: 'Загрузить обращения ГИС ЖКХ и сформировать суть (.xlsx, .xlsm или .zip)',
       withData: kIsWeb,
     );
     if (picked == null ||
         picked.files.isEmpty ||
         !context.mounted ||
-        session != TenantService.sessionGeneration) {
+        !journal.allowed(PermissionKey.dataImport)) {
       return;
     }
     final upload = UploadFile.fromPlatformFile(picked.files.single);
@@ -411,10 +411,11 @@ Future<void> pickAndOpenGisAppealsImport(
           customTitle: 'Обращения и ответы (ГИС ЖКХ)',
           initialBoilerHouseId: initialBoilerHouseId,
           initialFiles: [upload],
+          journalAppealsImport: journal,
         ),
       ),
     );
-    if (context.mounted && session == TenantService.sessionGeneration) {
+    if (context.mounted && journal.allowed(PermissionKey.dataImport)) {
       onCompleted?.call();
     }
   } catch (e) {

@@ -437,7 +437,7 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
   Widget _appealBriefSection(IncidentAiSettings config, bool enabled) {
     final available = config.available(IncidentAiEngine.browser);
     final theme = Theme.of(context);
-    return _section('Новые обращения ГИС ЖКХ', [
+    return _section('Загрузка обращений ГИС ЖКХ', [
       SwitchListTile.adaptive(
         key: const ValueKey('incident_ai_auto_appeal_brief'),
         contentPadding: EdgeInsets.zero,
@@ -448,9 +448,12 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
             : (value) => setState(() => _autoAppealBrief = value),
       ),
       Text(
-        'Локальный разбор работает всегда, архив не отправляется. '
-        'Если включить Pulse AI, сервер автоматически маскирует персональные данные '
-        'и отправляет по каждому новому обращению один запрос в режим ИИ Google через Chromium.',
+        'При загрузке файла тема и суть сразу формируются локально. '
+        'Если включить Pulse AI, для каждого нового или изменённого текста '
+        'сервер после обезличивания отправит один запрос в режим ИИ Google через Chromium. '
+        'При загрузке из журнала Pulse AI также уточнит обращения без готовой ИИ-сводки. '
+        'Только из выбранного файла, архив не отправляется. '
+        'Готовые сводки для неизменённых текстов сохраняются без повторной отправки.',
         style: theme.textTheme.bodySmall,
       ),
       if (!_briefAllowed || !available) ...[

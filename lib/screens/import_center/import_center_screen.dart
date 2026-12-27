@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../database/offline_identity.dart';
 import '../../models/import_policy_models.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../services/offline_mutation_router.dart';
@@ -17,10 +18,12 @@ import '../../services/snapshot_pagination.dart';
 import '../../services/data_import_service.dart';
 import '../../services/data_sync_service.dart';
 import '../../services/file_export_helper.dart';
+import '../../services/gis_service.dart' show gisServiceProvider;
 import '../../services/import_center_service.dart';
 import '../../services/import_xls_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/sync_service.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/gis_dictionaries.dart';
@@ -56,6 +59,9 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
   final int? lockedLocationId;
   final String? lockedLocationName;
   final int? initialBoilerHouseId;
+  /// Сессия журнала сохраняет привязку к пользователю, выбравшему файл,
+  /// даже при возврате из окна загрузки до получения ответа.
+  final GisAppealSync? journalAppealsImport;
   final List<UploadFile>? initialFiles;
   final UploadFile? initialXlsFile2;
   final DateTime? initialPeriod;
@@ -69,6 +75,7 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
     this.lockedLocationId,
     this.lockedLocationName,
     this.initialBoilerHouseId,
+    this.journalAppealsImport,
     this.initialFiles,
     this.initialXlsFile2,
     this.initialPeriod,
@@ -141,6 +148,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   bool _busyReconcileOnly = false;
   bool _enrichingAppeals = false;
   ({String text, bool error})? _appealsStatus;
+  bool _journalStarted = false;
   final _uploadProgress = ValueNotifier<double>(0);
   String? _error;
   String? _unconfirmedMkdStart;
@@ -188,6 +196,12 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _applyAutoPeriodFromMainXls();
     }
     _policiesByScenario[_scenario.scenarioTag] = _defaultPolicyFor(_scenario);
+    if (_journalMode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _prepareJournalImport();
+      });
+      return;
+    }
     _bootstrap();
     subscribeRealtime(
       {
@@ -428,6 +442,161 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           (_files.isNotEmpty || _xlsFile2 != null))
         _inspectSelectedXlsFiles(allowAutoPeriod: widget.initialPeriod == null),
     ]);
+  }
+
+  bool get _journalMode =>
+      widget.journalAppealsImport != null &&
+      widget.lockedSingleScenario &&
+      _isAppealsImport &&
+      _files.length == 1;
+
+  Future<void> _prepareJournalImport() async {
+    final sync = widget.journalAppealsImport!;
+    if (!sync.allowed(PermissionKey.dataImport) || ref.read(isOfflineProvider)) {
+      return;
+    }
+    // У оператора с выбранной котельной может не быть доступа ко всему
+    // справочнику. Доступ к самой котельной проверяет сервер.
+    final selected = widget.initialBoilerHouseId;
+    if (selected != null && selected > 0) {
+      await _startJournalImport(selected);
+      return;
+    }
+    setState(() {
+      _error = null;
+      _busy = true;
+      _selectedBoilerHouseId = null;
+    });
+    await _loadBoilerHouses();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _boilerHouses = _boilerHouses.where((b) => b.id > 0).toList();
+      if (_boilerHouses.isEmpty) {
+        _error = 'Нет доступных котельных. Проверьте подключение и доступ к справочнику.';
+      }
+    });
+    if (_boilerHouses.length == 1) {
+      await _startJournalImport(_boilerHouses.single.id);
+    }
+  }
+
+  Future<void> _startJournalImport(int id) async {
+    final sync = widget.journalAppealsImport!;
+    if (_journalStarted ||
+        id <= 0 ||
+        !sync.allowed(PermissionKey.dataImport) ||
+        ref.read(isOfflineProvider)) {
+      return;
+    }
+    setState(() {
+      _journalStarted = _busy = true;
+      _selectedBoilerHouseId = id;
+      _error = null;
+    });
+    try {
+      final raw = await ref.read(gisServiceProvider).importUploadRaw(
+        'appeals',
+        _files.values.single,
+        boilerHouseId: id,
+        fillEmptyOnly: true,
+        prepareBriefs: true,
+        onSendProgress: (sent, total) {
+          if (mounted && total > 0) {
+            _uploadProgress.value = (sent / total).clamp(0, 1);
+          }
+        },
+      );
+      if (!sync.allowed(PermissionKey.dataImport)) return;
+      final result = ImportExecutionResult.fromJson(raw, fallbackDryRun: false);
+      sync.afterImport(result);
+      if (mounted) setState(() => _result = result);
+    } catch (e) {
+      if (mounted && sync.allowed(PermissionKey.dataImport)) {
+        setState(() => _error = isNetworkError(e)
+            ? 'Нет подтверждения от сервера. Перед повторной загрузкой проверьте журнал инцидентов.'
+            : _errorText(e));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _journalAppeals(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    ref.watch(tenantSessionProvider);
+    ref.watch(currentOrganizationProvider);
+    ref.watch(offlineIdentityProvider);
+    final authorized = widget.journalAppealsImport!.allowed(PermissionKey.dataImport);
+    final offline = ref.watch(isOfflineProvider);
+    final selected = _selectedBoilerHouseId;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Загрузка обращений')),
+      body: IosAdaptiveBody(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (!authorized)
+              const Text('Сессия или права доступа изменились. Откройте журнал заново.')
+            else ...[
+              Text(_files.values.single.name, style: Theme.of(context).textTheme.titleMedium),
+              if (selected != null && selected > 0)
+                Text(_boilerName(selected), style: Theme.of(context).textTheme.bodyMedium),
+              const SizedBox(height: 12),
+              const Text(
+                'Суть формируется сразу по выбранному файлу. Если Pulse AI выключен, разбор только локальный. '
+                'Если включён, в Google AI отправляются обезличенные тексты новых и изменённых обращений '
+                'и тех, для которых ещё нет ИИ-сводки. Готовые сводки повторно не запрашиваются.',
+              ),
+              const SizedBox(height: 16),
+              if (_result case final result?) ...[
+                _resultCard(result, cs),
+                if ((result.briefsPending ?? 0) > 0) ...[
+                  const SizedBox(height: 12),
+                  const Text('Когда Pulse AI завершит разбор, суть в журнале обновится автоматически.'),
+                ],
+              ] else ...[
+                if (_busy) ...[
+                  Text(_journalStarted ? 'Загружаем обращения и формируем суть…' : 'Загружаем котельные…'),
+                  const SizedBox(height: 8),
+                  ValueListenableBuilder<double>(
+                    valueListenable: _uploadProgress,
+                    builder: (_, value, _) => LinearProgressIndicator(
+                      value: value > 0 && value < 1 ? value : null,
+                    ),
+                  ),
+                ] else if (_error != null)
+                  Text(_error!, style: TextStyle(color: cs.error))
+                else if (offline)
+                  const Text('Для загрузки обращений нужен интернет.')
+                else if (_boilerHouses.isNotEmpty) ...[
+                  const Text('Выберите котельную для новых обращений. Загрузка начнётся сразу.'),
+                  for (final house in _boilerHouses)
+                    ListTile(
+                      key: ValueKey('journal_appeals_boiler_${house.id}'),
+                      title: Text(house.name),
+                      trailing: const Icon(Icons.upload_file_rounded),
+                      onTap: () => _startJournalImport(house.id),
+                    ),
+                ],
+                if (!_busy && !_journalStarted && !offline && _boilerHouses.isEmpty)
+                  OutlinedButton(
+                    onPressed: _prepareJournalImport,
+                    child: const Text('Продолжить загрузку'),
+                  ),
+              ],
+            ],
+            if (!_busy) ...[
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () => Navigator.of(context).maybePop(),
+                child: const Text('Вернуться в журнал'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _loadSchema() async {
@@ -1785,6 +1954,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
     final perms = ref.watch(permissionStateProvider);
+    if (_journalMode) return _journalAppeals(context);
     final canDelete = _scenario == ImportScenario.accountsTable
         ? perms.hasPermission(PermissionKey.accountDelete)
         : false;
@@ -3556,6 +3726,18 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         '${res.dryRun ? 'Будет обновлено' : 'Обновлено'}: ${res.updated}',
                     color: accent,
                   ),
+                  if (_isAppealsImport && res.briefsReady != null)
+                    IosStatusPill(
+                      label: 'Суть сформирована: ${res.briefsReady}',
+                      color: green,
+                      maxLines: null,
+                    ),
+                  if (_isAppealsImport && res.briefsPending != null)
+                    IosStatusPill(
+                      label: 'Pulse AI уточняет: ${res.briefsPending}',
+                      color: accent,
+                      maxLines: null,
+                    ),
                   if (res.appealsAccountsMatched > 0)
                     IosStatusPill(
                       label: 'Привязано к Л/С: ${res.appealsAccountsMatched}',

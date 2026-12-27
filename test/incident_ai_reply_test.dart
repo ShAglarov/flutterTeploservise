@@ -3785,6 +3785,9 @@ void main() {
       final toggle = _key('incident_ai_auto_appeal_brief');
       expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
       expect(find.textContaining('архив не отправляется'), findsOneWidget);
+      expect(find.textContaining('сразу формируются локально'), findsOneWidget);
+      expect(find.textContaining('из выбранного файла'), findsOneWidget);
+      expect(find.textContaining('без повторной отправки'), findsOneWidget);
       expect(
         find.textContaining('один запрос в режим ИИ Google через Chromium'),
         findsOneWidget,

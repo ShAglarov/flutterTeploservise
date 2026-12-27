@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/screens/tariffs_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/incident_ai_reply_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/utils/error_message_mapper.dart';
@@ -152,6 +153,39 @@ void main() {
       expect(seenAuthHeader, 'Bearer $freshToken');
       expect(storage.access, freshToken);
       expect(events, isNot(contains(AppEvent.logout)));
+    });
+
+    test('401 обновляет токен, но не запускает повторный разбор обращения', () async {
+      final storage = _MemStorage()
+        ..access = _jwt(expOffsetSec: 600)
+        ..refresh = 'valid-refresh-token';
+      final bus = RealtimeEventBus();
+      addTearDown(bus.dispose);
+      final fresh = _jwt(expOffsetSec: 1200);
+      final refresh = Dio()
+        ..httpClientAdapter = _FnAdapter((_) async => _json(200, {
+          'access_token': fresh,
+          'refresh_token': 'rotated-refresh-token',
+        }));
+      var attempts = 0;
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = _FnAdapter((opts) async {
+          attempts++;
+          return _json(401, {'detail': 'Сессия истекла'});
+        });
+      dio.interceptors.add(AuthInterceptor(
+        storage, bus, _FixedDeviceService(storage),
+        refreshDio: refresh,
+        retryDio: Dio()..httpClientAdapter = dio.httpClientAdapter,
+      ));
+      await expectLater(
+        IncidentAiReplyService(dio).generateAppealBrief(
+          21, cancelToken: CancelToken(), onVerification: (_) {},
+        ),
+        throwsA(isA<DioException>()),
+      );
+      expect(storage.access, fresh);
+      expect(attempts, 1);
     });
 
     test('403 неактивной сессии завершает вход, обычный отказ обновляет права', () async {

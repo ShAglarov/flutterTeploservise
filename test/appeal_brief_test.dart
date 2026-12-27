@@ -59,6 +59,57 @@ void main() {
     },
   );
 
+  test(
+    'Ручная суть обновляет журнал и детали без перезаписи ответа и новой заметки',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+      final before = IncidentResponse.fromJson({
+        ...json,
+        'description': manual,
+        'gis_brief_source': 'local',
+        'gis_answer_text': 'Заявка на контроле',
+        'updated_at': '2026-12-24T11:00:00.001Z',
+      });
+      await repo.upsertIncidents([before]);
+      final previous = repo.snapshotVersion('incident');
+      const result = (
+        topic: 'Обслуживание дома',
+        summary: 'Во дворе скопился снег. Житель просит организовать уборку.',
+        description: manual,
+        updatedAt: '2026-12-24T11:02:00.123456Z',
+      );
+      expect(await repo.applyAppealBrief(before, result), isTrue);
+      expect(repo.snapshotVersion('incident'), greaterThan(previous));
+      for (final item in [
+        (await repo.watchIncidentById(42).first)!,
+        (await repo.watchAllIncidents().first).single,
+      ]) {
+        expect(item.gisSummary, result.summary);
+        expect(item.gisBriefSource, 'pulse');
+        expect(item.gisTopic, result.topic);
+        expect(item.gisText, original);
+        expect(item.description, manual);
+        expect(item.gisAnswerText, 'Заявка на контроле');
+        expect(item.updatedAt, result.updatedAt);
+      }
+      await repo.upsertIncidents([
+        IncidentResponse.fromJson({
+          ...json,
+          'description': 'Уборка завершена',
+          'updated_at': '2026-12-24T11:02:00.123457Z',
+        }),
+      ]);
+      expect(await repo.applyAppealBrief(before, result), isFalse);
+      final after = (await repo.watchIncidentById(42).first)!;
+      expect(after.description, 'Уборка завершена');
+      expect(after.gisSummary, summary);
+      expect(await db.select(db.pendingChanges).get(), isEmpty);
+      expect(await db.select(db.offlineOutbox).get(), isEmpty);
+    },
+  );
+
   for (final brightness in Brightness.values) {
     testWidgets(
       'Суть, тема и заметка в журнале и карточке, 320 px, $brightness',

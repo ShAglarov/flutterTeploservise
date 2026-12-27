@@ -34,8 +34,9 @@ import 'gis_pretrial_confirmation.dart';
 /// «Настройки → ГИС ЖКХ → Ответы на обращения».
 class GisAppealCard extends ConsumerStatefulWidget {
   final IncidentResponse incident;
+  final Key? originalTextKey;
 
-  const GisAppealCard({super.key, required this.incident});
+  const GisAppealCard({super.key, required this.incident, this.originalTextKey});
 
   @override
   ConsumerState<GisAppealCard> createState() => _GisAppealCardState();
@@ -216,6 +217,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
 
     final serverChanged =
         oldInc.localPendingAck != nextInc.localPendingAck ||
+        oldInc.gisText != nextInc.gisText ||
         oldInc.gisAppealStatus != nextInc.gisAppealStatus ||
         oldInc.gisAppealDate != nextInc.gisAppealDate ||
         oldInc.gisDueDate != nextInc.gisDueDate ||
@@ -945,6 +947,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   Widget _buildAppealTextBlock(BuildContext context, String text) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     return Container(
+      key: widget.originalTextKey,
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(

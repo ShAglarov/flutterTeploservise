@@ -19,9 +19,11 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/appeal_brief.dart';
 import '../utils/offline_write.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_appeal_deadline.dart';
+import '../widgets/gis_appeal_sync.dart';
 import '../widgets/incident_card.dart';
 import '../widgets/incident_card_settings_sheet.dart';
 import '../widgets/incident_filter_sheet.dart';
@@ -56,6 +58,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   final _expandedAlarms = <int>{};
   bool _isRefreshing = false;
   bool _isGisExporting = false;
+  bool _isGisImporting = false;
   int? _scopeLocationId;
   String? _scopeLocationName;
   int? _scopeBoilerHouseId;
@@ -1405,7 +1408,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     } else {
       location = hasHouses ? 'УК · $houses' : 'Без котельной (УК)';
     }
-    return IncidentCard(
+    final card = IncidentCard(
       key: ValueKey('incident_card_${inc.id}'),
       margin: margin,
       trailingMenu: popupMenu,
@@ -1454,6 +1457,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             builder: (context) => IncidentDetailScreen(incidentId: inc.id),
           ),
         );
+      },
+    );
+    if (!preparingAppealBrief(inc.gisBriefSource)) return card;
+    return Consumer(
+      builder: (context, ref, _) {
+        ref.watch(appealBriefRefreshProvider(inc.id));
+        return card;
       },
     );
   }
@@ -1659,15 +1669,22 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   }
 
   Future<void> _importGisAppeals() async {
-    await pickAndOpenGisAppealsImport(
-      context,
-      initialBoilerHouseId: _scopeBoilerHouseId,
-      onCompleted: () {
-        if (mounted && ref.read(currentOrganizationFunctionProvider).hasRso) {
-          _refreshTelemetryCaches(_scopeBoilerHouseId);
-        }
-      },
-    );
+    if (_isGisImporting) return;
+    _isGisImporting = true;
+    try {
+      await pickAndOpenGisAppealsImport(
+        context,
+        ref,
+        initialBoilerHouseId: _scopeBoilerHouseId,
+        onCompleted: () {
+          if (mounted && ref.read(currentOrganizationFunctionProvider).hasRso) {
+            _refreshTelemetryCaches(_scopeBoilerHouseId);
+          }
+        },
+      );
+    } finally {
+      _isGisImporting = false;
+    }
   }
 
   Future<void> _exportGisAppeals() async {

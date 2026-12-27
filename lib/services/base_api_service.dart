@@ -432,6 +432,10 @@ class TokenRefreshCoordinator {
   }
 }
 
+/// A long operation can finish before the server rechecks the session.
+/// Refresh expired credentials without implicitly repeating that operation.
+const skipAuthReplayExtraKey = 'skip_auth_replay';
+
 class AuthInterceptor extends Interceptor {
   final SecureStorageService _storageService;
   final RealtimeEventBus _eventBus;
@@ -649,6 +653,7 @@ class AuthInterceptor extends Interceptor {
               currentAccess,
               leeway: const Duration(seconds: 5),
             )) {
+          if (options.extra[skipAuthReplayExtraKey] == true) return handler.next(err);
           try {
             final response = await _retryWithToken(
               err.requestOptions,
@@ -691,6 +696,7 @@ class AuthInterceptor extends Interceptor {
       );
       if (!_sameSession(options)) return handler.next(_cancelled(options));
       if (refreshResult == TokenRefreshResult.success) {
+        if (options.extra[skipAuthReplayExtraKey] == true) return handler.next(err);
         try {
           final newToken = await _storageService.getAccessToken();
           if (!_sameSession(options)) return handler.next(_cancelled(options));
