@@ -39,7 +39,16 @@ class IncidentPhotosCard extends ConsumerStatefulWidget {
 
 class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   bool _isUploading = false;
+  bool _emptyExpanded = false;
   final Set<int> _deletingPhotoIds = {};
+
+  @override
+  void didUpdateWidget(covariant IncidentPhotosCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.incidentId != widget.incidentId) {
+      _emptyExpanded = false;
+    }
+  }
 
   Future<void> _pickAndUpload() async {
     final incidentId = widget.incidentId;
@@ -298,13 +307,139 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
         !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
     final canDelete =
         !perms.isLoaded || perms.hasPermission(PermissionKey.photoDelete);
+    final isEmptyState = widget.photos.isEmpty;
+    final collapsedEmpty = isEmptyState && !_emptyExpanded;
+    final secondaryInk = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF474E5D);
 
-    return IosGlassCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    Widget buildUploadControl() {
+      if (_isUploading) {
+        return const SizedBox(
+          width: 34,
+          height: 34,
+          child: Center(
+            child: SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppTheme.systemPink,
+              ),
+            ),
+          ),
+        );
+      }
+      return IosCircleIconButton(
+        icon: Icons.add_a_photo_rounded,
+        iconColor: AppTheme.systemPink,
+        tooltip: 'Добавить фото',
+        size: 34,
+        iconSize: 18,
+        onPressed: _pickAndUpload,
+      );
+    }
+
+    Widget buildToggleIndicator({required bool wide}) {
+      final bg = isDark
+          ? Colors.white.withAlpha(14)
+          : Colors.black.withAlpha(8);
+      final border = isDark
+          ? Colors.white.withAlpha(52)
+          : Colors.black.withAlpha(34);
+      final icon = _emptyExpanded
+          ? Icons.keyboard_arrow_up_rounded
+          : Icons.keyboard_arrow_down_rounded;
+      if (wide) {
+        return Container(
+          constraints: const BoxConstraints(minHeight: 34),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border, width: 0.85),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _emptyExpanded ? 'Свернуть' : 'Развернуть',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.15,
+                  color: onSurface,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(icon, size: 18, color: onSurface),
+            ],
+          ),
+        );
+      }
+      return Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: border, width: 0.85),
+        ),
+        alignment: Alignment.center,
+        child: Icon(icon, size: 22, color: onSurface),
+      );
+    }
+
+    void toggleEmpty() {
+      setState(() => _emptyExpanded = !_emptyExpanded);
+    }
+
+    Widget buildHeader() {
+      if (!isEmptyState) {
+        return Row(
+          children: [
+            const IosSquircleIcon(
+              icon: Icons.photo_library_rounded,
+              color: AppTheme.systemPink,
+              size: 32,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Фотографии',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IosStatusPill(
+                    label: '${widget.photos.length}',
+                    color: AppTheme.systemPink,
+                  ),
+                ],
+              ),
+            ),
+            if (canUpload) ...[
+              const SizedBox(width: 8),
+              buildUploadControl(),
+            ],
+          ],
+        );
+      }
+
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 420;
+          final titleContent = Row(
+            crossAxisAlignment: collapsedEmpty
+                ? CrossAxisAlignment.start
+                : CrossAxisAlignment.center,
             children: [
               const IosSquircleIcon(
                 icon: Icons.photo_library_rounded,
@@ -313,62 +448,111 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Flexible(
-                      child: Text(
-                        'Фотографии',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                    Text(
+                      'Фотографии',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
                       ),
                     ),
-                    if (widget.photos.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      IosStatusPill(
-                        label: '${widget.photos.length}',
-                        color: AppTheme.systemPink,
+                    if (collapsedEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Нет фотографий',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.3,
+                          color: secondaryInk,
+                        ),
                       ),
                     ],
                   ],
                 ),
               ),
-              if (canUpload) ...[
+              if (!canUpload) ...[
                 const SizedBox(width: 8),
-                if (_isUploading)
-                  const SizedBox(
-                    width: 34,
-                    height: 34,
-                    child: Center(
-                      child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppTheme.systemPink,
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  IosCircleIconButton(
-                    icon: Icons.add_a_photo_rounded,
-                    iconColor: AppTheme.systemPink,
-                    tooltip: 'Добавить фото',
-                    size: 34,
-                    iconSize: 18,
-                    onPressed: _pickAndUpload,
-                  ),
+                buildToggleIndicator(wide: wide),
               ],
             ],
-          ),
-          const SizedBox(height: 14),
-          if (widget.photos.isEmpty)
-            _buildEmptyState(context, isDark, onSurface, canUpload)
-          else
-            _buildPhotoGrid(context, canDelete: canDelete),
+          );
+
+          final titleInk = Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: toggleEmpty,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: titleContent,
+              ),
+            ),
+          );
+
+          final clickableTitle = Semantics(
+            button: true,
+            expanded: _emptyExpanded,
+            hint: _emptyExpanded ? 'Свернуть раздел' : 'Развернуть раздел',
+            child: canUpload
+                ? titleInk
+                : Tooltip(
+                    message: _emptyExpanded ? 'Свернуть' : 'Развернуть',
+                    child: titleInk,
+                  ),
+          );
+
+          if (!canUpload) return clickableTitle;
+
+          return Row(
+            crossAxisAlignment: collapsedEmpty
+                ? CrossAxisAlignment.start
+                : CrossAxisAlignment.center,
+            children: [
+              Expanded(child: clickableTitle),
+              const SizedBox(width: 8),
+              buildUploadControl(),
+              const SizedBox(width: 6),
+              Semantics(
+                button: true,
+                expanded: _emptyExpanded,
+                label: _emptyExpanded
+                    ? 'Свернуть фотографии'
+                    : 'Развернуть фотографии',
+                child: Tooltip(
+                  message: _emptyExpanded ? 'Свернуть' : 'Развернуть',
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: toggleEmpty,
+                      child: buildToggleIndicator(wide: wide),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      );
+    }
+
+    return IosGlassCard(
+      padding: collapsedEmpty
+          ? const EdgeInsets.symmetric(horizontal: 14, vertical: 12)
+          : const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          buildHeader(),
+          if (!collapsedEmpty) ...[
+            const SizedBox(height: 14),
+            if (isEmptyState)
+              _buildEmptyState(context, isDark, onSurface, canUpload)
+            else
+              _buildPhotoGrid(context, canDelete: canDelete),
+          ],
         ],
       ),
     );
@@ -380,9 +564,12 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
     Color onSurface,
     bool canUpload,
   ) {
+    final secondaryInk = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF474E5D);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       decoration: BoxDecoration(
         color: AppTheme.subtleFill(context),
         borderRadius: BorderRadius.circular(16),
@@ -391,58 +578,61 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
           width: AppTheme.cardBorderWidth,
         ),
       ),
-      child: Column(
-        children: [
-          const IosSquircleIcon(
-            icon: Icons.add_photo_alternate_rounded,
-            color: AppTheme.systemPink,
-            size: 42,
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Нет фотографий',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w600,
-              color: onSurface,
-              letterSpacing: -0.15,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Сделайте снимок или выберите изображения из галереи',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.35,
-              color: onSurface.withAlpha(135),
-            ),
-          ),
-          if (canUpload) ...[
-            const SizedBox(height: 14),
-            FilledButton.tonalIcon(
-              onPressed: _isUploading ? null : _pickAndUpload,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.systemPink.withAlpha(isDark ? 42 : 26),
-                foregroundColor: AppTheme.systemPink,
-                elevation: 0,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                visualDensity: VisualDensity.compact,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                textStyle: const TextStyle(
-                  fontSize: 13.5,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            children: [
+              Text(
+                'Нет фотографий',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 15,
                   fontWeight: FontWeight.w600,
+                  height: 1.3,
+                  color: onSurface,
+                  letterSpacing: -0.15,
                 ),
               ),
-              icon: const Icon(Icons.add_a_photo_rounded, size: 17),
-              label: const Text('Добавить фото'),
-            ),
-          ],
-        ],
+              if (canUpload) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Сделайте снимок или выберите изображения из галереи',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.35,
+                    color: secondaryInk,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.tonalIcon(
+                  onPressed: _isUploading ? null : _pickAndUpload,
+                  style: FilledButton.styleFrom(
+                    backgroundColor:
+                        AppTheme.systemPink.withAlpha(isDark ? 42 : 26),
+                    foregroundColor: AppTheme.systemPink,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  icon: const Icon(Icons.add_a_photo_rounded, size: 17),
+                  label: const Text('Добавить фото'),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
