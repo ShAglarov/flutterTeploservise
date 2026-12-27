@@ -29,7 +29,7 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Микрофон нужен для голосовых вопросов Pulse AI и диктовки ответов жильцам.</string>
+	<string>Микрофон нужен для записи голосовых сообщений в чате инцидента, вопросов Pulse AI и диктовки ответов жильцам.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Диктовка превращает речь в текст. Служба распознавания Apple может обрабатывать аудио через интернет.</string>
 </dict>

@@ -1,5 +1,16 @@
 # teploservice_flutter
 
+## Аудио в Linux
+
+Для сборки приложения с плеером WhatsApp нужен GStreamer. В Ubuntu и Debian
+первые два пакета содержат заголовочные файлы для сборки. Остальные добавляют
+поддержку воспроизведения, в том числе голосовых сообщений Ogg/Opus и аудио AAC.
+
+```sh
+sudo apt-get install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+```
+
 A new Flutter project.
 
 ## Getting Started
