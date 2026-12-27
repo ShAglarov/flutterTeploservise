@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -100,6 +101,20 @@ void main() {
   late _Repo repo;
   late RealtimeEventBus bus;
 
+  Future<void> tapAndWaitForHttp(WidgetTester t, String label) async {
+    await t.tap(find.text(label));
+    // В Chrome ответ Dio даже с FakeAdapter проходит через очередь браузера.
+    // pumpAndSettle сам прокручивает только тестовые часы.
+    if (kIsWeb) {
+      for (var frame = 0; frame < 8; frame++) {
+        await t.pump(const Duration(milliseconds: 100));
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        if (!t.binding.hasScheduledFrame) break;
+      }
+    }
+    await t.pumpAndSettle();
+  }
+
   Future<void> open(
     WidgetTester t, {
     bool create = false,
@@ -166,13 +181,11 @@ void main() {
         ),
       ),
     );
-    await t.tap(find.text('Открыть'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Открыть');
   }
 
   Future<void> save(WidgetTester t) async {
-    await t.tap(find.text('Сохранить'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
     expect(find.byType(HouseFormDialog), findsNothing);
   }
 
@@ -254,8 +267,7 @@ void main() {
     final address = find.byType(TextFormField).first;
     await t.enterText(address, 'Мира');
     await t.enterText(note, 'Ключ у диспетчера');
-    await t.tap(find.text('Сохранить'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
 
     expect(find.text(reason).hitTestable(), findsOneWidget);
     expect(find.text('Сохранить без привязки'), findsNothing);
@@ -297,14 +309,12 @@ void main() {
     });
     await t.enterText(address, 'Мира, 2');
     await t.enterText(note, 'Ключ у диспетчера');
-    await t.tap(find.text('Сохранить'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
     expect(find.text(reason), findsOneWidget);
     final creates = server.requests.where((r) => r.method == 'POST');
     expect(creates.single.queryParameters, isNot(contains('allow_unassigned')));
     expect(repo.local, isNull);
-    await t.tap(find.text('Сохранить без привязки'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить без привязки');
     expect(creates, hasLength(2));
     expect(creates.last.data, creates.first.data);
     expect(find.byType(HouseFormDialog), findsNothing);
@@ -319,8 +329,7 @@ void main() {
     await t.pumpAndSettle();
     server.on('POST', '/api/v1/locations/', (_) => unassigned);
     await t.enterText(address, 'Мира, 2');
-    await t.tap(find.text('Сохранить'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
     expect(find.textContaining('в раздел «Снятые с баланса»'), findsOneWidget);
     await t.tap(find.text('Уточнить адрес'));
     await t.pumpAndSettle();
@@ -334,12 +343,10 @@ void main() {
   ) async {
     await open(t, create: true, initialFloors: 0);
     await t.enterText(address, '  ');
-    await t.tap(find.text('Сохранить'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
     expect(find.text('Укажите название или адрес дома'), findsOneWidget);
     await t.enterText(address, ' Мира, 2 ');
-    await t.tap(find.text('Сохранить'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
     expect(find.text('Минимум 1 этаж'), findsOneWidget);
     expect(server.calls, isNot(contains('POST /api/v1/locations/')));
     await t.enterText(find.widgetWithText(TextFormField, '0'), '');
@@ -356,8 +363,7 @@ void main() {
     final latitude = find.widgetWithText(TextFormField, '42.980000000000');
     await t.ensureVisible(latitude);
     await t.enterText(latitude, '91');
-    await t.tap(find.text('Сохранить'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
     expect(find.text('Укажите число от −90 до 90'), findsOneWidget);
     expect(server.calls, isNot(contains('POST /api/v1/locations/')));
     await t.enterText(find.widgetWithText(TextFormField, '91'), '42,99');
@@ -381,8 +387,7 @@ void main() {
       }),
     );
     await t.enterText(find.byType(TextFormField).first, 'Мира, 2');
-    await t.tap(find.text('Сохранить'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Сохранить');
     expect(find.text(reason), findsOneWidget);
     expect(find.textContaining('Validation Error'), findsNothing);
     expect(find.textContaining('DioException'), findsNothing);
@@ -473,8 +478,7 @@ void main() {
       '/api/v1/locations/',
       (_) => const FakeReply(200, [_house]),
     );
-    await t.tap(find.text('Копировать из базы'));
-    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Копировать из базы');
     await t.tap(find.text('Мира, 2').last);
     await t.pumpAndSettle();
     expect(find.text('Старый текст'), findsOneWidget);
