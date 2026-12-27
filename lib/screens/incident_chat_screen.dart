@@ -417,11 +417,17 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                   child: buildOfflineBanner(compact: isCramped),
                 ),
               Expanded(
-                key: const ValueKey('chat_body_expanded'),
-                child: IosAdaptiveBody(
-                  maxWidth: 860,
-                  addDesktopPadding: false,
-                  child: chatState.when(
+                child: IosAmbientBackdrop(
+                  child: LayoutBuilder(
+                    builder: (context, chatBox) => Column(
+                      children: [
+                        Expanded(
+                          key: const ValueKey('chat_body_expanded'),
+                          child: IosAdaptiveBody(
+                            maxWidth: 860,
+                            addDesktopPadding: false,
+                            useAmbientBackdrop: false,
+                            child: chatState.when(
                     data: (comments) {
                       if (comments.isEmpty) {
                         return LayoutBuilder(
@@ -571,18 +577,25 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                   ),
                 ),
               ),
-              KeyedSubtree(
-                key: const ValueKey('chat_input_bar'),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: bodyBox.maxHeight),
-                  child: SingleChildScrollView(
-                    child: canCreate
-                        ? _buildInputBar(
-                            isDark,
-                            compact: isCramped,
-                            ultraCompact: ultraCompact,
-                          )
-                        : _buildReadOnlyBar(compact: isCramped),
+                        KeyedSubtree(
+                          key: const ValueKey('chat_input_bar'),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: chatBox.maxHeight,
+                            ),
+                            child: SingleChildScrollView(
+                              child: canCreate
+                                  ? _buildInputBar(
+                                      isDark,
+                                      compact: isCramped,
+                                      ultraCompact: ultraCompact,
+                                    )
+                                  : _buildReadOnlyBar(compact: isCramped),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -617,7 +630,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
             (ultraCompact ? 2 : (compact ? 4 : 8)),
       ),
       decoration: BoxDecoration(
-        color: colorScheme.surface,
         border: Border(
           top: BorderSide(color: AppTheme.glassBorder(context), width: 0.7),
         ),
@@ -625,6 +637,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       child: IosAdaptiveBody(
         maxWidth: 860,
         addDesktopPadding: false,
+        useAmbientBackdrop: false,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -833,7 +846,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         bottom: MediaQuery.of(context).padding.bottom + (compact ? 8 : 12),
       ),
       decoration: BoxDecoration(
-        color: colorScheme.surface,
         border: Border(
           top: BorderSide(color: AppTheme.glassBorder(context), width: 0.7),
         ),
@@ -841,6 +853,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       child: IosAdaptiveBody(
         maxWidth: 860,
         addDesktopPadding: false,
+        useAmbientBackdrop: false,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
