@@ -56,11 +56,15 @@ class ChatAttachment extends ConsumerStatefulWidget {
     required this.comment,
     required this.color,
     this.compact = false,
+    this.framed = false,
+    this.onAccent = false,
   });
 
   final IncidentComment comment;
   final Color color;
   final bool compact;
+  final bool framed;
+  final bool onAccent;
 
   @override
   ConsumerState<ChatAttachment> createState() => _ChatAttachmentState();
@@ -206,6 +210,105 @@ class _ChatAttachmentState extends ConsumerState<ChatAttachment> {
     );
   }
 
+  Widget _buildFramedChip(BuildContext context, IconData icon, String label) {
+    final comment = widget.comment;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isPdf =
+        comment._extension == '.pdf' || comment._mime == 'application/pdf';
+    final (Color badgeBg, Color badgeBorder, Color iconColor) = widget.onAccent
+        ? (
+            Colors.white.withAlpha(38),
+            Colors.white.withAlpha(72),
+            Colors.white,
+          )
+        : comment._audio
+        ? (
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 36 : 22),
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 92 : 72),
+            isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
+          )
+        : comment._video
+        ? (
+            (isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9))
+                .withAlpha(isDark ? 38 : 20),
+            (isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9),
+          )
+        : isPdf
+        ? (
+            (isDark ? const Color(0xFFFF7B72) : const Color(0xFFDC2626))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFFFF7B72) : const Color(0xFFDC2626))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFFFF8E85) : const Color(0xFFDC2626),
+          )
+        : (
+            (isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7))
+                .withAlpha(isDark ? 34 : 20),
+            (isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7))
+                .withAlpha(isDark ? 90 : 70),
+            isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7),
+          );
+
+    final chipBg = widget.onAccent
+        ? Colors.white.withAlpha(26)
+        : (isDark
+              ? Colors.black.withAlpha(64)
+              : theme.colorScheme.onSurface.withAlpha(10));
+    final chipBorder = widget.onAccent
+        ? Colors.white.withAlpha(68)
+        : (isDark ? Colors.white.withAlpha(46) : Colors.black.withAlpha(28));
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 7, 11, 7),
+      decoration: BoxDecoration(
+        color: chipBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: chipBorder, width: 0.9),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: badgeBg,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: badgeBorder, width: 0.8),
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, size: 19, color: iconColor),
+          ),
+          const SizedBox(width: 9),
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 32),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                widthFactor: 1.0,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    color: widget.color,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final comment = widget.comment;
@@ -217,36 +320,41 @@ class _ChatAttachmentState extends ConsumerState<ChatAttachment> {
         ? Icons.image_rounded
         : Icons.insert_drive_file_rounded;
     final name = comment.attachmentName ?? 'Вложение';
-    final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.black.withAlpha(28),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 18, color: widget.color),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              name == 'voice.wav' ? 'Голосовое сообщение' : name,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: widget.color,
-              ),
+    final displayName = name == 'voice.wav' ? 'Голосовое сообщение' : name;
+    final chip = widget.framed
+        ? _buildFramedChip(context, icon, displayName)
+        : Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.black.withAlpha(28),
+              borderRadius: BorderRadius.circular(10),
             ),
-          ),
-        ],
-      ),
-    );
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 18, color: widget.color),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    displayName,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: widget.color,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: widget.framed
+          ? const EdgeInsets.only(top: 4, bottom: 6)
+          : const EdgeInsets.only(bottom: 4),
       child: InkWell(
         key: Key('chat_attachment_${comment.id}'),
         onTap: _loading ? null : _open,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(widget.framed ? 12 : 10),
         child: Stack(
           alignment: Alignment.center,
           children: [

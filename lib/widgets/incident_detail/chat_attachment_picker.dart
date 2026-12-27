@@ -37,79 +37,7 @@ class ChatAttachmentButton extends StatelessWidget {
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
-      builder: (ctx) {
-        Widget choice(
-          _Source source,
-          String title,
-          IconData icon,
-          Color color, [
-          String? subtitle,
-        ]) => ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: IosSquircleIcon(icon: icon, color: color, size: 34),
-          title: Text(title),
-          subtitle: subtitle == null ? null : Text(subtitle),
-          onTap: () => Navigator.pop(ctx, source),
-        );
-        return SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const IosSheetHeader(
-                  title: 'Прикрепить к сообщению',
-                  titleMaxLines: 2,
-                  subtitleMaxLines: 2,
-                  subtitle: 'Один файл до 20 МБ',
-                  icon: Icons.attach_file_rounded,
-                ),
-                const SizedBox(height: 8),
-                choice(
-                  _Source.photo,
-                  'Фото из галереи',
-                  Icons.photo_library_rounded,
-                  AppTheme.accent(ctx),
-                ),
-                choice(
-                  _Source.video,
-                  'Видео из галереи',
-                  Icons.video_library_rounded,
-                  AppTheme.accent(ctx),
-                ),
-                if (AppPlatform.isMobile) ...[
-                  choice(
-                    _Source.camera,
-                    'Сделать фото',
-                    Icons.photo_camera_rounded,
-                    AppTheme.green(ctx),
-                  ),
-                  choice(
-                    _Source.recordVideo,
-                    'Снять видео',
-                    Icons.videocam_rounded,
-                    AppTheme.green(ctx),
-                  ),
-                ],
-                choice(
-                  _Source.voice,
-                  'Записать голосовое сообщение',
-                  Icons.mic_rounded,
-                  AppTheme.red(ctx),
-                ),
-                choice(
-                  _Source.file,
-                  'Документ или файл',
-                  Icons.insert_drive_file_rounded,
-                  AppTheme.orange(ctx),
-                  'PDF, Word, Excel, аудио, ZIP и другие файлы',
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+      builder: (_) => const _AttachmentSourceSheet(),
     );
     if (source == null || !active()) return;
 
@@ -208,6 +136,236 @@ class ChatAttachmentButton extends StatelessWidget {
       ),
       constraints: BoxConstraints.tightFor(width: size, height: size),
       padding: EdgeInsets.zero,
+    );
+  }
+}
+
+class _AttachmentSourceSheet extends StatefulWidget {
+  const _AttachmentSourceSheet();
+
+  @override
+  State<_AttachmentSourceSheet> createState() => _AttachmentSourceSheetState();
+}
+
+class _AttachmentSourceSheetState extends State<_AttachmentSourceSheet> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = colors.brightness == Brightness.dark;
+    final subInk = Color.lerp(colors.onSurface, colors.onSurfaceVariant, 0.16)!;
+    final groupInk = Color.lerp(
+      colors.onSurface,
+      colors.onSurfaceVariant,
+      0.22,
+    )!;
+    final cardBg = colors.onSurface.withAlpha(isDark ? 12 : 5);
+    final cardBorder = isDark
+        ? Colors.white.withAlpha(32)
+        : Colors.black.withAlpha(22);
+    final dividerColor = isDark
+        ? Colors.white.withAlpha(22)
+        : Colors.black.withAlpha(16);
+
+    Widget choice(
+      _Source source,
+      String title,
+      IconData icon,
+      Color color, [
+      String? subtitle,
+    ]) => ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+      minLeadingWidth: 0,
+      minVerticalPadding: 5,
+      minTileHeight: 44,
+      horizontalTitleGap: 10,
+      leading: IosSquircleIcon(icon: icon, color: color, size: 32, iconSize: 18),
+      title: Text(
+        title,
+        style: TextStyle(
+          fontSize: 14.5,
+          fontWeight: FontWeight.w600,
+          height: 1.2,
+          color: colors.onSurface,
+        ),
+      ),
+      subtitle: subtitle == null
+          ? null
+          : Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Text(
+                subtitle,
+                style: TextStyle(fontSize: 12.5, height: 1.25, color: subInk),
+              ),
+            ),
+      onTap: () => Navigator.pop(context, source),
+    );
+
+    Widget group(String label, List<Widget> items) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 4),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.2,
+              color: groupInk,
+            ),
+          ),
+        ),
+        Container(
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: cardBorder),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < items.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 0.75,
+                      thickness: 0.75,
+                      indent: 54,
+                      color: dividerColor,
+                    ),
+                  items[i],
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final mobile = AppPlatform.isMobile;
+    return SafeArea(
+      top: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const IosSheetHeader(
+            title: 'Прикрепить к сообщению',
+            titleMaxLines: 2,
+            icon: Icons.attach_file_rounded,
+          ),
+          Flexible(
+            child: Scrollbar(
+              controller: _scroll,
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                controller: _scroll,
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.primary.withAlpha(isDark ? 20 : 12),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: colors.primary.withAlpha(isDark ? 64 : 44),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.info_outline_rounded,
+                            size: 16,
+                            color: isDark
+                                ? const Color(0xFF5AC8FA)
+                                : colors.primary,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              'Один файл до 20 МБ',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                height: 1.2,
+                                color: colors.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    group('Выбрать из галереи', [
+                      choice(
+                        _Source.photo,
+                        'Фото из галереи',
+                        Icons.photo_library_rounded,
+                        AppTheme.accent(context),
+                      ),
+                      choice(
+                        _Source.video,
+                        'Видео из галереи',
+                        Icons.video_library_rounded,
+                        AppTheme.accent(context),
+                      ),
+                    ]),
+                    const SizedBox(height: 8),
+                    group(mobile ? 'Создать новое' : 'Записать новое', [
+                      if (mobile) ...[
+                        choice(
+                          _Source.camera,
+                          'Сделать фото',
+                          Icons.photo_camera_rounded,
+                          AppTheme.green(context),
+                        ),
+                        choice(
+                          _Source.recordVideo,
+                          'Снять видео',
+                          Icons.videocam_rounded,
+                          AppTheme.green(context),
+                        ),
+                      ],
+                      choice(
+                        _Source.voice,
+                        'Записать голосовое сообщение',
+                        Icons.mic_rounded,
+                        AppTheme.red(context),
+                      ),
+                    ]),
+                    const SizedBox(height: 8),
+                    group('С устройства', [
+                      choice(
+                        _Source.file,
+                        'Документ или файл',
+                        Icons.insert_drive_file_rounded,
+                        AppTheme.orange(context),
+                        'PDF, Word, Excel, аудио, ZIP и другие файлы',
+                      ),
+                    ]),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

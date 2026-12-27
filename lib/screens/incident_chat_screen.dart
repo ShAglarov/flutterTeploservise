@@ -131,10 +131,13 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     final canDeleteAny = permissions.hasPermission(PermissionKey.incidentCommentDelete);
     final loadedCount = chatState.value?.length;
     final screenSize = MediaQuery.sizeOf(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
     final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
     final availableHeight = screenSize.height - viewInsetsBottom;
     final isShortWindow = screenSize.height < 460;
     final isCramped = availableHeight < 420;
+    final isNarrowWidth = screenSize.width < 420;
+    final compactHeader = !isShortWindow && screenSize.width < 380 * textScale;
     final secondaryTextColor =
         isDark ? const Color(0xFFC7C7CC) : const Color(0xFF484850);
 
@@ -317,35 +320,85 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        toolbarHeight: isShortWindow ? 40 : null,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                'Чат • Инцидент #${widget.incidentId}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+        toolbarHeight: isShortWindow
+            ? 40
+            : (compactHeader && textScale > 1.2 ? 60 : null),
+        titleSpacing: compactHeader
+            ? (ModalRoute.of(context)?.canPop == true ? 4 : 12)
+            : null,
+        title: compactHeader
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Чат',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          height: 1.15,
+                        ),
+                      ),
+                      if (loadedCount != null && loadedCount > 0) ...[
+                        const SizedBox(width: 6),
+                        IosStatusPill(
+                          label: '$loadedCount',
+                          color: accent,
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    'Инцидент #${widget.incidentId}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.15,
+                      color: secondaryTextColor,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              )
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Чат • Инцидент #${widget.incidentId}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (loadedCount != null && loadedCount > 0) ...[
+                    const SizedBox(width: 8),
+                    IosStatusPill(
+                      label: '$loadedCount',
+                      color: accent,
+                    ),
+                  ],
+                ],
               ),
-            ),
-            if (loadedCount != null && loadedCount > 0) ...[
-              const SizedBox(width: 8),
-              IosStatusPill(
-                label: '$loadedCount',
-                color: accent,
-              ),
-            ],
-          ],
-        ),
         actions: [
           IncidentWhatsappButton(incidentId: widget.incidentId, compact: true),
           IconButton(
             tooltip: 'Догрузить сообщения',
             icon: const Icon(Icons.refresh_rounded),
+            padding: compactHeader ? const EdgeInsets.all(6) : null,
+            constraints: compactHeader
+                ? const BoxConstraints(minWidth: 38, minHeight: 38)
+                : null,
             onPressed: onRefreshChat,
           ),
         ],
-        centerTitle: true,
+        centerTitle: !compactHeader,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(0.8),
           child: Divider(height: 0.8, color: AppTheme.glassBorder(context)),
@@ -403,8 +456,18 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                       final history = IncidentChatHistory(
                         key: ValueKey(widget.incidentId),
                         padding: ultraCompact
-                            ? const EdgeInsets.fromLTRB(12, 2, 12, 2)
-                            : const EdgeInsets.fromLTRB(12, 12, 12, 10),
+                            ? EdgeInsets.fromLTRB(
+                                isNarrowWidth ? 8 : 12,
+                                2,
+                                isNarrowWidth ? 8 : 12,
+                                2,
+                              )
+                            : EdgeInsets.fromLTRB(
+                                isNarrowWidth ? 8 : 12,
+                                12,
+                                isNarrowWidth ? 8 : 12,
+                                10,
+                              ),
                         header: inlineOfflineBanner
                             ? buildOfflineBanner(compact: true, inScroll: true)
                             : null,
@@ -624,9 +687,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
               ),
             ),
             if (_pending != null && _editingComment == null)
-              PendingChatAttachment(
-                file: _pending!,
-                onClear: () => setState(() => _pending = null),
+              _buildPendingAttachment(
+                _pending!,
+                compact: compact,
+                ultraCompact: ultraCompact,
               ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -899,6 +963,32 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     }
   }
 
+  Widget _buildWhatsappAvatar(IncidentComment comment, double radius) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF1F7A4C) : const Color(0xFF16A34A);
+    final border = isDark
+        ? const Color(0xFF5CE07F).withAlpha(110)
+        : const Color(0xFF15803D).withAlpha(90);
+    return GestureDetector(
+      onTap: () => _openUserProfile(comment),
+      child: Container(
+        width: radius * 2,
+        height: radius * 2,
+        decoration: BoxDecoration(
+          color: bg,
+          shape: BoxShape.circle,
+          border: Border.all(color: border, width: 0.9),
+        ),
+        alignment: Alignment.center,
+        child: Icon(
+          Icons.chat_rounded,
+          size: radius * 1.15,
+          color: Colors.white,
+        ),
+      ),
+    );
+  }
+
   Widget _buildBubble(
     IncidentComment comment, {
     required bool isMine,
@@ -970,9 +1060,15 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
     final isFailed = comment.isFailedLocal;
     final isPending = comment.isPendingLocal;
+    final failedInk = isDark
+        ? const Color(0xFFFFB4AE)
+        : const Color(0xFFB42318);
 
     final bubbleColor = isFailed
-        ? red.withAlpha(isDark ? 70 : 35)
+        ? Color.alphaBlend(
+            red.withAlpha(isDark ? 38 : 24),
+            isDark ? colorScheme.surfaceContainerHighest : colorScheme.surface,
+          )
         : (isMine
             ? accent.withAlpha(isPending ? 210 : 255)
             : isDark
@@ -982,10 +1078,17 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     final textColor = isFailed
         ? onSurface
         : (isMine ? Colors.white : onSurface);
-    final nameColor = isMine ? Colors.white.withAlpha(200) : accent;
+    final nameColor = isMine
+        ? Colors.white.withAlpha(200)
+        : (isDark ? const Color(0xFF5AC8FA) : accent);
     final timeColor = isFailed
-        ? red
-        : (isMine ? Colors.white.withAlpha(180) : onSurface.withAlpha(110));
+        ? (isDark ? const Color(0xFFD6DAE3) : const Color(0xFF4E535F))
+        : (isMine
+              ? Colors.white.withAlpha(228)
+              : (isDark ? const Color(0xFFBDC3D1) : const Color(0xFF4E535F)));
+    final isNarrow = MediaQuery.sizeOf(context).width < 420;
+    final sideInset = isNarrow ? 16.0 : 60.0;
+    final avatarRadius = isNarrow ? 13.0 : 16.0;
     final residentTextColor = isDark
         ? AppTheme.systemMint
         : (Color.lerp(AppTheme.systemMint, onSurface, 0.42) ?? AppTheme.systemMint);
@@ -1044,8 +1147,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       padding: EdgeInsets.only(
         top: showAvatar ? 8 : 2,
         bottom: 2,
-        left: isMine ? 60 : 0,
-        right: isMine ? 0 : 60,
+        left: isMine ? sideInset : 0,
+        right: isMine ? 0 : sideInset,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -1054,17 +1157,20 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         children: [
           if (!isMine) ...[
             if (showAvatar)
-              UserAvatarWidget(
-                avatarUrl:
-                    comment.author?.avatarUrl ?? comment.residentAuthor?.avatarUrl,
-                displayName: comment.displayName,
-                userId: comment.userId,
-                radius: 16,
-                onTap: () => _openUserProfile(comment),
-              )
+              comment.isWhatsappComment
+                  ? _buildWhatsappAvatar(comment, avatarRadius)
+                  : UserAvatarWidget(
+                      avatarUrl:
+                          comment.author?.avatarUrl ??
+                          comment.residentAuthor?.avatarUrl,
+                      displayName: comment.displayName,
+                      userId: comment.userId,
+                      radius: avatarRadius,
+                      onTap: () => _openUserProfile(comment),
+                    )
             else
-              const SizedBox(width: 32),
-            const SizedBox(width: 6),
+              SizedBox(width: avatarRadius * 2),
+            SizedBox(width: isNarrow ? 5 : 6),
           ],
           if (isMine && deleteButton != null) ...[
             deleteButton,
@@ -1079,7 +1185,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                     ? Key('chat_outbox_bubble_${comment.localOutboxId}')
                     : null,
                 padding: EdgeInsets.symmetric(
-                  horizontal: 14,
+                  horizontal: isNarrow ? 11 : 14,
                   vertical: compact ? 5 : 8,
                 ),
                 decoration: BoxDecoration(
@@ -1091,7 +1197,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                     bottomRight: Radius.circular(isMine ? 4 : 18),
                   ),
                   border: isFailed
-                      ? Border.all(color: red.withAlpha(140), width: 1)
+                      ? Border.all(
+                          color: red.withAlpha(isDark ? 165 : 135),
+                          width: 1.1,
+                        )
                       : (isMine
                           ? null
                           : Border.all(
@@ -1110,7 +1219,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 ),
                 child: IntrinsicWidth(
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: (isPending || isFailed)
+                        ? CrossAxisAlignment.stretch
+                        : CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (!isMine && showAvatar)
@@ -1159,7 +1270,12 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                           ),
                         ),
                       if (comment.hasAttachment)
-                        ChatAttachment(comment: comment, color: textColor),
+                        ChatAttachment(
+                          comment: comment,
+                          color: textColor,
+                          framed: true,
+                          onAccent: isMine && !isFailed,
+                        ),
                       if (comment.chatCaption.isNotEmpty)
                         Text(
                           comment.chatCaption,
@@ -1169,145 +1285,339 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                             height: 1.32,
                           ),
                         ),
-                      SizedBox(height: compact ? 1 : 3),
+                      SizedBox(height: compact ? 2 : (isPending || isFailed ? 6 : 3)),
                       Align(
                         alignment: Alignment.centerRight,
-                        child: Wrap(
-                          alignment: WrapAlignment.end,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          runSpacing: 4,
-                          children: [
-                            if (canCopy)
-                              Tooltip(
-                                message: 'Копировать сообщение',
-                                child: InkWell(
-                                  key: Key('chat_copy_btn_${comment.id}'),
-                                  onTap: () => _copyComment(comment),
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                    child: Icon(
-                                      Icons.copy_rounded,
-                                      size: 13.5,
+                        child: (isPending || isFailed)
+                            ? Wrap(
+                                alignment: WrapAlignment.end,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 5,
+                                children: [
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (canCopy)
+                                        Tooltip(
+                                          message: 'Копировать сообщение',
+                                          child: InkWell(
+                                            key: Key('chat_copy_btn_${comment.id}'),
+                                            onTap: () => _copyComment(comment),
+                                            borderRadius: BorderRadius.circular(10),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 4,
+                                                vertical: 2,
+                                              ),
+                                              child: Icon(
+                                                Icons.copy_rounded,
+                                                size: 15,
+                                                color: timeColor,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      if (canCopy) const SizedBox(width: 4),
+                                      if (comment.isEdited) ...[
+                                        Text(
+                                          'изм.',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontStyle: FontStyle.italic,
+                                            color: timeColor,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                      ],
+                                      Text(
+                                        _formatTime(comment.createdAt),
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: timeColor,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (isPending)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withAlpha(
+                                          isDark ? 56 : 52,
+                                        ),
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: Colors.white.withAlpha(64),
+                                          width: 0.75,
+                                        ),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.schedule_rounded,
+                                            key: Key('chat_pending_clock_icon'),
+                                            size: 12.5,
+                                            color: Colors.white,
+                                          ),
+                                          SizedBox(width: 4),
+                                          Flexible(
+                                            child: Text(
+                                              'Ожидает отправки',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                height: 1.15,
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  else
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 2.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: red.withAlpha(isDark ? 52 : 28),
+                                        borderRadius: BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: red.withAlpha(
+                                            isDark ? 145 : 95,
+                                          ),
+                                          width: 0.85,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.error_outline_rounded,
+                                            key: const Key(
+                                              'chat_failed_error_icon',
+                                            ),
+                                            size: 13,
+                                            color: failedInk,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Flexible(
+                                            child: Text(
+                                              'Ошибка отправки',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w700,
+                                                height: 1.15,
+                                                color: failedInk,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              )
+                            : Wrap(
+                                alignment: WrapAlignment.end,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                runSpacing: 4,
+                                children: [
+                                  if (canCopy)
+                                    Tooltip(
+                                      message: 'Копировать сообщение',
+                                      child: InkWell(
+                                        key: Key('chat_copy_btn_${comment.id}'),
+                                        onTap: () => _copyComment(comment),
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                            vertical: 2,
+                                          ),
+                                          child: Icon(
+                                            Icons.copy_rounded,
+                                            size: 15,
+                                            color: timeColor,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  if (canEdit)
+                                    Tooltip(
+                                      message: 'Редактировать сообщение',
+                                      child: InkWell(
+                                        key: Key('chat_edit_btn_${comment.id}'),
+                                        onTap: () => _startEditing(comment),
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                            vertical: 2,
+                                          ),
+                                          child: Icon(
+                                            Icons.edit_outlined,
+                                            size: 15,
+                                            color: timeColor,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  if (canCopy || canEdit)
+                                    const SizedBox(width: 4),
+                                  if (comment.isEdited) ...[
+                                    Text(
+                                      'изм.',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontStyle: FontStyle.italic,
+                                        color: timeColor,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                  ],
+                                  Text(
+                                    _formatTime(comment.createdAt),
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
                                       color: timeColor,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
                                     ),
                                   ),
-                                ),
+                                ],
                               ),
-                            if (canEdit)
-                              Tooltip(
-                                message: 'Редактировать сообщение',
-                                child: InkWell(
-                                  key: Key('chat_edit_btn_${comment.id}'),
-                                  onTap: () => _startEditing(comment),
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                    child: Icon(
-                                      Icons.edit_outlined,
-                                      size: 13.5,
-                                      color: timeColor,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            if (canCopy || canEdit) const SizedBox(width: 4),
-                            if (comment.isEdited) ...[
-                              Text(
-                                'изм.',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontStyle: FontStyle.italic,
-                                  color: timeColor,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                            ],
-                            Text(
-                              _formatTime(comment.createdAt),
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: timeColor,
-                              ),
-                            ),
-                            if (isPending) ...[
-                              const SizedBox(width: 4),
-                              Icon(
-                                Icons.schedule_rounded,
-                                key: const Key('chat_pending_clock_icon'),
-                                size: 12,
-                                color: timeColor,
-                              ),
-                              const SizedBox(width: 3),
-                              Text(
-                                'Ожидает отправки',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: timeColor,
-                                ),
-                              ),
-                            ] else if (isFailed) ...[
-                              const SizedBox(width: 4),
-                              Icon(
-                                Icons.error_outline_rounded,
-                                key: const Key('chat_failed_error_icon'),
-                                size: 13,
-                                color: red,
-                              ),
-                              const SizedBox(width: 3),
-                              Text(
-                                'Ошибка отправки',
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: red,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
                       ),
                       if (isFailed && comment.localOutboxId != null) ...[
                         if (comment.localOutboxError != null &&
                             comment.localOutboxError!.isNotEmpty) ...[
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 5),
                           Text(
                             comment.localOutboxError!,
-                            style: TextStyle(fontSize: 11.5, color: red),
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.3,
+                              color: failedInk,
+                            ),
                           ),
                         ],
-                        const SizedBox(height: 6),
-                        Wrap(
-                          runSpacing: 6,
-                          children: [
-                            TextButton.icon(
-                              key: Key('chat_retry_${comment.localOutboxId}'),
-                              onPressed: () => ref
-                                  .read(incidentChatProvider(widget.incidentId).notifier)
-                                  .retryPendingMessage(comment.localOutboxId!),
-                              icon: const Icon(Icons.refresh_rounded, size: 14),
-                              label: const Text('Повторить', style: TextStyle(fontSize: 12)),
-                              style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        Container(
+                          margin: EdgeInsets.only(top: compact ? 5 : 8),
+                          padding: EdgeInsets.only(top: compact ? 5 : 8),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              top: BorderSide(
+                                color: isDark
+                                    ? Colors.white.withAlpha(28)
+                                    : red.withAlpha(48),
+                                width: 0.75,
                               ),
                             ),
-                            const SizedBox(width: 6),
-                            TextButton.icon(
-                              key: Key('chat_delete_${comment.localOutboxId}'),
-                              onPressed: () => ref
-                                  .read(incidentChatProvider(widget.incidentId).notifier)
-                                  .deletePendingMessage(comment.localOutboxId!),
-                              icon: Icon(Icons.delete_outline_rounded, size: 14, color: red),
-                              label: Text('Удалить', style: TextStyle(fontSize: 12, color: red)),
-                              style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: Wrap(
+                            spacing: 10,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              FilledButton.icon(
+                                key: Key('chat_retry_${comment.localOutboxId}'),
+                                onPressed: () => ref
+                                    .read(
+                                      incidentChatProvider(
+                                        widget.incidentId,
+                                      ).notifier,
+                                    )
+                                    .retryPendingMessage(
+                                      comment.localOutboxId!,
+                                    ),
+                                icon: const Icon(
+                                  Icons.refresh_rounded,
+                                  size: 15,
+                                ),
+                                label: const Text(
+                                  'Повторить',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: accent,
+                                  foregroundColor: Colors.white,
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: compact ? 4 : 7,
+                                  ),
+                                  minimumSize: Size(0, compact ? 28 : 34),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
                               ),
-                            ),
-                          ],
+                              OutlinedButton.icon(
+                                key: Key(
+                                  'chat_delete_${comment.localOutboxId}',
+                                ),
+                                onPressed: () => ref
+                                    .read(
+                                      incidentChatProvider(
+                                        widget.incidentId,
+                                      ).notifier,
+                                    )
+                                    .deletePendingMessage(
+                                      comment.localOutboxId!,
+                                    ),
+                                icon: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 15,
+                                  color: failedInk,
+                                ),
+                                label: Text(
+                                  'Удалить',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: failedInk,
+                                  ),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: failedInk,
+                                  backgroundColor: isDark
+                                      ? Colors.white.withAlpha(10)
+                                      : Colors.white.withAlpha(185),
+                                  side: BorderSide(
+                                    color: isDark
+                                        ? const Color(0xFFFF8A80).withAlpha(140)
+                                        : const Color(0xFFB42318).withAlpha(115),
+                                    width: 1,
+                                  ),
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: compact ? 4 : 7,
+                                  ),
+                                  minimumSize: Size(0, compact ? 28 : 34),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ],
@@ -1324,6 +1634,300 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
             const SizedBox(width: 4),
             deleteButton,
           ],
+        ],
+      ),
+    );
+  }
+
+  String _fitPendingFileName({
+    required String text,
+    required TextStyle style,
+    required double maxWidth,
+    required int maxLines,
+    required TextScaler textScaler,
+    required TextDirection textDirection,
+    required bool preserveExtension,
+  }) {
+    if (maxWidth <= 0 || text.isEmpty) return text;
+    bool fits(String candidate) {
+      final tp = TextPainter(
+        text: TextSpan(text: candidate, style: style),
+        maxLines: maxLines,
+        textScaler: textScaler,
+        textDirection: textDirection,
+      );
+      try {
+        tp.layout(maxWidth: maxWidth);
+        return !tp.didExceedMaxLines;
+      } finally {
+        tp.dispose();
+      }
+    }
+
+    if (fits(text)) return text;
+
+    final dot = preserveExtension ? text.lastIndexOf('.') : -1;
+    final hasExt = dot > 0 && dot < text.length - 1 && text.length - dot <= 10;
+    final ext = hasExt ? text.substring(dot) : '';
+    final stemChars = (hasExt ? text.substring(0, dot) : text).characters
+        .toList();
+    if (stemChars.isEmpty) return text;
+
+    bool isBoundary(String ch) => ch == ' ' || ch == '_' || ch == '-';
+
+    var tailCount = stemChars.length > 6
+        ? (stemChars.length ~/ 3).clamp(4, 16)
+        : 0;
+    if (tailCount > 0) {
+      final start = stemChars.length - tailCount;
+      for (var i = start; i <= stemChars.length - 4; i++) {
+        if (i > 0 &&
+            isBoundary(stemChars[i - 1]) &&
+            !isBoundary(stemChars[i])) {
+          tailCount = stemChars.length - i;
+          break;
+        }
+      }
+    }
+    while (tailCount > 0) {
+      final tail = stemChars
+          .sublist(stemChars.length - tailCount)
+          .join()
+          .trimLeft();
+      if (fits('…$tail$ext')) break;
+      tailCount--;
+    }
+    final tail = tailCount > 0
+        ? stemChars.sublist(stemChars.length - tailCount).join().trimLeft()
+        : '';
+    final tailSep = tail.isNotEmpty &&
+            stemChars.length > tailCount &&
+            stemChars[stemChars.length - tailCount - 1] == ' '
+        ? ' '
+        : '';
+    final maxHead = stemChars.length - tailCount;
+    var lo = 0;
+    var hi = maxHead;
+    var best = 0;
+    while (lo <= hi) {
+      final mid = (lo + hi) ~/ 2;
+      final head = stemChars.sublist(0, mid).join().trimRight();
+      final candidate = '$head…$tailSep$tail$ext';
+      if (fits(candidate)) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    var snapped = best;
+    if (best > 0 && best < stemChars.length && !isBoundary(stemChars[best])) {
+      for (var i = best - 1; i > 0 && best - i <= 12; i--) {
+        if (isBoundary(stemChars[i])) {
+          snapped = i;
+          break;
+        }
+      }
+    }
+    final head = stemChars.sublist(0, snapped).join().trimRight();
+    final headSep =
+        snapped < best && head.isNotEmpty && stemChars[snapped] == ' '
+        ? ' '
+        : '';
+    final result = '$head$headSep…$tailSep$tail$ext';
+    if (fits(result)) return result;
+    final fallbackHead = stemChars.sublist(0, best).join().trimRight();
+    final fallback = '$fallbackHead…$tailSep$tail$ext';
+    return fits(fallback) ? fallback : (ext.isNotEmpty ? '…$ext' : fallback);
+  }
+
+  Widget _buildPendingAttachment(
+    PlatformFile file, {
+    required bool compact,
+    required bool ultraCompact,
+  }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final colorScheme = theme.colorScheme;
+    final onSurface = colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
+
+    final rawName = file.name;
+    final isVoice = rawName == 'voice.wav';
+    final displayName = isVoice ? 'Голосовое сообщение' : rawName;
+    final dot = rawName.lastIndexOf('.');
+    final extLower = (!isVoice && dot > 0 && dot < rawName.length - 1)
+        ? rawName.substring(dot + 1).toLowerCase()
+        : '';
+
+    final (IconData icon, Color badgeBg, Color badgeBorder, Color iconColor) =
+        isVoice
+        ? (
+            Icons.mic_rounded,
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
+          )
+        : chatAudioExtensions.contains(extLower)
+        ? (
+            Icons.audio_file_rounded,
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
+          )
+        : chatVideoExtensions.contains(extLower)
+        ? (
+            Icons.video_file_rounded,
+            (isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9))
+                .withAlpha(isDark ? 38 : 20),
+            (isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9),
+          )
+        : const {
+            'jpg',
+            'jpeg',
+            'png',
+            'webp',
+            'heic',
+            'heif',
+            'gif',
+          }.contains(extLower)
+        ? (
+            Icons.image_rounded,
+            (isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7),
+          )
+        : extLower == 'pdf'
+        ? (
+            Icons.picture_as_pdf_rounded,
+            (isDark ? const Color(0xFFFF7B72) : const Color(0xFFDC2626))
+                .withAlpha(isDark ? 38 : 20),
+            (isDark ? const Color(0xFFFF7B72) : const Color(0xFFDC2626))
+                .withAlpha(isDark ? 105 : 76),
+            isDark ? const Color(0xFFFF8E85) : const Color(0xFFDC2626),
+          )
+        : (
+            Icons.insert_drive_file_rounded,
+            (isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C),
+          );
+
+    final badgeSize = ultraCompact ? 26.0 : 32.0;
+    final closeSize = ultraCompact ? 30.0 : 36.0;
+    final maxLines = ultraCompact ? 1 : (compact ? 2 : 3);
+    final nameStyle = TextStyle(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+      height: 1.26,
+      color: onSurface,
+    );
+
+    final cardBg = isDark
+        ? Color.alphaBlend(
+            accent.withAlpha(24),
+            colorScheme.surfaceContainerHighest,
+          )
+        : Color.alphaBlend(accent.withAlpha(16), colorScheme.surface);
+    final cardBorder = isDark
+        ? const Color(0xFF5AC8FA).withAlpha(140)
+        : accent.withAlpha(135);
+
+    return Container(
+      width: double.infinity,
+      margin: EdgeInsets.only(bottom: ultraCompact ? 4 : 8),
+      padding: EdgeInsets.fromLTRB(
+        ultraCompact ? 8 : 10,
+        ultraCompact ? 4 : 7,
+        ultraCompact ? 6 : 8,
+        ultraCompact ? 4 : 7,
+      ),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: cardBorder, width: 1.15),
+      ),
+      child: Row(
+        crossAxisAlignment: ultraCompact
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: badgeSize,
+            height: badgeSize,
+            decoration: BoxDecoration(
+              color: badgeBg,
+              borderRadius: BorderRadius.circular(ultraCompact ? 7 : 9),
+              border: Border.all(color: badgeBorder, width: 0.85),
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, size: ultraCompact ? 16 : 19, color: iconColor),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: badgeSize),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: LayoutBuilder(
+                  builder: (ctx, box) {
+                    final effectiveStyle = DefaultTextStyle.of(
+                      ctx,
+                    ).style.merge(nameStyle);
+                    final fitted = _fitPendingFileName(
+                      text: displayName,
+                      style: effectiveStyle,
+                      maxWidth: box.maxWidth,
+                      maxLines: maxLines,
+                      textScaler: MediaQuery.textScalerOf(ctx),
+                      textDirection: Directionality.of(ctx),
+                      preserveExtension: !isVoice,
+                    );
+                    return Text(
+                      fitted,
+                      maxLines: maxLines,
+                      overflow: TextOverflow.ellipsis,
+                      style: nameStyle,
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'Убрать вложение',
+            onPressed: () => setState(() => _pending = null),
+            icon: Icon(
+              Icons.close_rounded,
+              size: ultraCompact ? 17 : 20,
+              color: onSurface,
+            ),
+            style: IconButton.styleFrom(
+              backgroundColor: onSurface.withAlpha(isDark ? 26 : 16),
+              side: BorderSide(
+                color: onSurface.withAlpha(isDark ? 52 : 34),
+                width: 0.9,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(ultraCompact ? 8 : 10),
+              ),
+              fixedSize: Size.square(closeSize),
+              minimumSize: Size.square(closeSize),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
         ],
       ),
     );

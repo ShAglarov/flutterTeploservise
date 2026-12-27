@@ -229,7 +229,11 @@ class _PanelState extends ConsumerState<_Panel> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (result.hasError)
-                  _Failure(result.error!, () => ref.invalidate(provider))
+                  _loadErrorCard(
+                    context,
+                    result.error!,
+                    () => ref.invalidate(provider),
+                  )
                 else if (settings == null && !loading)
                   Text(
                     ref.watch(isOfflineProvider)
@@ -270,11 +274,21 @@ class _PanelState extends ConsumerState<_Panel> {
                       ),
                     )
                   else ...[
+                    if (settings.closed) ...[
+                      _closedPauseBanner(context),
+                      const SizedBox(height: 10),
+                    ],
                     Container(
                       decoration: BoxDecoration(
                         color: cardBg,
                         borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: cardBorder),
+                        border: Border.all(
+                          color: settings.closed
+                              ? (isDark
+                                    ? const Color(0xFFFFBC52).withAlpha(64)
+                                    : const Color(0xFFB45309).withAlpha(56))
+                              : cardBorder,
+                        ),
                       ),
                       child: ListTileTheme.merge(
                         horizontalTitleGap: 6,
@@ -287,15 +301,32 @@ class _PanelState extends ConsumerState<_Panel> {
                             0,
                           ),
                           visualDensity: const VisualDensity(horizontal: -2),
-                          title: const Text(
-                            'Синхронизация',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
+                          title: settings.closed
+                              ? Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    const Text(
+                                      'Синхронизация',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    _pauseChip(context, 'Пауза'),
+                                  ],
+                                )
+                              : const Text(
+                                  'Синхронизация',
+                                  style: TextStyle(fontWeight: FontWeight.w600),
+                                ),
                           subtitle: Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text(
                               settings.closed
-                                  ? _closed
+                                  ? (settings.enabled
+                                        ? 'Сохранённая настройка, включится при открытии'
+                                        : 'Обмен сообщениями остановлен в обе стороны')
                                   : settings.enabled
                                   ? 'Активных участников и групп · ${settings.activeCount}'
                                   : 'Обмен сообщениями остановлен в обе стороны',
@@ -354,6 +385,7 @@ class _PanelState extends ConsumerState<_Panel> {
                               p,
                               loading,
                               syncActive: settings.enabled && !settings.closed,
+                              paused: settings.closed && p.enabled,
                               subInk: subInk,
                             ),
                           ),
@@ -388,6 +420,172 @@ class _PanelState extends ConsumerState<_Panel> {
                 thumbVisibility: true,
                 child: scrollView,
               ),
+      ),
+    );
+  }
+
+  Widget _loadErrorCard(
+    BuildContext context,
+    Object error,
+    VoidCallback retry,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = colors.brightness == Brightness.dark;
+    final errAccent = isDark ? const Color(0xFFFF7B72) : colors.error;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.error.withAlpha(isDark ? 24 : 14),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: colors.error.withAlpha(isDark ? 96 : 76),
+          width: 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: colors.error.withAlpha(isDark ? 42 : 24),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.error_outline_rounded,
+                  size: 20,
+                  color: errAccent,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    ErrorMessageMapper.map(error),
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500,
+                      height: 1.38,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          FilledButton.icon(
+            onPressed: retry,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Повторить'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pauseChip(BuildContext context, String label) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final warnAccent = isDark
+        ? const Color(0xFFFFBC52)
+        : const Color(0xFFB45309);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: warnAccent.withAlpha(isDark ? 34 : 20),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: warnAccent.withAlpha(isDark ? 96 : 80),
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.pause_rounded, size: 13, color: warnAccent),
+          const SizedBox(width: 3),
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+                color: warnAccent,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _closedPauseBanner(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = colors.brightness == Brightness.dark;
+    final warnAccent = isDark
+        ? const Color(0xFFFFBC52)
+        : const Color(0xFFB45309);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: warnAccent.withAlpha(isDark ? 28 : 16),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: warnAccent.withAlpha(isDark ? 115 : 92),
+          width: 1.1,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: warnAccent.withAlpha(isDark ? 42 : 24),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.pause_circle_outline_rounded,
+              size: 20,
+              color: warnAccent,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Обмен на паузе',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                    color: warnAccent,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _closed,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.38,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -523,6 +721,7 @@ class _PanelState extends ConsumerState<_Panel> {
     WhatsappParticipant p,
     bool loading, {
     required bool syncActive,
+    bool paused = false,
     required Color subInk,
   }) {
     final colors = Theme.of(context).colorScheme;
@@ -573,14 +772,23 @@ class _PanelState extends ConsumerState<_Panel> {
             context,
           ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
         ),
-        if (label.isNotEmpty && label != title)
+        if (label.isNotEmpty && label != title || paused)
           Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              label,
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: subInk),
+            padding: const EdgeInsets.only(top: 3),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (label.isNotEmpty && label != title)
+                  Text(
+                    label,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: subInk),
+                  ),
+                if (paused) _pauseChip(context, 'На паузе'),
+              ],
             ),
           ),
         if (p.error?.isNotEmpty == true)
@@ -892,12 +1100,11 @@ class _PickerState extends ConsumerState<_Picker> {
               (d) {
                 final phone = d.phoneDisplay ?? formatRuPhoneDisplay(d.phone);
                 final name = d.contactName?.trim() ?? '';
-                return _item(
+                final address = d.address?.trim() ?? '';
+                return _dialogItem(
                   name.isEmpty ? phone : name,
-                  [
-                    if (name.isNotEmpty) phone,
-                    if (d.address?.isNotEmpty == true) d.address!,
-                  ].join('\n'),
+                  name.isNotEmpty ? phone : '',
+                  address,
                   _attached(
                     d.canonicalPhone.isEmpty ? d.phone : d.canonicalPhone,
                   ),
@@ -1431,28 +1638,219 @@ class _PickerState extends ConsumerState<_Picker> {
     );
   }
 
-  Widget _item(
+  Widget _dialogItem(
     String title,
-    String subtitle,
+    String phone,
+    String address,
     bool linked,
     Map<String, Object> data,
-  ) => ListTile(
-    contentPadding: EdgeInsets.zero,
-    title: Text(title),
-    subtitle: subtitle.isEmpty ? null : Text(subtitle),
-    trailing: Icon(
-      linked ? Icons.check_rounded : Icons.add_circle_outline_rounded,
-    ),
-    enabled: !linked && !widget.busy && !_syncing,
-    onTap: () => widget.select(
-      [
-        if (widget.source == _Source.groups) 'Группа WhatsApp',
-        title,
-        if (subtitle.isNotEmpty) subtitle,
-      ].join('\n'),
-      data,
-    ),
-  );
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = colors.brightness == Brightness.dark;
+    final accent = isDark ? const Color(0xFF5AC8FA) : colors.primary;
+    final activeGreen = isDark
+        ? const Color(0xFF5CE07F)
+        : const Color(0xFF15803D);
+    final addrInk = Color.lerp(colors.onSurface, colors.onSurfaceVariant, 0.14)!;
+    final subInk = Color.lerp(colors.onSurface, colors.onSurfaceVariant, 0.2)!;
+    final disabled = linked || widget.busy || _syncing;
+    final titleInk = linked
+        ? Color.lerp(colors.onSurface, colors.onSurfaceVariant, 0.2)!
+        : colors.onSurface;
+    final cardBg = linked
+        ? activeGreen.withAlpha(isDark ? 16 : 10)
+        : colors.onSurface.withAlpha(isDark ? 12 : 5);
+    final cardBorder = linked
+        ? activeGreen.withAlpha(isDark ? 72 : 56)
+        : (isDark ? Colors.white.withAlpha(38) : Colors.black.withAlpha(24));
+    final phoneBg = colors.onSurface.withAlpha(isDark ? 18 : 10);
+    final phoneBorder = colors.onSurface.withAlpha(isDark ? 34 : 22);
+    final fullSubtitle = [
+      if (phone.isNotEmpty) phone,
+      if (address.isNotEmpty) address,
+    ].join('\n');
+    final hasDetails = phone.isNotEmpty || address.isNotEmpty || linked;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: cardBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          contentPadding: const EdgeInsets.fromLTRB(12, 2, 10, 2),
+          visualDensity: const VisualDensity(vertical: -2),
+          horizontalTitleGap: 10,
+          title: Text(
+            title,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              height: 1.24,
+              color: titleInk,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          subtitle: hasDetails
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (phone.isNotEmpty || linked)
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (phone.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: phoneBg,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: phoneBorder,
+                                    width: 0.75,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.phone_outlined,
+                                      size: 14,
+                                      color: subInk,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        phone,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                          height: 1.22,
+                                          color: colors.onSurface,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (linked)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: activeGreen.withAlpha(
+                                    isDark ? 34 : 22,
+                                  ),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: activeGreen.withAlpha(
+                                      isDark ? 88 : 74,
+                                    ),
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.check_rounded,
+                                      size: 14,
+                                      color: activeGreen,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        'Уже подключён',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          height: 1.22,
+                                          color: activeGreen,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      if (address.isNotEmpty)
+                        Padding(
+                          padding: EdgeInsets.only(
+                            top: phone.isNotEmpty || linked ? 5 : 0,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Icon(
+                                  Icons.home_outlined,
+                                  size: 15,
+                                  color: subInk,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  address,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.28,
+                                    color: addrInk,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                )
+              : null,
+          trailing: linked
+              ? null
+              : Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: colors.primary.withAlpha(isDark ? 38 : 22),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: colors.primary.withAlpha(isDark ? 92 : 70),
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 20,
+                    color: disabled ? colors.onSurface.withAlpha(90) : accent,
+                  ),
+                ),
+          enabled: !disabled,
+          onTap: () => widget.select(
+            [title, if (fullSubtitle.isNotEmpty) fullSubtitle].join('\n'),
+            data,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _IncidentPhoneFormatter extends RuPhoneInputFormatter {
