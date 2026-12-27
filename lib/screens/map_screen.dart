@@ -37,6 +37,7 @@ import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../models/location_directory.dart';
 import '../widgets/map_house_rows.dart';
+import '../widgets/merged_map_house.dart';
 import '../widgets/paged_house_list.dart';
 import '../widgets/address_directory_controls.dart';
 import '../widgets/address_directory_row.dart';
@@ -3326,7 +3327,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     // Инициализируем менеджер расписания для автообновления пинов
     ref.watch(incidentScheduleManagerProvider);
     final managementFilter = ref.watch(registryPointFilterProvider);
-    final registryMap = managementFilter.active ? ref.watch(registryMapProvider) : null;
+    final registryMap = ref.watch(registryMapProvider);
 
     final rawMapData = ref.watch(mapDataProvider);
     final mapData = _selectedBoilerHouse == null ? ref.watch(filteredMapDataProvider) : rawMapData;
@@ -3404,6 +3405,9 @@ class MapScreenState extends ConsumerState<MapScreen>
     if (mapVisualData.locations.any((h) => !hasHouseCoordinates(h.latitude, h.longitude))) {
       mapVisualData = mapVisualData.copyWith(locations: mapVisualData.locations
           .where((h) => hasHouseCoordinates(h.latitude, h.longitude)).toList());
+    }
+    if (!editorState.isActive) {
+      mapVisualData = mergedMapMarkers(mapVisualData, registryMap);
     }
     _visibleMapData = mapVisualData;
 
@@ -6062,6 +6066,8 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   Widget _buildHouseCallout(MapDataState data) {
     final loc = _tappedItem as SavedLocationResponse;
+    final merge = ref.watch(registryMapProvider)?.mergeFor(loc);
+    final shown = merge?.display(loc) ?? loc;
     final kind = resolveHouseBuildingKind(loc);
     final kindColor = kind == HouseBuildingKind.privateHouse
         ? const Color(0xFFD97706)
@@ -6075,10 +6081,15 @@ class MapScreenState extends ConsumerState<MapScreen>
           )
         : null;
     
-    final houseIncidents = _activeIncidentsForHouse(data, loc.id);
+    final houseIncidents = merge == null
+        ? _activeIncidentsForHouse(data, loc.id)
+        : combinedIncidents(
+            _activeIncidentsForHouse(data, merge.primaryId),
+            _activeIncidentsForHouse(data, merge.otherId),
+          );
     final outage = HouseOutageSummary.fromActiveIncidents(
       houseIncidents,
-      residentsCount: loc.residentsCount ?? 0,
+      residentsCount: shown.residentsCount ?? 0,
     );
 
     final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
@@ -6166,7 +6177,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                             _buildCalloutRow(Icons.receipt_long_rounded, 'Лицевых счетов: $accountsCount'),
                             const SizedBox(height: 4),
                           ],
-                          _buildCalloutRow(Icons.people_outline_rounded, 'Жильцов: ${loc.residentsCount ?? 0}'),
+                          _buildCalloutRow(Icons.people_outline_rounded, 'Жильцов: ${shown.residentsCount ?? 0}'),
                           const SizedBox(height: 7),
                           if (houseIncidents.isEmpty)
                             _buildStatusRow(
@@ -7485,6 +7496,23 @@ class MapScreenState extends ConsumerState<MapScreen>
     required bool isWide,
     required String query,
   }) {
+    final merge = ref.read(registryMapProvider)?.mergeFor(loc);
+    if (merge != null) {
+      if (loc.id != merge.primaryId) {
+        return MergedPrimaryRow(
+          key: ValueKey((merge.primaryId, merge.otherId)),
+          merge: merge,
+          builder: (context, main) => _buildLocationItem(
+            context, main, _activeIncidentsForHouse(ref.read(mapDataProvider), main.id),
+            isWide: isWide, query: query,
+          ),
+        );
+      }
+      houseIncidents = combinedIncidents(
+        houseIncidents, _activeIncidentsForHouse(ref.read(mapDataProvider), merge.otherId),
+      );
+    }
+    final shown = merge?.display(loc) ?? loc;
     final hasIncident = houseIncidents.isNotEmpty;
     final statusColor = hasIncident
         ? _statusColorForIncidents(context, houseIncidents)
@@ -7551,8 +7579,11 @@ class MapScreenState extends ConsumerState<MapScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Consumer(builder: (_, ref, _) => HouseAddressSummary(
-                            house: loc, query: query, onMap: true, registry: ref.watch(registryMapProvider),
+                            house: shown, query: query, onMap: true, registry: ref.watch(registryMapProvider),
                           )),
+                          if (merge?.needsReview == true)
+                            Text('Данные ГИС изменились · проверьте выбор',
+                                style: TextStyle(color: AppTheme.orange(context))),
                           if (hasIncident) ...[
                             const SizedBox(height: 5),
                             IosStatusPill(
@@ -8158,7 +8189,27 @@ class MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   // House Detail Bottom Sheet
   // --------------------------------------------------------------------------
-  void _showHouseDetailSheet(SavedLocationResponse initialLoc, {bool Function()? canUseMap}) {
+  void _showHouseDetailSheet(SavedLocationResponse initialLoc, {bool Function()? canUseMap}) async {
+    final pair = ref.read(registryMapProvider)?.mergeFor(initialLoc);
+    if (pair != null && initialLoc.id != pair.primaryId) {
+      final session = TenantService.sessionGeneration;
+      try {
+        final primary = ref.read(mapDataProvider).locations
+            .where((h) => h.id == pair.primaryId).firstOrNull ??
+            await ref.read(locationServiceProvider).getSavedLocation(pair.primaryId)
+                .timeout(const Duration(seconds: 10));
+        if (!mounted || session != TenantService.sessionGeneration) return;
+        if (ref.read(registryMapProvider)?.mergeFor(primary)?.otherId != initialLoc.id) return;
+        initialLoc = primary;
+      } catch (_) {
+        if (mounted && session == TenantService.sessionGeneration) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Не удалось открыть объединённый дом. Повторите попытку.')),
+          );
+        }
+        return;
+      }
+    }
     showHouseDetailSheet(
       context,
       initialLocation: initialLoc,

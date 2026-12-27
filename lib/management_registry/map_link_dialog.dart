@@ -13,6 +13,7 @@ import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import 'management_registry_screen.dart';
 import 'map_navigation.dart';
+import 'house_merge_dialog.dart';
 import 'registry_service.dart';
 
 bool _mayLink(PermissionSnapshot p) =>
@@ -45,7 +46,7 @@ String _linkError(Object e, {String? fallback}) {
   return fallback ?? humanizeError(e);
 }
 
-typedef _Linked = ({int? openDecision});
+typedef _Linked = ({int? openDecision, bool merge});
 
 /// A local link, a public address and a management decision are three distinct
 /// user actions. A newly published address can also match map records automatically.
@@ -133,6 +134,14 @@ Future<bool> _presentRegistryLink(
     return false;
   }
   refreshRegistry(ref);
+  if (result.merge) {
+    await showHouseMergeDialog(context, locationId);
+    if (!context.mounted ||
+        !ref.context.mounted ||
+        ref.read(registryServiceProvider) != service) {
+      return true;
+    }
+  }
   if (result.openDecision != null) {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -186,6 +195,7 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
   String? error;
   int offset = 0;
   bool busy = false, openDecision = false, created = false, similar = true;
+  bool chooseCharacteristics = false;
   _Stage stage = _Stage.search;
   RegistryData? candidate;
   int? revision, grant, previousHouseId;
@@ -410,6 +420,7 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
         );
         if (!mounted) return;
         Navigator.pop<_Linked>(context, (
+          merge: _sameHouse && chooseCharacteristics,
           openDecision: openDecision && _canDecide(access)
               ? candidate!['id'] as int
               : null,
@@ -623,8 +634,10 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
           FilledButton(
             onPressed: !ready
                 ? null
-                : () =>
-                      Navigator.pop<_Linked>(context, (openDecision: current)),
+                : () => Navigator.pop<_Linked>(context, (
+                    openDecision: current,
+                    merge: false,
+                  )),
             child: const Text('Выбрать УК для связанного дома'),
           ),
         Align(
@@ -1006,7 +1019,15 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'В общем реестре останется один дом. На вашей карте сохранятся обе карточки со своими характеристиками. Привязка действует только в вашей организации. Её можно отменить кнопкой «Снять связь».',
+                'В вашей организации сохранятся обе карточки ГИС. Чтобы видеть один адрес на карте, выберите характеристики сейчас или позже в карточке дома. Кнопка «Снять связь» отменяет привязку.',
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: chooseCharacteristics,
+                title: const Text('Выбрать данные и объединить после привязки'),
+                onChanged: busy
+                    ? null
+                    : (v) => setState(() => chooseCharacteristics = v == true),
               ),
             ] else
               const Text(

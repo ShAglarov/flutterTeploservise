@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../management_registry/map_registry.dart';
+import '../management_registry/house_merge_dialog.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
@@ -25,6 +26,7 @@ typedef _Pair = ({
   SavedLocationResponse primary,
   SavedLocationResponse other,
   bool confirmed,
+  String? blocked,
 });
 
 /// A presentation of the already filtered cards. Never use these rows as
@@ -32,16 +34,40 @@ typedef _Pair = ({
 class MapHouseRows {
   MapHouseRows(List<SavedLocationResponse> cards, RegistryMapSnapshot? snapshot)
     : _rows = cards {
-    if (cards.length < 2 ||
-        snapshot == null ||
-        snapshot.cached ||
-        snapshot.revision == 0) {
+    if (cards.length < 2 || snapshot == null || snapshot.revision == 0) {
       return;
     }
+    // Only the explicit, persisted decision collapses the address into a
+    // normal row. Keep the highest ranked position even across page breaks.
+    // The original list remains the source of the next pagination cursor.
+    if (snapshot.mergedHouses.isNotEmpty) {
+      final members = {
+        for (final card in cards)
+          if (snapshot.mergeFor(card) != null) card.id: card,
+      };
+      final seen = <int>{};
+      _rows = [];
+      for (final card in cards) {
+        final pair = snapshot.mergeFor(card);
+        final main = members[pair?.primaryId];
+        final other = members[pair?.otherId];
+        if (pair == null ||
+            main == null ||
+            other == null ||
+            main.boilerHouseId != other.boilerHouseId) {
+          _rows.add(card);
+        } else if (seen.add(main.id)) {
+          _rows.add(main);
+        }
+      }
+      cards = _rows;
+    }
+    if (snapshot.cached) return;
     Map<int, SavedLocationResponse>? visible;
     final pairs = <int, _Pair>{};
     final conflicts = <int>{};
     for (final card in cards) {
+      if (snapshot.mergeFor(card) != null) continue;
       final gis = snapshot.byLocation[card.id]?['gis'];
       if (gis is! Map<String, dynamic>) continue;
       final confirmed = gis['same_house_confirmed'] == true;
@@ -57,6 +83,7 @@ class MapHouseRows {
         primary: confirmed ? peer : card,
         other: confirmed ? card : peer,
         confirmed: confirmed,
+        blocked: gis['house_merge_blocked_reason'] as String?,
       );
       if (!_consistent(pair, snapshot)) continue;
       for (final id in [card.id, peerId]) {
@@ -174,9 +201,9 @@ class _HousePairState extends ConsumerState<_HousePair> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final showBoth = expanded || widget.showIncident;
-    final canConfirm =
-        showBoth &&
-        !pair.confirmed &&
+    final canEdit =
+        pair.blocked == null &&
+        (showBoth || pair.confirmed) &&
         ref.watch(
           permissionStateProvider.select(
             (p) =>
@@ -185,6 +212,7 @@ class _HousePairState extends ConsumerState<_HousePair> {
           ),
         ) &&
         !ref.watch(isOfflineProvider);
+    final canConfirm = canEdit && !pair.confirmed;
     return Container(
       padding: const EdgeInsets.all(6),
       decoration: BoxDecoration(
@@ -209,6 +237,13 @@ class _HousePairState extends ConsumerState<_HousePair> {
                       : 'Возможно, один дом · 2 записи ГИС',
                   style: theme.textTheme.titleSmall,
                 ),
+                if (pair.confirmed && canEdit)
+                  FilledButton.tonalIcon(
+                    onPressed: () =>
+                        showHouseMergeDialog(context, pair.primary.id),
+                    icon: const Icon(Icons.merge_rounded, size: 18),
+                    label: const Text('Объединить в один дом'),
+                  ),
                 if (!widget.showIncident)
                   TextButton.icon(
                     onPressed: () => setState(() => expanded = !expanded),
@@ -230,11 +265,14 @@ class _HousePairState extends ConsumerState<_HousePair> {
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
               child: Text(
-                pair.confirmed
-                    ? 'Связь подтверждена. У каждой карточки свои характеристики.'
-                    : canConfirm
-                    ? 'Коды ФИАС разные. Для подтверждения откройте первую карточку и нажмите «Сравнить записи».'
-                    : 'Коды ФИАС разные. С реестром связана первая карточка.',
+                pair.blocked ??
+                    (pair.confirmed
+                        ? canEdit
+                              ? 'Адреса связаны. Выберите основной адрес и верные характеристики, чтобы оставить в поиске один дом.'
+                              : 'Адреса связаны. Характеристики ещё не объединены.'
+                        : canConfirm
+                        ? 'Коды ФИАС разные. Для подтверждения откройте первую карточку и нажмите «Сравнить записи».'
+                        : 'Коды ФИАС разные. С реестром связана первая карточка.'),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),

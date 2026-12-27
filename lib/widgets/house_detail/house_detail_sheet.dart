@@ -27,6 +27,9 @@ import 'house_incidents_card.dart';
 import 'house_incidents_pdf_sheet.dart';
 import 'house_info_card.dart';
 import '../../management_registry/house_management.dart';
+import '../../management_registry/house_merge_dialog.dart';
+import '../../management_registry/merged_house.dart';
+import '../../providers/connectivity_provider.dart';
 import '../../management_registry/map_registry.dart';
 import 'house_media_docs.dart';
 
@@ -63,6 +66,7 @@ Future<void> showHouseDetailSheet(
 
 class _HouseDetailSheet extends ConsumerStatefulWidget {
   final SavedLocationResponse initialLocation;
+  final bool sourceOnly;
   final ValueChanged<SavedLocationResponse>? onDraw3DBuilding;
   final void Function(SavedLocationResponse loc) onEditLocation;
   final void Function(SavedLocationResponse loc) onDeleteLocation;
@@ -73,6 +77,7 @@ class _HouseDetailSheet extends ConsumerStatefulWidget {
 
   const _HouseDetailSheet({
     required this.initialLocation,
+    this.sourceOnly = false,
     this.onDraw3DBuilding,
     required this.onEditLocation,
     required this.onDeleteLocation,
@@ -351,6 +356,91 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     );
   }
 
+  Future<void> _openSource(int id, MergedHouse pair) async {
+    final session = TenantService.sessionGeneration;
+    try {
+      final source = ref.read(mapDataProvider).locations
+          .where((h) => h.id == id).firstOrNull ??
+          await ref.read(locationServiceProvider).getSavedLocation(id)
+              .timeout(const Duration(seconds: 10));
+      if (!mounted || session != TenantService.sessionGeneration ||
+          !pair.accepts(source) ||
+          ref.read(registryMapProvider)?.mergeFor(source)?.primaryId != pair.primaryId) {
+        return;
+      }
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        constraints: const BoxConstraints(maxWidth: 1120),
+        builder: (_) => _HouseDetailSheet(
+          initialLocation: source,
+          sourceOnly: true,
+          onEditLocation: onEditLocation,
+          onDeleteLocation: onDeleteLocation,
+          onOpenBoilerIncidents: onOpenBoilerIncidents,
+          onOpenLocationIncidents: onOpenLocationIncidents,
+          onEditBoilerHouse: onEditBoilerHouse,
+          onCreateIncident: onCreateIncident,
+        ),
+      );
+    } catch (_) {
+      if (mounted && session == TenantService.sessionGeneration) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Не удалось открыть исходную запись ГИС.')),
+        );
+      }
+    }
+  }
+
+  Widget _management(SavedLocationResponse loc, MergedHouse? pair, bool canMerge) {
+    if (widget.sourceOnly) {
+      return Text('Исходная запись ГИС № ${loc.gisUniqueNumber}. Здесь показаны её собственные данные.');
+    }
+    if (pair == null && !canMerge) return HouseManagement(loc);
+    final colors = Theme.of(context).colorScheme;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (pair != null) ...[
+        Text(pair.needsReview
+            ? 'Данные ГИС изменились. Проверьте выбранные характеристики.'
+            : 'Дом объединён из двух записей ГИС',
+            style: TextStyle(fontWeight: FontWeight.w600,
+                color: pair.needsReview ? AppTheme.orange(context) : colors.primary)),
+        if (pair.values['gis_commissioning_year'] case int year)
+          Text('Год ввода в эксплуатацию по ГИС ЖКХ — $year'),
+        const SizedBox(height: 4),
+        Text('Лицевые счета и документы открываются по основной записи № ${pair.primaryNumber}. Данные каждой записи доступны отдельно.',
+            style: Theme.of(context).textTheme.bodySmall),
+        PopupMenuButton<int>(
+          tooltip: 'Открыть исходную запись',
+          onSelected: (id) => _openSource(id, pair),
+          itemBuilder: (_) => [
+            PopupMenuItem(value: pair.primaryId, child: Text('ГИС № ${pair.primaryNumber} · основная')),
+            PopupMenuItem(value: pair.otherId, child: Text('ГИС № ${pair.otherNumber}')),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text('Исходные записи ГИС  ▾', style: TextStyle(color: colors.primary)),
+          ),
+        ),
+      ],
+      if (canMerge)
+        FilledButton.tonalIcon(
+          icon: const Icon(Icons.merge_rounded, size: 18),
+          label: Text(pair == null ? 'Объединить в один дом' : 'Изменить выбор данных'),
+          onPressed: () async {
+            if (await showHouseMergeDialog(context, loc.id) && mounted) {
+              // The user may have picked a different primary ID.
+              if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
+            }
+          },
+        ),
+      const SizedBox(height: 8),
+      HouseManagement(loc),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = ref.watch(mapDataProvider);
@@ -372,6 +462,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
       });
     }
     final loc = liveLoc ?? initialLocation;
+    final registry = ref.watch(registryMapProvider);
+    final pair = widget.sourceOnly ? null : registry?.mergeFor(loc);
+    final shown = pair?.display(loc) ?? loc;
+    final ids = {loc.id, if (pair != null) ...[pair.primaryId, pair.otherId]};
 
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     BoilerHouseResponse? linkedBH;
@@ -392,9 +486,9 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
 
     final houseAllIncidents = data.incidents
         .where((inc) =>
-            (inc.affectedHouseIds?.contains(loc.id) ?? false) ||
+            (inc.affectedHouseIds?.any(ids.contains) ?? false) ||
             (inc.affectedHouseDetails
-                    ?.any((d) => d.savedLocationId == loc.id) ??
+                    ?.any((d) => ids.contains(d.savedLocationId)) ??
                 false))
         .toList();
 
@@ -419,7 +513,11 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         perms.hasPermission(PermissionKey.announcementCreate);
     final canUpdateLocation =
         perms.hasPermission(PermissionKey.savedLocationUpdate);
-    final registry = ref.watch(registryMapProvider);
+    final canMerge = !widget.sourceOnly && canUpdateLocation &&
+        registry != null && !registry.cached &&
+        registry.confirmedPairIds.contains(loc.id) &&
+        registry.byLocation[loc.id]?['gis']?['house_merge_blocked_reason'] == null &&
+        !ref.watch(isOfflineProvider);
     final isOffBalance = loc.isOffBalance == true;
 
     return DraggableScrollableSheet(
@@ -430,7 +528,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
       builder: (sheetCtx, scrollController) {
         final glassBorder = AppTheme.glassBorder(sheetCtx);
         final narrow = MediaQuery.sizeOf(sheetCtx).width < 480;
-        final subtitle = _buildSubtitle(loc, registry);
+        final subtitle = _buildSubtitle(shown, registry);
 
         final houseIconColor = houseActiveIncidents.isNotEmpty
             ? (hasCriticalActiveIncident
@@ -439,8 +537,8 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
             : AppTheme.green(sheetCtx);
 
         final infoCard = HouseInfoCard(
-          management: HouseManagement(loc),
-          location: loc,
+          management: _management(loc, pair, canMerge),
+          location: shown,
           showThermalServices: hasRso,
           onEdit: () {
             Navigator.pop(sheetCtx);

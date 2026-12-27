@@ -12,6 +12,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import 'registry_service.dart';
+import 'merged_house.dart';
 
 // Only the server can distinguish a verified absence of an appointment
 // from an unresolved address, old data or a homeowners' association.
@@ -49,6 +50,26 @@ class RegistryMapSnapshot {
   final int revision;
   final bool cached;
   final Map<int, RegistryData> byLocation;
+  late final mergedHouses = revision > 0
+      ? MergedHouse.index(byLocation)
+      : const <int, MergedHouse>{};
+
+  MergedHouse? mergeFor(SavedLocationResponse card) {
+    final pair = mergedHouses[card.id];
+    return pair != null && pair.accepts(card) ? pair : null;
+  }
+
+  late final confirmedPairIds = <int>{
+    for (final item in byLocation.values)
+      if (item['gis'] case {
+        'same_house_confirmed': true,
+        'candidate_location_id': int peerId,
+        'location_id': int aliasId,
+      }) ...[
+        peerId,
+        aliasId,
+      ],
+  };
 
   String? company(SavedLocationResponse loc) =>
       revision == 0 || const {"BLOCK", "ZHD"}.contains(loc.gisHouseKind)

@@ -21,6 +21,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/widgets/address_directory_row.dart';
 import 'package:teploservice_flutter/widgets/map_house_rows.dart';
+import 'package:teploservice_flutter/widgets/merged_map_house.dart';
 import 'package:teploservice_flutter/widgets/paged_house_list.dart';
 
 const _main = 'г. Махачкала, мкр. Оазис, ул. Красноярская, 37';
@@ -110,6 +111,30 @@ RegistryMapSnapshot _registry({
   }, cached: cached);
 }
 
+RegistryMapSnapshot _merged({int main = 101, bool cached = false}) {
+  final s = _registry(confirmed: true, cached: cached);
+  final a = _card(main);
+  final b = _card(main == 101 ? 100 : 101);
+  for (final item in s.byLocation.values) {
+    item['gis']['house_merge'] = {
+      'primary_id': a.id,
+      'other_id': b.id,
+      'primary_number': a.gisUniqueNumber,
+      'other_number': b.gisUniqueNumber,
+      'primary_address': a.name,
+      'other_address': b.name,
+      'values': {
+        'total_area': b.totalArea,
+        'rooms': 45,
+        'accounts_count': 90,
+        'id': 42,
+      },
+      'choices': {'total_area': b.id},
+    };
+  }
+  return s;
+}
+
 class _Rights extends PermissionStateNotifier {
   _Rights(this.update);
   final bool update;
@@ -153,77 +178,135 @@ class _Unread extends UnreadCountsNotifier {
 class _Schedule extends Fake implements IncidentScheduleManager {}
 
 void main() {
-  testWidgets(
-    'На карте Махачкалы один результат, обе карточки и поиск по каждому номеру ГИС',
-    (t) async {
-      t.view.devicePixelRatio = 1;
-      t.view.physicalSize = const Size(1280, 900);
-      addTearDown(t.view.reset);
-      final state = MapDataState(
-        boilerHouses: [
-          BoilerHouseResponse(
-            id: 7,
-            address: 'Махачкала',
-            latitude: 42.98,
-            longitude: 47.45,
-            siteNumber: '1',
-            totalBoilersCount: 1,
-            createdAt: '2026-12-27T00:00:00Z',
-          ),
-        ],
-        locations: [_card(100), _card(101)],
-      );
-      await t.pumpWidget(
-        ProviderScope(
-          overrides: [
-            isOfflineProvider.overrideWithValue(true),
-            appUpdateVersionProvider.overrideWithValue(null),
-            registryMapProvider.overrideWithValue(_registry()),
-            permissionStateProvider.overrideWith(() => _Rights(true)),
-            mapDataProvider.overrideWithBuild((_, _) => state),
-            allIncidentsProvider.overrideWith((ref) => Stream.value(const [])),
-            unreadCountsProvider.overrideWith(_Unread.new),
-            usersWithPresenceProvider.overrideWithBuild((_, _) => UsersState()),
-            pendingCountsProvider.overrideWith(
-              (ref) => Stream.value(const PendingCounts()),
-            ),
-            syncActivityProvider.overrideWith(
-              (ref) => Stream.value(const SyncActivity(isSyncing: false)),
-            ),
-            incidentScheduleManagerProvider.overrideWithValue(_Schedule()),
-            resolvedMapTileSourceProvider.overrideWithValue(
-              const MapTileConfig(
-                urlTemplate: 'https://example.invalid/{z}/{x}/{y}.png',
-              ),
-            ),
-          ],
-          child: const MaterialApp(home: MapScreen()),
-        ),
-      );
-      await t.pumpAndSettle();
-      await t.tap(find.text('Карточек: 2'));
-      await t.pumpAndSettle();
-      await t.enterText(find.byType(TextField).first, 'Красноярская 37');
-      await t.pumpAndSettle();
-      Iterable<int> visible() => t
-          .widgetList<HouseAddressSummary>(find.byType(HouseAddressSummary))
-          .map((w) => w.house.id);
-      expect(find.text('Карточек: 2'), findsOneWidget);
-      expect(find.text('Домов: 2'), findsNothing);
-      expect(find.text(_possible), findsOneWidget);
-      expect(visible(), [101]);
-      await t.tap(find.text('Сравнить'));
-      await t.pumpAndSettle();
-      expect(visible(), [101, 100]);
-      for (final card in state.locations) {
-        await t.enterText(find.byType(TextField).first, card.gisUniqueNumber!);
-        await t.pumpAndSettle();
-        expect(visible(), [card.id]);
-        expect(find.text(_possible), findsNothing);
+  test(
+    'Решение сохраняет отдельные исходники и инциденты на единственной точке',
+    () {
+      for (final main in [100, 101]) {
+        final s = _merged(main: main, cached: true);
+        final a = _card(main), b = _card(main == 101 ? 100 : 101);
+        final shown = s.mergeFor(a)!.display(a);
+        expect(shown.id, main);
+        expect(shown.totalArea, b.totalArea);
+        expect(shown.accountsCount, 45);
+        expect(shown.rooms, 45);
+        expect(a.totalArea, isNot(b.totalArea));
+        expect(a.rooms, isNull);
+        expect(MapHouseRows([b, a], s).length, 1);
+        final raw = MapDataState(
+          locations: [b, a],
+          locationIdsWithIncidents: {b.id},
+          locationColorStatuses: {b.id: 'full', a.id: 'partial'},
+        );
+        final map = mergedMapMarkers(raw, s);
+        expect(map.locations, [a]);
+        expect(map.locationIdsWithIncidents, contains(a.id));
+        expect(map.colorStatusForLocation(a.id), 'full');
+        expect(raw.locations.length, 2);
+        expect(raw.locationIdsWithIncidents, isNot(contains(a.id)));
+        expect(mergedMapMarkers(raw, _registry(confirmed: true)), same(raw));
       }
-      expect(t.takeException(), isNull);
+      final partial = _merged();
+      partial.byLocation[101]!['gis'].remove('house_merge');
+      expect(partial.mergedHouses, isEmpty);
+      final changed = _merged();
+      expect(changed.mergeFor(_card(100, name: 'Другой дом')), isNull);
     },
   );
+
+  for (final merged in [true, false]) {
+    testWidgets(
+      'На карте Махачкалы один результат и поиск по каждому номеру ГИС, объединение $merged',
+      (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(1280, 900);
+        addTearDown(t.view.reset);
+        final state = MapDataState(
+          boilerHouses: [
+            BoilerHouseResponse(
+              id: 7,
+              address: 'Махачкала',
+              latitude: 42.98,
+              longitude: 47.45,
+              siteNumber: '1',
+              totalBoilersCount: 1,
+              createdAt: '2026-12-27T00:00:00Z',
+            ),
+          ],
+          locations: [_card(100), _card(101)],
+        );
+        await t.pumpWidget(
+          ProviderScope(
+            overrides: [
+              isOfflineProvider.overrideWithValue(true),
+              appUpdateVersionProvider.overrideWithValue(null),
+              registryMapProvider.overrideWithValue(
+                merged ? _merged() : _registry(),
+              ),
+              permissionStateProvider.overrideWith(() => _Rights(true)),
+              mapDataProvider.overrideWithBuild((_, _) => state),
+              allIncidentsProvider.overrideWith(
+                (ref) => Stream.value(const []),
+              ),
+              unreadCountsProvider.overrideWith(_Unread.new),
+              usersWithPresenceProvider.overrideWithBuild(
+                (_, _) => UsersState(),
+              ),
+              pendingCountsProvider.overrideWith(
+                (ref) => Stream.value(const PendingCounts()),
+              ),
+              syncActivityProvider.overrideWith(
+                (ref) => Stream.value(const SyncActivity(isSyncing: false)),
+              ),
+              incidentScheduleManagerProvider.overrideWithValue(_Schedule()),
+              resolvedMapTileSourceProvider.overrideWithValue(
+                const MapTileConfig(
+                  urlTemplate: 'https://example.invalid/{z}/{x}/{y}.png',
+                ),
+              ),
+            ],
+            child: const MaterialApp(home: MapScreen()),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text('Карточек: 2'));
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(TextField).first, 'Красноярская 37');
+        await t.pumpAndSettle();
+        Iterable<int> visible() => t
+            .widgetList<HouseAddressSummary>(find.byType(HouseAddressSummary))
+            .map((w) => w.house.id);
+        expect(find.text('Карточек: 2'), findsOneWidget);
+        expect(find.text('Домов: 2'), findsNothing);
+        expect(find.text(_possible), merged ? findsNothing : findsOneWidget);
+        expect(visible(), [101]);
+        if (!merged) {
+          await t.tap(find.text('Сравнить'));
+          await t.pumpAndSettle();
+          expect(visible(), [101, 100]);
+        } else {
+          expect(find.text('Показать обе'), findsNothing);
+          expect(find.text(_confirmed), findsNothing);
+          expect(
+            t
+                .widget<HouseAddressSummary>(find.byType(HouseAddressSummary))
+                .house
+                .totalArea,
+            3688.1,
+          );
+        }
+        for (final card in state.locations) {
+          await t.enterText(
+            find.byType(TextField).first,
+            card.gisUniqueNumber!,
+          );
+          await t.pumpAndSettle();
+          expect(visible(), [merged ? 101 : card.id]);
+          expect(find.text(_possible), findsNothing);
+        }
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   test(
     'Только двусторонняя подсказка сервера либо явное подтверждение одной привязки',
@@ -332,11 +415,16 @@ void main() {
       expect(other, findsNothing);
       await render(_registry(confirmed: true));
       expect(find.text(_confirmed), findsOneWidget);
+      expect(find.text('Объединить в один дом'), findsOneWidget);
       expect(other, findsNothing);
       await t.tap(find.text('Показать обе'));
       await t.pumpAndSettle();
       expect(other, findsOneWidget);
       expect(find.textContaining('«Сравнить записи»'), findsNothing);
+      await render(_registry(confirmed: true), edit: false);
+      expect(find.text('Объединить в один дом'), findsNothing);
+      await render(_registry(confirmed: true), offline: true);
+      expect(find.text('Объединить в один дом'), findsNothing);
       await render(_registry(unlinked: true));
       expect(find.text(_confirmed), findsNothing);
       expect(find.text(_possible), findsNothing);

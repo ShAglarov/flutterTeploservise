@@ -361,6 +361,24 @@ class RegistryService {
     return Uint8List.fromList(bytes);
   }
 
+  Future<RegistryData> houseMergePreview(int locationId) =>
+      get('/locations/$locationId/house-merge');
+
+  // Only send source IDs. The server checks the current tenant, both source
+  // records and the preview token before resolving the selected values.
+  Future<RegistryData> saveHouseMerge(
+    int locationId, {
+    required String token,
+    required int primaryId,
+    required Map<String, int> choices,
+    bool undo = false,
+  }) => _readerCommand('/locations/$locationId/house-merge', {
+    'token': token,
+    'primary_id': primaryId,
+    'choices': choices,
+    'undo': undo,
+  });
+
   // This mapping belongs to the current tenant. The server checks its local
   // saved_location.update permission independently of regional publishing.
   Future<void> linkLocation({
