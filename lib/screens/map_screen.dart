@@ -447,7 +447,12 @@ class MapScreenState extends ConsumerState<MapScreen>
   late MapDataState _visibleMapData;
   BoilerHoverScope? _selectedScope;
 
-  Future<void> _showHouseFootprintDialog() async {
+  Future<void> showHouseFootprintDialog() async {
+    final perms = ref.read(permissionStateProvider);
+    if (!perms.hasPermission(PermissionKey.savedLocationRead) ||
+        !perms.hasPermission(PermissionKey.savedLocationUpdate)) {
+      return;
+    }
     if (ref.read(isOfflineProvider)) {
       _showOnlineOnly('Автоподбор 3D-контуров');
       return;
@@ -4911,12 +4916,6 @@ class MapScreenState extends ConsumerState<MapScreen>
   Widget _buildFloatingMenu(String? updateVersion, PermissionSnapshot perms) {
     final entries = <MapMenuEntry>[
       MapMenuEntry(
-        icon: Icons.manage_search_rounded,
-        label: 'Быстрый поиск',
-        accentColor: const Color(0xFF007AFF),
-        onTap: openCommandPalette,
-      ),
-      MapMenuEntry(
         icon: Icons.person_rounded,
         label: 'Профиль',
         accentColor: const Color(0xFF6C5CE7),
@@ -4927,14 +4926,12 @@ class MapScreenState extends ConsumerState<MapScreen>
           );
         },
       ),
-      if (perms.hasPermission(PermissionKey.savedLocationRead) &&
-          perms.hasPermission(PermissionKey.savedLocationUpdate))
-        MapMenuEntry(
-          icon: Icons.auto_fix_high_rounded,
-          label: '3D-контуры домов',
-          accentColor: const Color(0xFF00897B),
-          onTap: _showHouseFootprintDialog,
-        ),
+      MapMenuEntry(
+        icon: Icons.manage_search_rounded,
+        label: 'Быстрый поиск',
+        accentColor: const Color(0xFF007AFF),
+        onTap: openCommandPalette,
+      ),
       if (perms.hasPermission(PermissionKey.accountRead))
         MapMenuEntry(
           icon: Icons.receipt_long_rounded,

@@ -229,6 +229,24 @@ Finder _summary(String value) => find.descendant(
 );
 
 void main() {
+  testWidgets('В меню карты сначала профиль и поиск, без 3D-контуров', (
+    tester,
+  ) async {
+    await _openPanel(
+      tester,
+      multiple: false,
+      houses: _houses,
+      footprints: _Footprints(),
+    );
+    await tester.tap(find.bySemanticsLabel('Открыть меню'));
+    await tester.pumpAndSettle();
+    expect(find.text('3D-контуры домов'), findsNothing);
+    final profile = tester.getCenter(find.text('Профиль'));
+    final search = tester.getCenter(find.text('Быстрый поиск'));
+    expect(profile.dy, lessThan(search.dy));
+    expect(search.dy, lessThan(tester.getCenter(find.text('Настройки')).dy));
+  });
+
   testWidgets(
     'Карта не запускает OSM при просмотре, массовый подбор пропускает ручные контуры',
     (tester) async {
@@ -290,9 +308,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 1));
       expect(service.calls, isEmpty);
-      await tester.tap(find.bySemanticsLabel('Открыть меню'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('3D-контуры домов'));
+      unawaited(tester.state<MapScreenState>(find.byType(MapScreen)).showHouseFootprintDialog());
       await tester.pumpAndSettle();
       expect(find.text('Подобрать (2)'), findsOneWidget);
       await tester.tap(find.textContaining('Обновить также'));
@@ -332,9 +348,7 @@ void main() {
       houses: houses,
       footprints: service,
     );
-    await tester.tap(find.bySemanticsLabel('Открыть меню'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('3D-контуры домов'));
+    unawaited(tester.state<MapScreenState>(find.byType(MapScreen)).showHouseFootprintDialog());
     await tester.pumpAndSettle();
     await tester.tap(find.text('Подобрать (25)'));
     await tester.pumpAndSettle();
