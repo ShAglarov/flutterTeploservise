@@ -163,6 +163,57 @@ class _AppealBriefButtonState extends ConsumerState<AppealBriefButton> {
     }
   }
 
+  Widget _buildLabel(BuildContext context, String label) {
+    return LayoutBuilder(
+      builder: (labelCtx, labelBox) {
+        final maxWidth = labelBox.maxWidth;
+        if (!maxWidth.isFinite || maxWidth <= 0) return Text(label);
+        const keepWithPreposition = ' с Pulse AI';
+        const keepBrand = ' Pulse AI';
+        final splitIdx = label.endsWith(keepWithPreposition)
+            ? label.length - keepWithPreposition.length
+            : (label.endsWith(keepBrand)
+                  ? label.length - keepBrand.length
+                  : -1);
+        if (splitIdx <= 0) return Text(label);
+
+        final style = DefaultTextStyle.of(labelCtx).style;
+        final scaler = MediaQuery.textScalerOf(labelCtx);
+        final dir = Directionality.of(labelCtx);
+
+        double measure(String value) {
+          final tp = TextPainter(
+            text: TextSpan(text: value, style: style),
+            maxLines: 1,
+            textScaler: scaler,
+            textDirection: dir,
+          );
+          try {
+            tp.layout();
+            return tp.width;
+          } finally {
+            tp.dispose();
+          }
+        }
+
+        if (measure(label) <= maxWidth) return Text(label);
+
+        final prefix = label.substring(0, splitIdx);
+        final tail = label.substring(splitIdx + 1);
+        final prefixWidth = measure(prefix);
+        final tailWidth = measure(tail);
+        final targetWidth = (prefixWidth > tailWidth ? prefixWidth : tailWidth)
+            .ceilToDouble() +
+            1;
+        if (targetWidth >= maxWidth) return Text(label);
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: targetWidth),
+          child: Text(label),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen(currentOrganizationProvider, (_, _) => setState(_reset));
@@ -180,39 +231,59 @@ class _AppealBriefButtonState extends ConsumerState<AppealBriefButton> {
         : widget.incident.localPendingAck == true
         ? 'Дождитесь синхронизации изменений.'
         : null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        OutlinedButton.icon(
-          onPressed: disabled == null && !busy ? _generate : null,
-          icon: busy
-              ? const SizedBox.square(
-                  dimension: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.auto_awesome_outlined, size: 18),
-          label: Text(
-            busy
-                ? 'Готовим суть…'
-                : widget.incident.gisBriefSource == 'pulse'
-                ? 'Обновить с Pulse AI'
-                : 'Сформировать с Pulse AI',
-          ),
-        ),
-        if (_verification case final frame?) GoogleVerificationPane(frame),
-        if (disabled != null || _error != null)
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              disabled ?? _error!,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: disabled == null
-                    ? Theme.of(context).colorScheme.error
-                    : Theme.of(context).colorScheme.onSurfaceVariant,
+    final label = busy
+        ? 'Готовим суть…'
+        : widget.incident.gisBriefSource == 'pulse'
+        ? 'Обновить с Pulse AI'
+        : 'Сформировать с Pulse AI';
+    return LayoutBuilder(
+      builder: (ctx, box) {
+        final fullWidth =
+            box.maxWidth < 360 * MediaQuery.textScalerOf(ctx).scale(1.0);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                minimumSize: Size(fullWidth ? double.infinity : 0, 42),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
+              onPressed: disabled == null && !busy ? _generate : null,
+              icon: busy
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.auto_awesome_outlined, size: 18),
+              label: _buildLabel(ctx, label),
             ),
-          ),
-      ],
+            if (_verification case final frame?) GoogleVerificationPane(frame),
+            if (disabled != null || _error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    disabled ?? _error!,
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: disabled == null
+                          ? Theme.of(ctx).colorScheme.error
+                          : Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

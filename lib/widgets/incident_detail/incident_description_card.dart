@@ -36,7 +36,15 @@ class IncidentDescriptionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final topicColor = isDark
+        ? const Color(0xFF93C5FD)
+        : const Color(0xFF0055B3);
+    final sourceColor = isDark
+        ? const Color(0xFFCDD4E0)
+        : const Color(0xFF474E5D);
     final isAppeal =
         original != null || topic != null || summary != null || source != null;
     final brief = appealBrief(
@@ -103,10 +111,19 @@ class IncidentDescriptionCard extends StatelessWidget {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (topic case final label? when label.isNotEmpty)
-                  AppealTopic(label),
+                  Theme(
+                    data: theme.copyWith(
+                      colorScheme: cs.copyWith(primary: topicColor),
+                    ),
+                    child: AppealTopic(label),
+                  ),
                 Text(
                   status,
-                  style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5),
+                  style: TextStyle(
+                    color: sourceColor,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ],
             ),
@@ -121,13 +138,48 @@ class IncidentDescriptionCard extends StatelessWidget {
                 height: 1.45,
               ),
             ),
-          if (onOpenOriginal != null)
-            TextButton.icon(
-              icon: const Icon(Icons.article_outlined, size: 18),
-              label: const Text('Открыть исходный текст'),
-              onPressed: onOpenOriginal,
+          if (onOpenOriginal != null || action != null) ...[
+            const SizedBox(height: 12),
+            LayoutBuilder(
+              builder: (ctx, box) {
+                final fullWidth =
+                    box.maxWidth <
+                    360 * MediaQuery.textScalerOf(ctx).scale(1.0);
+                final originalStyle = OutlinedButton.styleFrom(
+                  alignment: Alignment.centerLeft,
+                  backgroundColor: AppTheme.subtleFill(ctx),
+                  side: BorderSide(
+                    color: AppTheme.glassBorder(ctx),
+                    width: 0.9,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  minimumSize: Size(fullWidth ? double.infinity : 0, 42),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (onOpenOriginal != null)
+                      OutlinedButton.icon(
+                        style: originalStyle,
+                        icon: const Icon(Icons.article_outlined, size: 18),
+                        label: const Text('Открыть исходный текст'),
+                        onPressed: onOpenOriginal,
+                      ),
+                    if (onOpenOriginal != null && action != null)
+                      const SizedBox(height: 8),
+                    ?action,
+                  ],
+                );
+              },
             ),
-          ?action,
+          ],
           if (isAppeal && brief.note.isNotEmpty) ...[
             const SizedBox(height: 10),
             Divider(height: 1, color: AppTheme.glassBorder(context)),
