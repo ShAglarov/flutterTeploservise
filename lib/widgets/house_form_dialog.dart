@@ -1811,7 +1811,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                           ),
                           _buildDivider(),
                           if (widget.initialLocation case final location?)
-                            HouseManagement(location)
+                            HouseManagement(location, collapsible: false)
                           else if ((ref.watch(registryMapProvider)?.revision ?? 0) > 0)
                             const Padding(
                               padding: EdgeInsets.all(14),

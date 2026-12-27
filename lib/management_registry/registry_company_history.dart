@@ -69,6 +69,29 @@ bool _hasNextCompany(RegistryData row) =>
     _periodState(row) == 'ended' &&
     const {'transfer', 'gap'}.contains(_map(row['successor'])['status']);
 
+Widget _historyMeta(BuildContext context, String text, {IconData? icon}) {
+  if (text.isEmpty) return const SizedBox.shrink();
+  final cs = Theme.of(context).colorScheme;
+  final color = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.22);
+  final style = TextStyle(color: color, fontSize: 13, height: 1.4);
+  return Padding(
+    padding: const EdgeInsets.only(top: 4),
+    child: icon == null
+        ? Text(text, style: style)
+        : Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(icon, size: 15, color: color),
+              ),
+              const SizedBox(width: 6),
+              Expanded(child: Text(text, style: style)),
+            ],
+          ),
+  );
+}
+
 // One chronological line per effective interval. Never extend a document
 // through a gap, and never describe a disputed day as a handover.
 Widget _managementSteps(
@@ -79,8 +102,10 @@ Widget _managementSteps(
   final day = _date(company.row['history_as_of'] ?? company.asOf);
   final today = company.asOf == null && company.knownAt == null;
   final accent = _accentText(context);
-  final muted = _muted(context);
+  final cs = Theme.of(context).colorScheme;
+  final neutralInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.22);
   final ownId = _integer(company.row['id']);
+  final compact = MediaQuery.sizeOf(context).width < 440;
 
   Widget step(int index) {
     final item = chain[index];
@@ -123,88 +148,106 @@ Widget _managementSteps(
               : Colors.teal.shade800
         : other
         ? accent
-        : muted.color;
-    final body = Padding(
-      padding: EdgeInsets.only(top: 6, bottom: last ? 1 : 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            warning
-                ? Icons.warning_amber_rounded
-                : active
-                ? Icons.check_circle_rounded
-                : index == 0
-                ? Icons.apartment_rounded
-                : Icons.arrow_downward_rounded,
-            color: color,
-            size: 18,
+        : neutralInk;
+    final stepIcon = Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Icon(
+        warning
+            ? Icons.warning_amber_rounded
+            : active
+            ? Icons.check_circle_rounded
+            : index == 0
+            ? Icons.apartment_rounded
+            : Icons.arrow_downward_rounded,
+        color: color,
+        size: compact ? 17 : 18,
+      ),
+    );
+    final heading = Wrap(
+      spacing: 5,
+      runSpacing: 3,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (label.isNotEmpty)
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 14,
+              height: 1.35,
+              color: known ? null : color,
+            ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
+        if (known)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  name,
+                  style: _strong.copyWith(
+                    fontSize: 14,
+                    color: other ? accent : null,
+                  ),
+                ),
+              ),
+              if (other) ...[
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.open_in_new_rounded,
+                  size: 14,
+                  color: accent,
+                ),
+              ],
+            ],
+          ),
+        if (active)
+          _badge(
+            today ? 'Управляет сегодня' : 'Управляет на $day',
+            Colors.teal,
+          ),
+      ],
+    );
+    final periodMeta = _historyMeta(
+      context,
+      _cardLine([
+        [
+          if (start.isNotEmpty)
+            known && !last ? 'Управляла с $start' : 'С $start',
+          if (end.isNotEmpty) 'по $end',
+        ].join(' '),
+        ...evidence,
+      ]),
+    );
+    final body = Padding(
+      padding: EdgeInsets.only(top: 8, bottom: last ? 2 : 6),
+      child: compact
+          ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 5,
-                  runSpacing: 3,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (label.isNotEmpty)
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 14,
-                          height: 1.35,
-                          color: known ? null : color,
-                        ),
-                      ),
-                    if (known)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              name,
-                              style: _strong.copyWith(
-                                fontSize: 14,
-                                color: other ? accent : null,
-                              ),
-                            ),
-                          ),
-                          if (other) ...[
-                            const SizedBox(width: 4),
-                            Icon(
-                              Icons.open_in_new_rounded,
-                              size: 14,
-                              color: accent,
-                            ),
-                          ],
-                        ],
-                      ),
-                    if (active)
-                      _badge(
-                        today ? 'Управляет сегодня' : 'Управляет на $day',
-                        Colors.teal,
-                      ),
+                    stepIcon,
+                    const SizedBox(width: 6),
+                    Expanded(child: heading),
                   ],
                 ),
-                _rowMeta(
-                  context,
-                  _cardLine([
-                    [
-                      if (start.isNotEmpty)
-                        known && !last ? 'Управляла с $start' : 'С $start',
-                      if (end.isNotEmpty) 'по $end',
-                    ].join(' '),
-                    ...evidence,
-                  ]),
+                periodMeta,
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                stepIcon,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [heading, periodMeta],
+                  ),
                 ),
               ],
             ),
-          ),
-        ],
-      ),
     );
     if (!other) return body;
     return Semantics(
@@ -254,7 +297,7 @@ Widget _succession(
   final name = _text(target['company_name']);
   final id = _integer(target[candidate ? 'house_id' : 'company_id']);
   if (status == 'conflict') {
-    return _rowMeta(
+    return _historyMeta(
       context,
       'На $start указаны разные УК. Нужна проверка.',
       icon: Icons.warning_amber_rounded,
@@ -262,7 +305,7 @@ Widget _succession(
   }
   if (status == 'same') {
     final boundary = _text(event['effective_end'] ?? event['end']);
-    return _rowMeta(
+    return _historyMeta(
       context,
       _text(next['start']).compareTo(boundary) > 0
           ? 'С $start снова указана эта же организация'
@@ -271,7 +314,7 @@ Widget _succession(
     );
   }
   if (name.isEmpty || start.isEmpty || id == null) {
-    return _rowMeta(
+    return _historyMeta(
       context,
       'Следующая УК в реестре не указана',
       icon: Icons.subdirectory_arrow_right_rounded,
@@ -357,7 +400,7 @@ Widget _succession(
                         ),
                       ],
                     ),
-                    if (note.isNotEmpty) _rowMeta(context, note),
+                    if (note.isNotEmpty) _historyMeta(context, note),
                   ],
                 ),
               ),
@@ -495,6 +538,13 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
       if (counts.containsKey('next'))
         'next': 'Известна следующая УК · ${counts['next']}',
     };
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = _accentText(context);
+    final subColor = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.25);
+    final fieldBorder = isDark
+        ? Colors.white.withAlpha(72)
+        : Colors.black.withAlpha(65);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -502,6 +552,7 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 10,
+          runSpacing: 2,
           children: [
             Semantics(
               header: true,
@@ -514,10 +565,24 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
               ),
             ),
             TextButton.icon(
+              style: TextButton.styleFrom(
+                foregroundColor: accent,
+                padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 6),
+                minimumSize: const Size(0, 40),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
               onPressed: () => _dialog<void>(
                 context,
                 _tableDialog(context, 'Обновления реестра', [
-                  Expanded(child: SingleChildScrollView(child: journal)),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: _CompanyUpdates(
+                        company: card,
+                        openHouse: widget.openHouse,
+                        inDialog: true,
+                      ),
+                    ),
+                  ),
                 ]),
               ),
               icon: const Icon(Icons.history_rounded, size: 18),
@@ -534,10 +599,19 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
                 scoped && !_regional ? city : 'По всей республике',
                 if (date.isNotEmpty) 'Статус на $date',
               ]),
-              style: _muted(context).copyWith(fontSize: 13),
+              style: TextStyle(color: subColor, fontSize: 13, height: 1.3),
             ),
             if (scoped && facts.any((e) => e['territory_label'] != city))
               TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: accent,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 4,
+                  ),
+                  minimumSize: const Size(0, 40),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 onPressed: () => _update(() {
                   _regional = !_regional;
                   _status = '';
@@ -546,13 +620,22 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
               ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Wrap(
-          spacing: 7,
-          runSpacing: 4,
+          spacing: 6,
+          runSpacing: 5,
           children: [
             for (final filter in filters.entries)
               ChoiceChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                labelPadding: const EdgeInsets.symmetric(
+                  horizontal: 2,
+                  vertical: 2,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 7.5,
+                ),
                 label: Text(filter.value),
                 selected: filter.key == status,
                 onSelected: (selected) =>
@@ -560,18 +643,33 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
               ),
           ],
         ),
-        _gap,
+        const SizedBox(height: 10),
         TextField(
           key: const ValueKey('company-history-search'),
           controller: _search,
           textInputAction: TextInputAction.search,
           onChanged: (_) => setState(() => _offset = 0),
           decoration: InputDecoration(
+            filled: true,
+            fillColor: cs.onSurface.withAlpha(isDark ? 16 : 8),
             hintText: 'Адрес или название УК',
+            hintStyle: TextStyle(color: subColor),
             hintMaxLines: 1,
             isDense: true,
-            prefixIcon: const Icon(Icons.search_rounded, size: 21),
+            prefixIcon: Icon(
+              Icons.search_rounded,
+              size: 21,
+              color: subColor,
+            ),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: fieldBorder),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: accent, width: 1.5),
+            ),
             suffixIcon: _search.text.isEmpty
                 ? null
                 : IconButton(
@@ -624,10 +722,6 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
       'future' => _accentText(context),
       _ => colors.onSurfaceVariant,
     });
-    final address = Text(
-      _historyAddress(event),
-      style: _strong.copyWith(fontSize: 16),
-    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -638,94 +732,311 @@ class _CompanyHistoryState extends State<_CompanyHistory> {
             onTap: canOpen ? () => widget.openHouse(id) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 14),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        LayoutBuilder(
-                          builder: (context, box) {
-                            // The chronology already identifies the current manager.
-                            // An additional "ended" badge here could refer to the house.
-                            if (chain.length > 1 && state != 'future') {
-                              return address;
-                            }
-                            if (box.maxWidth <
-                                430 *
-                                    MediaQuery.textScalerOf(context).scale(1)) {
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  address,
-                                  const SizedBox(height: 5),
-                                  badge,
-                                ],
-                              );
-                            }
-                            return Row(
-                              children: [
-                                Expanded(child: address),
-                                const SizedBox(width: 8),
-                                ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: box.maxWidth * .43,
-                                  ),
-                                  child: badge,
-                                ),
-                              ],
-                            );
-                          },
-                        ),
-                        if (chain.length > 1) ...[
-                          _managementSteps(context, chain, widget.company),
-                          if (state == 'future')
-                            _rowMeta(
-                              context,
-                              _cardLine([dates, _historyDocument(event)]),
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final compact = box.maxWidth < 360;
+                  final address = Text(
+                    _historyAddress(event),
+                    style: _strong.copyWith(
+                      fontSize: compact ? 15 : 16,
+                      height: 1.28,
+                    ),
+                  );
+                  final chevron = canOpen
+                      ? Padding(
+                          padding: EdgeInsets.only(
+                            left: compact ? 4 : 8,
+                            top: 1,
+                          ),
+                          child: Tooltip(
+                            message: 'Открыть дом и историю управления',
+                            child: Icon(
+                              Icons.chevron_right_rounded,
+                              size: compact ? 20 : 24,
                             ),
-                          for (final row in rows)
-                            if (row['address_hint'] != null &&
-                                row['effective_end'] == chain.last['start'])
-                              _succession(context, row, widget.company),
-                        ] else ...[
-                          if (dates.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 5),
-                              child: Text(
-                                dates,
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  height: 1.35,
-                                ),
+                          ),
+                        )
+                      : null;
+                  final header = () {
+                    // The chronology already identifies the current manager.
+                    // An additional "ended" badge here could refer to the house.
+                    if (chain.length > 1 && state != 'future') {
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [Expanded(child: address), ?chevron],
+                      );
+                    }
+                    if (box.maxWidth <
+                        430 * MediaQuery.textScalerOf(context).scale(1)) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [Expanded(child: address), ?chevron],
+                          ),
+                          const SizedBox(height: 5),
+                          badge,
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: address),
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: box.maxWidth * .43,
+                          ),
+                          child: badge,
+                        ),
+                        ?chevron,
+                      ],
+                    );
+                  }();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      header,
+                      if (chain.length > 1) ...[
+                        _managementSteps(context, chain, widget.company),
+                        if (state == 'future')
+                          _historyMeta(
+                            context,
+                            _cardLine([dates, _historyDocument(event)]),
+                          ),
+                        for (final row in rows)
+                          if (row['address_hint'] != null &&
+                              row['effective_end'] == chain.last['start'])
+                            _succession(context, row, widget.company),
+                      ] else ...[
+                        if (dates.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 5),
+                            child: Text(
+                              dates,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                height: 1.35,
                               ),
                             ),
-                          _rowMeta(context, _historyDocument(event)),
-                          _succession(context, event, widget.company),
-                        ],
+                          ),
+                        _historyMeta(context, _historyDocument(event)),
+                        _succession(context, event, widget.company),
                       ],
-                    ),
-                  ),
-                  if (canOpen) ...[
-                    const SizedBox(width: 8),
-                    const Tooltip(
-                      message: 'Открыть дом и историю управления',
-                      child: Icon(Icons.chevron_right_rounded),
-                    ),
-                  ],
-                ],
+                    ],
+                  );
+                },
               ),
             ),
           ),
         ),
         if (rows.length > 1)
-          _ChangeGroup(
+          _HouseRecordsGroup(
             key: ValueKey(id),
-            title: 'Все записи по этому дому',
             rows: rows,
-            buildRow: (ctx, e) => _factDetail(ctx, e, widget.company),
+            company: widget.company,
           ),
       ],
+    );
+  }
+}
+
+class _HouseRecordsGroup extends StatefulWidget {
+  const _HouseRecordsGroup({
+    super.key,
+    required this.rows,
+    required this.company,
+  });
+  final List<RegistryData> rows;
+  final _CompanyCard company;
+
+  @override
+  State<_HouseRecordsGroup> createState() => _HouseRecordsGroupState();
+}
+
+class _HouseRecordsGroupState extends State<_HouseRecordsGroup> {
+  int offset = 0;
+  static const limit = 10;
+
+  Widget _recordCard(BuildContext context, RegistryData event, bool compact) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = _accentText(context);
+    final state = _periodState(event);
+    final statusLabel = _periodLabels[state]!;
+    final rawDates = _historyDates(event);
+    String periodText = rawDates;
+    if (state == 'current' && periodText.startsWith('Управляет ')) {
+      final rest = periodText.substring('Управляет '.length);
+      if (rest.isNotEmpty) {
+        periodText = rest[0].toUpperCase() + rest.substring(1);
+      }
+    }
+    final doc = _historyDocument(event);
+    final published = _publicationTime(
+      event['created_at'] ?? event['published_at'],
+    );
+    final asOf = _text(event['as_of']).isNotEmpty ? _date(event['as_of']) : '';
+
+    final (Color badgeAccent, Color badgeInk) = switch (state) {
+      'current' => (
+        Colors.teal,
+        isDark ? const Color(0xFF5EEAD4) : const Color(0xFF0F766E),
+      ),
+      'conflict' || 'basis_review' => (
+        AppTheme.orange(context),
+        isDark ? const Color(0xFFFFBC52) : const Color(0xFF9A3412),
+      ),
+      'future' => (AppTheme.accent(context), accent),
+      'voided' => (
+        AppTheme.red(context),
+        isDark ? const Color(0xFFFF7B72) : const Color(0xFFB91C1C),
+      ),
+      _ => (
+        cs.onSurfaceVariant,
+        Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.18)!,
+      ),
+    };
+
+    final basisInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.12)!;
+    final metaInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.24)!;
+    final cardBorder = isDark
+        ? Colors.white.withAlpha(38)
+        : Colors.black.withAlpha(24);
+    final cardBg = cs.onSurface.withAlpha(isDark ? 12 : 5);
+
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 10 : 12,
+        vertical: 10,
+      ),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 5,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: badgeAccent.withAlpha(isDark ? 34 : 22),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: badgeAccent.withAlpha(isDark ? 88 : 76),
+                    width: 0.8,
+                  ),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.25,
+                    color: badgeInk,
+                  ),
+                ),
+              ),
+              if (periodText.isNotEmpty)
+                Text(
+                  periodText,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    color: cs.onSurface,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
+          if (doc.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                doc,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.35,
+                  color: basisInk,
+                ),
+              ),
+            ),
+          _succession(context, event, widget.company),
+          if (published.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Опубликовано $published',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.35,
+                  color: metaInk,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          if (asOf.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                'Сведения на $asOf',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.35,
+                  color: metaInk,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = widget.rows;
+    final start = offset >= rows.length ? 0 : offset;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxWidth < 360;
+        return ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(top: 4, bottom: 10),
+          expandedAlignment: Alignment.centerLeft,
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+          shape: const Border(),
+          collapsedShape: const Border(),
+          iconColor: _accentText(context),
+          title: Text('Все записи по этому дому · ${rows.length}', style: _strong),
+          children: [
+            if (rows.length > limit) ...[
+              _Pager(
+                offset: start,
+                limit: limit,
+                total: rows.length,
+                label: 'Записи',
+                onPage: (value) => setState(() => offset = value),
+              ),
+              const SizedBox(height: 6),
+            ],
+            for (final (i, row) in rows.skip(start).take(limit).indexed) ...[
+              if (i > 0) const SizedBox(height: 8),
+              _recordCard(context, row, compact),
+            ],
+          ],
+        );
+      },
     );
   }
 }
@@ -759,8 +1070,13 @@ Widget _factDetail(
 }
 
 class _CompanyUpdates extends StatefulWidget {
-  const _CompanyUpdates({required this.company, required this.openHouse});
+  const _CompanyUpdates({
+    required this.company,
+    required this.openHouse,
+    this.inDialog = false,
+  });
   final _CompanyCard company;
+  final bool inDialog;
   RegistryData get row => company.row;
   final ValueChanged<int> openHouse;
   @override
@@ -780,6 +1096,9 @@ class _CompanyUpdatesState extends State<_CompanyUpdates> {
     }
     final start = historyOffset >= grouped.length ? 0 : historyOffset;
     final page = grouped.values.skip(start).take(10).toList();
+    if (widget.inDialog) {
+      return _buildDialogBody(context, history, grouped, start, page);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -803,6 +1122,461 @@ class _CompanyUpdatesState extends State<_CompanyUpdates> {
           _release(context, entries),
         ],
       ],
+    );
+  }
+
+  Widget _buildDialogBody(
+    BuildContext context,
+    List<RegistryData> history,
+    Map<int?, List<RegistryData>> grouped,
+    int start,
+    List<List<RegistryData>> page,
+  ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = _accentText(context);
+    final metaInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.2)!;
+    final contextBorder = isDark
+        ? Colors.white.withAlpha(36)
+        : Colors.black.withAlpha(24);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxWidth < 360;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 8 : 12,
+                vertical: compact ? 7 : 9,
+              ),
+              decoration: BoxDecoration(
+                color: cs.onSurface.withAlpha(isDark ? 12 : 6),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: contextBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (!compact) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Icon(
+                            Icons.business_rounded,
+                            size: 16,
+                            color: accent,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                      ],
+                      Expanded(
+                        child: Text(
+                          _text(widget.row['name'], 'История изменений'),
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            height: 1.26,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Публикации по всей республике. Дата публикации может отличаться от начала управления домом.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.3,
+                      color: metaInk,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(height: compact ? 8 : 12),
+            if (history.isEmpty)
+              Text('Изменения не зарегистрированы.', style: _muted(context)),
+            if (grouped.length > 10)
+              _Pager(
+                total: grouped.length,
+                offset: start,
+                limit: 10,
+                onPage: (o) => setState(() => historyOffset = o),
+              ),
+            for (var i = 0; i < page.length; i++) ...[
+              if (i > 0) const SizedBox(height: 12),
+              _dialogRelease(context, page[i], compact: compact),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _dialogRelease(
+    BuildContext context,
+    List<RegistryData> entries, {
+    required bool compact,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = _accentText(context);
+    final releaseBorder = isDark
+        ? Colors.white.withAlpha(46)
+        : Colors.black.withAlpha(32);
+    final groupBorder = isDark
+        ? Colors.white.withAlpha(38)
+        : Colors.black.withAlpha(24);
+    final groupBg = cs.onSurface.withAlpha(isDark ? 14 : 6);
+    final r = widget.row;
+    final head = entries.first;
+    final changes = <String, List<RegistryData>>{};
+    for (final e in entries) {
+      final kind = e['house_id'] != null
+          ? 'Изменения по домам'
+          : switch (e['description']) {
+              'Лицензия' => 'Изменения лицензий',
+              'Сводка' => 'Сводки по территориям',
+              _ => _text(e['description'], 'Изменения'),
+            };
+      (changes[kind] ??= []).add(e);
+    }
+    final items = changes.entries.toList();
+    final hasDiff = (_integer(head['revision']) ?? 0) > 0;
+
+    Widget buildGroup(MapEntry<String, List<RegistryData>> group) {
+      final isHouses = group.key == 'Изменения по домам';
+      final body = group.value.length == 1
+          ? Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 10 : 12,
+                vertical: compact ? 7 : 10,
+              ),
+              child: _event(context, group.value.single, flush: true),
+            )
+          : _ChangeGroup(
+              key: ValueKey((head['revision'], group.key)),
+              title: group.key,
+              rows: group.value,
+              buildRow: isHouses
+                  ? (ctx, row) => _dialogHouseRow(ctx, row, compact: compact)
+                  : _event,
+              inDialog: true,
+              compact: compact,
+              houseRows: isHouses,
+            );
+      if (compact) {
+        return ColoredBox(
+          color: group.value.length > 1 ? groupBg : Colors.transparent,
+          child: body,
+        );
+      }
+      return Container(
+        decoration: BoxDecoration(
+          color: groupBg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: groupBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: body,
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: cs.onSurface.withAlpha(isDark ? 9 : 4),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: releaseBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 10 : 12,
+              vertical: compact ? 6 : 8,
+            ),
+            decoration: BoxDecoration(
+              color: accent.withAlpha(isDark ? 24 : 14),
+              border: Border(bottom: BorderSide(color: releaseBorder)),
+            ),
+            child: Text(
+              _cardLine([
+                _publicationTime(head['created_at'] ?? head['published_at']),
+                _source(head['source']),
+              ]),
+              style: _strong.copyWith(
+                fontSize: 13.5,
+                height: 1.28,
+                color: accent,
+              ),
+            ),
+          ),
+          if (compact)
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) Container(height: 1, color: groupBorder),
+              buildGroup(items[i]),
+            ]
+          else
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < items.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    buildGroup(items[i]),
+                  ],
+                ],
+              ),
+            ),
+          if (hasDiff) ...[
+            Container(height: 1, color: releaseBorder),
+            Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 6 : 8,
+                vertical: compact ? 2 : 4,
+              ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => _dialog<void>(
+                    context,
+                    _VersionDiff(
+                      before: _integer(head['revision'])! - 1,
+                      after: _integer(head['revision'])!,
+                      query: _text(r['inn'], _text(r['name'])),
+                    ),
+                  ),
+                  icon: const Icon(Icons.difference_outlined, size: 18),
+                  label: const Text('Что изменилось в реестре'),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _dialogHouseRow(
+    BuildContext context,
+    RegistryData e, {
+    required bool compact,
+  }) {
+    final id = _integer(e['house_id']);
+    if (id == null) return _event(context, e);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = _accentText(context);
+    final present =
+        !e.containsKey('address') || _text(e['address']).isNotEmpty;
+    final address = _historyAddress(e);
+    final state = _periodState(e);
+    final statusLabel = _periodLabels[state]!;
+    final rawDates = _historyDates(e);
+    String periodText = rawDates;
+    if (state == 'current' && periodText.startsWith('Управляет ')) {
+      final rest = periodText.substring('Управляет '.length);
+      if (rest.isNotEmpty) {
+        periodText = rest[0].toUpperCase() + rest.substring(1);
+      }
+    }
+    final doc = _historyDocument(e);
+    final published = _publicationTime(e['created_at'] ?? e['published_at']);
+    final asOf = _text(e['as_of']).isNotEmpty ? _date(e['as_of']) : '';
+
+    final (Color badgeAccent, Color badgeInk) = switch (state) {
+      'current' => (
+        Colors.teal,
+        isDark ? const Color(0xFF5EEAD4) : const Color(0xFF0F766E),
+      ),
+      'conflict' || 'basis_review' => (
+        AppTheme.orange(context),
+        isDark ? const Color(0xFFFFBC52) : const Color(0xFF9A3412),
+      ),
+      'future' => (AppTheme.accent(context), accent),
+      'voided' => (
+        AppTheme.red(context),
+        isDark ? const Color(0xFFFF7B72) : const Color(0xFFB91C1C),
+      ),
+      _ => (
+        cs.onSurfaceVariant,
+        Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.18)!,
+      ),
+    };
+
+    final basisInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.12)!;
+    final metaInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.24)!;
+    final cardBorder = isDark
+        ? Colors.white.withAlpha(40)
+        : Colors.black.withAlpha(26);
+    final cardBg = isDark
+        ? Color.alphaBlend(cs.onSurface.withAlpha(6), cs.surface)
+        : cs.surface;
+
+    final addressWidget = present
+        ? Semantics(
+            button: true,
+            hint: 'Открыть дом и историю управления',
+            child: InkWell(
+              onTap: () => widget.openHouse(id),
+              borderRadius: BorderRadius.circular(8),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 36),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.apartment_rounded,
+                          size: 16,
+                          color: accent,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          address,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.28,
+                            color: accent,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          )
+        : Text(
+            address,
+            style: _strong.copyWith(fontSize: 14.5, height: 1.28),
+          );
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        addressWidget,
+        const SizedBox(height: 5),
+        Wrap(
+          spacing: 8,
+          runSpacing: 5,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: badgeAccent.withAlpha(isDark ? 34 : 22),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: badgeAccent.withAlpha(isDark ? 88 : 76),
+                  width: 0.8,
+                ),
+              ),
+              child: Text(
+                statusLabel,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.25,
+                  color: badgeInk,
+                ),
+              ),
+            ),
+            if (periodText.isNotEmpty)
+              Text(
+                periodText,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.3,
+                  color: cs.onSurface,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+          ],
+        ),
+        if (doc.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              doc,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.35,
+                color: basisInk,
+              ),
+            ),
+          ),
+        _succession(context, e, widget.company),
+        if (published.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'Опубликовано $published',
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                color: metaInk,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        if (asOf.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Text(
+              'Сведения на $asOf',
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                color: metaInk,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+      ],
+    );
+
+    if (compact) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: content,
+      );
+    }
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cardBorder),
+      ),
+      child: content,
     );
   }
 
@@ -857,7 +1631,7 @@ class _CompanyUpdatesState extends State<_CompanyUpdates> {
     );
   }
 
-  Widget _event(BuildContext context, RegistryData e) {
+  Widget _event(BuildContext context, RegistryData e, {bool flush = false}) {
     final date = _date(e['as_of']);
     final edited = e['action'] == 'updated';
     final label = switch (e['kind']) {
@@ -893,11 +1667,16 @@ class _CompanyUpdatesState extends State<_CompanyUpdates> {
       );
     }
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
+      padding: EdgeInsets.only(top: flush ? 0 : 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: _strong),
+          Text(
+            label,
+            style: flush
+                ? _strong.copyWith(fontSize: 14.5, height: 1.28)
+                : _strong,
+          ),
           if (_text(e['name']).isNotEmpty) _rowMeta(context, _text(e['name'])),
           if (e['kind'] == 'summary') ...[
             _rowMeta(context, _text(e['territory'])),
@@ -939,10 +1718,14 @@ class _ChangeGroup extends StatefulWidget {
     required this.title,
     required this.rows,
     required this.buildRow,
+    this.inDialog = false,
+    this.compact = false,
+    this.houseRows = false,
   });
   final String title;
   final List<RegistryData> rows;
   final Widget Function(BuildContext, RegistryData) buildRow;
+  final bool inDialog, compact, houseRows;
 
   @override
   State<_ChangeGroup> createState() => _ChangeGroupState();
@@ -952,10 +1735,154 @@ class _ChangeGroupState extends State<_ChangeGroup> {
   int offset = 0;
   static const limit = 10;
 
+  Widget _dialogTitle(BuildContext context, int count) {
+    final text = '${widget.title} · $count';
+    final style = DefaultTextStyle.of(context).style.merge(
+      TextStyle(
+        fontSize: 14.5,
+        fontWeight: FontWeight.w600,
+        height: 1.28,
+        letterSpacing: -0.15,
+        color: Theme.of(context).colorScheme.onSurface,
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        final maxW = box.maxWidth;
+        if (!maxW.isFinite || maxW <= 0) {
+          return Text(text, style: style);
+        }
+        final scaler = MediaQuery.textScalerOf(context);
+        final dir = Directionality.of(context);
+        TextPainter createPainter(String value) => TextPainter(
+          text: TextSpan(text: value, style: style),
+          textScaler: scaler,
+          textDirection: dir,
+        );
+
+        final initial = createPainter(text);
+        double targetW = maxW;
+        try {
+          initial.layout(maxWidth: maxW);
+          final lines = initial.computeLineMetrics();
+          if (lines.length > 1) {
+            final lastRange = initial.getLineBoundary(
+              TextPosition(offset: text.length - 1),
+            );
+            final lastText = text
+                .substring(lastRange.start, lastRange.end)
+                .trim();
+            final countStr = '$count';
+            if (lastText == countStr || lastText == '· $countStr') {
+              final before = text.substring(0, lastRange.start).trimRight();
+              final cleanBefore = before.endsWith('·')
+                  ? before.substring(0, before.length - 1).trimRight()
+                  : before;
+              final prevSpace = cleanBefore.lastIndexOf(' ');
+              if (prevSpace > 0) {
+                final prefixRange = initial.getLineBoundary(
+                  TextPosition(offset: prevSpace),
+                );
+                final lineWithWord = text
+                    .substring(prefixRange.start, cleanBefore.length)
+                    .trimRight();
+                if (lineWithWord.isNotEmpty) {
+                  final double candidate;
+                  final measured = createPainter(lineWithWord);
+                  try {
+                    measured.layout();
+                    candidate = (measured.width - 2).clamp(maxW * 0.5, maxW);
+                  } finally {
+                    measured.dispose();
+                  }
+                  final retry = createPainter(text);
+                  try {
+                    retry.layout(maxWidth: candidate);
+                    final retryLast = retry.getLineBoundary(
+                      TextPosition(offset: text.length - 1),
+                    );
+                    final retryText = text
+                        .substring(retryLast.start, retryLast.end)
+                        .trim();
+                    if (retryText != countStr &&
+                        retryText != '· $countStr' &&
+                        retry.computeLineMetrics().length <= lines.length) {
+                      targetW = candidate;
+                    }
+                  } finally {
+                    retry.dispose();
+                  }
+                }
+              }
+            }
+          }
+        } finally {
+          initial.dispose();
+        }
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: targetW),
+            child: Text(text, style: style),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final rows = widget.rows;
     final start = offset >= rows.length ? 0 : offset;
+    if (widget.inDialog) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final divider = isDark
+          ? Colors.white.withAlpha(32)
+          : Colors.black.withAlpha(22);
+      final hPad = widget.compact ? 10.0 : 12.0;
+      return ListTileTheme.merge(
+        horizontalTitleGap: widget.compact ? 4 : 8,
+        child: ExpansionTile(
+          tilePadding: EdgeInsets.fromLTRB(
+            hPad,
+            widget.compact ? 0 : 2,
+            widget.compact ? 6 : 10,
+            widget.compact ? 0 : 2,
+          ),
+          childrenPadding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          iconColor: _accentText(context),
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          title: _dialogTitle(context, rows.length),
+          children: [
+            Container(height: 1, color: divider),
+            const SizedBox(height: 6),
+            if (rows.length > limit) ...[
+              _Pager(
+                offset: start,
+                limit: limit,
+                total: rows.length,
+                label: 'Записи',
+                onPage: (value) => setState(() => offset = value),
+              ),
+              if (widget.houseRows)
+                widget.compact
+                    ? Container(height: 1, color: divider)
+                    : const SizedBox(height: 6),
+            ] else if (widget.houseRows && !widget.compact)
+              const SizedBox(height: 2),
+            for (final (i, row) in rows.skip(start).take(limit).indexed) ...[
+              if (i > 0 && widget.houseRows)
+                widget.compact
+                    ? Container(height: 1, color: divider)
+                    : const SizedBox(height: 8),
+              widget.buildRow(context, row),
+            ],
+          ],
+        ),
+      );
+    }
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
       expandedCrossAxisAlignment: CrossAxisAlignment.start,

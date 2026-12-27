@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/address_matcher_models.dart';
+import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 
 typedef ReferencePage = ({List<MatcherReferenceItem> items, int total});
@@ -105,6 +106,69 @@ class _AddressReferenceLookupState extends State<AddressReferenceLookup> {
     return id == null ? null : 'Дом на карте № $id';
   }
 
+  Widget _addressBlock(
+    BuildContext context, {
+    required String label,
+    required String address,
+    required IconData icon,
+    required bool highlighted,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = AppTheme.accent(context);
+    final labelInk = highlighted
+        ? (isDark ? accent : Color.lerp(accent, cs.onSurface, 0.22)!)
+        : Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.28)!;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+      decoration: BoxDecoration(
+        color: highlighted
+            ? accent.withAlpha(isDark ? 30 : 16)
+            : (isDark ? cs.surfaceContainerHigh : cs.surfaceContainerLow),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: highlighted
+              ? accent.withAlpha(isDark ? 120 : 85)
+              : cs.outlineVariant.withAlpha(isDark ? 150 : 190),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 15, color: labelInk),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: labelInk,
+                    height: 1.25,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            address,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: cs.onSurface,
+              height: 1.35,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _pick(MatcherReferenceItem item) async {
     if (_confirming || widget.busy || _loading) return;
     if (widget.confirm) {
@@ -113,40 +177,123 @@ class _AddressReferenceLookupState extends State<AddressReferenceLookup> {
       FocusManager.instance.primaryFocus?.unfocus();
       final ok = await showDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
-          scrollable: true,
-          title: const Text('Сопоставить адреса?'),
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                widget.reverse ? 'На карте' : 'В реестре',
-                style: Theme.of(context).textTheme.labelLarge,
+        builder: (context) {
+          final cs = Theme.of(context).colorScheme;
+          final isDark = Theme.of(context).brightness == Brightness.dark;
+          final orange = AppTheme.orange(context);
+          final warningIconColor = isDark
+              ? orange
+              : Color.lerp(orange, cs.onSurface, 0.25)!;
+          final dividerInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.4);
+          return AlertDialog(
+            scrollable: true,
+            title: const Text(
+              'Сопоставить адреса?',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _addressBlock(
+                    context,
+                    label: widget.reverse ? 'На карте' : 'В реестре',
+                    address: widget.source,
+                    icon: widget.reverse
+                        ? Icons.location_on_outlined
+                        : Icons.description_outlined,
+                    highlighted: false,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Divider(
+                            height: 1,
+                            color: cs.outlineVariant.withAlpha(170),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Icon(
+                            Icons.south_rounded,
+                            size: 16,
+                            color: dividerInk,
+                          ),
+                        ),
+                        Expanded(
+                          child: Divider(
+                            height: 1,
+                            color: cs.outlineVariant.withAlpha(170),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  _addressBlock(
+                    context,
+                    label: _houseId(item) ?? 'На карте',
+                    address: item.refRaw,
+                    icon: widget.reverse
+                        ? Icons.description_outlined
+                        : Icons.location_on_outlined,
+                    highlighted: true,
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: orange.withAlpha(isDark ? 36 : 24),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: orange.withAlpha(isDark ? 150 : 120),
+                        width: 1.1,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.warning_amber_rounded,
+                            size: 19,
+                            color: warningIconColor,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Проверьте населённый пункт, номер, корпус и литеру. Выбор сохранится для одной строки сверки.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.4,
+                              fontWeight: FontWeight.w500,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              Text(widget.source),
-              const SizedBox(height: 12),
-              Text(
-                _houseId(item) ?? 'На карте',
-                style: Theme.of(context).textTheme.labelLarge,
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Отмена'),
               ),
-              Text(item.refRaw),
-              const SizedBox(height: 12),
-              const Text(
-                'Проверьте населённый пункт, номер, корпус и литеру. Выбор сохранится для одной строки сверки.',
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Сопоставить'),
               ),
             ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Сопоставить'),
-            ),
-          ],
-        ),
+          );
+        },
       );
       _confirming = false;
       if (!mounted || ok != true || token != _revision || widget.busy) return;
@@ -157,6 +304,8 @@ class _AddressReferenceLookupState extends State<AddressReferenceLookup> {
   @override
   Widget build(BuildContext context) {
     final page = _page;
+    final cs = Theme.of(context).colorScheme;
+    final subtitleInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.3);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -169,6 +318,7 @@ class _AddressReferenceLookupState extends State<AddressReferenceLookup> {
           onChanged: (_) => _search(0, debounce: true),
           decoration: InputDecoration(
             hintText: widget.hint,
+            hintStyle: TextStyle(fontSize: 13, color: subtitleInk),
             isDense: true,
             prefixIcon: const Icon(Icons.search_rounded, size: 19),
             suffixIcon: _query.text.isEmpty
@@ -246,8 +396,21 @@ class _AddressReferenceLookupState extends State<AddressReferenceLookup> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    subtitle: id == null ? null : Text(id),
-                    trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                    subtitle: id == null
+                        ? null
+                        : Text(
+                            id,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: subtitleInk,
+                            ),
+                          ),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: subtitleInk,
+                    ),
                     onTap: widget.busy ? null : () => _pick(item),
                   );
                 },

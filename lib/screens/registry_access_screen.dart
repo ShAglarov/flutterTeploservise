@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../database/offline_identity.dart';
 import '../services/registry_access_service.dart';
 import '../services/tenant_service.dart';
+import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 
 typedef _Map = Map<String, dynamic>;
@@ -220,9 +221,26 @@ class _RegistryAccessState extends ConsumerState<RegistryAccessScreen> {
     ref.watch(registryAccessServiceProvider);
     final data = _data;
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final screenSize = MediaQuery.sizeOf(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final compactH = screenSize.height < 420;
+    final compactW = screenSize.width < 420;
+    final secondaryColor = dark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF484852);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Доступ к реестру УК'),
+        toolbarHeight: compactH
+            ? 44
+            : (compactW && textScale >= 1.3 ? 64 : null),
+        titleSpacing: compactW ? 4 : null,
+        title: const Text(
+          'Доступ к реестру УК',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
             onPressed: _busy ? null : _load,
@@ -236,7 +254,12 @@ class _RegistryAccessState extends ConsumerState<RegistryAccessScreen> {
         child: AbsorbPointer(
           absorbing: _busy,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+            padding: EdgeInsets.fromLTRB(
+              compactW ? 12 : 16,
+              compactH ? 6 : 12,
+              compactW ? 12 : 16,
+              36,
+            ),
             children: [
               if (_busy) const LinearProgressIndicator(),
               if (_error != null)
@@ -252,53 +275,43 @@ class _RegistryAccessState extends ConsumerState<RegistryAccessScreen> {
               if (data != null) ...[
                 Text(
                   data['organization_name'] as String,
-                  style: theme.textTheme.headlineSmall,
-                ),
-                Text(
-                  '${registryStatusLabel(data['effective_status'])} · Версия ${data['version']}',
-                ),
-                const SizedBox(height: 16),
-                IosGlassCard(
-                  child: Column(
-                    children: [
-                      SwitchListTile.adaptive(
-                        key: const Key('registry-grant-switch'),
-                        title: const Text(
-                          'Разрешить организации изменять общий реестр',
-                        ),
-                        subtitle: Text(
-                          data['organization_active'] == true
-                              ? 'Изменения будут видны всем организациям. Доступ получают только отмеченные сотрудники.'
-                              : 'Организация отключена. Выдать допуск можно после её активации.',
-                        ),
-                        value: _enabled,
-                        onChanged: data['organization_active'] != true
-                            ? null
-                            : (v) => setState(() => _enabled = v),
-                      ),
-                      if (data['status'] != 'revoked')
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Wrap(
-                            alignment: WrapAlignment.center,
-                            children: [
-                              if (data['status'] == 'active')
-                                TextButton(
-                                  onPressed: () => _save('suspended'),
-                                  child: const Text('Приостановить'),
-                                ),
-                              TextButton(
-                                onPressed: () => _save('revoked'),
-                                style: TextButton.styleFrom(
-                                  foregroundColor: theme.colorScheme.error,
-                                ),
-                                child: const Text('Отозвать допуск'),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
+                  style: TextStyle(
+                    fontSize: compactH ? 15.5 : 16.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.2,
+                    letterSpacing: -0.25,
+                    color: cs.onSurface,
                   ),
+                ),
+                SizedBox(height: compactH ? 3 : 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _statusBadge(
+                      data['effective_status'] as String? ?? '',
+                      dark: dark,
+                      compact: compactH,
+                    ),
+                    Text(
+                      'Версия ${data['version']}',
+                      style: TextStyle(
+                        fontSize: compactH ? 12.5 : 13,
+                        fontWeight: FontWeight.w500,
+                        height: 1.25,
+                        color: secondaryColor,
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: compactH ? 6 : 12),
+                _buildGrantCard(
+                  data: data,
+                  theme: theme,
+                  cs: cs,
+                  secondaryColor: secondaryColor,
+                  compactH: compactH,
                 ),
                 if (_enabled) ...[
                   _section('Действия организации', [
@@ -331,30 +344,31 @@ class _RegistryAccessState extends ConsumerState<RegistryAccessScreen> {
                         }
                       }),
                     ),
-                    if (!_regional)
-                      TextField(
-                        controller: _territories,
-                        decoration: const InputDecoration(
-                          labelText: 'Муниципалитеты',
-                          hintText: 'Махачкала; Каспийск',
-                          helperText:
-                              'Точные названия из реестра через точку с запятой',
-                          helperMaxLines: 3,
+                    if (!_regional) ...[
+                      const SizedBox(height: 6),
+                      _buildFieldLabel('Муниципалитеты', cs: cs),
+                      Semantics(
+                        container: true,
+                        label: 'Муниципалитеты',
+                        child: TextField(
+                          controller: _territories,
+                          decoration: InputDecoration(
+                            hintText: 'Махачкала; Каспийск',
+                            hintMaxLines: 2,
+                            helperText:
+                                'Точные названия из реестра через точку с запятой',
+                            helperMaxLines: 6,
+                            helperStyle: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.3,
+                              color: secondaryColor,
+                            ),
+                          ),
                         ),
                       ),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(_date(_until)),
-                      leading: const Icon(Icons.event_outlined),
-                      onTap: _pickDate,
-                      trailing: _until == null
-                          ? const Icon(Icons.chevron_right)
-                          : IconButton(
-                              tooltip: 'Снять срок',
-                              icon: const Icon(Icons.close),
-                              onPressed: () => setState(() => _until = null),
-                            ),
-                    ),
+                      const SizedBox(height: 6),
+                    ],
+                    _buildValidityTile(cs: cs, secondaryColor: secondaryColor),
                   ]),
                   _section('Сотрудники', [
                     if (_employees.isEmpty)
@@ -365,7 +379,12 @@ class _RegistryAccessState extends ConsumerState<RegistryAccessScreen> {
                       const Text(
                         'Некоторые назначения утратили силу. При необходимости подтвердите их заново.',
                       ),
-                    for (final employee in _employees) _employee(employee),
+                    for (final employee in _employees)
+                      _employee(
+                        employee,
+                        cs: cs,
+                        secondaryColor: secondaryColor,
+                      ),
                   ]),
                 ],
                 if (_enabled || data['status'] == 'active') ...[
@@ -419,6 +438,184 @@ class _RegistryAccessState extends ConsumerState<RegistryAccessScreen> {
     }
   }
 
+  Widget _statusBadge(
+    String status, {
+    required bool dark,
+    required bool compact,
+  }) {
+    final color = switch (status) {
+      'active' => dark ? const Color(0xFF30D158) : const Color(0xFF157A36),
+      'suspended' => dark ? const Color(0xFFFFB340) : const Color(0xFFB25000),
+      _ => dark ? const Color(0xFFD1D1D6) : const Color(0xFF484852),
+    };
+    final bg = switch (status) {
+      'active' => color.withAlpha(dark ? 42 : 24),
+      'suspended' => color.withAlpha(dark ? 44 : 26),
+      _ => dark ? Colors.white.withAlpha(24) : Colors.black.withAlpha(14),
+    };
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 9,
+        vertical: compact ? 2 : 3,
+      ),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        registryStatusLabel(status),
+        style: TextStyle(
+          fontSize: compact ? 12 : 12.5,
+          fontWeight: FontWeight.w600,
+          height: 1.2,
+          color: color,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGrantCard({
+    required _Map data,
+    required ThemeData theme,
+    required ColorScheme cs,
+    required Color secondaryColor,
+    required bool compactH,
+  }) {
+    final canToggle = data['organization_active'] == true;
+    final hasActions = data['status'] != 'revoked';
+    return IosGlassCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: MergeSemantics(
+              key: const Key('registry-grant-switch'),
+              child: InkWell(
+                canRequestFocus: canToggle,
+                onTap: canToggle
+                    ? () => setState(() => _enabled = !_enabled)
+                    : null,
+                child: Semantics(
+                  enabled: canToggle,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      compactH ? 7 : 14,
+                      12,
+                      hasActions ? (compactH ? 5 : 9) : (compactH ? 5 : 11),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Разрешить организации изменять общий реестр',
+                                style: TextStyle(
+                                  fontSize: compactH ? 14 : 15,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.22,
+                                  color: canToggle
+                                      ? cs.onSurface
+                                      : secondaryColor,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            ExcludeFocus(
+                              child: Switch.adaptive(
+                                materialTapTargetSize: compactH
+                                    ? MaterialTapTargetSize.shrinkWrap
+                                    : MaterialTapTargetSize.padded,
+                                value: _enabled,
+                                onChanged: canToggle
+                                    ? (v) => setState(() => _enabled = v)
+                                    : null,
+                              ),
+                            ),
+                          ],
+                        ),
+                        SizedBox(height: compactH ? 3 : 6),
+                        Text(
+                          canToggle
+                              ? 'Изменения будут видны всем организациям. Доступ получают только отмеченные сотрудники.'
+                              : 'Организация отключена. Выдать допуск можно после её активации.',
+                          style: TextStyle(
+                            fontSize: compactH ? 12.5 : 13,
+                            height: compactH ? 1.28 : 1.35,
+                            color: secondaryColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (hasActions) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Divider(
+                height: 1,
+                thickness: 0.75,
+                color: AppTheme.glassBorder(context),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                14,
+                compactH ? 2 : 4,
+                12,
+                compactH ? 4 : 10,
+              ),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 2,
+                alignment: WrapAlignment.start,
+                children: [
+                  if (data['status'] == 'active')
+                    TextButton(
+                      onPressed: () => _save('suspended'),
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: compactH ? 4 : 6,
+                        ),
+                        minimumSize: Size(0, compactH ? 34 : 40),
+                        tapTargetSize: compactH
+                            ? MaterialTapTargetSize.shrinkWrap
+                            : MaterialTapTargetSize.padded,
+                      ),
+                      child: const Text('Приостановить'),
+                    ),
+                  TextButton(
+                    onPressed: () => _save('revoked'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: theme.colorScheme.error,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: compactH ? 4 : 6,
+                      ),
+                      minimumSize: Size(0, compactH ? 34 : 40),
+                      tapTargetSize: compactH
+                          ? MaterialTapTargetSize.shrinkWrap
+                          : MaterialTapTargetSize.padded,
+                    ),
+                    child: const Text('Отозвать допуск'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _section(String title, List<Widget> children) => Padding(
     padding: const EdgeInsets.only(top: 18),
     child: IosGlassCard(
@@ -464,7 +661,94 @@ class _RegistryAccessState extends ConsumerState<RegistryAccessScreen> {
     ],
   );
 
-  Widget _employee(_Map user) {
+  Widget _buildFieldLabel(String text, {required ColorScheme cs}) =>
+      ExcludeSemantics(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: cs.onSurface,
+            ),
+          ),
+        ),
+      );
+
+  Widget _buildValidityTile({
+    required ColorScheme cs,
+    required Color secondaryColor,
+  }) => Material(
+    color: Colors.transparent,
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: MergeSemantics(
+            child: Semantics(
+              button: true,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: _pickDate,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.event_outlined,
+                          size: 20,
+                          color: secondaryColor,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _date(_until),
+                            style: TextStyle(
+                              fontSize: 15,
+                              height: 1.28,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ),
+                        if (_until == null) ...[
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.chevron_right,
+                            size: 22,
+                            color: secondaryColor,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_until != null)
+          IconButton(
+            tooltip: 'Снять срок',
+            icon: const Icon(Icons.close, size: 20),
+            padding: const EdgeInsets.all(8),
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            visualDensity: VisualDensity.standard,
+            onPressed: () => setState(() => _until = null),
+          ),
+      ],
+    ),
+  );
+
+  Widget _employee(
+    _Map user, {
+    required ColorScheme cs,
+    required Color secondaryColor,
+  }) {
     final id = user['user_id'] as int;
     final op = _operators[id];
     return Column(
@@ -487,15 +771,25 @@ class _RegistryAccessState extends ConsumerState<RegistryAccessScreen> {
           if (_actions.isEmpty)
             const Text('Сначала выберите действия организации.'),
           _actionChips(op.actions, _actions),
-          TextFormField(
-            key: ValueKey(op),
-            initialValue: op.territories,
-            onChanged: (value) => op.territories = value,
-            decoration: const InputDecoration(
-              labelText: 'Территории сотрудника',
-              helperText:
-                  'Через точку с запятой. Пустое поле означает всю территорию организации.',
-              helperMaxLines: 3,
+          const SizedBox(height: 8),
+          _buildFieldLabel('Территории сотрудника', cs: cs),
+          Semantics(
+            container: true,
+            label: 'Территории сотрудника',
+            child: TextFormField(
+              key: ValueKey(op),
+              initialValue: op.territories,
+              onChanged: (value) => op.territories = value,
+              decoration: InputDecoration(
+                helperText:
+                    'Через точку с запятой. Пустое поле означает всю территорию организации.',
+                helperMaxLines: 6,
+                helperStyle: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.3,
+                  color: secondaryColor,
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 10),
@@ -540,49 +834,204 @@ class _ConfirmGrantState extends State<_ConfirmGrant> {
   @override
   Widget build(BuildContext context) {
     final active = widget.status == 'active';
-    return AlertDialog(
-      scrollable: true,
-      title: Text(
-        active
-            ? 'Подтвердите доступ'
-            : widget.status == 'revoked'
-            ? 'Отозвать допуск?'
-            : 'Приостановить допуск?',
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final secondaryColor = dark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF484852);
+    final mq = MediaQuery.of(context);
+    final availH = mq.size.height - mq.viewInsets.bottom;
+    final narrow = mq.size.width < 420;
+    final hPad = narrow ? 14.0 : 18.0;
+
+    return Dialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: narrow ? 12 : 24,
+        vertical: availH < 260 ? 4 : (availH < 360 ? 10 : 16),
       ),
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(widget.name, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          Text(
-            active
-                ? 'Изменения в реестре будут видны всем организациям.'
-                : 'Доступ к записи прекратится у всех сотрудников. При повторной выдаче выберите операторов заново. Опубликованные сведения сохранятся.',
-          ),
-          for (final item in widget.summary)
-            Padding(padding: const EdgeInsets.only(top: 8), child: Text(item)),
-          TextField(
-            key: const Key('registry-reason'),
-            maxLength: 500,
-            minLines: 1,
-            maxLines: 3,
-            decoration: const InputDecoration(labelText: 'Причина изменения'),
-            onChanged: (text) => setState(() => _reason = text.trim()),
-          ),
-        ],
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.dialogCornerRadius),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отмена'),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final boxH = constraints.maxHeight;
+            final tightH = boxH < 250;
+            final compactH = boxH < 340;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      hPad,
+                      tightH ? 4 : (compactH ? 12 : 16),
+                      hPad,
+                      tightH ? 4 : 12,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          active
+                              ? 'Подтвердите доступ'
+                              : widget.status == 'revoked'
+                              ? 'Отозвать допуск?'
+                              : 'Приостановить допуск?',
+                          style: TextStyle(
+                            fontSize: tightH ? 15.5 : 18,
+                            fontWeight: FontWeight.w700,
+                            height: 1.2,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        SizedBox(height: tightH ? 4 : 8),
+                        Text(
+                          widget.name,
+                          style: TextStyle(
+                            fontSize: tightH ? 13.5 : 15,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        SizedBox(height: tightH ? 4 : 6),
+                        Text(
+                          active
+                              ? 'Изменения в реестре будут видны всем организациям.'
+                              : 'Доступ к записи прекратится у всех сотрудников. При повторной выдаче выберите операторов заново. Опубликованные сведения сохранятся.',
+                          style: TextStyle(
+                            fontSize: tightH ? 12.5 : 13.5,
+                            height: 1.32,
+                            color: secondaryColor,
+                          ),
+                        ),
+                        for (final item in widget.summary)
+                          Padding(
+                            padding: EdgeInsets.only(top: tightH ? 4 : 8),
+                            child: Text(
+                              item,
+                              style: TextStyle(
+                                fontSize: tightH ? 12.5 : 13.5,
+                                height: 1.32,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                Divider(
+                  height: 1,
+                  thickness: 0.75,
+                  color: AppTheme.glassBorder(context),
+                ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    hPad,
+                    tightH ? 5 : 10,
+                    hPad,
+                    tightH ? 5 : 12,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ExcludeSemantics(
+                        child: Padding(
+                          padding: EdgeInsets.only(bottom: tightH ? 2 : 5),
+                          child: Text(
+                            'Причина изменения',
+                            style: TextStyle(
+                              fontSize: tightH ? 12 : 13,
+                              fontWeight: FontWeight.w600,
+                              height: 1.2,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Semantics(
+                        container: true,
+                        label: 'Причина изменения',
+                        child: TextField(
+                          key: const Key('registry-reason'),
+                          maxLength: 500,
+                          minLines: 1,
+                          maxLines: tightH ? 2 : 3,
+                          style: TextStyle(
+                            fontSize: tightH ? 13.5 : 15,
+                            height: 1.2,
+                            color: cs.onSurface,
+                          ),
+                          decoration: InputDecoration(
+                            isDense: tightH,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: tightH ? 5 : 10,
+                            ),
+                            counterStyle: TextStyle(
+                              fontSize: tightH ? 10.5 : 12,
+                              height: 1.05,
+                              color: secondaryColor,
+                            ),
+                          ),
+                          onChanged: (text) =>
+                              setState(() => _reason = text.trim()),
+                        ),
+                      ),
+                      SizedBox(height: tightH ? 4 : 8),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: narrow ? 6 : 8,
+                        runSpacing: 6,
+                        children: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: narrow ? 8 : 10,
+                                vertical: tightH ? 4 : 8,
+                              ),
+                              minimumSize: Size(0, tightH ? 36 : 42),
+                              tapTargetSize: tightH
+                                  ? MaterialTapTargetSize.shrinkWrap
+                                  : MaterialTapTargetSize.padded,
+                            ),
+                            child: const Text('Отмена'),
+                          ),
+                          FilledButton(
+                            onPressed: _reason.isEmpty
+                                ? null
+                                : () => Navigator.pop(context, _reason),
+                            style: FilledButton.styleFrom(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: narrow ? 12 : 14,
+                                vertical: tightH ? 4 : 8,
+                              ),
+                              minimumSize: Size(0, tightH ? 36 : 42),
+                              tapTargetSize: tightH
+                                  ? MaterialTapTargetSize.shrinkWrap
+                                  : MaterialTapTargetSize.padded,
+                            ),
+                            child: const Text('Подтвердить'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         ),
-        FilledButton(
-          onPressed: _reason.isEmpty
-              ? null
-              : () => Navigator.pop(context, _reason),
-          child: const Text('Подтвердить'),
-        ),
-      ],
+      ),
     );
   }
 }

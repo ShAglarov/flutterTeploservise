@@ -887,10 +887,19 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
   Widget build(BuildContext context) {
     final item = widget.item;
     final cands = item.topCandidates.take(5).toList();
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    final accent = AppTheme.accent(context);
-    final green = AppTheme.green(context);
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = cs.onSurface;
+    final mutedInk = Color.lerp(onSurface, cs.onSurfaceVariant, 0.35)!;
     final red = AppTheme.red(context);
+    final statusColor = AddressMatcherLabels.statusColor(
+      context,
+      item.effectiveStatus,
+    );
+    final statusInk = isDark
+        ? statusColor
+        : Color.lerp(statusColor, onSurface, 0.24)!;
+    final statusIcon = AddressMatcherLabels.statusIcon(item.effectiveStatus);
     final bestCandidateText =
         cands.isNotEmpty ? cands.first.refRaw : (item.autoRefRaw ?? '');
     final currentValueText = item.manualText?.trim().isNotEmpty == true
@@ -964,9 +973,9 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
                       child: Text(
                         'Исходный адрес',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w600,
-                          color: onSurface.withAlpha(145),
+                          color: mutedInk,
                         ),
                       ),
                     ),
@@ -1021,10 +1030,10 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
             width: double.infinity,
             padding: const EdgeInsets.all(11),
             decoration: BoxDecoration(
-              color: (item.hasManualOverride ? accent : green).withAlpha(20),
+              color: statusColor.withAlpha(isDark ? 30 : 18),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: (item.hasManualOverride ? accent : green).withAlpha(80),
+                color: statusColor.withAlpha(isDark ? 120 : 95),
               ),
             ),
             child: Column(
@@ -1033,20 +1042,18 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
                 Row(
                   children: [
                     Icon(
-                      item.hasManualOverride
-                          ? Icons.edit_rounded
-                          : Icons.check_circle_outline_rounded,
-                      size: 15,
-                      color: item.hasManualOverride ? accent : green,
+                      statusIcon,
+                      size: 16,
+                      color: statusInk,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         'Сейчас выбрано',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w700,
-                          color: item.hasManualOverride ? accent : green,
+                          color: statusInk,
                         ),
                       ),
                     ),
@@ -1069,7 +1076,7 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
                         icon: const Icon(Icons.restore_rounded, size: 15),
                         label: const Text(
                           'Вернуть авто-вариант',
-                          style: TextStyle(fontSize: 12),
+                          style: TextStyle(fontSize: 12.5),
                         ),
                       ),
                   ],
@@ -1083,9 +1090,7 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 13.5,
-                    color: currentValueText.isNotEmpty
-                        ? onSurface
-                        : onSurface.withAlpha(155),
+                    color: onSurface,
                   ),
                 ),
               ],
@@ -1107,12 +1112,14 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
               decoration: BoxDecoration(
                 color: AppTheme.subtleFill(context),
                 borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.glassBorder(context)),
               ),
               child: Text(
                 'Автоматических вариантов не нашлось — найдите адрес в эталоне или впишите вручную ниже.',
                 style: TextStyle(
-                  fontSize: 12.5,
-                  color: onSurface.withAlpha(160),
+                  fontSize: 13,
+                  height: 1.4,
+                  color: Color.lerp(onSurface, cs.onSurfaceVariant, 0.22),
                 ),
               ),
             )
@@ -1201,17 +1208,27 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
           ),
           const SizedBox(height: 8),
           if (widget.registry)
-            const Text(
-              'Введите полный адрес, включая город, номер и корпус. Для связи нужен один подходящий дом на карте. Новый дом при вводе не создаётся.',
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Введите полный адрес, включая город, номер и корпус. Для связи нужен один подходящий дом на карте. Новый дом при вводе не создаётся.',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.4,
+                  color: Color.lerp(onSurface, cs.onSurfaceVariant, 0.2),
+                ),
+              ),
             ),
           TextField(
             controller: _customTextCtrl,
             onChanged: (_) => setState(() {}),
             minLines: 1,
             maxLines: 3,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'Итоговый адрес для отчёта',
               hintText: 'Введите или поправьте адрес...',
+              labelStyle: TextStyle(fontSize: 13, color: mutedInk),
+              hintStyle: TextStyle(fontSize: 13, color: mutedInk),
               isDense: true,
             ),
           ),
@@ -1321,8 +1338,9 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
                   Text(
                     'Меняет только запрос для поиска. Исходный столбец в Excel останется без изменений.',
                     style: TextStyle(
-                      fontSize: 11.5,
-                      color: onSurface.withAlpha(150),
+                      fontSize: 12.5,
+                      height: 1.35,
+                      color: mutedInk,
                     ),
                   ),
                 ],
@@ -1344,9 +1362,11 @@ class QuickEditRowPanelState extends State<QuickEditRowPanel> {
                   Expanded(
                     child: TextField(
                       controller: _commentCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Примечание (попадёт в Excel)',
                         hintText: 'Необязательно...',
+                        labelStyle: TextStyle(fontSize: 13, color: mutedInk),
+                        hintStyle: TextStyle(fontSize: 13, color: mutedInk),
                         isDense: true,
                       ),
                       onChanged: (_) => setState(() {}),

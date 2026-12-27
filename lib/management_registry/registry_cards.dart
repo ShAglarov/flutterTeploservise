@@ -414,6 +414,8 @@ class RegistryGisCandidate extends ConsumerWidget {
   final RegistryData gis;
   static bool available(RegistryData? gis) =>
       gis?['candidate_house_id'] is int &&
+      !(gis?['house_id'] is int &&
+          const {'matched', 'manual'}.contains(gis?['link_status'])) &&
       gis?['gis_only_association'] != true &&
       gis?['same_house_confirmed'] != true;
 
@@ -516,8 +518,13 @@ class RegistryGisCandidate extends ConsumerWidget {
 /// Two distinct source records. Never substitute the other name in the first
 /// record or count it as a discrepancy before the user confirms the pair.
 class RegistryPossibleGisMatch extends ConsumerWidget {
-  const RegistryPossibleGisMatch(this.gis, {super.key});
+  const RegistryPossibleGisMatch(
+    this.gis, {
+    this.reportStyle = false,
+    super.key,
+  });
   final RegistryData gis;
+  final bool reportStyle;
   static String explanation(RegistryData row) {
     final ogrn = _text(row['possible_gis_ogrn']);
     return ogrn.isNotEmpty && ogrn == _text(row['expected_ogrn'])
@@ -542,6 +549,290 @@ class RegistryPossibleGisMatch extends ConsumerWidget {
         rights.hasPermission(PermissionKey.savedLocationRead) &&
         rights.hasPermission(PermissionKey.savedLocationUpdate) &&
         rights.hasPermission(PermissionKey.managementCompanyRead);
+    Future<void> compareAction() async {
+      final saved = await confirmPossibleRegistryLink(context, ref, gis);
+      if (!saved || !context.mounted) return;
+      reloadRegistryMap(ref);
+      ref.invalidate(registryGisReportProvider);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Связь второй карточки подтверждена. Сверка обновляется.',
+          ),
+        ),
+      );
+    }
+
+    if (reportStyle) {
+      final isDark = theme.brightness == Brightness.dark;
+      final accent = AppTheme.accent(context);
+      final orange = AppTheme.orange(context);
+      final neutralHeaderInk = Color.lerp(
+        colors.onSurface,
+        colors.onSurfaceVariant,
+        0.2,
+      )!;
+      final accentHeaderInk = isDark
+          ? const Color(0xFF9CD1FF)
+          : const Color(0xFF0055B8);
+      final noticeIconInk = isDark
+          ? orange
+          : Color.lerp(orange, colors.onSurface, 0.28)!;
+      Widget recordCard({
+        required String label,
+        required Object? number,
+        required Object? address,
+        required Object? company,
+        Object? ogrn,
+        required IconData icon,
+        required bool highlighted,
+      }) {
+        final headerInk = highlighted ? accentHeaderInk : neutralHeaderInk;
+        final hasCompany = _text(company).isNotEmpty;
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+          decoration: BoxDecoration(
+            color: highlighted
+                ? accent.withAlpha(isDark ? 30 : 15)
+                : (isDark
+                      ? colors.surfaceContainerHigh
+                      : colors.surfaceContainerLow),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: highlighted
+                  ? accent.withAlpha(isDark ? 125 : 90)
+                  : colors.outlineVariant.withAlpha(isDark ? 150 : 195),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(icon, size: 15, color: headerInk),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      [
+                        label,
+                        if (_text(number).isNotEmpty) 'ГИС № $number',
+                      ].join(' · '),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: headerInk,
+                        height: 1.3,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_text(address).isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _text(address),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: colors.onSurface,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 3),
+              Text(
+                _text(company, 'УК не указана'),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                  color: hasCompany
+                      ? colors.onSurface
+                      : Color.lerp(
+                          colors.onSurface,
+                          colors.onSurfaceVariant,
+                          0.32,
+                        ),
+                ),
+              ),
+              if (_text(ogrn).isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  'ОГРН $ogrn',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Color.lerp(
+                      colors.onSurface,
+                      colors.onSurfaceVariant,
+                      0.2,
+                    ),
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      }
+
+      final linkedCard = recordCard(
+        label: 'Связана с реестром',
+        number: gis['gis_number'],
+        address: gis['address'],
+        company: gis['gis_company_name'],
+        icon: Icons.link_rounded,
+        highlighted: false,
+      );
+      final similarCard = recordCard(
+        label: 'Похожая запись',
+        number: gis['possible_gis_number'],
+        address: gis['possible_gis_address'],
+        company: gis['possible_gis_name'],
+        ogrn: gis['possible_gis_ogrn'],
+        icon: Icons.compare_arrows_rounded,
+        highlighted: true,
+      );
+      final showEditorHint =
+          !canCompare &&
+          online &&
+          !rights.hasPermission(PermissionKey.savedLocationUpdate);
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LayoutBuilder(
+              builder: (context, box) => box.maxWidth >= 600
+                  ? IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: linkedCard),
+                          const SizedBox(width: 12),
+                          Expanded(child: similarCard),
+                        ],
+                      ),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        linkedCard,
+                        const SizedBox(height: 10),
+                        similarCard,
+                      ],
+                    ),
+            ),
+            if (canCompare) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: accent.withAlpha(isDark ? 24 : 14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: accent.withAlpha(isDark ? 95 : 65)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.info_outline_rounded,
+                            size: 17,
+                            color: accentHeaderInk,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Сравните обе записи. Подтверждайте связь, только если это один дом.',
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.4,
+                              fontWeight: FontWeight.w500,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.compare_arrows_rounded, size: 18),
+                      label: const Text('Сравнить записи'),
+                      onPressed: compareAction,
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (showEditorHint) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: orange.withAlpha(isDark ? 30 : 20),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: orange.withAlpha(isDark ? 125 : 100),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.info_outline_rounded,
+                        size: 17,
+                        color: noticeIconInk,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Попросите редактора карты сравнить записи.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          fontWeight: FontWeight.w500,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (online &&
+                alternate is int &&
+                ref.read(registryMapTargetProvider).show != null) ...[
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () =>
+                      openRegistryLocation(context, ref, alternate),
+                  icon: const Icon(Icons.map_outlined, size: 18),
+                  label: const Text('Открыть похожую запись на карте'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
     Widget record(
       String label,
       Object? number,
@@ -597,23 +888,7 @@ class RegistryPossibleGisMatch extends ConsumerWidget {
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.compare_arrows_rounded, size: 18),
                 label: const Text('Сравнить записи'),
-                onPressed: () async {
-                  final saved = await confirmPossibleRegistryLink(
-                    context,
-                    ref,
-                    gis,
-                  );
-                  if (!saved || !context.mounted) return;
-                  reloadRegistryMap(ref);
-                  ref.invalidate(registryGisReportProvider);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Связь второй карточки подтверждена. Сверка обновляется.',
-                      ),
-                    ),
-                  );
-                },
+                onPressed: compareAction,
               ),
             ] else if (online &&
                 !rights.hasPermission(PermissionKey.savedLocationUpdate))
@@ -642,6 +917,7 @@ class RegistryGisCard extends ConsumerWidget {
     this.assignedCompany,
     this.onMap = false,
     this.gisNameInHeader = false,
+    this.showComparison = true,
     this.showReport = true,
     this.editLocationId,
     super.key,
@@ -650,7 +926,38 @@ class RegistryGisCard extends ConsumerWidget {
   final RegistryData gis;
   final String? assignedCompany;
   final int? editLocationId;
-  final bool onMap, gisNameInHeader, showReport;
+  final bool onMap, gisNameInHeader, showComparison, showReport;
+
+  static const reviewLabel = 'ОГРН совпадает с реестром';
+
+  // The other card owns the appointment. Use this ID for navigation only.
+  static int? reviewedHouseId(RegistryData? gis) => switch (gis) {
+    {
+      'link_status': 'unmatched',
+      'status': 'unchecked',
+      'gis_source': 'export',
+      'gis_ogrn': String(isNotEmpty: true),
+      'company_review': {
+        'house_id': final int id,
+        'gis_number': String(isNotEmpty: true),
+      },
+    }
+        when id > 0 && gis['house_id'] == null =>
+      id,
+    _ => null,
+  };
+
+  static String linkAction(RegistryData? gis) => reviewedHouseId(gis) != null
+      ? 'Настройки связи'
+      : gis?['same_house_confirmed'] == true && gis?['status'] != 'match'
+      ? 'Проверить или снять связь'
+      : 'Изменить привязку';
+
+  static String companyAction(RegistryData gis) => gis['gis_source'] == 'manual'
+      ? 'Изменить уточнение'
+      : gis['status'] == 'match' || reviewedHouseId(gis) != null
+      ? 'Сведения об УК в ГИС'
+      : 'Уточнить УК в ГИС';
 
   // An expired period does not invalidate the address match.
   static bool addressOnly(RegistryData? gis) =>
@@ -674,8 +981,6 @@ class RegistryGisCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final colors = Theme.of(context).colorScheme;
-    final manual = gis['gis_source'] == 'manual';
     final lid = editLocationId ?? (onMap ? null : gis['location_id'] as int?);
     final canReview =
         lid != null &&
@@ -689,6 +994,24 @@ class RegistryGisCard extends ConsumerWidget {
                 p.hasPermission(PermissionKey.savedLocationUpdate),
           ),
         );
+    final editId = canReview ? lid : null;
+    final comparison = showComparison ? _comparison(context, ref, editId) : null;
+    if (!gis.containsKey('gis_placement')) {
+      return comparison ?? const SizedBox.shrink();
+    }
+    return _GisPlacementCard(
+      gis: gis,
+      editId: editId,
+      nameInHeader: gisNameInHeader,
+      onMap: onMap,
+      showReport: showReport,
+      comparison: comparison,
+    );
+  }
+
+  Widget _comparison(BuildContext context, WidgetRef ref, int? lid) {
+    final colors = Theme.of(context).colorScheme;
+    final manual = gis['gis_source'] == 'manual';
     final status = manual && gis['manual_action'] == 'missing'
         ? 'missing'
         : gis['status'];
@@ -701,11 +1024,21 @@ class RegistryGisCard extends ConsumerWidget {
         (gis['link_status'] == 'conflict' ||
             RegistryGisCandidate.available(gis));
     final placed = status == 'match';
+    final reviewed = reviewedHouseId(gis) != null;
     final recordLabel = registryGisRecordLabel(gis);
     final pending =
         recordLabel != null && gis['other_record_kind'] != 'identified';
     final issue = gisIssueLabels.containsKey(status) && !pending;
-    final foreground = issue ? colors.onErrorContainer : colors.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final issueAccent = isDark
+        ? const Color(0xFFFF7A73)
+        : const Color(0xFFB91C1C);
+    final foreground = colors.onSurface;
+    final keyColor = Color.lerp(
+      colors.onSurface,
+      colors.onSurfaceVariant,
+      0.22,
+    );
     final reason = matched
         ? assignmentReason(gis)
         : _text(gis['reason'], switch (status) {
@@ -758,7 +1091,7 @@ class RegistryGisCard extends ConsumerWidget {
       'ОГРН в ГИС ЖКХ': _text(gis['gis_ogrn']),
     }..removeWhere((_, value) => value.isEmpty);
 
-    final comparison = Semantics(
+    return Semantics(
       liveRegion: true,
       container: true,
       child: Container(
@@ -766,11 +1099,16 @@ class RegistryGisCard extends ConsumerWidget {
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           color: issue
-              ? colors.errorContainer
+              ? AppTheme.red(context).withAlpha(isDark ? 38 : 22)
               : unconfirmed
               ? AppTheme.orange(context).withAlpha(22)
               : colors.surfaceContainerHigh,
-          border: unconfirmed
+          border: issue
+              ? Border.all(
+                  color: AppTheme.red(context).withAlpha(isDark ? 175 : 130),
+                  width: 1.25,
+                )
+              : unconfirmed
               ? Border.all(color: AppTheme.orange(context).withAlpha(90))
               : null,
           borderRadius: BorderRadius.circular(12),
@@ -778,196 +1116,234 @@ class RegistryGisCard extends ConsumerWidget {
         child: DefaultTextStyle(
           style: Theme.of(
             context,
-          ).textTheme.bodySmall!.copyWith(color: foreground),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+          ).textTheme.bodySmall!.copyWith(color: foreground, height: 1.4),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final stackValues =
+                  box.maxWidth <
+                  290 * MediaQuery.textScalerOf(context).scale(1);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    issue || unconfirmed
-                        ? Icons.warning_amber_rounded
-                        : placed
-                        ? Icons.check_circle_outline
-                        : Icons.info_outline,
-                    color: placed
-                        ? AppTheme.green(context)
-                        : unconfirmed
-                        ? AppTheme.orange(context)
-                        : foreground,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      switch (status) {
-                        _ when issue => gisIssueLabels[status]!,
-                        _ when possible => gisPossibleLabel,
-                        _ when unconfirmed => gisUnconfirmedLabel,
-                        _ when recordLabel != null => recordLabel,
-                        'match' =>
-                          gis.containsKey('gis_placement')
-                              ? 'Организация совпадает с документами'
-                              : 'Размещен в ГИС ЖКХ',
-                        _ when matched => addressLabel(gis),
-                        _ when conflict => 'Нужно проверить привязку',
-                        _ when manual && association =>
-                          'УК по данным ручной проверки',
-                        _ when association =>
-                          gisNameInHeader
-                              ? 'Дом указан в выгрузке ГИС ЖКХ'
-                              : 'По выгрузке ГИС ЖКХ',
-                        _ =>
-                          gis.containsKey('gis_placement')
-                              ? 'Управление домом'
-                              : 'Сверка не выполнена',
-                      },
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(
+                          issue || unconfirmed
+                              ? Icons.warning_amber_rounded
+                              : placed
+                              ? Icons.check_circle_outline
+                              : Icons.info_outline,
+                          color: issue
+                              ? issueAccent
+                              : placed
+                              ? AppTheme.green(context)
+                              : unconfirmed
+                              ? AppTheme.orange(context)
+                              : foreground,
+                          size: 20,
+                        ),
                       ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              if (unconfirmed &&
-                  const {'manual', 'matched'}.contains(gis['link_status']))
-                Text(addressLabel(gis)),
-              if (recordLabel != null) Text(gis['other_record_note']),
-              if (pending && _text(gis['other_gis_address']).isNotEmpty)
-                Text('Адрес второй записи · ${gis['other_gis_address']}'),
-              if (placed && !gis.containsKey('gis_placement'))
-                const Text('УО совпадает с ГИС ЖКХ')
-              else if (possible)
-                Text(RegistryPossibleGisMatch.explanation(gis))
-              else if (!placed &&
-                  !pending &&
-                  reason != gis['other_record_note'])
-                Text(reason),
-              if (placed &&
-                  _text(gis['reason']).isNotEmpty &&
-                  reason != gis['other_record_note'])
-                Text(reason),
-              if (possible) RegistryPossibleGisMatch(gis),
-              if (gis['house_merge'] == null &&
-                  (RegistryGisCandidate.available(gis) ||
-                      gis['same_house_confirmed'] == true))
-                RegistryGisCandidate(gis),
-              if (values.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                for (final entry in values.entries)
-                  if (onMap)
-                    Text('${entry.key} — ${entry.value}')
-                  else
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(flex: 4, child: Text(entry.key)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 7,
-                            child: SelectableText(
-                              entry.value,
-                              style: TextStyle(
-                                color: foreground,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-              ],
-              if (hasExport &&
-                  (!gis.containsKey('gis_placement') ||
-                      manual ||
-                      gisPlacementManual(gis) ||
-                      legacy)) ...[
-                const SizedBox(height: 8),
-                Text(
-                  source,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                if (manual && date.isNotEmpty)
-                  Text('Проверено $date')
-                else if (date.isNotEmpty)
-                  Text(
-                    onMap
-                        ? 'Выгрузка на $date'
-                        : 'Сверка с выгрузкой ГИС ЖКХ на $date.',
-                  )
-                else if (imported.isEmpty)
-                  const Text('Дата выгрузки не указана'),
-                if (imported.isNotEmpty) Text('Загружено $imported'),
-              ],
-              if (gis['manual_updated_export'] == true)
-                const Text(
-                  'Поступила новая выгрузка. Проверьте, актуально ли уточнение.',
-                ),
-              if (canReview)
-                TextButton.icon(
-                  key: Key('gis-manual-card-$lid'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: foreground,
-                    padding: EdgeInsets.zero,
-                    alignment: Alignment.centerLeft,
-                  ),
-                  onPressed: () async {
-                    if (await showGisManualDialog(context, lid) &&
-                        context.mounted) {
-                      reloadRegistryMap(ref);
-                      ref.invalidate(registryGisReportProvider);
-                      ref.invalidate(registryPageProvider);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Сведения сохранены. Обновляем сверку с ГИС ЖКХ.',
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          switch (status) {
+                            _ when issue => gisIssueLabels[status]!,
+                            _ when possible => gisPossibleLabel,
+                            _ when unconfirmed => gisUnconfirmedLabel,
+                            _ when recordLabel != null => recordLabel,
+                            'match' =>
+                              gis.containsKey('gis_placement')
+                                  ? 'Организация совпадает с документами'
+                                  : 'Размещен в ГИС ЖКХ',
+                            _ when reviewed => reviewLabel,
+                            _ when matched => addressLabel(gis),
+                            _ when conflict => 'Нужно проверить привязку',
+                            _ when manual && association =>
+                              'УК по данным ручной проверки',
+                            _ when association =>
+                              gisNameInHeader
+                                  ? 'Дом указан в выгрузке ГИС ЖКХ'
+                                  : 'По выгрузке ГИС ЖКХ',
+                            _ =>
+                              gis.containsKey('gis_placement')
+                                  ? 'Управление домом'
+                                  : 'Сверка не выполнена',
+                          },
+                          style: TextStyle(
+                            color: issue ? issueAccent : foreground,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                            height: 1.3,
                           ),
                         ),
-                      );
-                    }
-                  },
-                  icon: const Icon(Icons.fact_check_outlined, size: 18),
-                  label: Text(
-                    manual ? 'Изменить уточнение' : 'Уточнить УК в ГИС',
+                      ),
+                    ],
                   ),
-                ),
-              // The report itself opens both kinds of house cards. Do not
-              // push another copy of that report onto the same stack.
-              if (showReport &&
-                  !ref.watch(isOfflineProvider) &&
-                  !ref.exists(registryGisReportProvider))
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    foregroundColor: foreground,
-                    padding: EdgeInsets.zero,
-                    alignment: Alignment.centerLeft,
-                  ),
-                  onPressed: () => Navigator.of(context).push<void>(
-                    MaterialPageRoute(
-                      builder: (_) => const RegistryGisReportScreen(),
+                  const SizedBox(height: 5),
+                  if (unconfirmed &&
+                      const {'manual', 'matched'}.contains(gis['link_status']))
+                    Text(addressLabel(gis)),
+                  if (recordLabel != null) Text(gis['other_record_note']),
+                  if (pending && _text(gis['other_gis_address']).isNotEmpty)
+                    Text('Адрес второй записи · ${gis['other_gis_address']}'),
+                  if (placed && !gis.containsKey('gis_placement'))
+                    const Text('УО совпадает с ГИС ЖКХ')
+                  else if (possible)
+                    Text(RegistryPossibleGisMatch.explanation(gis))
+                  else if (!placed &&
+                      !pending &&
+                      reason != gis['other_record_note'])
+                    Text(reason),
+                  if (placed &&
+                      _text(gis['reason']).isNotEmpty &&
+                      reason != gis['other_record_note'])
+                    Text(reason),
+                  if (possible) RegistryPossibleGisMatch(gis),
+                  if (gis['house_merge'] == null &&
+                      (RegistryGisCandidate.available(gis) ||
+                          gis['same_house_confirmed'] == true))
+                    RegistryGisCandidate(gis),
+                  if (values.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final entry in values.entries)
+                      if (onMap)
+                        Text('${entry.key} — ${entry.value}')
+                      else if (stackValues)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                entry.key,
+                                style: TextStyle(
+                                  color: keyColor,
+                                  fontSize: 12.5,
+                                  height: 1.3,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              SelectableText(
+                                entry.value,
+                                style: TextStyle(
+                                  color: foreground,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 4,
+                                child: Text(
+                                  entry.key,
+                                  style: TextStyle(color: keyColor),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 7,
+                                child: SelectableText(
+                                  entry.value,
+                                  style: TextStyle(
+                                    color: foreground,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
+                  if (hasExport &&
+                      (!gis.containsKey('gis_placement') ||
+                          manual ||
+                          gisPlacementManual(gis) ||
+                          legacy)) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      source,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
-                  ),
-                  icon: const Icon(Icons.compare_arrows_rounded, size: 18),
-                  label: const Text('Сверка по всем домам'),
-                ),
-            ],
+                    if (manual && date.isNotEmpty)
+                      Text('Проверено $date')
+                    else if (date.isNotEmpty)
+                      Text(
+                        onMap
+                            ? 'Выгрузка на $date'
+                            : 'Сверка с выгрузкой ГИС ЖКХ на $date.',
+                      )
+                    else if (imported.isEmpty)
+                      const Text('Дата выгрузки не указана'),
+                    if (imported.isNotEmpty) Text('Загружено $imported'),
+                  ],
+                  if (gis['manual_updated_export'] == true)
+                    const Text(
+                      'Поступила новая выгрузка. Проверьте, актуально ли уточнение.',
+                    ),
+                  if (lid != null)
+                    TextButton.icon(
+                      key: Key('gis-manual-card-$lid'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: foreground,
+                        padding: EdgeInsets.zero,
+                        alignment: Alignment.centerLeft,
+                      ),
+                      onPressed: () async {
+                        if (await showGisManualDialog(context, lid) &&
+                            context.mounted) {
+                          reloadRegistryMap(ref);
+                          ref.invalidate(registryGisReportProvider);
+                          ref.invalidate(registryPageProvider);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Сведения сохранены. Обновляем сверку с ГИС ЖКХ.',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.fact_check_outlined, size: 18),
+                      label: Text(companyAction(gis)),
+                    ),
+                  // The report itself opens both kinds of house cards. Do not
+                  // push another copy of that report onto the same stack.
+                  if (showReport &&
+                      !ref.watch(isOfflineProvider) &&
+                      !ref.exists(registryGisReportProvider))
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: issue ? issueAccent : foreground,
+                        padding: EdgeInsets.zero,
+                        alignment: Alignment.centerLeft,
+                      ),
+                      onPressed: () => Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => const RegistryGisReportScreen(),
+                        ),
+                      ),
+                      icon: const Icon(Icons.compare_arrows_rounded, size: 18),
+                      label: const Text('Сверка по всем домам'),
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),
-    );
-    if (!gis.containsKey('gis_placement')) return comparison;
-    return _GisPlacementCard(
-      gis: gis,
-      editId: canReview ? lid : null,
-      nameInHeader: gisNameInHeader,
-      onMap: onMap,
-      showReport: showReport,
-      comparison: comparison,
     );
   }
 }

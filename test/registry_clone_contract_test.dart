@@ -15,6 +15,8 @@ import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/widgets/house_detail/house_info_card.dart';
 
+import 'registry_map_test.dart' show expandHouseManagement;
+
 const _path = String.fromEnvironment('REGISTRY_CLONE_FIXTURE');
 const _licenseNote = 'Дом находится в реестре лицензий Республики Дагестан';
 const _warning = 'не размещен в ГИС ЖКХ';
@@ -255,6 +257,7 @@ void main() {
             ),
           );
           await t.pumpAndSettle();
+          if (row != null) await expandHouseManagement(t);
           expect(t.takeException(), isNull, reason: stamp);
           expect(find.text(localNote), findsOneWidget, reason: stamp);
           expect(

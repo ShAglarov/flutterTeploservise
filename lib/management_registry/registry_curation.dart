@@ -26,71 +26,187 @@ class _IssueFiltersState extends State<_IssueFilters> {
   late String category = widget.category,
       status = widget.status,
       source = widget.source;
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Фильтры замечаний'),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _dropdown(
-            'Состояние',
-            status,
-            _issueStates,
-            (v) => setState(() => status = v),
-          ),
-          _dropdown(
-            'Источник',
-            source,
-            {
-              '': 'Все источники',
-              for (final k in {
-                ..._reviewSources.keys,
-                ...widget.sources.keys,
-                if (source.isNotEmpty) source,
-              })
-                k: _reviewSource(k),
-            },
-            (v) => setState(() => source = v),
-            multiline: true,
-          ),
-          _dropdown(
-            'Тип записи',
-            category,
-            {
-              '': 'Все типы',
-              for (final k in {
-                ..._reviewCategories.keys,
-                ...widget.categories.keys,
-                if (category.isNotEmpty) category,
-              })
-                k: _cardLine([
-                  _reviewCategories[k] ?? k,
-                  if (source == widget.source && status == widget.status)
-                    _text(widget.categories[k]),
-                ]),
-            },
-            (v) => setState(() => category = v),
-            multiline: true,
-          ),
-        ],
+
+  Widget _select(
+    String label,
+    String value,
+    Map<String, String> items,
+    ValueChanged<String> onChanged,
+  ) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: DropdownButtonFormField<String>(
+      key: ValueKey((label, value)),
+      initialValue: value,
+      isExpanded: true,
+      isDense: false,
+      itemHeight: null,
+      decoration: InputDecoration(
+        labelText: label,
+        isDense: true,
+        border: const OutlineInputBorder(),
       ),
+      selectedItemBuilder: (context) => [
+        for (final e in items.entries)
+          if (e.key == value)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(e.value, softWrap: true),
+            )
+          else
+            const SizedBox.shrink(),
+      ],
+      items: [
+        for (final e in items.entries)
+          DropdownMenuItem(
+            value: e.key,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text(e.value, softWrap: true),
+            ),
+          ),
+      ],
+      onChanged: (v) {
+        if (v != null) onChanged(v);
+      },
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Отмена'),
-      ),
-      TextButton(
-        onPressed: () => Navigator.pop(context, ('', 'open', '')),
-        child: const Text('Сбросить'),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, (category, status, source)),
-        child: const Text('Применить'),
-      ),
-    ],
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    final compact = MediaQuery.sizeOf(context).width < 420 * scale;
+    final textActionStyle = ButtonStyle(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: const WidgetStatePropertyAll(Size(0, 42)),
+      padding: WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: compact ? 10 : 12, vertical: 10),
+      ),
+    );
+    final primaryActionStyle = ButtonStyle(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: const WidgetStatePropertyAll(Size(0, 42)),
+      padding: WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: compact ? 14 : 16, vertical: 10),
+      ),
+    );
+    return Dialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 24,
+        vertical: compact ? 12 : 20,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                compact ? 16 : 24,
+                compact ? 14 : 20,
+                compact ? 16 : 24,
+                compact ? 10 : 14,
+              ),
+              child: const Text(
+                'Фильтры замечаний',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: _DialogScrollArea(
+                padding: EdgeInsets.fromLTRB(
+                  compact ? 16 : 24,
+                  compact ? 4 : 8,
+                  compact ? 14 : 24,
+                  compact ? 14 : 18,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _select(
+                      'Состояние',
+                      status,
+                      _issueStates,
+                      (v) => setState(() => status = v),
+                    ),
+                    _select(
+                      'Источник',
+                      source,
+                      {
+                        '': 'Все источники',
+                        for (final k in {
+                          ..._reviewSources.keys,
+                          ...widget.sources.keys,
+                          if (source.isNotEmpty) source,
+                        })
+                          k: _reviewSource(k),
+                      },
+                      (v) => setState(() => source = v),
+                    ),
+                    _select(
+                      'Тип записи',
+                      category,
+                      {
+                        '': 'Все типы',
+                        for (final k in {
+                          ..._reviewCategories.keys,
+                          ...widget.categories.keys,
+                          if (category.isNotEmpty) category,
+                        })
+                          k: _cardLine([
+                            _reviewCategories[k] ?? k,
+                            if (source == widget.source &&
+                                status == widget.status)
+                              _text(widget.categories[k]),
+                          ]),
+                      },
+                      (v) => setState(() => category = v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                compact ? 12 : 18,
+                compact ? 8 : 10,
+                compact ? 12 : 18,
+                compact ? 10 : 12,
+              ),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  TextButton(
+                    style: textActionStyle,
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Отмена'),
+                  ),
+                  TextButton(
+                    style: textActionStyle,
+                    onPressed: () => Navigator.pop(context, ('', 'open', '')),
+                    child: const Text('Сбросить'),
+                  ),
+                  FilledButton(
+                    style: primaryActionStyle,
+                    onPressed: () =>
+                        Navigator.pop(context, (category, status, source)),
+                    child: const Text('Применить'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 bool _canCurate(RegistryData row, RegistryAccess rights) =>

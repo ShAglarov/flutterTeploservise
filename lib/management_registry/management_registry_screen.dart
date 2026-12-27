@@ -481,95 +481,199 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          title: const Text('Отбор записей'),
-          content: SingleChildScrollView(
+        builder: (context, update) {
+          final theme = Theme.of(context);
+          final cs = theme.colorScheme;
+          final scale = MediaQuery.textScalerOf(context).scale(1);
+          final compact = MediaQuery.sizeOf(context).width < 420 * scale;
+          final noteInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.16)!;
+          final noteStyle = TextStyle(
+            fontSize: 13,
+            height: 1.4,
+            color: noteInk,
+          );
+          final textActionStyle = ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            minimumSize: const WidgetStatePropertyAll(Size(0, 42)),
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(
+                horizontal: compact ? 10 : 12,
+                vertical: 10,
+              ),
+            ),
+          );
+          final primaryActionStyle = ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            minimumSize: const WidgetStatePropertyAll(Size(0, 42)),
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(
+                horizontal: compact ? 14 : 16,
+                vertical: 10,
+              ),
+            ),
+          );
+          return Dialog(
+            insetPadding: EdgeInsets.symmetric(
+              horizontal: compact ? 12 : 24,
+              vertical: compact ? 12 : 20,
+            ),
+            clipBehavior: Clip.antiAlias,
             child: SizedBox(
-              width: 380,
+              width: 420,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (territory != null)
-                    Text(
-                      'Город или район · $territory. Сброс фильтров сохранит этот выбор.',
-                      style: _muted(context),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      compact ? 16 : 24,
+                      compact ? 14 : 20,
+                      compact ? 16 : 24,
+                      compact ? 10 : 14,
                     ),
-                  _dropdown('Основание', b ?? '', {
-                    '': 'Все основания',
-                    ..._bases,
-                  }, (v) => update(() => b = v)),
-                  _dropdown('Состояние', s ?? '', {
-                    '': 'Все состояния',
-                    ...states,
-                  }, (v) => update(() => s = v)),
-                  if (section == _Section.houses && s == 'expiring')
-                    _dropdown(
-                      'До окончания',
-                      '$window',
-                      const {
-                        '1': '1 день',
-                        '7': '7 дней',
-                        '30': '30 дней',
-                        '90': '90 дней',
-                      },
-                      (v) => update(() => window = int.parse(v)),
-                    ),
-                  if (section == _Section.organizations)
-                    TextFormField(
-                      initialValue: form,
-                      onChanged: (v) => form = v,
-                      decoration: const InputDecoration(
-                        labelText: 'Правовая форма',
-                        hintText: 'Например, ООО или ТСЖ',
-                      ),
-                    )
-                  else
-                    _dropdown(
-                      'Сортировка',
-                      order,
-                      _sortNames,
-                      (v) => update(() => order = v),
-                    ),
-                  if (local)
-                    CheckboxListTile(
-                      value: m,
-                      onChanged: (v) => update(() => m = v == true),
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('На моей карте'),
-                      subtitle: const Text(
-                        'Только дома, связанные с картой вашей организации',
+                    child: const Text(
+                      'Отбор записей',
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                  _day(
-                    context,
-                    'Было известно на конец дня',
-                    knowledge,
-                    (v) => update(() => knowledge = v),
-                    clear: true,
                   ),
-                  Text(
-                    'Выберите дату, чтобы увидеть сведения без более поздних исправлений. Кто управлял домом в конкретный день, можно посмотреть через календарь над списком.',
-                    style: _muted(context),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: _DialogScrollArea(
+                      padding: EdgeInsets.fromLTRB(
+                        compact ? 16 : 24,
+                        compact ? 4 : 8,
+                        compact ? 14 : 24,
+                        compact ? 12 : 16,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (territory != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(
+                                'Город или район · $territory. Сброс фильтров сохранит этот выбор.',
+                                style: noteStyle.copyWith(
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          _dropdown('Основание', b ?? '', {
+                            '': 'Все основания',
+                            ..._bases,
+                          }, (v) => update(() => b = v)),
+                          _dropdown('Состояние', s ?? '', {
+                            '': 'Все состояния',
+                            ...states,
+                          }, (v) => update(() => s = v)),
+                          if (section == _Section.houses && s == 'expiring')
+                            _dropdown(
+                              'До окончания',
+                              '$window',
+                              const {
+                                '1': '1 день',
+                                '7': '7 дней',
+                                '30': '30 дней',
+                                '90': '90 дней',
+                              },
+                              (v) => update(() => window = int.parse(v)),
+                            ),
+                          if (section == _Section.organizations)
+                            TextFormField(
+                              initialValue: form,
+                              onChanged: (v) => form = v,
+                              decoration: const InputDecoration(
+                                labelText: 'Правовая форма',
+                                hintText: 'Например, ООО или ТСЖ',
+                              ),
+                            )
+                          else
+                            _dropdown(
+                              'Сортировка',
+                              order,
+                              _sortNames,
+                              (v) => update(() => order = v),
+                            ),
+                          if (local)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: CheckboxListTile(
+                                value: m,
+                                onChanged: (v) => update(() => m = v == true),
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  'На моей карте',
+                                  style: TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: cs.onSurface,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  'Только дома, связанные с картой вашей организации',
+                                  style: noteStyle,
+                                ),
+                              ),
+                            ),
+                          _day(
+                            context,
+                            'Было известно на конец дня',
+                            knowledge,
+                            (v) => update(() => knowledge = v),
+                            clear: true,
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Выберите дату, чтобы увидеть сведения без более поздних исправлений. Кто управлял домом в конкретный день, можно посмотреть через календарь над списком.',
+                              style: noteStyle,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      compact ? 12 : 18,
+                      compact ? 8 : 10,
+                      compact ? 12 : 18,
+                      compact ? 10 : 12,
+                    ),
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        TextButton(
+                          style: textActionStyle,
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Отмена'),
+                        ),
+                        TextButton(
+                          style: textActionStyle,
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Сбросить'),
+                        ),
+                        FilledButton(
+                          style: primaryActionStyle,
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text('Применить'),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Отмена'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Сбросить'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Применить'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
     if (result != null && mounted) {
@@ -642,12 +746,17 @@ class _WorkspaceState extends ConsumerState<_Workspace>
       appBar: AppBar(
         centerTitle: false,
         titleSpacing: Navigator.canPop(context) ? 2 : 14,
-        toolbarHeight: MediaQuery.textScalerOf(context).scale(14) > 16
-            ? 72
+        toolbarHeight:
+            MediaQuery.textScalerOf(context).scale(14) > 16 &&
+                (MediaQuery.sizeOf(context).height >= 420 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 19)
+            ? (directId != null && section == _Section.organizations ? 78 : 72)
             : 60,
         title: LayoutBuilder(
           builder: (context, box) {
             final compact = box.maxWidth < 260;
+            final twoLineDetail =
+                compact && directId != null && section == _Section.organizations;
             final version = snapshot.value;
             final subtitle = [
               if (!compact) 'Общий реестр Дагестана',
@@ -675,7 +784,11 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                   maxLines: compact ? 2 : 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: compact ? 16 : 19,
+                    fontSize: twoLineDetail
+                        ? 15.5
+                        : compact
+                        ? 16
+                        : 19,
                     fontWeight: FontWeight.w700,
                     height: 1.1,
                   ),
@@ -684,14 +797,16 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     (!compact || box.maxWidth >= 200) &&
                     MediaQuery.textScalerOf(context).scale(14) < 21)
                   Padding(
-                    padding: const EdgeInsets.only(top: 3),
+                    padding: EdgeInsets.only(top: twoLineDetail ? 2 : 3),
                     child: Text(
                       subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: _muted(
-                        context,
-                      ).copyWith(fontSize: 12, fontWeight: FontWeight.w400),
+                      style: _muted(context).copyWith(
+                        fontSize: 12,
+                        height: twoLineDetail ? 1.2 : null,
+                        fontWeight: FontWeight.w400,
+                      ),
                     ),
                   ),
               ],
@@ -778,12 +893,13 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                     return LayoutBuilder(
                       builder: (context, box) {
                         final wide = box.maxWidth >= 940;
+                        final shortBody = box.maxHeight < 405;
                         final revision = _integer(version?['revision']);
                         // Leave at least one result visible when enlarged text wraps the toolbar.
-                        final keepForList = box.maxHeight < 405
+                        final keepForList = shortBody
                             ? 110.0
                             : section == _Section.issues
-                            ? 245.0
+                            ? 250.0
                             : 155.0;
                         final headerHeight = (box.maxHeight - keepForList)
                             .clamp(box.maxHeight * .42, box.maxHeight * .72);
@@ -800,8 +916,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                                 constraints: BoxConstraints(
                                   maxHeight: headerHeight,
                                 ),
-                                child: SingleChildScrollView(
-                                  primary: false,
+                                child: _ScrollableHeaderArea(
                                   child: Column(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
@@ -811,12 +926,14 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                                         _CityBar(
                                           current: territory,
                                           onPressed: _chooseCity,
-                                          hint: _hint(
-                                            context,
-                                            rights,
-                                            version,
-                                            wide,
-                                          ),
+                                          hint: shortBody
+                                              ? null
+                                              : _hint(
+                                                  context,
+                                                  rights,
+                                                  version,
+                                                  wide,
+                                                ),
                                         )
                                       else if (!typing &&
                                           (box.maxHeight >= 600 ||
@@ -827,6 +944,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
                                         rights,
                                         revision,
                                         typing: typing,
+                                        compactVertical: shortBody,
                                       ),
                                       if (!typing &&
                                           (activeFilters.length >
@@ -947,6 +1065,7 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     RegistryAccess rights,
     int? revision, {
     required bool typing,
+    bool compactVertical = false,
   }) {
     final showScope = local && section.directory;
     final canExport = section == _Section.houses && _canExport(permissions);
@@ -958,9 +1077,10 @@ class _WorkspaceState extends ConsumerState<_Workspace>
         revision != null;
     final canUpload = section == _Section.imports && rights.canUpload;
     final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final compactPad = compactVertical || scale > 1.35;
     return Padding(
       key: const ValueKey('registry-query'),
-      padding: const EdgeInsets.symmetric(vertical: 7),
+      padding: EdgeInsets.symmetric(vertical: compactPad ? 3 : 7),
       child: LayoutBuilder(
         builder: (context, box) {
           final space = box.maxWidth / scale;
@@ -998,6 +1118,13 @@ class _WorkspaceState extends ConsumerState<_Workspace>
           final date = Tooltip(
             message: 'Показать на дату',
             child: TextButton.icon(
+              style: compactPad
+                  ? TextButton.styleFrom(
+                      minimumSize: const Size(0, 40),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.standard,
+                    )
+                  : null,
               onPressed: _dateFilter,
               icon: const Icon(Icons.calendar_today_outlined, size: 16),
               label: Text(asOf == null ? 'Сегодня' : _date(asOf)),
@@ -1012,6 +1139,11 @@ class _WorkspaceState extends ConsumerState<_Workspace>
               child: TextButton.icon(
                 key: const ValueKey('registry-map-scope'),
                 style: TextButton.styleFrom(
+                  minimumSize: compactPad ? const Size(0, 40) : null,
+                  tapTargetSize: compactPad
+                      ? MaterialTapTargetSize.shrinkWrap
+                      : null,
+                  visualDensity: compactPad ? VisualDensity.standard : null,
                   backgroundColor: mine
                       ? AppTheme.accent(context).withAlpha(30)
                       : null,
@@ -1053,6 +1185,11 @@ class _WorkspaceState extends ConsumerState<_Workspace>
               else
                 IconButton(
                   tooltip: 'Фильтры',
+                  constraints: const BoxConstraints(
+                    minWidth: 40,
+                    minHeight: 40,
+                  ),
+                  visualDensity: VisualDensity.standard,
                   onPressed: filters,
                   icon: filterIcon,
                 ),
@@ -1069,57 +1206,72 @@ class _WorkspaceState extends ConsumerState<_Workspace>
               else
                 IconButton(
                   tooltip: 'Выгрузить дома в Excel',
+                  constraints: const BoxConstraints(
+                    minWidth: 40,
+                    minHeight: 40,
+                  ),
+                  visualDensity: VisualDensity.standard,
                   onPressed: exporting ? null : export,
                   icon: download,
                 ),
           ];
+          final searchFullRow =
+              !inlineAction &&
+              controls.isNotEmpty &&
+              (controls.length > 1 ? space < 260 : space < 190);
           final secondary = [
             if (showScope) map,
+            if (searchFullRow) ...controls,
             if (section.directory) date,
             ?action,
           ];
+          final searchHint = switch (section) {
+            _Section.houses =>
+              small || (space >= 530 && space < 805)
+                  ? 'Адрес или УК'
+                  : 'Адрес, название УК или ИНН',
+            _Section.organizations =>
+              small ? 'УК или ИНН' : 'УК, ИНН или лицензия',
+            _Section.imports =>
+              small ? 'Найти файл' : 'Файл или территория',
+            _Section.issues =>
+              small ? 'УК или адрес' : 'УК, адрес, ИНН, лицензия или строка',
+          };
+          final searchField = scale > 1.35
+              ? _buildLargeRegistrySearch(context, searchHint)
+              : IosSearchBar(
+                  controller: search,
+                  focusNode: searchFocus,
+                  height: compactVertical ? 40 : 44,
+                  onChanged: setQuery,
+                  onSubmitted: () => setQuery(search.text),
+                  hintColor: Theme.of(context).colorScheme.onSurfaceVariant,
+                  hintText: searchHint,
+                );
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
               Row(
                 children: [
-                  Expanded(
-                    child: IosSearchBar(
-                      controller: search,
-                      focusNode: searchFocus,
-                      onChanged: setQuery,
-                      onSubmitted: () => setQuery(search.text),
-                      hintColor: Theme.of(context).colorScheme.onSurfaceVariant,
-                      hintText: switch (section) {
-                        _Section.houses =>
-                          small || (space >= 530 && space < 805)
-                              ? 'Адрес или УК'
-                              : 'Адрес, название УК или ИНН',
-                        _Section.organizations =>
-                          small ? 'УК или ИНН' : 'УК, ИНН или лицензия',
-                        _Section.imports =>
-                          small ? 'Найти файл' : 'Файл или территория',
-                        _Section.issues =>
-                          small
-                              ? 'УК или адрес'
-                              : 'УК, адрес, ИНН, лицензия или строка',
-                      },
-                    ),
-                  ),
+                  Expanded(child: searchField),
                   if (inlineAction && !typing) ...[
                     const SizedBox(width: 8),
                     if (showScope) map,
                     if (section.directory) date,
                   ],
-                  ...controls,
+                  if (!searchFullRow) ...controls,
                   if (inlineAction && action != null && !typing) action,
                 ],
               ),
               if (!typing && !inlineAction && secondary.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(top: 4),
+                  padding: EdgeInsets.only(
+                    top: action != null ? (compactVertical ? 6 : 10) : 4,
+                  ),
                   child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
                     alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: secondary,
@@ -1128,6 +1280,73 @@ class _WorkspaceState extends ConsumerState<_Workspace>
             ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildLargeRegistrySearch(BuildContext context, String hintText) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    final hintColor = cs.onSurfaceVariant;
+    final hasText = search.text.isNotEmpty;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 44),
+      decoration: BoxDecoration(
+        color: isDark ? cs.surface : Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.8,
+        ),
+        boxShadow: AppTheme.cardShadow(context),
+      ),
+      child: TextField(
+        controller: search,
+        focusNode: searchFocus,
+        onChanged: setQuery,
+        onSubmitted: (_) => setQuery(search.text),
+        textInputAction: TextInputAction.search,
+        textAlignVertical: TextAlignVertical.center,
+        style: TextStyle(color: cs.onSurface, fontSize: 14),
+        decoration: InputDecoration(
+          filled: false,
+          hintText: hintText,
+          hintMaxLines: 2,
+          hintStyle: TextStyle(color: hintColor, fontSize: 14, height: 1.2),
+          prefixIcon: Icon(
+            Icons.search_rounded,
+            color: hintColor,
+            size: 19,
+          ),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 38,
+            minHeight: 42,
+          ),
+          suffixIcon: hasText
+              ? IconButton(
+                  tooltip: 'Очистить',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 38,
+                    minHeight: 42,
+                  ),
+                  icon: Icon(
+                    Icons.cancel_rounded,
+                    color: hintColor,
+                    size: 18,
+                  ),
+                  onPressed: () {
+                    search.clear();
+                    setQuery('');
+                  },
+                )
+              : null,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          contentPadding: const EdgeInsets.fromLTRB(0, 10, 12, 10),
+          isDense: true,
+        ),
       ),
     );
   }

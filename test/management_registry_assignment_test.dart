@@ -13,6 +13,7 @@ import 'package:teploservice_flutter/widgets/house_detail/house_info_card.dart';
 
 import 'management_registry_screen_test.dart' as fixture;
 import 'offline/fake_adapter.dart';
+import 'registry_map_test.dart' show expandHouseManagement;
 
 const prefix = fixture.prefix;
 const assign = 'Назначить УО',
@@ -138,6 +139,7 @@ Future<FakeAdapter> card(
   );
   await t.pumpAndSettle();
   expect(find.text(note), findsOneWidget);
+  await expandHouseManagement(t);
   return api;
 }
 

@@ -12,6 +12,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
 import 'offline/fake_adapter.dart';
+import 'registry_map_test.dart' show expandHouseManagement;
 
 const _address =
     '367030, Республика Дагестан, город Махачкала, улица Ирчи Казака, дом 128в';
@@ -164,6 +165,7 @@ void main() {
       expect(find.text(_placed), findsOneWidget);
       expect(find.text(_absent), findsNothing);
       expect(find.text(_association), findsOneWidget);
+      expect(find.byKey(const Key('house-management-toggle')), findsNothing);
       expect(find.text('Выгрузка ГИС ЖКХ · 21.12.2026'), findsOneWidget);
       expect(find.text('Изменить статус дома'), findsOneWidget);
       expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
@@ -254,12 +256,16 @@ void main() {
       expect(find.text(_placed), findsOneWidget);
       expect(find.text(_absent), findsNothing);
       expect(find.text('Изменить статус дома'), findsOneWidget);
-      expect(
-        find.text(
-          gisIssueLabels[status] ?? 'Организация совпадает с документами',
-        ),
-        findsOneWidget,
+      final comparison = find.text(
+        gisIssueLabels[status] ?? 'Организация совпадает с документами',
       );
+      expect(comparison, findsNothing);
+      expect(find.byTooltip('Показать подробности управления'), findsOneWidget);
+      await expandHouseManagement(tester);
+      expect(comparison, findsOneWidget);
+      expect(find.text(_placed), findsOneWidget);
+      expect(find.text('Изменить статус дома'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   }
 

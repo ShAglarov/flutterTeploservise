@@ -471,80 +471,99 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
         ],
       );
     }
+    final isCompare = widget.expectedPair != null;
+    final body = Padding(
+      padding: EdgeInsets.fromLTRB(16, 8, 16, isCompare ? 16 : 12),
+      child: Column(
+        mainAxisSize: isCompare ? MainAxisSize.min : MainAxisSize.max,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              if (stage != _Stage.search)
+                IconButton(
+                  onPressed: busy ? null : () => _move(_Stage.search),
+                  tooltip: 'К поиску',
+                  icon: const Icon(Icons.arrow_back_rounded),
+                ),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 18,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: busy ? null : () => Navigator.pop(context),
+                tooltip: 'Закрыть',
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          if (busy) const LinearProgressIndicator(),
+          Flexible(
+            fit: isCompare ? FlexFit.loose : FlexFit.tight,
+            child: SingleChildScrollView(
+              controller: scroll,
+              keyboardDismissBehavior:
+                  ScrollViewKeyboardDismissBehavior.onDrag,
+              child: AbsorbPointer(
+                absorbing: busy,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!creating && !(isCompare && stage == _Stage.search)) ...[
+                      if (isCompare)
+                        _compareRecordCard(
+                          label: 'На вашей карте',
+                          address: widget.name,
+                          gisNumber: widget.gisNumber,
+                          icon: Icons.location_on_outlined,
+                          highlighted: true,
+                        )
+                      else ...[
+                        Text(
+                          'На вашей карте · ${widget.name}',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                        if (widget.gisNumber?.trim().isNotEmpty == true)
+                          Text(
+                            'ГИС № ${widget.gisNumber}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                      ],
+                      _gap,
+                    ],
+                    if (stage == _Stage.search)
+                      ..._searchView(access)
+                    else
+                      _review(access),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
     return PopScope(
       canPop: !busy,
       child: Dialog(
         insetPadding: const EdgeInsets.all(12),
-        child: SizedBox(
-          width: 580,
-          height: 700,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    if (stage != _Stage.search)
-                      IconButton(
-                        onPressed: busy ? null : () => _move(_Stage.search),
-                        tooltip: 'К поиску',
-                        icon: const Icon(Icons.arrow_back_rounded),
-                      ),
-                    Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 18,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: busy ? null : () => Navigator.pop(context),
-                      tooltip: 'Закрыть',
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
+        child: isCompare
+            ? ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: 580,
+                  maxHeight: 700,
                 ),
-                if (busy) const LinearProgressIndicator(),
-                Expanded(
-                  child: SingleChildScrollView(
-                    controller: scroll,
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    child: AbsorbPointer(
-                      absorbing: busy,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (!creating) ...[
-                            Text(
-                              'На вашей карте · ${widget.name}',
-                              style: Theme.of(context).textTheme.bodyMedium,
-                            ),
-                            if (widget.gisNumber?.trim().isNotEmpty == true)
-                              Text(
-                                'ГИС № ${widget.gisNumber}',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            _gap,
-                          ],
-                          if (stage == _Stage.search)
-                            ..._searchView(access)
-                          else
-                            _review(access),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+                child: body,
+              )
+            : SizedBox(width: 580, height: 700, child: body),
       ),
     );
   }
@@ -556,6 +575,309 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
       style: TextStyle(color: Theme.of(context).colorScheme.error),
     ),
   );
+
+  Widget _compareNotice(String text) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final red = AppTheme.red(context);
+    final iconColor = isDark
+        ? const Color(0xFFFF7A73)
+        : const Color(0xFFB91C1C);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 2),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: red.withAlpha(isDark ? 34 : 18),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: red.withAlpha(isDark ? 150 : 115),
+          width: 1.15,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.warning_amber_rounded,
+              size: 19,
+              color: iconColor,
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                color: cs.onSurface,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _compareRecordCard({
+    required String label,
+    required String address,
+    String? gisNumber,
+    String? details,
+    required IconData icon,
+    required bool highlighted,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = AppTheme.accent(context);
+    final accentInk = isDark
+        ? const Color(0xFF9CD1FF)
+        : const Color(0xFF0055B8);
+    final neutralInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.2)!;
+    final headerInk = highlighted ? accentInk : neutralInk;
+    final number = gisNumber?.trim() ?? '';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+      decoration: BoxDecoration(
+        color: highlighted
+            ? accent.withAlpha(isDark ? 28 : 14)
+            : (isDark ? cs.surfaceContainerHigh : cs.surfaceContainerLow),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: highlighted
+              ? accent.withAlpha(isDark ? 120 : 85)
+              : cs.outlineVariant.withAlpha(isDark ? 155 : 195),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 15, color: headerInk),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: headerInk,
+                    height: 1.25,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (number.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: highlighted
+                    ? accent.withAlpha(isDark ? 44 : 24)
+                    : cs.onSurface.withAlpha(isDark ? 20 : 12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: highlighted
+                      ? accent.withAlpha(isDark ? 140 : 100)
+                      : cs.outlineVariant.withAlpha(isDark ? 140 : 180),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                child: Text(
+                  'ГИС № $number',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: highlighted ? accentInk : cs.onSurface,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 7),
+          Text(
+            address,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: cs.onSurface,
+              height: 1.32,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (details != null && details.trim().isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              details,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                color: Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.24),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _comparePairView(RegistryData row, {required int version}) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final orange = AppTheme.orange(context);
+    final warningInk = isDark
+        ? orange
+        : Color.lerp(orange, cs.onSurface, 0.3)!;
+    final linked = row['linked_location_id'] is int;
+    final linkedGis = row['linked_gis_number']?.toString().trim();
+    final mapCard = _compareRecordCard(
+      label: 'На вашей карте',
+      address: widget.name,
+      gisNumber: widget.gisNumber,
+      icon: Icons.location_on_outlined,
+      highlighted: true,
+    );
+    final registryCard = _compareRecordCard(
+      label: 'Связанная карточка',
+      address: row['address']?.toString() ?? '',
+      gisNumber: linkedGis,
+      details: _summary(row),
+      icon: Icons.link_rounded,
+      highlighted: false,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'К дому в реестре уже привязана другая карточка. Сравните адреса и номера ГИС.',
+          style: TextStyle(
+            fontSize: 13.5,
+            height: 1.4,
+            color: Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.2),
+          ),
+        ),
+        const SizedBox(height: 10),
+        LayoutBuilder(
+          builder: (context, box) => box.maxWidth >= 480
+              ? IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: mapCard),
+                      const SizedBox(width: 10),
+                      Expanded(child: registryCard),
+                    ],
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    mapCard,
+                    const SizedBox(height: 10),
+                    registryCard,
+                  ],
+                ),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: orange.withAlpha(isDark ? 30 : 19),
+            border: Border.all(
+              color: orange.withAlpha(isDark ? 130 : 105),
+              width: 1.1,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: warningInk,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      'Нужно ваше подтверждение',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? orange : cs.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _blocked(row),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                  color: cs.onSurface,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Если вы уверены, что это один дом, подтвердите связь вручную. Обе карточки сохранятся.',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.4,
+                  color: cs.onSurface,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => _move(
+                      _Stage.link,
+                      version: version,
+                      item: row,
+                      current: null,
+                    ),
+                    icon: const Icon(Icons.link_rounded, size: 18),
+                    label: const Text('Это один дом'),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: cs.onSurface,
+                    ),
+                    onPressed: () => _openLinked(row),
+                    icon: const Icon(Icons.open_in_new, size: 18),
+                    label: Text(
+                      linked
+                          ? 'Открыть привязанный дом'
+                          : 'Открыть дом в реестре',
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 
   List<Widget> _searchView(RegistryAccess? access) {
     final provider = registryPageProvider(
@@ -594,31 +916,47 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
                 row['linked_location_id'] == pair.peer,
           )
           .firstOrNull;
+      final canComparePair =
+          !waiting &&
+          !data.hasError &&
+          item != null &&
+          ready &&
+          current == null &&
+          _mayConfirmSameHouse(item);
+      if (canComparePair) {
+        return [
+          if (error != null) ...[_compareNotice(error!), _gap],
+          _comparePairView(item, version: version),
+        ];
+      }
       return [
-        if (error != null) _warning(error!),
+        _compareRecordCard(
+          label: 'На вашей карте',
+          address: widget.name,
+          gisNumber: widget.gisNumber,
+          icon: Icons.location_on_outlined,
+          highlighted: true,
+        ),
+        _gap,
+        if (error != null) ...[_compareNotice(error!), _gap],
         if (waiting)
           const LinearProgressIndicator()
         else if (data.hasError) ...[
-          _warning(_linkError(data.error!)),
-          OutlinedButton(
-            onPressed: () => ref.invalidate(provider),
-            child: const Text('Повторить'),
+          _compareNotice(_linkError(data.error!)),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              onPressed: () => ref.invalidate(provider),
+              child: const Text('Повторить'),
+            ),
           ),
-        ] else if (item == null ||
-            !ready ||
-            current != null ||
-            !_mayConfirmSameHouse(item))
-          _warning(
+        ] else
+          _compareNotice(
             item == null || current != null || _blocked(item).isEmpty
                 ? 'Сведения изменились. Закройте окно и обновите сверку.'
                 : _blocked(item),
-          )
-        else ...[
-          const Text(
-            'К дому в реестре уже привязана другая карточка. Сравните адреса и номера ГИС.',
           ),
-          _blockedRow(item, version: version, current: null),
-        ],
       ];
     }
     final single = similar && total == 1 && rows.length == 1;

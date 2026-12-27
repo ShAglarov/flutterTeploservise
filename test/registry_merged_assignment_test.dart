@@ -143,6 +143,13 @@ Future<void> _open(
     ),
   );
   await t.pumpAndSettle();
+  final toggles = find.byKey(const Key('house-management-toggle'));
+  for (var i = toggles.evaluate().length - 1; i >= 0; i--) {
+    await t.ensureVisible(toggles.at(i));
+    await t.pumpAndSettle();
+    await t.tap(toggles.at(i));
+    await t.pumpAndSettle();
+  }
 }
 
 void main() {
@@ -234,7 +241,7 @@ void main() {
       expect(find.text('Основание и история'), findsOneWidget);
       expect(find.text('Карточка УО'), findsOneWidget);
       expect(find.text('Изменить управление'), findsNothing);
-      expect(find.text('Проверить привязку'), findsNothing);
+      expect(find.text('Изменить привязку'), findsNothing);
       expect(find.text('Связать с домом'), findsNothing);
       expect(find.byKey(const Key('gis-placement-card-102')), findsNothing);
       final expand = find.text('Основная запись ГИС № Mpp03319');
@@ -303,7 +310,7 @@ void main() {
     );
     expect(find.text('УО основной записи'), findsOneWidget);
     expect(find.text('Связать с домом'), findsOneWidget);
-    expect(find.text('Проверить привязку'), findsOneWidget);
+    expect(find.text('Изменить привязку'), findsOneWidget);
     expect(find.text('Изменить управление'), findsOneWidget);
     expect(find.byKey(const Key('gis-placement-card-101')), findsOneWidget);
     expect(find.byKey(const Key('gis-placement-card-102')), findsOneWidget);

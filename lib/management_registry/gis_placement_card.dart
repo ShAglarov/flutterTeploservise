@@ -15,7 +15,7 @@ class _GisPlacementCard extends ConsumerWidget {
   final RegistryData gis;
   final int? editId;
   final bool nameInHeader, onMap, showReport;
-  final Widget comparison;
+  final Widget? comparison;
 
   Future<void> _change(
     BuildContext context,
@@ -149,10 +149,10 @@ class _GisPlacementCard extends ConsumerWidget {
             ),
           ),
         ),
-        if (!compact) ...[
+        if (!compact && comparison != null) ...[
           const SizedBox(height: 8),
-          comparison,
-        ] else if (association || showReport || manual)
+          comparison!,
+        ] else if (compact && (association || showReport || manual))
           ExpansionTile(
             key: ValueKey('gis-placement-details-${gis['location_id']}'),
             tilePadding: EdgeInsets.zero,

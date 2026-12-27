@@ -181,6 +181,107 @@ class _UploadState extends ConsumerState<_Upload> {
     }
   }
 
+  Widget _shell(
+    BuildContext context, {
+    required Widget body,
+    required VoidCallback? submit,
+    bool waiting = false,
+  }) {
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    final compact = MediaQuery.sizeOf(context).width < 420 * scale;
+    final cancelStyle = ButtonStyle(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: const WidgetStatePropertyAll(Size(0, 42)),
+      padding: WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: compact ? 10 : 14, vertical: 10),
+      ),
+    );
+    final submitStyle = ButtonStyle(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: const WidgetStatePropertyAll(Size(0, 42)),
+      padding: WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: compact ? 12 : 16, vertical: 10),
+      ),
+    );
+    return PopScope(
+      canPop: !waiting,
+      child: Dialog(
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: compact ? 12 : 24,
+          vertical: compact ? 12 : 20,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          width: 490,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  compact ? 16 : 24,
+                  compact ? 14 : 20,
+                  compact ? 16 : 24,
+                  compact ? 10 : 14,
+                ),
+                child: const Text(
+                  'Проверить файл',
+                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: _DialogScrollArea(
+                  padding: EdgeInsets.fromLTRB(
+                    compact ? 16 : 24,
+                    compact ? 4 : 8,
+                    compact ? 14 : 24,
+                    compact ? 14 : 18,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      body,
+                      if (waiting) ...[_gap, const LinearProgressIndicator()],
+                    ],
+                  ),
+                ),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  compact ? 12 : 20,
+                  compact ? 8 : 12,
+                  compact ? 12 : 20,
+                  compact ? 10 : 14,
+                ),
+                child: OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  overflowAlignment: OverflowBarAlignment.end,
+                  spacing: 8,
+                  overflowSpacing: 6,
+                  children: [
+                    TextButton(
+                      style: cancelStyle,
+                      onPressed: waiting ? null : () => Navigator.pop(context),
+                      child: const Text('Отмена'),
+                    ),
+                    FilledButton(
+                      style: submitStyle,
+                      onPressed: waiting ? null : submit,
+                      child: const Text('Предпросмотр'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final rights = widget.rights;
@@ -190,10 +291,9 @@ class _UploadState extends ConsumerState<_Upload> {
     final selected = file;
     final needsDate = source != 'docx' && stamp == null;
     if (busy) {
-      return _formDialog(
+      return _shell(
         context,
-        'Проверить файл',
-        Column(
+        body: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -207,15 +307,13 @@ class _UploadState extends ConsumerState<_Upload> {
             ),
           ],
         ),
-        'Предпросмотр',
-        null,
+        submit: null,
         waiting: true,
       );
     }
-    return _formDialog(
+    return _shell(
       context,
-      'Проверить файл',
-      IgnorePointer(
+      body: IgnorePointer(
         ignoring: downloading,
         child: Column(
           key: _top,
@@ -332,6 +430,7 @@ class _UploadState extends ConsumerState<_Upload> {
                 onPressed: () => setState(() => stamp = day),
                 label: Text('Взять дату из имени файла · ${_date(day)}'),
               ),
+            const SizedBox(height: 6),
             Text(
               selected != null && needsDate
                   ? 'Укажите дату, на которую составлен реестр.'
@@ -402,8 +501,7 @@ class _UploadState extends ConsumerState<_Upload> {
           ],
         ),
       ),
-      'Предпросмотр',
-      selected == null || downloading || needsDate ? null : send,
+      submit: selected == null || downloading || needsDate ? null : send,
     );
   }
 }
@@ -413,38 +511,142 @@ class _AdminHelp extends StatelessWidget {
   final bool canCreate;
 
   @override
-  Widget build(BuildContext context) => ExpansionTile(
-    dense: true,
-    tilePadding: EdgeInsets.zero,
-    childrenPadding: const EdgeInsets.only(bottom: 12),
-    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-    title: const Text('Как заполнить шаблон', style: _strong),
-    children: [
-      const Text(
-        'В колонках со звёздочкой укажите ИНН, муниципалитет, населённый пункт, улицу, дом, номер и дату документа, орган и начало управления. Для нового ИНН добавьте название УК.',
-      ),
-      if (!canCreate)
-        _info(
-          context,
-          'Если ИНН ещё нет в реестре, попросите регионального оператора с правами «Реквизиты УО» и «Публикация» добавить организацию.',
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final bodyStyle = TextStyle(
+      fontSize: 13.5,
+      height: 1.38,
+      color: cs.onSurface,
+    );
+    final headingStyle = TextStyle(
+      fontSize: 14.5,
+      fontWeight: FontWeight.w700,
+      height: 1.3,
+      color: cs.onSurface,
+    );
+    final noteInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.16)!;
+    final accentInk = isDark
+        ? const Color(0xFF9CD1FF)
+        : const Color(0xFF0055B8);
+    final dividerColor = cs.outlineVariant.withAlpha(isDark ? 120 : 165);
+    return ExpansionTile(
+      dense: true,
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(top: 2, bottom: 10),
+      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+      title: const Text('Как заполнить шаблон', style: _strong),
+      children: [
+        Text(
+          'В колонках со звёздочкой укажите ИНН, муниципалитет, населённый пункт, улицу, дом, номер и дату документа, орган и начало управления.',
+          style: bodyStyle,
         ),
-      _gap,
-      const Text('Временное управление', style: _strong),
-      const Text(
-        'Заполните «По включительно» или укажите условие прекращения вместе с датой проверки. Временное управление продолжается до явного прекращения. Для конкурса срок можно оставить пустым.',
-      ),
-      _gap,
-      const Text('Действие', style: _strong),
-      const Text(
-        'Для новой записи оставьте «Назначить». Чтобы продлить срок, выберите «Продлить», сохраните исходное начало и укажите новый последний день в «По включительно».',
-      ),
-      _gap,
-      Text(
-        'Листы «Инструкция» и «Примеры» помогают заполнить книгу. Сведения из них в реестр не попадут.',
-        style: _muted(context),
-      ),
-    ],
-  );
+        const SizedBox(height: 7),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: cs.primary.withAlpha(isDark ? 28 : 14),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: cs.primary.withAlpha(isDark ? 105 : 70),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1.5),
+                child: Icon(
+                  Icons.business_outlined,
+                  size: 16,
+                  color: accentInk,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'Для нового ИНН добавьте название УК.',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (!canCreate)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: _info(
+              context,
+              'Если ИНН ещё нет в реестре, попросите регионального оператора с правами «Реквизиты УО» и «Публикация» добавить организацию.',
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 8),
+          child: Container(height: 1, color: dividerColor),
+        ),
+        Text('Временное управление', style: headingStyle),
+        const SizedBox(height: 4),
+        Text(
+          'Заполните «По включительно» или укажите условие прекращения вместе с датой проверки. Временное управление продолжается до явного прекращения. Для конкурса срок можно оставить пустым.',
+          style: bodyStyle,
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 8),
+          child: Container(height: 1, color: dividerColor),
+        ),
+        Text('Действие', style: headingStyle),
+        const SizedBox(height: 4),
+        Text(
+          'Для новой записи оставьте «Назначить». Чтобы продлить срок, выберите «Продлить», сохраните исходное начало и укажите новый последний день в «По включительно».',
+          style: bodyStyle,
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: isDark
+                ? cs.surfaceContainerHigh
+                : cs.onSurface.withAlpha(10),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: cs.outlineVariant.withAlpha(isDark ? 145 : 195),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1.5),
+                child: Icon(
+                  Icons.description_outlined,
+                  size: 16,
+                  color: noteInk,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'Листы «Инструкция» и «Примеры» помогают заполнить книгу. Сведения из них в реестр не попадут.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    height: 1.4,
+                    color: noteInk,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 const _labels = {
@@ -625,7 +827,7 @@ List<Widget> _stats(
         _labels[k]!: stats[k],
   };
   return [
-    if (summary.isNotEmpty) ...[_importMetrics(summary), _gap],
+    if (summary.isNotEmpty) ...[_importMetrics(summary, prominent: true), _gap],
     if (compact && details.isNotEmpty)
       ExpansionTile(
         tilePadding: EdgeInsets.zero,
@@ -1186,7 +1388,7 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         ...children,
       ],
     ),
@@ -1244,7 +1446,18 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           fileHeader(_text(r['filename']), [
-            Text(description, style: _muted(context)),
+            Text(
+              description,
+              style: TextStyle(
+                color: Color.lerp(
+                  Theme.of(context).colorScheme.onSurface,
+                  Theme.of(context).colorScheme.onSurfaceVariant,
+                  0.25,
+                ),
+                fontSize: 14,
+                height: 1.45,
+              ),
+            ),
             _gap,
             if (workflow && !blocked)
               _ImportStages(compare ? 'addresses' : r['status']),
@@ -1426,7 +1639,15 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
                 : requiresAddresses
                 ? 'Сравните изменения перед публикацией. После подтверждения их увидят все организации.'
                 : 'Публикация обновит организации и их реквизиты. Назначения УК по домам сохранятся.',
-            style: _muted(context),
+            style: TextStyle(
+              color: Color.lerp(
+                Theme.of(context).colorScheme.onSurface,
+                Theme.of(context).colorScheme.onSurfaceVariant,
+                0.35,
+              ),
+              fontSize: 13.5,
+              height: 1.45,
+            ),
           ),
           _gap,
         ],
@@ -1471,9 +1692,11 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
               ),
           ],
         ),
-        if (changes.isNotEmpty && review)
+        if (changes.isNotEmpty && review) ...[
+          const SizedBox(height: 6),
           Wrap(
             spacing: 8,
+            runSpacing: 6,
             children: [
               for (final entry in _groupedChanges(changes).entries)
                 ActionChip(
@@ -1485,6 +1708,7 @@ class _ImportCardState extends ConsumerState<_ImportCard> {
                 ),
             ],
           ),
+        ],
         if (r['status'] == 'published' && (_integer(r['revision']) ?? 0) > 0)
           OutlinedButton.icon(
             onPressed: () => _dialog<void>(
@@ -1551,8 +1775,325 @@ class _Changes extends StatefulWidget {
 
 class _ChangesState extends State<_Changes> {
   String filter = '', query = '';
+
+  List<Widget> _previewDetailPanels(BuildContext context, RegistryData row) {
+    final sections = <(String key, String title, Object value)>[
+      for (final key in ['before', 'after'])
+        if (row[key] != null)
+          (key, key == 'before' ? 'Было' : 'После обработки', row[key]!),
+    ];
+    if (sections.isEmpty) return const [];
+
+    final parsedFields = <String, List<MapEntry<String, String>>>{
+      for (final s in sections)
+        if (s.$3 is Map)
+          s.$1: [
+            for (final e in _fields(_map(s.$3)).entries)
+              if (_text(e.value).isNotEmpty) MapEntry(e.key, _text(e.value)),
+          ],
+    };
+
+    return [
+      LayoutBuilder(
+        builder: (context, box) {
+          final theme = Theme.of(context);
+          final cs = theme.colorScheme;
+          final isDark = theme.brightness == Brightness.dark;
+          final accent = _accentText(context);
+          final scaler = MediaQuery.textScalerOf(context);
+          final scale = scaler.scale(1);
+          final compact = box.maxWidth < 360 * scale;
+          final labelInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.22)!;
+          final panelBg = isDark
+              ? Color.alphaBlend(cs.onSurface.withAlpha(6), cs.surface)
+              : cs.surface;
+          final beforeBorder = isDark
+              ? Colors.white.withAlpha(38)
+              : Colors.black.withAlpha(24);
+          final afterBorder = accent.withAlpha(isDark ? 92 : 72);
+          final rowDivider = isDark
+              ? Colors.white.withAlpha(24)
+              : Colors.black.withAlpha(18);
+          final labelStyle = DefaultTextStyle.of(context).style.merge(
+            TextStyle(
+              fontSize: compact ? 12.5 : 13,
+              fontWeight: FontWeight.w500,
+              height: 1.3,
+              color: labelInk,
+            ),
+          );
+          final valueStyle = TextStyle(
+            fontSize: 13.5,
+            height: 1.4,
+            color: cs.onSurface,
+          );
+
+          double? sharedLabelWidth;
+          if (!compact) {
+            final innerMax = (box.maxWidth - 26).clamp(120.0, double.infinity);
+            final cap = (innerMax * 0.34).clamp(72.0, 180.0);
+            final allLabels = [
+              for (final list in parsedFields.values)
+                for (final e in list) e.key,
+            ];
+            if (allLabels.isNotEmpty) {
+              final tp = TextPainter(
+                textScaler: scaler,
+                textDirection: Directionality.of(context),
+              );
+              double widest = 0;
+              try {
+                for (final label in allLabels) {
+                  tp.text = TextSpan(text: label, style: labelStyle);
+                  tp.layout();
+                  if (tp.width > widest) widest = tp.width;
+                }
+              } finally {
+                tp.dispose();
+              }
+              sharedLabelWidth = (widest + 4).clamp(28.0, cap);
+            }
+          }
+
+          Widget buildSection(
+            (String key, String title, Object value) section,
+          ) {
+            final isAfter = section.$1 == 'after';
+            final border = isAfter ? afterBorder : beforeBorder;
+            final headerBg = isAfter
+                ? accent.withAlpha(isDark ? 24 : 14)
+                : cs.onSurface.withAlpha(isDark ? 14 : 6);
+            final headerInk = isAfter ? accent : cs.onSurface;
+            final entries = parsedFields[section.$1];
+            final hPad = compact ? 10.0 : 12.0;
+
+            return Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: panelBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: border),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: hPad,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: headerBg,
+                      border: Border(bottom: BorderSide(color: border)),
+                    ),
+                    child: Text(
+                      section.$2,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
+                        color: headerInk,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: hPad,
+                      vertical: 8,
+                    ),
+                    child: entries == null
+                        ? SelectableText(
+                            _text(section.$3),
+                            style: valueStyle,
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var i = 0; i < entries.length; i++) ...[
+                                if (i > 0)
+                                  Container(
+                                    height: 1,
+                                    margin: const EdgeInsets.symmetric(
+                                      vertical: 6,
+                                    ),
+                                    color: rowDivider,
+                                  ),
+                                if (compact)
+                                  Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(entries[i].key, style: labelStyle),
+                                      const SizedBox(height: 2),
+                                      SelectableText(
+                                        entries[i].value,
+                                        style: valueStyle,
+                                      ),
+                                    ],
+                                  )
+                                else
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      SizedBox(
+                                        width: sharedLabelWidth,
+                                        child: Text(
+                                          entries[i].key,
+                                          style: labelStyle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: SelectableText(
+                                          entries[i].value,
+                                          style: valueStyle,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                              ],
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < sections.length; i++) ...[
+                if (i > 0) const SizedBox(height: 8),
+                buildSection(sections[i]),
+              ],
+            ],
+          );
+        },
+      ),
+    ];
+  }
+
+  Widget _previewChangeTile(
+    BuildContext context,
+    RegistryData row,
+    int index,
+  ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final borderColor = isDark
+        ? Colors.white.withAlpha(42)
+        : Colors.black.withAlpha(28);
+    final cardBg = cs.onSurface.withAlpha(isDark ? 12 : 5);
+    final metaInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.16)!;
+    final titleText = _text(
+      row['label'] ?? row['address'],
+      _text(row['message'], 'Запись № ${index + 1}'),
+    );
+    final sheetRow = _sheetRow(row);
+    final kindLabel = _labels[row['kind']];
+    final actionKey = _text(row['action']);
+    final actionLabel = _labels[row['action']];
+    final extraMsg = row['address'] != null ? _text(row['message']) : '';
+
+    final (Color badgeAccent, Color badgeInk) = switch (actionKey) {
+      'added' || 'new' => (
+        AppTheme.green(context),
+        isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
+      ),
+      'updated' || 'changed' || 'prolonged' => (
+        AppTheme.orange(context),
+        isDark ? const Color(0xFFFFBC52) : const Color(0xFF9A3412),
+      ),
+      'removed' || 'void' || 'ended' || 'terminated' || 'absent' => (
+        AppTheme.red(context),
+        isDark ? const Color(0xFFFF7B72) : const Color(0xFFB91C1C),
+      ),
+      _ => (AppTheme.accent(context), _accentText(context)),
+    };
+
+    final metaStyle = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w500,
+      height: 1.25,
+      color: metaInk,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final subtitleItems = <Widget>[
+      if (sheetRow.isNotEmpty) Text(sheetRow, style: metaStyle),
+      if (kindLabel != null) Text(kindLabel, style: metaStyle),
+      if (actionLabel != null)
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: badgeAccent.withAlpha(isDark ? 34 : 24),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: badgeAccent.withAlpha(isDark ? 90 : 85),
+              width: 0.8,
+            ),
+          ),
+          child: Text(
+            actionLabel,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: badgeInk,
+            ),
+          ),
+        ),
+      if (extraMsg.isNotEmpty) Text(extraMsg, style: metaStyle),
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: borderColor),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ListTileTheme.merge(
+          horizontalTitleGap: 6,
+          child: ExpansionTile(
+            tilePadding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+            childrenPadding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+            shape: const Border(),
+            collapsedShape: const Border(),
+            iconColor: _accentText(context),
+            collapsedIconColor: metaInk,
+            title: Text(titleText, style: _strong),
+            subtitle: subtitleItems.isEmpty
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 5,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: subtitleItems,
+                    ),
+                  ),
+            children: _previewDetailPanels(context, row),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isChanges = !widget.issues && !widget.validation;
+    final isIssues = widget.issues && !widget.validation;
+    final enhancedHeader = isChanges || isIssues;
+    final cs = Theme.of(context).colorScheme;
+    final hintInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.24);
+    final counterInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.14);
     final options = widget.rows
         .map((r) => _text(r['action']))
         .where((v) => v.isNotEmpty)
@@ -1581,23 +2122,57 @@ class _ChangesState extends State<_Changes> {
       [
         TextField(
           onChanged: (v) => setState(() => query = v.toLowerCase().trim()),
-          decoration: InputDecoration(
-            hintText: widget.validation
-                ? 'Лист, строка или ошибка'
-                : 'Название, адрес или строка',
-            prefixIcon: const Icon(Icons.search),
-          ),
+          decoration: enhancedHeader
+              ? InputDecoration(
+                  hintText: 'Название, адрес или строка',
+                  hintMaxLines: 2,
+                  hintStyle:
+                      (Theme.of(context).inputDecorationTheme.hintStyle ??
+                              const TextStyle())
+                          .copyWith(color: hintInk, height: 1.25),
+                  contentPadding: const EdgeInsets.fromLTRB(0, 11, 10, 11),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  prefixIcon: Padding(
+                    padding: const EdgeInsets.only(left: 10, right: 6),
+                    child: Icon(Icons.search, size: 20, color: hintInk),
+                  ),
+                )
+              : InputDecoration(
+                  hintText: widget.validation
+                      ? 'Лист, строка или ошибка'
+                      : 'Название, адрес или строка',
+                  prefixIcon: const Icon(Icons.search),
+                ),
         ),
         if (options.isNotEmpty && MediaQuery.viewInsetsOf(context).bottom == 0)
           _dropdown('Показать', filter, {
             '': 'Все изменения',
             for (final k in options) k: _labels[k] ?? k,
           }, (v) => setState(() => filter = v)),
-        _gap,
-        Text(
-          'Найдено ${matches.length} из ${widget.rows.length}',
-          style: _muted(context),
-        ),
+        if (enhancedHeader)
+          Padding(
+            padding: const EdgeInsets.only(top: 10, bottom: 8),
+            child: Text(
+              'Найдено ${matches.length} из ${widget.rows.length}',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+                color: counterInk,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          )
+        else ...[
+          _gap,
+          Text(
+            'Найдено ${matches.length} из ${widget.rows.length}',
+            style: _muted(context),
+          ),
+        ],
         Expanded(
           child: ListView.builder(
             key: ValueKey((filter, query)),
@@ -1616,11 +2191,188 @@ class _ChangesState extends State<_Changes> {
                   ),
                 );
               }
+              if (isChanges) {
+                return _previewChangeTile(context, item, index);
+              }
+              if (isIssues) {
+                return _PreviewIssueTile(row: item, index: index);
+              }
               return _changeTile(context, item, index, issue: widget.issues);
             },
           ),
         ),
       ],
+    );
+  }
+}
+
+class _PreviewIssueTile extends StatefulWidget {
+  const _PreviewIssueTile({required this.row, required this.index});
+  final RegistryData row;
+  final int index;
+
+  @override
+  State<_PreviewIssueTile> createState() => _PreviewIssueTileState();
+}
+
+class _PreviewIssueTileState extends State<_PreviewIssueTile> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final row = widget.row;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = _accentText(context);
+    final warnColor = AppTheme.orange(context);
+    final warnInk = isDark ? const Color(0xFFFFBC52) : const Color(0xFFB45309);
+    final borderColor = _expanded
+        ? accent.withAlpha(isDark ? 96 : 80)
+        : (isDark ? Colors.white.withAlpha(42) : Colors.black.withAlpha(28));
+    final cardBg = cs.onSurface.withAlpha(isDark ? 12 : 5);
+    final metaInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.16)!;
+    final msgInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.08)!;
+    final chipBg = cs.onSurface.withAlpha(isDark ? 18 : 10);
+    final chipBorder = cs.onSurface.withAlpha(isDark ? 34 : 22);
+
+    final titleText = _text(
+      row['label'] ?? row['address'],
+      _text(row['message'], 'Запись № ${widget.index + 1}'),
+    );
+    final sheet = _text(row['sheet']);
+    final rowLabel = row['row'] != null ? 'Строка ${row['row']}' : '';
+    final kindLabel = _labels[row['kind']];
+    final actionLabel = _labels[row['action']];
+    final message = _text(row['message']);
+    final hasSeparateMessage = message.isNotEmpty && message != titleText;
+
+    final metaParts = <String>[
+      if (sheet.isNotEmpty) sheet,
+      if (rowLabel.isNotEmpty) rowLabel,
+      ?kindLabel,
+      ?actionLabel,
+    ];
+
+    Widget metaChip(String text) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: chipBg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: chipBorder, width: 0.75),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w500,
+          height: 1.25,
+          color: metaInk,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+
+    final hasSubtitle =
+        metaParts.isNotEmpty || (!_expanded && hasSeparateMessage);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: borderColor),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ListTileTheme.merge(
+          horizontalTitleGap: 6,
+          child: ExpansionTile(
+            initiallyExpanded: _expanded,
+            onExpansionChanged: (v) => setState(() => _expanded = v),
+            tilePadding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+            childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            shape: const Border(),
+            collapsedShape: const Border(),
+            iconColor: accent,
+            collapsedIconColor: metaInk,
+            title: Text(titleText, style: _strong),
+            subtitle: hasSubtitle
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (metaParts.isNotEmpty)
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 5,
+                            children: [
+                              for (final part in metaParts) metaChip(part),
+                            ],
+                          ),
+                        if (!_expanded && hasSeparateMessage)
+                          Padding(
+                            padding: EdgeInsets.only(
+                              top: metaParts.isNotEmpty ? 6 : 0,
+                            ),
+                            child: Text(
+                              message,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.35,
+                                color: msgInk,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  )
+                : null,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: warnColor.withAlpha(isDark ? 28 : 18),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: warnColor.withAlpha(isDark ? 95 : 85),
+                    width: 0.9,
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.warning_amber_rounded,
+                        color: warnInk,
+                        size: 18,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: SelectableText(
+                        message.isNotEmpty ? message : titleText,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.4,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1632,43 +2384,334 @@ Widget _changeTile(
   bool issue = false,
   bool history = false,
 }) {
-  return ExpansionTile(
-    tilePadding: EdgeInsets.zero,
-    title: Text(
-      _text(
-        row['label'] ?? row['address'],
-        _text(row['message'], 'Запись № ${index + 1}'),
+  final titleText = _text(
+    row['label'] ?? row['address'],
+    _text(row['message'], 'Запись № ${index + 1}'),
+  );
+  if (!history) {
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: Text(titleText, style: _strong),
+      subtitle: Text(
+        [
+          if (_sheetRow(row).isNotEmpty) _sheetRow(row),
+          ?_labels[row['kind']],
+          ?_labels[row['action']],
+          if (row['address'] != null) _text(row['message']),
+        ].join(' · '),
       ),
-      style: _strong,
+      children: [
+        if (issue)
+          _info(context, _text(row['message']), warning: true)
+        else
+          for (final key in ['before', 'after'])
+            if (row[key] != null)
+              _panel(
+                key == 'before' ? 'Было' : 'После обработки',
+                [
+                  row[key] is Map
+                      ? _values(context, _fields(_map(row[key])))
+                      : Text(_text(row[key])),
+                ],
+              ),
+      ],
+    );
+  }
+
+  final theme = Theme.of(context);
+  final cs = theme.colorScheme;
+  final isDark = theme.brightness == Brightness.dark;
+  final borderColor = isDark
+      ? Colors.white.withAlpha(42)
+      : Colors.black.withAlpha(28);
+  final cardBg = cs.onSurface.withAlpha(isDark ? 12 : 5);
+  final metaInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.16)!;
+  final sheetRow = _sheetRow(row);
+  final kindLabel = _labels[row['kind']];
+  final actionKey = _text(row['action']);
+  final actionLabel = _labels[row['action']];
+  final extraMsg = row['address'] != null ? _text(row['message']) : '';
+
+  final (Color badgeAccent, Color badgeInk) = switch (actionKey) {
+    'added' || 'new' => (
+      AppTheme.green(context),
+      isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
     ),
-    subtitle: Text(
-      [
-        if (_sheetRow(row).isNotEmpty) _sheetRow(row),
-        ?_labels[row['kind']],
-        ?_labels[row['action']],
-        if (row['address'] != null) _text(row['message']),
-      ].join(' · '),
+    'updated' || 'changed' || 'prolonged' => (
+      AppTheme.orange(context),
+      isDark ? const Color(0xFFFFBC52) : const Color(0xFF9A3412),
     ),
-    children: [
-      if (issue)
-        _info(context, _text(row['message']), warning: true)
-      else
-        for (final key in ['before', 'after'])
-          if (row[key] != null)
-            _panel(
-              key == 'before'
-                  ? 'Было'
-                  : history
-                  ? 'Стало'
-                  : 'После обработки',
-              [
-                row[key] is Map
-                    ? _values(context, _fields(_map(row[key])))
-                    : Text(_text(row[key])),
+    'removed' || 'void' || 'ended' || 'terminated' || 'absent' => (
+      AppTheme.red(context),
+      isDark ? const Color(0xFFFF7B72) : const Color(0xFFB91C1C),
+    ),
+    _ => (AppTheme.accent(context), _accentText(context)),
+  };
+
+  final metaStyle = TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w500,
+    height: 1.25,
+    color: metaInk,
+  );
+  final subtitleItems = <Widget>[
+    if (sheetRow.isNotEmpty) Text(sheetRow, style: metaStyle),
+    if (kindLabel != null) Text(kindLabel, style: metaStyle),
+    if (actionLabel != null)
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: badgeAccent.withAlpha(isDark ? 34 : 24),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: badgeAccent.withAlpha(isDark ? 90 : 85),
+            width: 0.8,
+          ),
+        ),
+        child: Text(
+          actionLabel,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            height: 1.25,
+            color: badgeInk,
+          ),
+        ),
+      ),
+    if (extraMsg.isNotEmpty) Text(extraMsg, style: metaStyle),
+  ];
+
+  final historyDetails = issue
+      ? <Widget>[_info(context, _text(row['message']), warning: true)]
+      : _historyDiffPanels(context, row);
+
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Container(
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: borderColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ListTileTheme.merge(
+        horizontalTitleGap: 6,
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+          childrenPadding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          iconColor: _accentText(context),
+          collapsedIconColor: metaInk,
+          title: Text(
+            titleText,
+            style: _strong.copyWith(fontSize: 15, height: 1.28),
+          ),
+          subtitle: subtitleItems.isEmpty
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: subtitleItems,
+                  ),
+                ),
+          children: historyDetails,
+        ),
+      ),
+    ),
+  );
+}
+
+List<Widget> _historyDiffPanels(BuildContext context, RegistryData row) {
+  final sections = <(String key, String title, Object value)>[
+    for (final key in ['before', 'after'])
+      if (row[key] != null) (key, key == 'before' ? 'Было' : 'Стало', row[key]!),
+  ];
+  if (sections.isEmpty) return const [];
+
+  final parsedFields = <String, List<MapEntry<String, String>>>{
+    for (final s in sections)
+      if (s.$3 is Map)
+        s.$1: [
+          for (final e in _fields(_map(s.$3)).entries)
+            if (_text(e.value).isNotEmpty) MapEntry(e.key, _text(e.value)),
+        ],
+  };
+
+  return [
+    LayoutBuilder(
+      builder: (context, box) {
+        final theme = Theme.of(context);
+        final cs = theme.colorScheme;
+        final isDark = theme.brightness == Brightness.dark;
+        final accent = _accentText(context);
+        final scaler = MediaQuery.textScalerOf(context);
+        final scale = scaler.scale(1);
+        final compact = box.maxWidth < 360 * scale;
+        final labelInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.22)!;
+        final panelBg = isDark
+            ? Color.alphaBlend(cs.onSurface.withAlpha(6), cs.surface)
+            : cs.surface;
+        final beforeBorder = isDark
+            ? Colors.white.withAlpha(38)
+            : Colors.black.withAlpha(24);
+        final afterBorder = accent.withAlpha(isDark ? 92 : 72);
+        final rowDivider = isDark
+            ? Colors.white.withAlpha(24)
+            : Colors.black.withAlpha(18);
+        final labelStyle = DefaultTextStyle.of(context).style.merge(
+          TextStyle(
+            fontSize: compact ? 12.5 : 13,
+            fontWeight: FontWeight.w500,
+            height: 1.3,
+            color: labelInk,
+          ),
+        );
+        final valueStyle = TextStyle(
+          fontSize: 13.5,
+          height: 1.38,
+          color: cs.onSurface,
+        );
+
+        double? sharedLabelWidth;
+        if (!compact) {
+          final innerMax = (box.maxWidth - 26).clamp(120.0, double.infinity);
+          final cap = (innerMax * 0.34).clamp(72.0, 180.0);
+          final allLabels = [
+            for (final list in parsedFields.values)
+              for (final e in list) e.key,
+          ];
+          if (allLabels.isNotEmpty) {
+            final tp = TextPainter(
+              textScaler: scaler,
+              textDirection: Directionality.of(context),
+            );
+            double widest = 0;
+            try {
+              for (final label in allLabels) {
+                tp.text = TextSpan(text: label, style: labelStyle);
+                tp.layout();
+                if (tp.width > widest) widest = tp.width;
+              }
+            } finally {
+              tp.dispose();
+            }
+            sharedLabelWidth = (widest + 4).clamp(28.0, cap);
+          }
+        }
+
+        Widget buildSection((String key, String title, Object value) section) {
+          final isAfter = section.$1 == 'after';
+          final border = isAfter ? afterBorder : beforeBorder;
+          final headerBg = isAfter
+              ? accent.withAlpha(isDark ? 24 : 14)
+              : cs.onSurface.withAlpha(isDark ? 14 : 6);
+          final headerInk = isAfter ? accent : cs.onSurface;
+          final entries = parsedFields[section.$1];
+          final hPad = compact ? 10.0 : 12.0;
+
+          return Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: panelBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: border),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: headerBg,
+                    border: Border(bottom: BorderSide(color: border)),
+                  ),
+                  child: Text(
+                    section.$2,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                      color: headerInk,
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: hPad, vertical: 8),
+                  child: entries == null
+                      ? SelectableText(
+                          _text(section.$3),
+                          style: valueStyle,
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (var i = 0; i < entries.length; i++) ...[
+                              if (i > 0)
+                                Container(
+                                  height: 1,
+                                  margin: const EdgeInsets.symmetric(
+                                    vertical: 6,
+                                  ),
+                                  color: rowDivider,
+                                ),
+                              if (compact)
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(entries[i].key, style: labelStyle),
+                                    const SizedBox(height: 2),
+                                    SelectableText(
+                                      entries[i].value,
+                                      style: valueStyle,
+                                    ),
+                                  ],
+                                )
+                              else
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SizedBox(
+                                      width: sharedLabelWidth,
+                                      child: Text(
+                                        entries[i].key,
+                                        style: labelStyle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: SelectableText(
+                                        entries[i].value,
+                                        style: valueStyle,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                            ],
+                          ],
+                        ),
+                ),
               ],
             ),
-    ],
-  );
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < sections.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              buildSection(sections[i]),
+            ],
+          ],
+        );
+      },
+    ),
+  ];
 }
 
 Widget _tableDialog(
@@ -1715,14 +2758,250 @@ class _OriginalRows extends ConsumerStatefulWidget {
 class _OriginalRowsState extends ConsumerState<_OriginalRows> {
   String q = '', sheet = '';
   final names = <String>{};
+  final _expanded = <int>{};
+  final _listScroll = ScrollController();
+  bool _canScroll = false, _hasMoreBelow = false, _syncScheduled = false;
   String? license;
   bool skipped = false, grouped = false;
   int offset = 0;
   Timer? timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _listScroll.addListener(_syncScroll);
+  }
+
   @override
   void dispose() {
     timer?.cancel();
+    _listScroll.removeListener(_syncScroll);
+    _listScroll.dispose();
     super.dispose();
+  }
+
+  void _scheduleScrollSync() {
+    if (_syncScheduled) return;
+    _syncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncScheduled = false;
+      _syncScroll();
+    });
+  }
+
+  void _syncScroll() {
+    if (!mounted ||
+        !_listScroll.hasClients ||
+        !_listScroll.position.hasContentDimensions) {
+      return;
+    }
+    final m = _listScroll.position;
+    final canScroll = m.maxScrollExtent > 1;
+    final hasBelow = canScroll && m.pixels < m.maxScrollExtent - 2;
+    if (canScroll != _canScroll || hasBelow != _hasMoreBelow) {
+      setState(() {
+        _canScroll = canScroll;
+        _hasMoreBelow = hasBelow;
+      });
+    }
+  }
+
+  Widget _detailFields(
+    BuildContext context,
+    Map<String, dynamic> fields, {
+    bool cellCoords = false,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final labelInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.14)!;
+    final dividerColor = isDark
+        ? Colors.white.withAlpha(28)
+        : Colors.black.withAlpha(22);
+    final coordBg = isDark
+        ? Colors.white.withAlpha(20)
+        : Colors.black.withAlpha(12);
+    final entries = <(String, String)>[
+      for (final e in fields.entries)
+        if (_text(e.value).isNotEmpty) (e.key, _text(e.value)),
+    ];
+    if (entries.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(
+      builder: (context, box) {
+        final scale = MediaQuery.textScalerOf(context).scale(1);
+        final narrow = box.maxWidth < 340 * scale;
+        final labelWidth = (box.maxWidth * 0.28).clamp(110.0, 170.0);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < entries.length; i++) ...[
+              if (i > 0) Container(height: 1, color: dividerColor),
+              Padding(
+                padding: EdgeInsets.symmetric(vertical: narrow ? 5.5 : 6),
+                child: !narrow && cellCoords && entries[i].$1.length <= 6
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            constraints: const BoxConstraints(minWidth: 40),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: coordBg,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              entries[i].$1,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                height: 1.25,
+                                color: cs.onSurface,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: SelectableText(
+                                entries[i].$2,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.35,
+                                  color: cs.onSurface,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : narrow
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (cellCoords && entries[i].$1.length <= 6)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: coordBg,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                entries[i].$1,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.2,
+                                  color: cs.onSurface,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            )
+                          else
+                            Text(
+                              entries[i].$1,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                height: 1.25,
+                                color: labelInk,
+                              ),
+                            ),
+                          const SizedBox(height: 3),
+                          SelectableText(
+                            entries[i].$2,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              height: 1.35,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: labelWidth,
+                            child: Text(
+                              entries[i].$1,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                height: 1.35,
+                                color: labelInk,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: SelectableText(
+                              entries[i].$2,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                                height: 1.35,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _detailSection(
+    BuildContext context,
+    String title,
+    List<Widget> children,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final borderColor = isDark
+        ? Colors.white.withAlpha(32)
+        : Colors.black.withAlpha(24);
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.only(top: 8),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: borderColor)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: cs.onSurface,
+            ),
+          ),
+          const SizedBox(height: 4),
+          ...children,
+        ],
+      ),
+    );
   }
 
   @override
@@ -1748,11 +3027,24 @@ class _OriginalRowsState extends ConsumerState<_OriginalRows> {
         ],
       );
     }
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final metaInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.16)!;
+    final hintInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.25)!;
+    final cardBorder = isDark
+        ? Colors.white.withAlpha(40)
+        : Colors.black.withAlpha(28);
+    final badgeBg = isDark
+        ? Colors.white.withAlpha(22)
+        : Colors.black.withAlpha(14);
+    final accent = _accentText(context);
     return _tableDialog(context, 'Исходные данные', [
       TextField(
-        decoration: const InputDecoration(
+        decoration: InputDecoration(
           hintText: 'Найти в строках',
-          prefixIcon: Icon(Icons.search),
+          hintStyle: TextStyle(color: hintInk),
+          prefixIcon: Icon(Icons.search, color: hintInk),
         ),
         onChanged: (v) {
           timer?.cancel();
@@ -1761,6 +3053,7 @@ class _OriginalRowsState extends ConsumerState<_OriginalRows> {
               setState(() {
                 offset = 0;
                 q = v.trim();
+                _expanded.clear();
               });
             }
           });
@@ -1778,43 +3071,48 @@ class _OriginalRowsState extends ConsumerState<_OriginalRows> {
           (v) => setState(() {
             sheet = v;
             offset = 0;
+            _expanded.clear();
           }),
         ),
       if (!hideFilters)
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              FilterChip(
-                label: const Text('Только пропущенные'),
-                selected: skipped,
-                onSelected: (v) => setState(() {
-                  skipped = v;
-                  offset = 0;
-                }),
-              ),
-              if (widget.company || widget.row['source'] == 'gji') ...[
-                const SizedBox(width: 8),
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
                 FilterChip(
-                  label: const Text('По лицензиям'),
-                  selected: grouped,
+                  label: const Text('Только пропущенные'),
+                  selected: skipped,
                   onSelected: (v) => setState(() {
-                    grouped = v;
+                    skipped = v;
                     offset = 0;
+                    _expanded.clear();
                   }),
                 ),
+                if (widget.company || widget.row['source'] == 'gji')
+                  FilterChip(
+                    label: const Text('По лицензиям'),
+                    selected: grouped,
+                    onSelected: (v) => setState(() {
+                      grouped = v;
+                      offset = 0;
+                      _expanded.clear();
+                    }),
+                  ),
+                if (license != null)
+                  InputChip(
+                    label: Text('Лицензия № $license'),
+                    onDeleted: () => setState(() {
+                      license = null;
+                      offset = 0;
+                      _expanded.clear();
+                    }),
+                  ),
               ],
-              if (license != null) ...[
-                const SizedBox(width: 8),
-                InputChip(
-                  label: Text('Лицензия № $license'),
-                  onDeleted: () => setState(() {
-                    license = null;
-                    offset = 0;
-                  }),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       Expanded(
@@ -1849,66 +3147,85 @@ class _OriginalRowsState extends ConsumerState<_OriginalRows> {
                     total: r['total'],
                     offset: offset,
                     limit: 30,
-                    onPage: (next) => setState(() => offset = next),
+                    onPage: (next) => setState(() {
+                      offset = next;
+                      _expanded.clear();
+                    }),
                   ),
                 Expanded(
                   child: items.isEmpty
                       ? const Center(
                           child: Text('Строк по выбранным условиям нет.'),
                         )
-                      : ListView.builder(
-                          key: ValueKey((
-                            q,
-                            sheet,
-                            offset,
-                            skipped,
-                            grouped,
-                            license,
-                          )),
-                          itemCount: items.length,
-                          itemBuilder: (context, index) {
-                            final row = items[index],
-                                cells = _map(row['values']);
-                            final coordinates = _map(row['cells']);
-                            final number = _text(row['license_number']);
-                            final parsed = _map(row['parsed']);
-                            final header =
-                                grouped &&
-                                (index == 0 ||
-                                    _text(items[index - 1]['license_number']) !=
-                                        number);
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (header) ...[
-                                  _gap,
-                                  _badge(
-                                    number.isEmpty
-                                        ? 'Без номера лицензии'
-                                        : 'Лицензия № $number',
-                                    AppTheme.accent(context),
-                                  ),
-                                ],
-                                if (widget.company)
-                                  Text(
-                                    _text(row['filename']),
-                                    style: _muted(context),
-                                  ),
-                                ExpansionTile(
-                                  tilePadding: EdgeInsets.zero,
-                                  title: Text(
-                                    '${_text(row['sheet'], 'Таблица')} · строка ${row['row']}${row['skipped'] == true ? ' · Пропущена' : ''}',
-                                    style: _strong,
-                                  ),
-                                  subtitle: Text(
-                                    cells.values
-                                        .where((v) => _text(v).isNotEmpty)
-                                        .take(4)
-                                        .join(' · '),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  children: [
+                      : NotificationListener<ScrollMetricsNotification>(
+                          onNotification: (n) {
+                            if (n.depth != 0 ||
+                                n.metrics.axis != Axis.vertical) {
+                              return false;
+                            }
+                            _scheduleScrollSync();
+                            return false;
+                          },
+                          child: Scrollbar(
+                            controller: _listScroll,
+                            thumbVisibility:
+                                widget.company &&
+                                _expanded.isNotEmpty &&
+                                _canScroll,
+                            thickness:
+                                widget.company && _expanded.isNotEmpty ? 4 : 0,
+                            radius: const Radius.circular(4),
+                            child: ShaderMask(
+                              blendMode: BlendMode.dstIn,
+                              shaderCallback: (bounds) {
+                                if (!widget.company ||
+                                    _expanded.isEmpty ||
+                                    !_hasMoreBelow) {
+                                  return const LinearGradient(
+                                    colors: [Colors.black, Colors.black],
+                                  ).createShader(bounds);
+                                }
+                                final h = bounds.height <= 0
+                                    ? 1.0
+                                    : bounds.height;
+                                final bStop = (1.0 - 22.0 / h).clamp(0.84, 1.0);
+                                return LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: const [
+                                    Colors.black,
+                                    Colors.black,
+                                    Colors.transparent,
+                                  ],
+                                  stops: [0.0, bStop, 1.0],
+                                ).createShader(bounds);
+                              },
+                              child: ListView.builder(
+                                controller: _listScroll,
+                                key: ValueKey((
+                                  q,
+                                  sheet,
+                                  offset,
+                                  skipped,
+                                  grouped,
+                                  license,
+                                )),
+                                itemCount: items.length,
+                                itemBuilder: (context, index) {
+                                  final row = items[index],
+                                      cells = _map(row['values']);
+                                  final coordinates = _map(row['cells']);
+                                  final number = _text(row['license_number']);
+                                  final parsed = _map(row['parsed']);
+                                  final header =
+                                      grouped &&
+                                      (index == 0 ||
+                                          _text(
+                                                items[index -
+                                                    1]['license_number'],
+                                              ) !=
+                                              number);
+                                  final expandedChildren = <Widget>[
                                     if (widget.company &&
                                         row['import_id'] != null)
                                       TextButton(
@@ -1925,6 +3242,7 @@ class _OriginalRowsState extends ConsumerState<_OriginalRows> {
                                         onPressed: () => setState(() {
                                           license = number;
                                           offset = 0;
+                                          _expanded.clear();
                                         }),
                                         child: Text(
                                           'Все строки лицензии № $number',
@@ -1946,34 +3264,94 @@ class _OriginalRowsState extends ConsumerState<_OriginalRows> {
                                         warning: true,
                                       ),
                                     if (parsed.isNotEmpty)
-                                      _panel('Распознанные значения', [
-                                        _values(
-                                          context,
-                                          _fields({
-                                            for (final e in parsed.entries)
-                                              if (e.value is! Map)
-                                                e.key: e.value,
-                                          }),
-                                        ),
-                                        for (final e in parsed.entries)
-                                          if (e.value is Map) ...[
-                                            Text(
-                                              _labels[e.key] ?? e.key,
-                                              style: _strong,
-                                            ),
-                                            _values(
+                                      widget.company
+                                          ? _detailSection(
                                               context,
-                                              _fields(_map(e.value)),
-                                            ),
-                                          ],
-                                      ]),
-                                    _panel('Исходные значения', [
-                                      _values(context, {
-                                        for (final e in cells.entries)
-                                          _text(coordinates[e.key], e.key):
-                                              e.value,
-                                      }),
-                                    ]),
+                                              'Распознанные значения',
+                                              [
+                                                _detailFields(
+                                                  context,
+                                                  _fields({
+                                                    for (final e
+                                                        in parsed.entries)
+                                                      if (e.value is! Map)
+                                                        e.key: e.value,
+                                                  }),
+                                                ),
+                                                for (final e in parsed.entries)
+                                                  if (e.value is Map) ...[
+                                                    Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            top: 8,
+                                                            bottom: 2,
+                                                          ),
+                                                      child: Text(
+                                                        _labels[e.key] ?? e.key,
+                                                        style: TextStyle(
+                                                          fontSize: 13.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color: cs.onSurface,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    _detailFields(
+                                                      context,
+                                                      _fields(_map(e.value)),
+                                                    ),
+                                                  ],
+                                              ],
+                                            )
+                                          : _panel('Распознанные значения', [
+                                              _values(
+                                                context,
+                                                _fields({
+                                                  for (final e
+                                                      in parsed.entries)
+                                                    if (e.value is! Map)
+                                                      e.key: e.value,
+                                                }),
+                                              ),
+                                              for (final e in parsed.entries)
+                                                if (e.value is Map) ...[
+                                                  Text(
+                                                    _labels[e.key] ?? e.key,
+                                                    style: _strong,
+                                                  ),
+                                                  _values(
+                                                    context,
+                                                    _fields(_map(e.value)),
+                                                  ),
+                                                ],
+                                            ]),
+                                    widget.company
+                                        ? _detailSection(
+                                            context,
+                                            'Исходные значения',
+                                            [
+                                              _detailFields(
+                                                context,
+                                                {
+                                                  for (final e in cells.entries)
+                                                    _text(
+                                                      coordinates[e.key],
+                                                      e.key,
+                                                    ): e.value,
+                                                },
+                                                cellCoords: true,
+                                              ),
+                                            ],
+                                          )
+                                        : _panel('Исходные значения', [
+                                            _values(context, {
+                                              for (final e in cells.entries)
+                                                _text(
+                                                  coordinates[e.key],
+                                                  e.key,
+                                                ): e.value,
+                                            }),
+                                          ]),
                                     for (final field in const {
                                       'links': 'Ссылки',
                                       'comments': 'Комментарии',
@@ -1995,11 +3373,241 @@ class _OriginalRowsState extends ConsumerState<_OriginalRows> {
                                         'Ячейка ${entry.key} из строки ${_map(entry.value)['row']}':
                                             _map(entry.value)['value'],
                                       }),
-                                  ],
-                                ),
-                              ],
-                            );
-                          },
+                                  ];
+                                  final preview = cells.values
+                                      .where((v) => _text(v).isNotEmpty)
+                                      .take(4)
+                                      .join(' · ');
+                                  if (widget.company) {
+                                    final fileName = _text(row['filename']);
+                                    final sheetName = _text(
+                                      row['sheet'],
+                                      'Таблица',
+                                    );
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        if (header)
+                                          Padding(
+                                            padding: EdgeInsets.only(
+                                              top: index == 0 ? 4 : 10,
+                                              bottom: 6,
+                                            ),
+                                            child: Align(
+                                              alignment: AlignmentDirectional
+                                                  .centerStart,
+                                              child: _badge(
+                                                number.isEmpty
+                                                    ? 'Без номера лицензии'
+                                                    : 'Лицензия № $number',
+                                                AppTheme.accent(context),
+                                              ),
+                                            ),
+                                          ),
+                                        Container(
+                                          margin: const EdgeInsets.only(
+                                            bottom: 10,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: cs.onSurface.withAlpha(
+                                              isDark ? 14 : 7,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              12,
+                                            ),
+                                            border: Border.all(
+                                              color: cardBorder,
+                                            ),
+                                          ),
+                                          clipBehavior: Clip.antiAlias,
+                                          child: Theme(
+                                            data: theme.copyWith(
+                                              dividerColor: Colors.transparent,
+                                            ),
+                                            child: ExpansionTile(
+                                              onExpansionChanged: (v) {
+                                                setState(() {
+                                                  if (v) {
+                                                    _expanded.add(index);
+                                                  } else {
+                                                    _expanded.remove(index);
+                                                  }
+                                                });
+                                                _scheduleScrollSync();
+                                              },
+                                              tilePadding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 12,
+                                                    vertical: 4,
+                                                  ),
+                                              childrenPadding:
+                                                  const EdgeInsets.fromLTRB(
+                                                    10,
+                                                    0,
+                                                    10,
+                                                    10,
+                                                  ),
+                                              expandedCrossAxisAlignment:
+                                                  CrossAxisAlignment.stretch,
+                                              title: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  if (fileName.isNotEmpty) ...[
+                                                    Row(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Padding(
+                                                          padding:
+                                                              const EdgeInsets.only(
+                                                                top: 2,
+                                                              ),
+                                                          child: Icon(
+                                                            Icons
+                                                                .description_outlined,
+                                                            size: 14,
+                                                            color: accent,
+                                                          ),
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 5,
+                                                        ),
+                                                        Expanded(
+                                                          child: Text(
+                                                            fileName,
+                                                            style: TextStyle(
+                                                              fontSize: 12.5,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w500,
+                                                              height: 1.3,
+                                                              color: metaInk,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                    const SizedBox(height: 5),
+                                                  ],
+                                                  Wrap(
+                                                    spacing: 6,
+                                                    runSpacing: 4,
+                                                    crossAxisAlignment:
+                                                        WrapCrossAlignment
+                                                            .center,
+                                                    children: [
+                                                      Text(
+                                                        sheetName,
+                                                        style: TextStyle(
+                                                          fontSize: 14.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          height: 1.25,
+                                                          color: cs.onSurface,
+                                                        ),
+                                                      ),
+                                                      Container(
+                                                        padding:
+                                                            const EdgeInsets.symmetric(
+                                                              horizontal: 7,
+                                                              vertical: 2,
+                                                            ),
+                                                        decoration: BoxDecoration(
+                                                          color: badgeBg,
+                                                          borderRadius:
+                                                              BorderRadius.circular(
+                                                                6,
+                                                              ),
+                                                        ),
+                                                        child: Text(
+                                                          'строка ${row['row']}',
+                                                          style: TextStyle(
+                                                            fontSize: 12.5,
+                                                            fontWeight:
+                                                                FontWeight.w600,
+                                                            height: 1.2,
+                                                            color: cs.onSurface,
+                                                            fontFeatures: const [
+                                                              FontFeature.tabularFigures(),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      if (row['skipped'] ==
+                                                          true)
+                                                        _badge(
+                                                          'Пропущена',
+                                                          AppTheme.orange(
+                                                            context,
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ],
+                                              ),
+                                              subtitle: preview.isEmpty
+                                                  ? null
+                                                  : Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            top: 4,
+                                                          ),
+                                                      child: Text(
+                                                        preview,
+                                                        maxLines: 2,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          fontSize: 13,
+                                                          fontWeight:
+                                                              FontWeight.w400,
+                                                          height: 1.32,
+                                                          color: metaInk,
+                                                        ),
+                                                      ),
+                                                    ),
+                                              children: expandedChildren,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  }
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (header) ...[
+                                        _gap,
+                                        _badge(
+                                          number.isEmpty
+                                              ? 'Без номера лицензии'
+                                              : 'Лицензия № $number',
+                                          AppTheme.accent(context),
+                                        ),
+                                      ],
+                                      ExpansionTile(
+                                        tilePadding: EdgeInsets.zero,
+                                        title: Text(
+                                          '${_text(row['sheet'], 'Таблица')} · строка ${row['row']}${row['skipped'] == true ? ' · Пропущена' : ''}',
+                                          style: _strong,
+                                        ),
+                                        subtitle: Text(
+                                          preview,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        children: expandedChildren,
+                                      ),
+                                    ],
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
                         ),
                 ),
               ],

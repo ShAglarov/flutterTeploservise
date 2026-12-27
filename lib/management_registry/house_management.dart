@@ -13,18 +13,34 @@ import 'registry_service.dart';
 String _day(Object? value) =>
     (value ?? '').toString().split('T').first.split('-').reversed.join('.');
 
-class HouseManagement extends ConsumerWidget {
-  const HouseManagement(this.location, {super.key, this.sourceOnly = false});
+class HouseManagement extends ConsumerStatefulWidget {
+  const HouseManagement(this.location, {super.key, this.collapsible = true, this.sourceOnly = false});
   final SavedLocationResponse location;
+  final bool collapsible;
   final bool sourceOnly;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HouseManagement> createState() => _HouseManagementState();
+}
+
+class _HouseManagementState extends ConsumerState<HouseManagement> {
+  static const _duration = Duration(milliseconds: 180);
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(HouseManagement oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.location.id != widget.location.id) _expanded = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final location = widget.location;
     final colors = Theme.of(context).colorScheme;
     final permissions = ref.watch(permissionStateProvider);
     final allowed = readsRegistryMap(permissions);
     final map = allowed ? ref.watch(registryMapProvider) : null;
-    final snapshot = sourceOnly ? map?.sources : map;
+    final snapshot = widget.sourceOnly ? map?.sources : map;
     final original = snapshot?.byLocation[location.id];
     final source = snapshot?.assignmentSource(location);
     final item = source == null
@@ -79,6 +95,8 @@ class HouseManagement extends ConsumerWidget {
         gis?['gis_placement_original']?['gis_only_association'] == true;
     final association = fromGis && gis?['gis_only_association'] == true;
     final simple = placementCard && (association || archivedAssociation);
+    final reviewedHouse = RegistryGisCard.reviewedHouseId(gis);
+    final offerLink = hid == null && !association && reviewedHouse == null;
     final unconfirmed = registryGisUnconfirmed(gis);
     final matched = RegistryGisCard.addressOnly(gis) || unconfirmed;
     final conflict =
@@ -129,6 +147,18 @@ class HouseManagement extends ConsumerWidget {
     if (name.isNotEmpty && note.startsWith('$name. ')) {
       note = note.substring(name.length + 2);
     }
+    final hasGisCard =
+        gis != null || (snapshot != null && location.gisHouseKind == 'MKD');
+    // Associations already have their own organisation and document sections.
+    final collapsible =
+        widget.collapsible &&
+        allowed &&
+        !simple &&
+        (!offline ||
+            hasGisCard ||
+            note.isNotEmpty ||
+            item?['auto_renew'] == true);
+    final showDetails = !collapsible || _expanded;
     final text = Theme.of(context).textTheme;
     Future<void> open({bool edit = false, int? id}) async {
       await Navigator.of(context).push(
@@ -153,14 +183,17 @@ class HouseManagement extends ConsumerWidget {
       }
     }
 
-    return DecoratedBox(
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
       decoration: BoxDecoration(
         color: colors.surfaceContainerLow,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: colors.outlineVariant),
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      child: AnimatedSize(
+        alignment: Alignment.topCenter,
+        duration: _duration,
+        curve: Curves.easeOutCubic,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -212,6 +245,26 @@ class HouseManagement extends ConsumerWidget {
                       );
                     },
                   ),
+                if (collapsible)
+                  Semantics(
+                    expanded: _expanded,
+                    child: IconButton(
+                      key: const Key('house-management-toggle'),
+                      tooltip: _expanded
+                          ? 'Скрыть подробности управления'
+                          : 'Показать подробности управления',
+                      onPressed: () => setState(() => _expanded = !_expanded),
+                      icon: AnimatedRotation(
+                        turns: _expanded ? 0.5 : 0,
+                        duration: _duration,
+                        curve: Curves.easeOutCubic,
+                        child: Icon(
+                          Icons.expand_more_rounded,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
             if (source != null)
@@ -222,7 +275,12 @@ class HouseManagement extends ConsumerWidget {
                   style: text.bodyMedium,
                 ),
               ),
-            if (fromGis && !association && !matched && !conflict)
+            if (showDetails &&
+                fromGis &&
+                !association &&
+                reviewedHouse == null &&
+                !matched &&
+                !conflict)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
@@ -234,20 +292,20 @@ class HouseManagement extends ConsumerWidget {
                   style: text.bodyMedium,
                 ),
               )
-            else if (!simple &&
-                !association &&
+            else if (showDetails &&
+                !simple &&
+                offerLink &&
                 !matched &&
                 (!conflict || gis == null) &&
                 allowed &&
                 snapshot != null &&
-                snapshot.revision > 0 &&
-                hid == null)
+                snapshot.revision > 0)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(reason, style: text.bodyMedium),
               ),
-            if (gis != null ||
-                (snapshot != null && location.gisHouseKind == 'MKD')) ...[
+            if (hasGisCard &&
+                (showDetails || placementCard || gis == null)) ...[
               const SizedBox(height: 10),
               RegistryGisCard(
                 gis:
@@ -263,6 +321,7 @@ class HouseManagement extends ConsumerWidget {
                           : 'Нет исходных сведений ГИС ЖКХ.',
                     },
                 onMap: true,
+                showComparison: showDetails,
                 editLocationId: canEditGis && source == null
                     ? location.id
                     : null,
@@ -288,14 +347,19 @@ class HouseManagement extends ConsumerWidget {
                   ),
                 ],
               ),
-            if (note.isNotEmpty && !simple && !association && !unconfirmed)
+            if (showDetails &&
+                note.isNotEmpty &&
+                !simple &&
+                !association &&
+                !unconfirmed)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(note, style: text.bodyMedium),
               ),
             // The server's note already contains the order date and renewal.
             // Keep the structured fallback for a partial or older map snapshot.
-            if (item?['auto_renew'] == true &&
+            if (showDetails &&
+                item?['auto_renew'] == true &&
                 (note.isEmpty || item?['contract_end'] == null))
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -326,11 +390,11 @@ class HouseManagement extends ConsumerWidget {
                   ),
                 ),
               ),
-            if (!simple &&
+            if (showDetails &&
+                !simple &&
                 canAssign &&
-                hid == null &&
+                offerLink &&
                 !canLink &&
-                !association &&
                 !conflict)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -339,7 +403,7 @@ class HouseManagement extends ConsumerWidget {
                   style: text.bodySmall,
                 ),
               ),
-            if (allowed && !offline) ...[
+            if (showDetails && allowed && !offline) ...[
               if (simple)
                 ExpansionTile(
                   title: Text(
@@ -378,7 +442,7 @@ class HouseManagement extends ConsumerWidget {
                 Wrap(
                   spacing: 8,
                   children: [
-                    if (canLink && hid == null && !association)
+                    if (canLink && offerLink)
                       FilledButton.tonalIcon(
                         onPressed: () => link(),
                         icon: const Icon(Icons.link_rounded, size: 18),
@@ -387,9 +451,11 @@ class HouseManagement extends ConsumerWidget {
                         ),
                       ),
                     TextButton(
-                      onPressed: () => open(),
+                      onPressed: () => open(id: reviewedHouse),
                       child: Text(
-                        hid != null
+                        reviewedHouse != null
+                            ? 'Открыть дом в реестре'
+                            : hid != null
                             ? 'Основание и история'
                             : canAssign && !canLink
                             ? 'Найти дом в реестре'
@@ -407,7 +473,11 @@ class HouseManagement extends ConsumerWidget {
                         ),
                         child: const Text('Карточка УО'),
                       ),
-                    if (!conflict && hid == null && canAssign && canLink)
+                    if (!conflict &&
+                        hid == null &&
+                        reviewedHouse == null &&
+                        canAssign &&
+                        canLink)
                       TextButton(
                         onPressed: () => link(assign: true),
                         child: Text(
@@ -428,14 +498,12 @@ class HouseManagement extends ConsumerWidget {
                               : 'Изменить управление',
                         ),
                       ),
-                    if (canLink && hid != null && !registryGisPossible(gis))
+                    if (canLink &&
+                        (hid != null || reviewedHouse != null) &&
+                        !registryGisPossible(gis))
                       TextButton(
                         onPressed: () => link(),
-                        child: Text(
-                          gis?['same_house_confirmed'] == true
-                              ? 'Проверить или снять связь'
-                              : 'Проверить привязку',
-                        ),
+                        child: Text(RegistryGisCard.linkAction(gis)),
                       ),
                   ],
                 ),

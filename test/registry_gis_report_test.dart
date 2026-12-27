@@ -310,6 +310,84 @@ void main() {
     expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
     expect(api.requests, hasLength(1));
   });
+  testWidgets(
+    'Отчёт не предлагает повторно проверять связь после подтверждения УК',
+    (t) async {
+      await launch(t, [
+        {
+          ...house(2, bases[2], 'match'),
+          'link_status': 'matched',
+          'registry_status': 'confirmed',
+          'candidate_house_id': 102,
+          'candidate_location_id': 77,
+        },
+      ], update: true);
+      await tap(t, find.byKey(const Key('gis-toggle-houses')));
+      expect(find.text('Изменить привязку'), findsOneWidget);
+      expect(find.text('Проверить привязку'), findsNothing);
+      expect(find.text('Нужно проверить привязку'), findsNothing);
+      expect(find.text('Похожий адрес в реестре'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Совпадение ОГРН с проверенной карточкой не создаёт задачу или назначение',
+    (t) async {
+      const company = 'ООО УК "СТАНДАРТ СЕРВИС"';
+      const reason = 'Та же УК подтверждена в карточке ГИС № oPE03155.';
+      const rows = <RegistryData>[
+        {
+          'location_id': 42,
+          'address': 'Махачкала, ул. Красноярская, 29',
+          'gis_number': 'Mpp03319',
+          'gis_source': 'export',
+          'gis_company_name': company,
+          'gis_ogrn': '1190571004800',
+          'link_status': 'unmatched',
+          'status': 'unchecked',
+          'company_review': {'gis_number': 'oPE03155', 'house_id': 11},
+          'reason': reason,
+        },
+      ];
+      final view = GisReportSelection(rows);
+      expect(view.shown, 1);
+      expect(view.linked, 0);
+      expect(view.confirmed, 0);
+      expect(view.counts['match'], 0);
+      expect(view.counts['unchecked'], 1);
+      final csv = utf8.decode(
+        registryGisCsv((rows: rows, date: '2026-12-27', revision: 6)),
+      );
+      expect(csv, contains('ОГРН совпадает с реестром'));
+      expect(csv, contains(reason));
+      expect(csv, isNot(contains('Сначала сопоставьте')));
+      for (final filter in ['needs_link', 'unconfirmed', 'needs_assignment']) {
+        expect(view.workCounts[filter], 0);
+        expect(GisReportSelection(rows, status: filter).shown, 0);
+      }
+      await launch(t, rows, update: true);
+      await tap(t, find.byKey(const Key('gis-toggle-houses')));
+      final card = find.byKey(const Key('gis-location-42'));
+      expect(
+        find.descendant(of: card, matching: find.text(company)),
+        findsOneWidget,
+      );
+      expect(find.text('ОГРН 1190571004800'), findsOneWidget);
+      expect(find.text('ОГРН совпадает с реестром'), findsOneWidget);
+      expect(find.text(reason), findsOneWidget);
+      expect(find.text('Похожий адрес в реестре'), findsNothing);
+      expect(find.text('Нужно проверить привязку'), findsNothing);
+      expect(find.text('Проверить привязку'), findsNothing);
+      expect(find.text('Сопоставить дом'), findsNothing);
+      expect(find.textContaining('Сначала сопоставьте'), findsNothing);
+      expect(find.text('По документам'), findsNothing);
+      expect(find.text('Размещен в ГИС ЖКХ'), findsNothing);
+      expect(find.text('УО совпадает с ГИС ЖКХ'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('Отчёт отличает сопоставленный адрес без назначения от конфликта', (
     t,
   ) async {

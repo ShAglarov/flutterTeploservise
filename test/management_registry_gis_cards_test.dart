@@ -6,13 +6,14 @@ import 'package:teploservice_flutter/management_registry/house_management.dart';
 import 'package:teploservice_flutter/management_registry/map_registry.dart';
 import 'package:teploservice_flutter/management_registry/registry_map_filter.dart';
 import 'package:teploservice_flutter/management_registry/registry_service.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
 import 'management_registry_screen_test.dart' as fixture;
 import 'offline/fake_adapter.dart';
-import 'registry_map_test.dart' show house;
+import 'registry_map_test.dart' show expandHouseManagement, house;
 
 const _flag = 'не размещен в ГИС ЖКХ';
 const _gis = 'УК «Мир»';
@@ -39,6 +40,8 @@ Future<RegistryMapSnapshot> _card(
   String? note,
   String basis = 'competition',
   bool offline = false,
+  bool expand = true,
+  Widget? management,
 }) async {
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = const Size(320, 680);
@@ -75,18 +78,62 @@ Future<RegistryMapSnapshot> _card(
         home: Scaffold(
           body: MediaQuery(
             data: MediaQueryData(textScaler: TextScaler.linear(1.35)),
-            child: SingleChildScrollView(child: HouseManagement(house)),
+            child: SingleChildScrollView(
+              child: management ?? HouseManagement(house),
+            ),
           ),
         ),
       ),
     ),
   );
   await t.pumpAndSettle();
+  if (expand) await expandHouseManagement(t);
   expect(t.takeException(), isNull);
   return snapshot;
 }
 
 void main() {
+  testWidgets('Сверка остаётся открытой только для текущего дома', (t) async {
+    final selected = ValueNotifier(house);
+    addTearDown(selected.dispose);
+    await _card(
+      t,
+      {'status': 'match'},
+      management: ValueListenableBuilder(
+        valueListenable: selected,
+        builder: (_, location, _) => HouseManagement(location),
+      ),
+    );
+    expect(find.text('УО совпадает с ГИС ЖКХ'), findsOneWidget);
+    selected.value = SavedLocationResponse.fromJson({
+      ...house.toJson(),
+      'name': 'Мира, 19а',
+    });
+    await t.pumpAndSettle();
+    expect(find.text('УО совпадает с ГИС ЖКХ'), findsOneWidget);
+    selected.value = SavedLocationResponse.fromJson({
+      ...house.toJson(),
+      'id': house.id + 1,
+    });
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Показать подробности управления'), findsOneWidget);
+    expect(find.text('Связать с домом'), findsNothing);
+    await expandHouseManagement(t);
+    expect(find.text('Связать с домом'), findsOneWidget);
+  });
+
+  testWidgets('В форме редактирования действия видны сразу', (t) async {
+    await _card(
+      t,
+      {'status': 'match'},
+      expand: false,
+      management: HouseManagement(house, collapsible: false),
+    );
+    expect(find.byKey(const Key('house-management-toggle')), findsNothing);
+    expect(find.text('УО совпадает с ГИС ЖКХ'), findsOneWidget);
+    expect(find.text('Изменить привязку'), findsOneWidget);
+  });
+
   testWidgets(
     'УК в другой записи ГИС видна на карте и в реестре до подтверждения',
     (t) async {
@@ -303,7 +350,72 @@ void main() {
     },
   );
 
-  testWidgets('При конфликте карта предлагает проверить привязку', (t) async {
+  testWidgets(
+    'Карта не предлагает повторную проверку подтверждённого дома и УК',
+    (t) async {
+      await _card(t, {
+        'location_id': house.id,
+        'house_id': 11,
+        'link_status': 'matched',
+        'registry_status': 'confirmed',
+        'status': 'match',
+        'gis_company_name': _expected,
+        'candidate_house_id': 11,
+        'candidate_location_id': 77,
+      });
+      expect(find.text('УО совпадает с ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('Изменить привязку'), findsOneWidget);
+      expect(find.text('Проверить привязку'), findsNothing);
+      expect(find.text('Нужно проверить привязку'), findsNothing);
+      expect(find.text('Похожий адрес в реестре'), findsNothing);
+      expect(find.textContaining('назначение не подтверждено'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Карта показывает совпадение ОГРН без переноса назначения с другой карточки',
+    (t) async {
+      const reason = 'Та же УК подтверждена в карточке ГИС № oPE03155.';
+      const company = 'ООО УК "СТАНДАРТ СЕРВИС"';
+      final snapshot = await _card(
+        t,
+        {
+          'location_id': house.id,
+          'gis_number': 'Mpp03319',
+          'gis_source': 'export',
+          'gis_company_name': company,
+          'gis_ogrn': '1190571004800',
+          'link_status': 'unmatched',
+          'status': 'unchecked',
+          'company_review': {'gis_number': 'oPE03155', 'house_id': 11},
+          'reason': reason,
+        },
+        linked: false,
+        assigned: false,
+      );
+      expect(snapshot.company(house), isNull);
+      expect(snapshot.gisCompanyFallback(house), company);
+      expect(snapshot.gisUnconfirmed(house.id), isFalse);
+      expect(find.text('ОГРН совпадает с реестром'), findsOneWidget);
+      expect(find.text(reason), findsOneWidget);
+      expect(find.text(company), findsOneWidget);
+      expect(find.text('ОГРН в ГИС ЖКХ — 1190571004800'), findsOneWidget);
+      expect(find.text('Открыть дом в реестре'), findsOneWidget);
+      expect(find.text('Настройки связи'), findsOneWidget);
+      expect(find.text('Уточнить УК в ГИС'), findsNothing);
+      expect(find.text('Похожий адрес в реестре'), findsNothing);
+      expect(find.text('Нужно проверить привязку'), findsNothing);
+      expect(find.text('Проверить привязку'), findsNothing);
+      expect(find.text('Связать с домом'), findsNothing);
+      expect(find.textContaining('не подтверждено'), findsNothing);
+      expect(find.text('Размещен в ГИС ЖКХ'), findsNothing);
+      expect(find.text('УО совпадает с ГИС ЖКХ'), findsNothing);
+    },
+  );
+
+  testWidgets('Стрелка раскрывает и скрывает сверку и действия по дому', (
+    t,
+  ) async {
     const reason = 'Коды ФИАС дома различаются.';
     await _card(
       t,
@@ -311,6 +423,9 @@ void main() {
         'status': 'unchecked',
         'gis_source': 'export',
         'gis_company_name': _gis,
+        'gis_placement': 'placed',
+        'gis_placement_source': 'export',
+        'gis_ogrn': '1190571004800',
         'link_status': 'conflict',
         'reason': reason,
         'candidate_house_id': 11,
@@ -323,7 +438,31 @@ void main() {
       },
       linked: false,
       assigned: false,
+      expand: false,
     );
+    void expectSummary() {
+      expect(find.text(_gis), findsOneWidget);
+      expect(find.byTooltip('Скопировать название УК'), findsOneWidget);
+      expect(find.text('Дом размещён в ГИС ЖКХ'), findsOneWidget);
+      expect(find.byTooltip('Показать подробности управления'), findsOneWidget);
+      expect(find.text('Нужно проверить привязку'), findsNothing);
+      expect(find.text(reason), findsNothing);
+      expect(find.text('Похожий адрес в реестре'), findsNothing);
+      expect(find.textContaining('1190571004800'), findsNothing);
+      expect(find.text('Уточнить УК в ГИС'), findsNothing);
+      expect(find.text(_report), findsNothing);
+      expect(find.text('Проверить привязку'), findsNothing);
+      expect(find.text('Открыть реестр'), findsNothing);
+    }
+
+    expectSummary();
+    final size = t.getSize(find.byType(HouseManagement));
+    await expandHouseManagement(t);
+    expect(find.text('Нужно проверить привязку'), findsOneWidget);
+    expect(find.textContaining('1190571004800'), findsOneWidget);
+    expect(find.text('Уточнить УК в ГИС'), findsOneWidget);
+    expect(find.text(_report), findsOneWidget);
+    expect(find.text('Открыть реестр'), findsOneWidget);
     expect(find.text(reason), findsOneWidget);
     expect(find.text(_gis), findsOneWidget);
     expect(find.text('Проверить привязку'), findsOneWidget);
@@ -336,6 +475,11 @@ void main() {
     expect(find.text('Связать с домом'), findsNothing);
     expect(find.textContaining('Свяжите дом'), findsNothing);
     expect(find.text(_flag), findsNothing);
+    await t.tap(find.byTooltip('Скрыть подробности управления'));
+    await t.pumpAndSettle();
+    expectSummary();
+    expect(t.getSize(find.byType(HouseManagement)), size);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('ТСН из ГИС не требует лицензии или обязательной привязки', (

@@ -72,6 +72,17 @@ final house = SavedLocationResponse.fromJson({
   'management_company_name': 'Старая УК',
 });
 
+Future<void> expandHouseManagement(WidgetTester tester) async {
+  final expanded = find.byTooltip('Скрыть подробности управления');
+  if (expanded.evaluate().isNotEmpty) return;
+  final toggle = find.byKey(const Key('house-management-toggle'));
+  await tester.ensureVisible(toggle);
+  await tester.pumpAndSettle();
+  await tester.tap(toggle);
+  await tester.pumpAndSettle();
+  expect(expanded, findsOneWidget);
+}
+
 RegistryData _response(String status, {String company = 'УК Пример'}) => {
   'cursor': status,
   'date': '2026-12-26',
@@ -136,6 +147,7 @@ void main() {
         expect(find.text('Только в моей организации'), findsOneWidget);
         expect(find.text('УК Пример'), findsOneWidget);
         expect(find.text('Старая УК'), findsNothing);
+        await expandHouseManagement(tester);
         expect(
           find.textContaining('Дом находится в реестре лицензий'),
           findsOneWidget,
@@ -269,6 +281,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await expandHouseManagement(tester);
       expect(find.text('В ГИС указана другая УК'), findsOneWidget);
       expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
       expect(

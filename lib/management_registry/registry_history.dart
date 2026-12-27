@@ -83,78 +83,152 @@ class _RevisionHistoryState extends State<_RevisionHistory> {
   static const limit = 25;
   int? earlier, later;
   @override
-  Widget build(
-    BuildContext context,
-  ) => _tableDialog(context, 'История версий', [
-    Expanded(
-      child: _Load(
-        request: registryRequest('/releases', {
-          'limit': limit,
-          'offset': offset,
-        }),
-        builder: (data) {
-          final rows = _items(data['items']);
-          final total = _integer(data['total']) ?? rows.length;
-          if (rows.isEmpty) {
-            return _empty(
-              'Выпусков пока нет',
-              'После первой публикации здесь появится история реестра.',
-            );
-          }
-          final latest = _integer(rows.first['revision'])!;
-          final after = later ?? latest;
-          final before = earlier ?? after - 1;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              FilledButton(
-                onPressed: () => _dialog<void>(
-                  context,
-                  _VersionDiff(before: before, after: after),
-                ),
-                child: Text('Сравнить версии $before и $after'),
+  Widget build(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    final compact = MediaQuery.sizeOf(context).width < 420 * scale;
+    final hPad = compact ? 14.0 : 18.0;
+    final cs = Theme.of(context).colorScheme;
+    final hintStyle = TextStyle(
+      color: Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.25),
+      fontSize: 13,
+      height: 1.4,
+    );
+    return Dialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 16,
+        vertical: compact ? 14 : 18,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: 760,
+        height: 740,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                hPad,
+                compact ? 8 : 10,
+                compact ? 6 : 10,
+                compact ? 6 : 8,
               ),
-              _Pager(
-                total: total,
-                offset: offset,
-                limit: limit,
-                onPage: (next) => setState(() {
-                  earlier = before;
-                  later = after;
-                  offset = next;
-                }),
-              ),
-              Expanded(
-                child: ListView(
-                  key: ValueKey(offset),
-                  children: [
-                    Text(
-                      'Выберите «Было» и «Стало» у нужных выпусков. Версия 0 — пустой реестр.',
-                      style: _muted(context),
-                    ),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                        onPressed: before == 0
-                            ? null
-                            : () => setState(() {
-                                earlier = 0;
-                                later = after;
-                              }),
-                        child: const Text('Сравнить с версией 0'),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'История версий',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    for (final row in rows)
-                      _release(context, row, before, after),
-                  ],
-                ),
+                  ),
+                  const CloseButton(),
+                ],
               ),
-            ],
-          );
-        },
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: _Load(
+                request: registryRequest('/releases', {
+                  'limit': limit,
+                  'offset': offset,
+                }),
+                builder: (data) {
+                  final rows = _items(data['items']);
+                  final total = _integer(data['total']) ?? rows.length;
+                  if (rows.isEmpty) {
+                    return _empty(
+                      'Выпусков пока нет',
+                      'После первой публикации здесь появится история реестра.',
+                    );
+                  }
+                  final latest = _integer(rows.first['revision'])!;
+                  final after = later ?? latest;
+                  final before = earlier ?? after - 1;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 2),
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 42),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () => _dialog<void>(
+                            context,
+                            _VersionDiff(before: before, after: after),
+                          ),
+                          child: Text('Сравнить версии $before и $after'),
+                        ),
+                      ),
+                      Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 2 : 6,
+                        ),
+                        child: _Pager(
+                          total: total,
+                          offset: offset,
+                          limit: limit,
+                          onPage: (next) => setState(() {
+                            earlier = before;
+                            later = after;
+                            offset = next;
+                          }),
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Expanded(
+                        child: _DialogScrollArea(
+                          key: ValueKey(offset),
+                          padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                'Выберите «Было» и «Стало» у нужных выпусков. Версия 0 — пустой реестр.',
+                                style: hintStyle,
+                              ),
+                              const SizedBox(height: 2),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: TextButton(
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(0, 40),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 6,
+                                    ),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: before == 0
+                                      ? null
+                                      : () => setState(() {
+                                          earlier = 0;
+                                          later = after;
+                                        }),
+                                  child: const Text('Сравнить с версией 0'),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              for (final row in rows)
+                                _release(context, row, before, after),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
-  ]);
+    );
+  }
 
   Widget _release(
     BuildContext context,
@@ -164,11 +238,49 @@ class _RevisionHistoryState extends State<_RevisionHistory> {
   ) {
     final number = row['revision'] as int;
     final stats = _map(row['stats']);
-    final selected = number == before || number == after;
+    final isBefore = number == before;
+    final isAfter = number == after;
+    final beforeDisabled = number >= after;
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final afterAccent = isDark
+        ? const Color(0xFF0A74E8)
+        : const Color(0xFF0066D6);
+    final beforeAccent = isDark
+        ? const Color(0xFF734AE8)
+        : const Color(0xFF6236CC);
+    final cardColor = isAfter
+        ? afterAccent.withAlpha(isDark ? 36 : 20)
+        : isBefore
+        ? beforeAccent.withAlpha(isDark ? 36 : 20)
+        : cs.onSurface.withAlpha(isDark ? 12 : 7);
+    final cardBorder = isAfter
+        ? afterAccent.withAlpha(isDark ? 200 : 165)
+        : isBefore
+        ? beforeAccent.withAlpha(isDark ? 200 : 165)
+        : isDark
+        ? Colors.white.withAlpha(28)
+        : Colors.black.withAlpha(22);
+    final metaStyle = TextStyle(
+      color: Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.22),
+      fontSize: 13,
+      height: 1.4,
+    );
+    final baseLabel =
+        Theme.of(context).textTheme.labelLarge ?? const TextStyle(fontSize: 14);
+    final unselectedBg = isDark ? const Color(0xFF222B40) : Colors.white;
+    final unselectedBorder = isDark
+        ? Colors.white.withAlpha(82)
+        : Colors.black.withAlpha(70);
+    final disabledBorder = isDark
+        ? Colors.white.withAlpha(42)
+        : Colors.black.withAlpha(42);
+    final disabledText = cs.onSurface.withAlpha(isDark ? 128 : 125);
     final description = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('Версия $number · ${_source(row['source'])}', style: _strong),
+        const SizedBox(height: 4),
         Text(
           [
             _publicationTime(row['created_at']),
@@ -177,7 +289,7 @@ class _RevisionHistoryState extends State<_RevisionHistory> {
               if (e.value is num && e.value > 0 && _labels.containsKey(e.key))
                 '${_labels[e.key]} · ${e.value}',
           ].where((s) => s.isNotEmpty).join(' · '),
-          style: _muted(context),
+          style: metaStyle,
         ),
         if (const {'merge', 'house_merge', 'archive'}.contains(row['source']))
           Consumer(
@@ -219,13 +331,39 @@ class _RevisionHistoryState extends State<_RevisionHistory> {
       ],
     );
     final actions = Wrap(
-      spacing: 6,
+      spacing: 8,
+      runSpacing: 6,
       children: [
         ChoiceChip(
           key: ValueKey('before-$number'),
-          label: Text('Было', style: Theme.of(context).textTheme.labelLarge),
-          selected: number == before,
-          onSelected: number >= after
+          showCheckmark: true,
+          checkmarkColor: Colors.white,
+          selectedColor: beforeAccent,
+          backgroundColor: unselectedBg,
+          disabledColor: Colors.transparent,
+          side: BorderSide(
+            color: isBefore
+                ? beforeAccent
+                : beforeDisabled
+                ? disabledBorder
+                : unselectedBorder,
+            width: isBefore ? 1.2 : 1,
+          ),
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          label: Text(
+            'Было',
+            style: baseLabel.copyWith(
+              color: isBefore
+                  ? Colors.white
+                  : beforeDisabled
+                  ? disabledText
+                  : cs.onSurface,
+              fontWeight: isBefore ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+          selected: isBefore,
+          onSelected: beforeDisabled
               ? null
               : (_) => setState(() {
                   earlier = number;
@@ -234,8 +372,24 @@ class _RevisionHistoryState extends State<_RevisionHistory> {
         ),
         ChoiceChip(
           key: ValueKey('after-$number'),
-          label: Text('Стало', style: Theme.of(context).textTheme.labelLarge),
-          selected: number == after,
+          showCheckmark: true,
+          checkmarkColor: Colors.white,
+          selectedColor: afterAccent,
+          backgroundColor: unselectedBg,
+          side: BorderSide(
+            color: isAfter ? afterAccent : unselectedBorder,
+            width: isAfter ? 1.2 : 1,
+          ),
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          label: Text(
+            'Стало',
+            style: baseLabel.copyWith(
+              color: isAfter ? Colors.white : cs.onSurface,
+              fontWeight: isAfter ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+          selected: isAfter,
           onSelected: (_) => setState(() {
             later = number;
             earlier = before < number ? before : number - 1;
@@ -244,20 +398,26 @@ class _RevisionHistoryState extends State<_RevisionHistory> {
       ],
     );
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
-        color: selected ? AppTheme.accent(context).withAlpha(16) : null,
+        color: cardColor,
+        border: Border.all(
+          color: cardBorder,
+          width: isBefore || isAfter ? 1.4 : 1,
+        ),
       ),
       child: LayoutBuilder(
         builder: (_, box) => box.maxWidth < 500
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [description, actions],
+                children: [description, const SizedBox(height: 8), actions],
               )
             : Row(
                 children: [
                   Expanded(child: description),
+                  const SizedBox(width: 12),
                   actions,
                 ],
               ),

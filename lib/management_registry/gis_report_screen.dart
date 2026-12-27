@@ -194,6 +194,7 @@ bool _confirmed(RegistryData row) =>
         : row['company_id'] is int && _basisLabels.containsKey(row['basis']));
 
 String _linkLabel(RegistryData row) => switch (row['link_status']) {
+  _ when RegistryGisCard.reviewedHouseId(row) != null => 'Отдельная запись ГИС',
   _ when _gisAssociation(row) && !_linked(row) => 'По адресу из ГИС ЖКХ',
   'manual' => 'Сопоставлен вручную',
   'ambiguous' => 'Несколько похожих адресов',
@@ -205,7 +206,8 @@ String _linkLabel(RegistryData row) => switch (row['link_status']) {
   _ => _linked(row) ? 'Адрес сопоставлен' : 'Адрес не сопоставлен',
 };
 
-String _assignmentLabel(RegistryData row) => _gisAssociation(row)
+String _assignmentLabel(RegistryData row) =>
+    _gisAssociation(row) || RegistryGisCard.reviewedHouseId(row) != null
     ? 'Управление по данным ГИС ЖКХ'
     : registryGisUnconfirmed(row)
     ? 'В реестре нет действующего назначения'
@@ -297,7 +299,10 @@ class GisReportSelection {
       final hasLink = _linked(row), hasDecision = _confirmed(row);
       final association = _gisAssociation(row);
       if (association) associations++;
-      final needsReview = !association && result != gisUnconfirmedStatus;
+      final needsReview =
+          !association &&
+          result != gisUnconfirmedStatus &&
+          RegistryGisCard.reviewedHouseId(row) == null;
       final link = hasLink || !needsReview
           ? null
           : _linkFilters.containsKey(row['link_status'])
@@ -305,6 +310,7 @@ class GisReportSelection {
           : 'unmatched';
       if (link != null) linkCounts[link] = linkCounts[link]! + 1;
       if (hasLink) linked++;
+      if (!hasDecision && needsReview) _unconfirmed++;
       if (hasLink && !hasDecision && needsReview) _needsAssignment++;
       if (hasDecision) confirmed++;
       counts[result] = (counts[result] ?? 0) + 1;
@@ -352,10 +358,9 @@ class GisReportSelection {
   final linkCounts = {for (final key in _linkFilters.keys) key: 0};
   final groups = <GisCompanyGroup>[];
   int total = 0, shown = 0, linked = 0, confirmed = 0;
-  int _needsAssignment = 0, associations = 0, possible = 0;
+  int _needsAssignment = 0, _unconfirmed = 0, associations = 0, possible = 0;
   Map<String, int> get workCounts => {
-    'unconfirmed':
-        total - confirmed - associations - (counts[gisUnconfirmedStatus] ?? 0),
+    'unconfirmed': _unconfirmed,
     'needs_link': linkCounts.values.fold(0, (a, b) => a + b),
     'needs_assignment': _needsAssignment,
   };
@@ -490,6 +495,8 @@ Uint8List registryGisCsv(
           ? _manualAbsenceLabel
           : _gisAssociation(r)
           ? 'По данным ГИС ЖКХ'
+          : RegistryGisCard.reviewedHouseId(r) != null
+          ? RegistryGisCard.reviewLabel
           : registryGisPossible(r)
           ? gisPossibleLabel
           : registryGisUnconfirmed(r)
@@ -1080,6 +1087,11 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
 
   Widget _quickChoices(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final selectedFill = isDark
+        ? const Color(0xFF1A6ED8)
+        : const Color(0xFF0062CC);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1093,19 +1105,41 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             fontWeight: FontWeight.w700,
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 8,
-          runSpacing: 4,
+          runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             for (final item in _localFilters.entries)
-              ChoiceChip(
-                key: Key('gis-quick-${item.key}'),
-                label: Text('${item.value} · ${_localCounts[item.key]}'),
-                selected: _statusFilter == item.key,
-                showCheckmark: false,
-                onSelected: (_) => _quickFilter(item.key),
+              Builder(
+                builder: (context) {
+                  final selected = _statusFilter == item.key;
+                  return ChoiceChip(
+                    key: Key('gis-quick-${item.key}'),
+                    label: Text('${item.value} · ${_localCounts[item.key]}'),
+                    selected: selected,
+                    showCheckmark: true,
+                    checkmarkColor: Colors.white,
+                    selectedColor: selectedFill,
+                    backgroundColor: isDark
+                        ? cs.surfaceContainerHigh
+                        : Colors.white,
+                    side: BorderSide(
+                      color: selected
+                          ? selectedFill
+                          : cs.outlineVariant.withAlpha(isDark ? 175 : 210),
+                      width: selected ? 1.5 : 1,
+                    ),
+                    labelStyle: theme.textTheme.labelLarge?.copyWith(
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: selected ? Colors.white : cs.onSurface,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                    onSelected: (_) => _quickFilter(item.key),
+                  );
+                },
               ),
             if (_quick)
               TextButton.icon(
@@ -1159,6 +1193,11 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
           key: const Key('gis-query'),
           controller: _search,
           hintText: 'Адрес, № ГИС, УК или ИНН',
+          hintColor: Color.lerp(
+            theme.colorScheme.onSurface,
+            theme.colorScheme.onSurfaceVariant,
+            0.4,
+          ),
           onChanged: (_) => _filter(),
         ),
         const SizedBox(height: 6),
@@ -1414,23 +1453,54 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 ),
               ],
               if (!_showUnconfirmed &&
-                  (_selection.possible > 0 || _statusFilter == _possibleFilter))
-                OutlinedButton.icon(
-                  key: const Key('gis-filter-possible_gis_match'),
-                  icon: Icon(
-                    _statusFilter == _possibleFilter
-                        ? Icons.check_circle
-                        : Icons.compare_arrows_rounded,
-                  ),
-                  label: Text(
-                    'УК в другой записи ГИС · ${_selection.possible}',
-                  ),
-                  onPressed: () => _filter(
-                    status: _statusFilter == _possibleFilter
-                        ? 'all'
-                        : _possibleFilter,
-                  ),
+                  (_selection.possible > 0 ||
+                      _statusFilter == _possibleFilter)) ...[
+                const SizedBox(height: 10),
+                Builder(
+                  builder: (context) {
+                    final active = _statusFilter == _possibleFilter;
+                    final accent = AppTheme.accent(context);
+                    final isDark =
+                        Theme.of(context).brightness == Brightness.dark;
+                    final ink = isDark
+                        ? const Color(0xFF9CD1FF)
+                        : const Color(0xFF0055B8);
+                    return Semantics(
+                      selected: active,
+                      child: OutlinedButton.icon(
+                        key: const Key('gis-filter-possible_gis_match'),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: active
+                              ? accent.withAlpha(isDark ? 48 : 26)
+                              : null,
+                          foregroundColor: active ? ink : null,
+                          side: BorderSide(
+                            color: active
+                                ? accent.withAlpha(isDark ? 195 : 170)
+                                : theme.colorScheme.outlineVariant,
+                            width: active ? 1.5 : 1,
+                          ),
+                          textStyle: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: active
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                          ),
+                        ),
+                        icon: Icon(
+                          active
+                              ? Icons.check_circle
+                              : Icons.compare_arrows_rounded,
+                        ),
+                        label: Text(
+                          'УК в другой записи ГИС · ${_selection.possible}',
+                        ),
+                        onPressed: () =>
+                            _filter(status: active ? 'all' : _possibleFilter),
+                      ),
+                    );
+                  },
                 ),
+              ],
               const SizedBox(height: 10),
               if (!_showUnconfirmed)
                 Text(
@@ -1440,7 +1510,12 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                       ? 'Сверка невозможна без адреса, подтверждённой УО или данных ГИС. Откройте дом, чтобы узнать причину.'
                       : 'Сравниваем организации по документам и в ГИС ЖКХ. Дом может быть размещён, даже если УК не указана или отличается.',
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                    fontSize: 13,
+                    color: Color.lerp(
+                      theme.colorScheme.onSurface,
+                      theme.colorScheme.onSurfaceVariant,
+                      0.22,
+                    ),
                     height: 1.4,
                   ),
                 ),
@@ -1449,24 +1524,63 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                   (_selection.associations > 0 ||
                       _statusFilter == 'gis_association')) ...[
                 const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  key: const Key('gis-filter-gis_association'),
-                  icon: Icon(
-                    _statusFilter == 'gis_association'
-                        ? Icons.check_circle
-                        : Icons.groups_outlined,
-                  ),
-                  label: Text('$_associations · ${_selection.associations}'),
-                  onPressed: () => _filter(
-                    status: _statusFilter == 'gis_association'
-                        ? 'all'
-                        : 'gis_association',
-                  ),
+                Builder(
+                  builder: (context) {
+                    final active = _statusFilter == 'gis_association';
+                    final accent = AppTheme.accent(context);
+                    final isDark =
+                        Theme.of(context).brightness == Brightness.dark;
+                    final ink = isDark
+                        ? const Color(0xFF9CD1FF)
+                        : const Color(0xFF0055B8);
+                    return Semantics(
+                      selected: active,
+                      child: OutlinedButton.icon(
+                        key: const Key('gis-filter-gis_association'),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: active
+                              ? accent.withAlpha(isDark ? 48 : 26)
+                              : null,
+                          foregroundColor: active ? ink : null,
+                          side: BorderSide(
+                            color: active
+                                ? accent.withAlpha(isDark ? 195 : 170)
+                                : theme.colorScheme.outlineVariant,
+                            width: active ? 1.5 : 1,
+                          ),
+                          textStyle: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: active
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                          ),
+                        ),
+                        icon: Icon(
+                          active ? Icons.check_circle : Icons.groups_outlined,
+                        ),
+                        label: Text(
+                          '$_associations · ${_selection.associations}',
+                        ),
+                        onPressed: () =>
+                            _filter(status: active ? 'all' : 'gis_association'),
+                      ),
+                    );
+                  },
                 ),
                 if (_statusFilter == 'gis_association')
-                  Text(
-                    'Для товариществ и кооперативов сверка с реестром лицензий не требуется. Статус размещения виден в карточке дома.',
-                    style: theme.textTheme.bodySmall,
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      'Для товариществ и кооперативов сверка с реестром лицензий не требуется. Статус размещения виден в карточке дома.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 13,
+                        color: Color.lerp(
+                          theme.colorScheme.onSurface,
+                          theme.colorScheme.onSurfaceVariant,
+                          0.22,
+                        ),
+                        height: 1.4,
+                      ),
+                    ),
                   ),
               ],
               const SizedBox(height: 16),
@@ -1476,6 +1590,11 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                     key: const Key('gis-query'),
                     controller: _search,
                     hintText: 'Адрес, УК или ИНН',
+                    hintColor: Color.lerp(
+                      theme.colorScheme.onSurface,
+                      theme.colorScheme.onSurfaceVariant,
+                      0.45,
+                    ),
                     onChanged: (_) => _filter(),
                   );
                   if (_showUnconfirmed) return search;
@@ -1607,8 +1726,8 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
-          runSpacing: 4,
-          spacing: 10,
+          runSpacing: 8,
+          spacing: 12,
           children: [
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1626,28 +1745,76 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 Text('$selected · МКД в выборке ${_selection.shown}'),
               ],
             ),
-            if (_selection.groups.isNotEmpty)
-              TextButton.icon(
-                key: const Key('gis-toggle-houses'),
-                icon: Icon(allOpen ? Icons.unfold_less : Icons.unfold_more),
-                label: Text(allOpen ? 'Свернуть дома' : 'Показать дома'),
-                onPressed: () => setState(() {
-                  final keys = _selection.groups.map((g) => g.id);
-                  if (allOpen) {
-                    _expanded.removeAll(keys);
-                  } else {
-                    _expanded.addAll(keys);
-                  }
-                }),
-              ),
-            if (widget.canExport)
-              OutlinedButton.icon(
-                key: const Key('gis-export'),
-                onPressed: _exporting || _selection.shown == 0 ? null : _export,
-                icon: const Icon(Icons.download_outlined, size: 19),
-                label: Text(
-                  _exporting ? 'Готовим файл…' : 'Выгрузить выборку в CSV',
-                ),
+            if (_selection.groups.isNotEmpty || widget.canExport)
+              Wrap(
+                spacing: compact ? 6 : 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (_selection.groups.isNotEmpty)
+                    TextButton.icon(
+                      key: const Key('gis-toggle-houses'),
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 6 : 12,
+                          vertical: compact ? 8 : 10,
+                        ),
+                        minimumSize: const Size(0, 40),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: compact
+                            ? const VisualDensity(horizontal: -2)
+                            : null,
+                        textStyle: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: compact ? 13 : 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      icon: Icon(
+                        allOpen ? Icons.unfold_less : Icons.unfold_more,
+                        size: compact ? 16 : 18,
+                      ),
+                      label: Text(allOpen ? 'Свернуть дома' : 'Показать дома'),
+                      onPressed: () => setState(() {
+                        final keys = _selection.groups.map((g) => g.id);
+                        if (allOpen) {
+                          _expanded.removeAll(keys);
+                        } else {
+                          _expanded.addAll(keys);
+                        }
+                      }),
+                    ),
+                  if (widget.canExport)
+                    OutlinedButton.icon(
+                      key: const Key('gis-export'),
+                      style: OutlinedButton.styleFrom(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 9 : 14,
+                          vertical: compact ? 8 : 10,
+                        ),
+                        minimumSize: const Size(0, 40),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: compact
+                            ? const VisualDensity(horizontal: -2)
+                            : null,
+                        textStyle: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: compact ? 13 : 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onPressed: _exporting || _selection.shown == 0
+                          ? null
+                          : _export,
+                      icon: Icon(
+                        Icons.download_outlined,
+                        size: compact ? 16 : 17,
+                      ),
+                      label: Text(
+                        _exporting
+                            ? 'Готовим файл…'
+                            : 'Выгрузить выборку в CSV',
+                      ),
+                    ),
+                ],
               ),
           ],
         ),
@@ -1656,20 +1823,35 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
   }
 
   Widget _metric(BuildContext context, String key, String title) {
-    final color = _color(context, key);
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final semanticColor = _color(context, key);
     final active = _statusFilter == key;
     final count = _selection.counts[key] ?? 0;
+    final mutedZero = count == 0 && !active;
+    final ink = mutedZero
+        ? Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.55)!
+        : key == 'unchecked' && !active
+        ? Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.18)!
+        : semanticColor;
+    final fill = mutedZero
+        ? cs.onSurface.withAlpha(isDark ? 12 : 8)
+        : semanticColor.withAlpha(
+            active ? (isDark ? 42 : 28) : (isDark ? 24 : 14),
+          );
+    final border = active
+        ? semanticColor.withAlpha(isDark ? 200 : 185)
+        : mutedZero
+        ? cs.outlineVariant.withAlpha(isDark ? 80 : 115)
+        : semanticColor.withAlpha(isDark ? 90 : 65);
     return Semantics(
       selected: active,
       button: true,
       child: Material(
-        color: color.withAlpha(active ? 29 : 12),
+        color: fill,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: BorderSide(
-            color: color.withAlpha(active ? 175 : 0),
-            width: 1.4,
-          ),
+          side: BorderSide(color: border, width: active ? 1.5 : 1),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -1692,7 +1874,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                             style: TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 24,
-                              color: color,
+                              color: ink,
                             ),
                           ),
                         ),
@@ -1700,16 +1882,19 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                     ),
                     Icon(
                       active ? Icons.check_circle : _resultIcon(key),
-                      color: color,
+                      color: ink,
                       size: 18,
                     ),
                   ],
                 ),
                 Text(
                   title,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
+                    color: mutedZero
+                        ? Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.35)
+                        : cs.onSurface,
                   ),
                 ),
               ],
@@ -1890,6 +2075,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             row['gis_placement_new_export'] == true =>
       _newExport,
     _ when _manualAbsent(row) => '',
+    _ when RegistryGisCard.reviewedHouseId(row) != null => '',
     _ when registryGisPossible(row) || registryGisRecordLabel(row) != null =>
       '',
     _ when RegistryGisCandidate.available(row) => '',
@@ -1967,6 +2153,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
 
   Widget _house(BuildContext context, RegistryData row) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final status = _status(row);
     final recordLabel = registryGisRecordLabel(row);
     final identified =
@@ -1974,10 +2161,14 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     final pending = recordLabel != null && !identified;
     final tone = pending ? theme.colorScheme.primary : _color(context, status);
     final nextStep = _nextStep(row);
+    final updatedExport =
+        row['manual_updated_export'] == true ||
+        row['gis_placement_new_export'] == true;
     final association = _gisAssociation(row);
     final manualAbsent = _manualAbsent(row);
     final hasPlacement = row.containsKey('gis_placement');
     final addressOnly = !association && RegistryGisCard.addressOnly(row);
+    final reviewedHouse = RegistryGisCard.reviewedHouseId(row);
     final possible = registryGisPossible(row);
     final unconfirmed = registryGisUnconfirmed(row);
     final conflict =
@@ -1989,6 +2180,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     final manual = _manual(row);
     final originalDate = _day(row['gis_original']?['gis_imported_on']);
     final number = _text(row['number']);
+    final gisNumber = !possible && _text(row['gis_number']).isNotEmpty
+        ? '№ ГИС ${_text(row['gis_number'])}'
+        : '';
     final expected = _organization(
       context,
       'По документам',
@@ -2013,23 +2207,37 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       row['gis_company_name'],
       row['gis_inn'],
       row['gis_ogrn'],
-      [
-        if (!possible && _text(row['gis_number']).isNotEmpty)
-          identified
-              ? 'В своей записи № ${row['gis_number']} поле УК пустое'
-              : '№ ГИС ${row['gis_number']}',
-        if (manual) ...[
-          if (date.isNotEmpty) 'Уточнено $date',
-          'В выгрузке${originalDate.isEmpty ? '' : ' от $originalDate'} — ${_originalResult(row)}',
-        ] else if (date.isNotEmpty ||
-            uploaded.isEmpty &&
-                row['gis_source'] != 'none' &&
-                row['location_id'] != null)
-          date.isEmpty ? 'Дата сведений не указана' : 'Сведения на $date',
-        if (!manual && uploaded.isNotEmpty) 'Загружено $uploaded',
-        if (const {'legacy', 'legacy_snapshot'}.contains(row['gis_source']))
-          'По прежней привязке дома',
-      ].join(' · '),
+      manual
+          ? ''
+          : [
+              if (gisNumber.isNotEmpty)
+                identified
+                    ? 'В своей записи № ${row['gis_number']} поле УК пустое'
+                    : gisNumber,
+              if (date.isNotEmpty ||
+                  uploaded.isEmpty &&
+                      row['gis_source'] != 'none' &&
+                      row['location_id'] != null)
+                date.isEmpty ? 'Дата сведений не указана' : 'Сведения на $date',
+              if (uploaded.isNotEmpty) 'Загружено $uploaded',
+              if (const {
+                'legacy',
+                'legacy_snapshot',
+              }.contains(row['gis_source']))
+                'По прежней привязке дома',
+            ].join(' · '),
+      badge: manual ? gisNumber : '',
+      inlineMeta: manual && date.isNotEmpty ? 'Уточнено $date' : '',
+      metaLines: manual
+          ? [
+              'В выгрузке${originalDate.isEmpty ? '' : ' от $originalDate'} — ${_originalResult(row)}',
+              if (const {
+                'legacy',
+                'legacy_snapshot',
+              }.contains(row['gis_source']))
+                'По прежней привязке дома',
+            ]
+          : const [],
       empty: switch (status) {
         'absent' => 'Дом отсутствует в выгрузке',
         _ when _emptyCompany(row) => 'УК не указана',
@@ -2104,6 +2312,8 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                                 ? recordLabel
                                 : _gisAssociation(row)
                                 ? 'По данным ГИС ЖКХ'
+                                : reviewedHouse != null
+                                ? RegistryGisCard.reviewLabel
                                 : possible
                                 ? gisPossibleLabel
                                 : _emptyCompany(row)
@@ -2179,13 +2389,22 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
               !addressOnly &&
               !conflict &&
               !unconfirmed)
-            Text(
-              [
-                _linkLabel(row),
-                if (_linked(row) || _confirmed(row)) _assignmentLabel(row),
-              ].join(' · '),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                [
+                  _linkLabel(row),
+                  if (_linked(row) || _confirmed(row)) _assignmentLabel(row),
+                ].join(' · '),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12.5,
+                  height: 1.35,
+                  color: Color.lerp(
+                    theme.colorScheme.onSurface,
+                    theme.colorScheme.onSurfaceVariant,
+                    0.28,
+                  ),
+                ),
               ),
             ),
           if (!manualAbsent || _confirmed(row)) const Divider(height: 22),
@@ -2193,7 +2412,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             if (_confirmed(row)) expected,
           ] else if (possible) ...[
             expected,
-            RegistryPossibleGisMatch(row),
+            RegistryPossibleGisMatch(row, reportStyle: true),
           ] else if (_gisOnly(row) || addressOnly || conflict || unconfirmed)
             actual
           else
@@ -2214,17 +2433,69 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             ),
           if (nextStep.isNotEmpty) ...[
             const SizedBox(height: 12),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.arrow_forward_rounded, size: 18, color: tone),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(nextStep, style: theme.textTheme.bodyMedium),
+            if (updatedExport)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 9,
                 ),
-              ],
-            ),
+                decoration: BoxDecoration(
+                  color:
+                      (isDark
+                              ? const Color(0xFFFFB74D)
+                              : const Color(0xFFD97706))
+                          .withAlpha(isDark ? 36 : 22),
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color:
+                        (isDark
+                                ? const Color(0xFFFFB74D)
+                                : const Color(0xFFD97706))
+                            .withAlpha(isDark ? 150 : 125),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.warning_amber_rounded,
+                        size: 18,
+                        color: isDark
+                            ? const Color(0xFFFFD180)
+                            : const Color(0xFFB45309),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        nextStep,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.36,
+                          fontWeight: FontWeight.w600,
+                          color: theme.colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.arrow_forward_rounded, size: 18, color: tone),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(nextStep, style: theme.textTheme.bodyMedium),
+                  ),
+                ],
+              ),
           ],
+          SizedBox(height: updatedExport ? 10 : 6),
           Wrap(
             spacing: 8,
             children: [
@@ -2249,9 +2520,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                       ? () => _editGis(row['location_id'] as int)
                       : null,
                   icon: const Icon(Icons.edit_outlined, size: 18),
-                  label: Text(
-                    manual ? 'Изменить уточнение' : 'Уточнить УК в ГИС',
-                  ),
+                  label: Text(RegistryGisCard.companyAction(row)),
                 ),
               if (widget.canLink &&
                   !possible &&
@@ -2265,14 +2534,20 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                   label: Text(
                     _linking == row['location_id']
                         ? 'Открываем…'
-                        : row['same_house_confirmed'] == true
-                        ? 'Проверить или снять связь'
-                        : _linked(row) || conflict
+                        : _linked(row) || reviewedHouse != null
+                        ? RegistryGisCard.linkAction(row)
+                        : conflict
                         ? 'Проверить привязку'
                         : 'Сопоставить дом',
                   ),
                 ),
-              if (!association && row['house_id'] is int)
+              if (reviewedHouse != null)
+                TextButton.icon(
+                  onPressed: () => _openHouse(reviewedHouse),
+                  icon: const Icon(Icons.open_in_new, size: 18),
+                  label: const Text('Открыть дом в реестре'),
+                )
+              else if (!association && row['house_id'] is int)
                 TextButton.icon(
                   key: Key("gis-open-house-${row['house_id']}"),
                   onPressed: () => _openHouse(row['house_id'] as int),
@@ -2312,24 +2587,127 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     Object? ogrn,
     String caption, {
     String empty = 'Не указана',
+    String badge = '',
+    String inlineMeta = '',
+    List<String> metaLines = const [],
   }) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final labelInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.22);
+    final metaInk = Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.22);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           title,
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: labelInk,
+            height: 1.3,
           ),
         ),
+        const SizedBox(height: 3),
         Text(
           _text(name, empty),
-          style: const TextStyle(fontWeight: FontWeight.w600),
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            height: 1.35,
+          ),
         ),
-        if (_text(inn).isNotEmpty) Text('ИНН $inn'),
-        if (_text(ogrn).isNotEmpty) Text('ОГРН $ogrn'),
-        if (caption.isNotEmpty) Text(caption, style: theme.textTheme.bodySmall),
+        if (_text(inn).isNotEmpty)
+          Text(
+            'ИНН $inn',
+            style: const TextStyle(
+              fontSize: 13.5,
+              height: 1.35,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        if (_text(ogrn).isNotEmpty)
+          Text(
+            'ОГРН $ogrn',
+            style: const TextStyle(
+              fontSize: 13.5,
+              height: 1.35,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        if (badge.isNotEmpty || inlineMeta.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (badge.isNotEmpty)
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: cs.onSurface.withAlpha(isDark ? 20 : 12),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: cs.outlineVariant.withAlpha(isDark ? 145 : 190),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        badge,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurface,
+                          height: 1.25,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (inlineMeta.isNotEmpty)
+                  Text(
+                    inlineMeta,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: metaInk,
+                      height: 1.3,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        for (final line in metaLines)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              line,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 12.5,
+                color: metaInk,
+                height: 1.35,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        if (caption.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text(
+              caption,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 12.5,
+                color: metaInk,
+                height: 1.35,
+              ),
+            ),
+          ),
       ],
     );
   }

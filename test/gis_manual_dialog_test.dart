@@ -13,6 +13,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 
 import 'offline/fake_adapter.dart';
+import 'registry_map_test.dart' show expandHouseManagement;
 
 const _root = '/api/v1/management-registry';
 const _route = '$_root/locations/29/gis-manual';
@@ -455,6 +456,7 @@ void main() {
           ),
         );
         await t.pumpAndSettle();
+        await expandHouseManagement(t);
         expect(
           find.text('Уточнено вручную в вашей организации'),
           findsOneWidget,

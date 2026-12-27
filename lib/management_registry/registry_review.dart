@@ -293,6 +293,12 @@ Widget _reviewIntro(BuildContext context) => LayoutBuilder(
         child: Tooltip(
           message: 'Как разбирать',
           child: TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: _accentText(context),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              minimumSize: const Size(0, 40),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             onPressed: () => _reviewHelp(context),
             icon: const Icon(Icons.help_outline_rounded, size: 17),
             label: const Text('Замечания при загрузке'),
@@ -399,32 +405,35 @@ class _ReviewFiltersBar extends StatelessWidget {
                 child: Text(e.value),
               ),
           ],
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: width < 310 ? 1 : 6,
-              vertical: 10,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    abbreviated ?? labels[selected]!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: _accentText(context),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: width < 310 ? 2 : 6,
+                vertical: width < 310 ? 6 : 8,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      abbreviated ?? labels[selected]!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: _accentText(context),
+                      ),
                     ),
                   ),
-                ),
-                Icon(
-                  Icons.expand_more_rounded,
-                  size: 18,
-                  color: _accentText(context),
-                ),
-              ],
+                  Icon(
+                    Icons.expand_more_rounded,
+                    size: 18,
+                    color: _accentText(context),
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -502,6 +511,14 @@ class _ReviewFiltersBar extends StatelessWidget {
                 if (onGroup != null)
                   if (width < 460)
                     IconButton(
+                      constraints: const BoxConstraints(
+                        minWidth: 40,
+                        minHeight: 40,
+                      ),
+                      padding: EdgeInsets.zero,
+                      style: const ButtonStyle(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                       tooltip: selecting
                           ? 'Отменить выбор'
                           : 'Выбрать несколько',
@@ -639,6 +656,20 @@ class _IssueCard extends ConsumerWidget {
       houseId: house,
       issueId: open && canAct ? _integer(issue['id']) : null,
     );
+    final cs = Theme.of(context).colorScheme;
+    final showInn = info.inn.isNotEmpty && !info.title.contains(info.inn);
+    final metaStyle = TextStyle(
+      color: Color.lerp(cs.onSurface, cs.onSurfaceVariant, 0.25),
+      fontSize: 13.5,
+      height: 1.4,
+    );
+    final linkStyle = TextButton.styleFrom(
+      foregroundColor: _accentText(context),
+      padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 8),
+      minimumSize: const Size(0, 40),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      alignment: Alignment.centerLeft,
+    );
     return SingleChildScrollView(
       padding: EdgeInsets.symmetric(
         horizontal: standalone ? 12 : 2,
@@ -649,34 +680,32 @@ class _IssueCard extends ConsumerWidget {
         children: [
           _panel(info.title, [
             Wrap(
-              spacing: 8,
-              runSpacing: 5,
+              spacing: 10,
+              runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 _badge(
                   state,
                   isClosed ? Colors.teal : AppTheme.orange(context),
                 ),
-                if (info.contextLine.isNotEmpty || info.inn.isNotEmpty)
-                  Text(
-                    _cardLine([
-                      info.contextLine,
-                      if (info.inn.isNotEmpty && !info.title.contains(info.inn))
-                        'ИНН ${info.inn}',
-                    ]),
-                    style: _muted(context),
-                  ),
+                if (info.contextLine.isNotEmpty)
+                  Text(info.contextLine, style: metaStyle),
+                if (showInn) Text('ИНН\u00A0${info.inn}', style: metaStyle),
               ],
             ),
             const SizedBox(height: 10),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  Icons.description_outlined,
-                  size: 18,
-                  color: _accentText(context),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(
+                    Icons.description_outlined,
+                    size: 18,
+                    color: _accentText(context),
+                  ),
                 ),
-                const SizedBox(width: 7),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     info.origin,
@@ -695,11 +724,14 @@ class _IssueCard extends ConsumerWidget {
                 context,
                 'Строки домов с тем же замечанием по лицензии · ${info.affected}',
               ),
+            const SizedBox(height: 6),
             Wrap(
-              spacing: 8,
+              spacing: 16,
+              runSpacing: 2,
               children: [
                 if (canImport)
                   TextButton.icon(
+                    style: linkStyle,
                     onPressed: () =>
                         _open(context, importId: _integer(issue['batch'])),
                     icon: const Icon(Icons.folder_open_outlined, size: 18),
@@ -707,11 +739,13 @@ class _IssueCard extends ConsumerWidget {
                   ),
                 if (companyId != null)
                   TextButton.icon(
+                    style: linkStyle,
                     onPressed: () => _open(context, companyId: companyId),
                     icon: const Icon(Icons.business_rounded, size: 18),
                     label: const Text('Открыть УК'),
                   ),
                 TextButton.icon(
+                  style: linkStyle,
                   onPressed: () => _dialog<void>(
                     context,
                     AlertDialog(
