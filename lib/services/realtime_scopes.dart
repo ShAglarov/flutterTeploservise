@@ -87,7 +87,7 @@ Set<String> realtimeHttpPrefixes(String type) {
     'work_report' => const {'/work-reports'},
     'management_company' => const {'/management-companies', '/locations'},
     'chat_read' => const {'/chat/unread-counts'},
-    'action_log' => const {'/action-logs'},
+    'action_log' || 'registry_import' => const {'/action-logs'},
     'organization' => const {'/organizations'},
     'org_requisites' => const {'/org-requisites', '/receipts'},
     'user' ||

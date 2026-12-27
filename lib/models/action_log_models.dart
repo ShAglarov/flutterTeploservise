@@ -112,6 +112,7 @@ class ActionLogEntry {
   String get actionLabel {
     switch (actionType) {
       case 'create': return 'Создание';
+      case 'duplicate': return 'Повторная загрузка';
       case 'update': return 'Обновление';
       case 'delete': return 'Удаление';
       case 'self_delete': return 'Удаление своего профиля';
@@ -180,6 +181,7 @@ class ActionLogEntry {
       case 'account': return 'лицевого счёта';
       case 'user': return 'пользователя';
       case 'management_company': return 'управляющей компании';
+      case 'registry_import': return 'реестра УК';
       case 'payment_document': return 'платёжного документа';
       case 'cashier_operation': return 'кассовой операции';
       case 'tariff': return 'тарифа';

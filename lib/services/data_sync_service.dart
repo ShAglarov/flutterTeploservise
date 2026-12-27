@@ -567,8 +567,9 @@ class DataSyncService {
         await _invalidateHttp('/house-documents');
         break;
       case 'gis_contacts':
-        // Экспорт оставляет только запись журнала. Импорт приходит отдельным
-        // account.reload, не сохраняем файл или телефоны из журнала в кэш.
+      case 'registry_import':
+        // Выгрузка контактов и повторная загрузка реестра меняют только журнал.
+        // Сами данные обновляются отдельно, их нельзя брать из записи аудита.
         await _invalidateHttp('/action-logs');
         break;
       case 'gis_entrance':

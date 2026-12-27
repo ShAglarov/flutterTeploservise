@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/action_log_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
@@ -16,6 +17,7 @@ import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/realtime_scopes.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/realtime_transport.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
@@ -227,6 +229,30 @@ class _Client {
 }
 
 void main() {
+  test('Повторный импорт реестра УК обновляет только журнал', () async {
+    final client = _Client(_Journal(), 44);
+    addTearDown(client.close);
+    final store = client.cache;
+    for (final path in ['/action-logs/', '/management-companies/', '/locations/']) {
+      await store.putHttp(path, path, '[]', 200);
+    }
+    final event = {
+      'id': 241,
+      'user_id': 44,
+      'entity_type': 'registry_import',
+      'action_type': 'duplicate',
+      'entity_id': '23',
+      'changes': {'source': 'gji', 'revision': 7},
+    };
+    expect(await client.data.processAction(event), isTrue);
+    expect(await store.getHttp('/action-logs/'), isNull);
+    expect(await store.getHttp('/management-companies/'), isNotNull);
+    expect(await store.getHttp('/locations/'), isNotNull);
+    expect(client.fallback.calls, isEmpty);
+    expect(realtimeHttpPrefixes('registry_import'), {'/action-logs'});
+    expect(ActionLogEntry.fromJson(event).displayDescription, 'Повторная загрузка реестра УК #23');
+  });
+
   test('Выгрузка контактов сбрасывает только журнал, не меняя офлайн-телефоны', () async {
     final client = _Client(_Journal(), 44);
     addTearDown(client.close);
