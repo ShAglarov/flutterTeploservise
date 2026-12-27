@@ -5715,6 +5715,18 @@ class _WhatsappBroadcastScreenState
       _ => null,
     };
 
+    final secondaryText = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final warningAccent = isDark
+        ? AppTheme.orange(context)
+        : const Color(0xFFB25900);
+    final unselectedSegColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF3E4554);
+    final sendMissingBg = const Color(0xFF0F766E);
+    final theme = Theme.of(context);
+
     return RefreshIndicator(
       onRefresh: () => _loadMonthlyReport(),
       child: ListView(
@@ -5749,6 +5761,7 @@ class _WhatsappBroadcastScreenState
                                 ? rep!.monthLabel
                                 : _selectedMonth,
                             key: const Key('wa_monthly_title'),
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontSize: 16.5,
                               fontWeight: FontWeight.w800,
@@ -5758,9 +5771,11 @@ class _WhatsappBroadcastScreenState
                             const SizedBox(height: 2),
                             Text(
                               'Кампаний: ${summary.campaignsCount} · Отправлено сообщений: ${summary.sentMessagesCount}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: cs.onSurface.withAlpha(155),
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontSize: 12,
+                                height: 1.3,
+                                color: secondaryText,
                               ),
                             ),
                           ],
@@ -5783,67 +5798,98 @@ class _WhatsappBroadcastScreenState
                   ],
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    if (rep != null && rep.availableMonths.length > 1)
-                      Expanded(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
-                              for (final m in rep.availableMonths)
-                                Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: ChoiceChip(
-                                    label: Text(
-                                      m,
-                                      style: const TextStyle(fontSize: 11.5),
-                                    ),
-                                    selected: m == _selectedMonth,
-                                    visualDensity: VisualDensity.compact,
-                                    onSelected: (_) {
-                                      setState(() => _selectedMonth = m);
-                                      _loadMonthlyReport();
-                                    },
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      )
-                    else
-                      Expanded(
-                        child: Text(
-                          'Нажмите на карточку показателя ниже, чтобы отфильтровать список',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: cs.onSurface.withAlpha(140),
-                          ),
-                        ),
-                      ),
-                    const SizedBox(width: 8),
-                    FilterChip(
+                LayoutBuilder(
+                  builder: (context, box) {
+                    final hasMonthChips =
+                        rep != null && rep.availableMonths.length > 1;
+                    final dryRunChip = FilterChip(
                       label: const Text(
                         'Тесты Dry-run',
-                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       selected: _monthlyIncludeDryRun,
-                      selectedColor: AppTheme.orange(context).withAlpha(30),
+                      selectedColor: warningAccent.withAlpha(30),
                       showCheckmark: false,
                       avatar: Icon(
                         Icons.science_outlined,
                         size: 14,
                         color: _monthlyIncludeDryRun
-                            ? AppTheme.orange(context)
-                            : cs.onSurface.withAlpha(150),
+                            ? warningAccent
+                            : secondaryText,
                       ),
                       visualDensity: VisualDensity.compact,
                       onSelected: (v) {
                         setState(() => _monthlyIncludeDryRun = v);
                         _loadMonthlyReport();
                       },
-                    ),
-                  ],
+                    );
+                    if (!hasMonthChips && box.maxWidth < 360) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            'Нажмите на карточку показателя ниже, чтобы отфильтровать список',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 12,
+                              height: 1.3,
+                              color: secondaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: dryRunChip,
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        if (hasMonthChips)
+                          Expanded(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (final m in rep.availableMonths)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: ChoiceChip(
+                                        label: Text(
+                                          m,
+                                          style: const TextStyle(fontSize: 11.5),
+                                        ),
+                                        selected: m == _selectedMonth,
+                                        visualDensity: VisualDensity.compact,
+                                        onSelected: (_) {
+                                          setState(() => _selectedMonth = m);
+                                          _loadMonthlyReport();
+                                        },
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else
+                          Expanded(
+                            child: Text(
+                              'Нажмите на карточку показателя ниже, чтобы отфильтровать список',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontSize: 12.5,
+                                height: 1.3,
+                                color: secondaryText,
+                              ),
+                            ),
+                          ),
+                        const SizedBox(width: 8),
+                        dryRunChip,
+                      ],
+                    );
+                  },
                 ),
               ],
             ),
@@ -5902,7 +5948,7 @@ class _WhatsappBroadcastScreenState
                     icon: Icons.mark_chat_unread_rounded,
                     label: 'Не отправляли',
                     value: '${summary.notSentCount}',
-                    color: AppTheme.orange(context),
+                    color: warningAccent,
                     selected: _monthlyDeliveryFilter == 'not_sent',
                     onTap: () => selectMonthlyFilter('not_sent'),
                   ),
@@ -5911,7 +5957,9 @@ class _WhatsappBroadcastScreenState
                     icon: Icons.error_outline_rounded,
                     label: 'Пропущено / Ошибки',
                     value: '${summary.skippedCount + summary.failedCount}',
-                    color: AppTheme.red(context),
+                    color: isDark
+                        ? AppTheme.red(context)
+                        : const Color(0xFFC62828),
                     selected: _monthlyDeliveryFilter == 'skipped_or_failed',
                     onTap: () => selectMonthlyFilter('skipped_or_failed'),
                   ),
@@ -5929,30 +5977,50 @@ class _WhatsappBroadcastScreenState
                       icon: Icons.block_rounded,
                       label: 'Отписались',
                       value: '${summary.unsubscribedCount}',
-                      color: Colors.grey,
+                      color: secondaryText,
                       selected: _monthlyDeliveryFilter == 'unsubscribed',
                       onTap: () => selectMonthlyFilter('unsubscribed'),
                     ),
                 ];
 
                 if (constraints.maxWidth >= 560) {
-                  return Row(
-                    children: [
-                      for (int i = 0; i < tiles.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 8),
-                        Expanded(child: tiles[i]),
+                  return IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (int i = 0; i < tiles.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          Expanded(child: tiles[i]),
+                        ],
                       ],
-                    ],
+                    ),
                   );
                 }
                 final cols = constraints.maxWidth >= 360 ? 3 : 2;
-                final tileW = (constraints.maxWidth - (cols - 1) * 8) / cols;
-                return Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final t in tiles) SizedBox(width: tileW, child: t),
-                  ],
+                final rows = <Widget>[];
+                for (var start = 0; start < tiles.length; start += cols) {
+                  if (rows.isNotEmpty) rows.add(const SizedBox(height: 8));
+                  rows.add(
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var col = 0; col < cols; col++) ...[
+                            if (col > 0) const SizedBox(width: 8),
+                            Expanded(
+                              child: start + col < tiles.length
+                                  ? tiles[start + col]
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                }
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: rows,
                 );
               },
             ),
@@ -5961,59 +6029,61 @@ class _WhatsappBroadcastScreenState
             if (canCreate && rep.notSentAccountIds.isNotEmpty) ...[
               const SizedBox(height: 10),
               IosGlassCard(
-                tintColor: AppTheme.orange(context),
+                tintColor: warningAccent,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
                   vertical: 11,
                 ),
-                child: Row(
-                  children: [
-                    Container(
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+                    final stackBanner = box.maxWidth < textScale * 440;
+                    final iconBox = Container(
                       width: 36,
                       height: 36,
                       decoration: BoxDecoration(
-                        color: AppTheme.orange(context).withAlpha(32),
+                        color: warningAccent.withAlpha(isDark ? 36 : 26),
                         borderRadius: BorderRadius.circular(11),
                       ),
                       child: Icon(
                         Icons.mark_chat_unread_rounded,
-                        color: AppTheme.orange(context),
+                        color: warningAccent,
                         size: 19,
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Не получали в $monthPrep: ${rep.notSentAccountIds.length} абон.',
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+                    );
+                    final textBlock = Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Не получали в $monthPrep: ${rep.notSentAccountIds.length} абон.',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.25,
+                            color: cs.onSurface,
                           ),
-                          const SizedBox(height: 1),
-                          Text(
-                            'Можно запустить безопасную рассылку только по этим абонентам',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: cs.onSurface.withAlpha(160),
-                            ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Можно запустить безопасную рассылку только по этим абонентам',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12.5,
+                            height: 1.32,
+                            color: secondaryText,
                           ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    FilledButton.icon(
+                        ),
+                      ],
+                    );
+                    final actionBtn = FilledButton.icon(
                       key: const Key('wa_monthly_send_missing_btn'),
                       onPressed: () =>
                           _openComposerForMonthlyMissing(rep.notSentAccountIds),
                       icon: const Icon(Icons.shield_rounded, size: 16),
                       label: const Text('Отправить им'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: _kWaDarkGreen,
+                        backgroundColor: sendMissingBg,
                         foregroundColor: Colors.white,
+                        minimumSize: Size(0, stackBanner ? 42 : 40),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
                           vertical: 10,
@@ -6021,9 +6091,40 @@ class _WhatsappBroadcastScreenState
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
+                        textStyle: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                  ],
+                    );
+                    if (stackBanner) {
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              iconBox,
+                              const SizedBox(width: 10),
+                              Expanded(child: textBlock),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          actionBtn,
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        iconBox,
+                        const SizedBox(width: 12),
+                        Expanded(child: textBlock),
+                        const SizedBox(width: 10),
+                        actionBtn,
+                      ],
+                    );
+                  },
                 ),
               ),
             ],
@@ -6036,6 +6137,7 @@ class _WhatsappBroadcastScreenState
                 'campaigns': 'Кампании месяца (${rep.campaigns.length})',
               },
               selected: _monthlySubTab,
+              unselectedTextColor: unselectedSegColor,
               onChanged: (v) => setState(() => _monthlySubTab = v),
             ),
             const SizedBox(height: 10),
@@ -6226,8 +6328,12 @@ class _WhatsappBroadcastScreenState
     required bool selected,
     required VoidCallback onTap,
   }) {
-    final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final unselectedLabelColor = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
     return Material(
       key: key,
       color: selected
@@ -6261,18 +6367,20 @@ class _WhatsappBroadcastScreenState
                     ),
                   ),
                   const Spacer(),
-                  Icon(icon, size: 16, color: color.withAlpha(190)),
+                  Icon(icon, size: 16, color: color.withAlpha(210)),
                 ],
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 3),
               Text(
                 label,
-                maxLines: 1,
+                maxLines: 2,
+                softWrap: true,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
+                style: theme.textTheme.bodySmall?.copyWith(
                   fontSize: 11.5,
+                  height: 1.2,
                   fontWeight: FontWeight.w600,
-                  color: cs.onSurface.withAlpha(selected ? 225 : 165),
+                  color: selected ? cs.onSurface : unselectedLabelColor,
                 ),
               ),
             ],
@@ -9526,7 +9634,11 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
     required String title,
     required String body,
   }) {
-    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bodyColor = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final titleColor = Theme.of(context).colorScheme.onSurface;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
@@ -9540,15 +9652,18 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
           Expanded(
             child: RichText(
               text: TextSpan(
-                style: TextStyle(
-                  fontSize: 12,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontSize: 12.5,
                   height: 1.35,
-                  color: cs.onSurface.withAlpha(210),
+                  color: bodyColor,
                 ),
                 children: [
                   TextSpan(
                     text: '$title: ',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: titleColor,
+                    ),
                   ),
                   TextSpan(text: body),
                 ],
@@ -9562,9 +9677,14 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final mq = MediaQuery.of(context);
+    final screenWidth = mq.size.width;
+    final textScale = mq.textScaler.scale(1.0);
+    final narrow = screenWidth < 380;
+    final hPad = narrow ? 14.0 : 20.0;
     final bottomInset = mq.viewInsets.bottom;
     final maxSheetHeight = (mq.size.height - bottomInset) * 0.88;
     final inputText = _proxyCtrl.text.trim();
@@ -9577,6 +9697,28 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
       _ => 'Не настроен',
     };
 
+    final secondaryText = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final hintColor = isDark
+        ? const Color(0xFFA8B4C4)
+        : const Color(0xFF4B5565);
+    final unselectedSegColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF3E4554);
+    final actionBlue = isDark
+        ? AppTheme.accent(context)
+        : const Color(0xFF005FCC);
+    final warningAccent = isDark
+        ? AppTheme.orange(context)
+        : const Color(0xFFB25900);
+    final activeGreen = isDark ? _kWaGreen : const Color(0xFF146C2E);
+    final saveGreenBg = const Color(0xFF0F766E);
+    final buttonTextStyle = theme.textTheme.labelLarge?.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+    );
+
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
       child: Align(
@@ -9588,7 +9730,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
           ),
           child: Container(
             decoration: BoxDecoration(
-              color: Theme.of(context).scaffoldBackgroundColor,
+              color: theme.scaffoldBackgroundColor,
               borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
               border: Border(
                 top: BorderSide(
@@ -9612,7 +9754,12 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                 children: [
                   // Закреплённая шапка
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 12, 10),
+                    padding: EdgeInsets.fromLTRB(
+                      hPad,
+                      12,
+                      narrow ? 6 : 12,
+                      10,
+                    ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -9628,41 +9775,49 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                         ),
                         const SizedBox(height: 12),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const IosSquircleIcon(
+                            IosSquircleIcon(
                               icon: Icons.vpn_lock_rounded,
                               color: _kWaDarkGreen,
-                              size: 42,
+                              size: narrow ? 36 : 42,
                             ),
-                            const SizedBox(width: 12),
+                            SizedBox(width: narrow ? 10 : 12),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
                                     children: [
-                                      const Flexible(
-                                        child: Text(
-                                          'Прокси для WhatsApp',
-                                          style: TextStyle(
-                                            fontSize: 17.5,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
+                                      Text(
+                                        'Прокси для WhatsApp',
+                                        style: theme.textTheme.titleMedium
+                                            ?.copyWith(
+                                              fontSize: narrow ? 16.5 : 17.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: cs.onSurface,
+                                            ),
                                       ),
-                                      const SizedBox(width: 8),
-                                      if (!_loading)
+                                      // Когда прокси не настроен, статус
+                                      // подробно указан в карточке ниже —
+                                      // не дублируем его и не сжимаем заголовок.
+                                      if (!_loading && isConfigured)
                                         Container(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 8,
                                             vertical: 3,
                                           ),
                                           decoration: BoxDecoration(
-                                            color: (isConfigured
-                                                    ? _kWaGreen
-                                                    : AppTheme.orange(context))
-                                                .withAlpha(30),
-                                            borderRadius: BorderRadius.circular(99),
+                                            color: activeGreen.withAlpha(
+                                              isDark ? 36 : 24,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              99,
+                                            ),
                                           ),
                                           child: Row(
                                             mainAxisSize: MainAxisSize.min,
@@ -9672,20 +9827,16 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                                 height: 6,
                                                 decoration: BoxDecoration(
                                                   shape: BoxShape.circle,
-                                                  color: isConfigured
-                                                      ? _kWaGreen
-                                                      : AppTheme.orange(context),
+                                                  color: activeGreen,
                                                 ),
                                               ),
                                               const SizedBox(width: 5),
                                               Text(
-                                                isConfigured ? 'Активен' : 'Не задан',
+                                                'Активен',
                                                 style: TextStyle(
                                                   fontSize: 11,
                                                   fontWeight: FontWeight.w700,
-                                                  color: isConfigured
-                                                      ? _kWaGreen
-                                                      : AppTheme.orange(context),
+                                                  color: activeGreen,
                                                 ),
                                               ),
                                             ],
@@ -9693,12 +9844,13 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                         ),
                                     ],
                                   ),
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 3),
                                   Text(
                                     'QR-код, приём ответов и рассылка идут через защищённый туннель',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: cs.onSurface.withAlpha(165),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      fontSize: 12.5,
+                                      height: 1.3,
+                                      color: secondaryText,
                                     ),
                                   ),
                                 ],
@@ -9706,6 +9858,13 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                             ),
                             IconButton(
                               tooltip: 'Закрыть',
+                              constraints: narrow
+                                  ? const BoxConstraints(
+                                      minWidth: 40,
+                                      minHeight: 40,
+                                    )
+                                  : null,
+                              padding: narrow ? EdgeInsets.zero : null,
                               onPressed: () => Navigator.pop(context, false),
                               icon: const Icon(Icons.close_rounded),
                             ),
@@ -9718,7 +9877,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                   // Прокручиваемое тело настроек и подсказок
                   Flexible(
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
+                      padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 12),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -9727,8 +9886,8 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                     // Карточка текущего прокси
                     IosGlassCard(
                       tintColor: isConfigured
-                          ? _kWaGreen
-                          : AppTheme.orange(context),
+                          ? activeGreen
+                          : warningAccent,
                       padding: const EdgeInsets.all(14),
                       child: _loading
                           ? const Row(
@@ -9739,7 +9898,9 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                   child: CircularProgressIndicator(strokeWidth: 2),
                                 ),
                                 SizedBox(width: 10),
-                                Text('Загружаем настройки прокси...'),
+                                Expanded(
+                                  child: Text('Загружаем настройки прокси...'),
+                                ),
                               ],
                             )
                           : isConfigured
@@ -9751,7 +9912,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                         Icon(
                                           Icons.verified_user_rounded,
                                           size: 16,
-                                          color: _kWaGreen,
+                                          color: activeGreen,
                                         ),
                                         const SizedBox(width: 6),
                                         Expanded(
@@ -9776,7 +9937,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                             context,
                                             icon: Icons.swap_horiz_rounded,
                                             label: _current!.scheme!.toUpperCase(),
-                                            color: _kWaGreen,
+                                            color: activeGreen,
                                           ),
                                         if (_current?.summary != null &&
                                             _current!.summary!.isNotEmpty)
@@ -9784,7 +9945,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                             context,
                                             icon: Icons.dns_rounded,
                                             label: _current!.summary!,
-                                            color: AppTheme.accent(context),
+                                            color: actionBlue,
                                           ),
                                         if (_current?.username != null &&
                                             _current!.username!.isNotEmpty)
@@ -9800,10 +9961,10 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                       _current?.source == 'env'
                                           ? 'Используется общий прокси сервера. Чтобы назначить отдельный IP для этой организации — вставьте его ниже.'
                                           : 'Когда срок прокси истечёт, просто вставьте новую строку ниже — старый заменится без перезапуска сервера.',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        height: 1.3,
-                                        color: cs.onSurface.withAlpha(170),
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        fontSize: 12.5,
+                                        height: 1.35,
+                                        color: secondaryText,
                                       ),
                                     ),
                                   ],
@@ -9811,30 +9972,37 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                               : Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Icon(
-                                      Icons.info_outline_rounded,
-                                      size: 18,
-                                      color: AppTheme.orange(context),
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 1),
+                                      child: Icon(
+                                        Icons.info_outline_rounded,
+                                        size: 18,
+                                        color: warningAccent,
+                                      ),
                                     ),
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
-                                          const Text(
+                                          Text(
                                             'Прокси пока не настроен',
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w700,
-                                            ),
+                                            style: theme.textTheme.titleSmall
+                                                ?.copyWith(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: cs.onSurface,
+                                                ),
                                           ),
-                                          const SizedBox(height: 2),
+                                          const SizedBox(height: 3),
                                           Text(
                                             'Без зарубежного IPv4 прокси (SOCKS5 или HTTP) QR-код WhatsApp может не загружаться.',
-                                            style: TextStyle(
-                                              fontSize: 11.5,
-                                              color: cs.onSurface.withAlpha(170),
-                                            ),
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  fontSize: 12.5,
+                                                  height: 1.35,
+                                                  color: secondaryText,
+                                                ),
                                           ),
                                         ],
                                       ),
@@ -9847,24 +10015,31 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                     // Шаг 1: ввод нового прокси
                     Row(
                       children: [
-                        Text(
-                          '1. Строка нового прокси',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: cs.onSurface.withAlpha(210),
+                        Expanded(
+                          child: Text(
+                            '1. Строка нового прокси',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: cs.onSurface,
+                            ),
                           ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 8),
                         TextButton.icon(
                           key: const Key('wa_proxy_paste_btn'),
                           onPressed: (_testing || _saving) ? null : _pasteFromClipboard,
                           icon: const Icon(Icons.content_paste_rounded, size: 15),
-                          label: const Text(
+                          label: Text(
                             'Вставить',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: actionBlue,
+                            ),
                           ),
                           style: TextButton.styleFrom(
+                            foregroundColor: actionBlue,
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                             minimumSize: Size.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -9886,11 +10061,24 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                       style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
                       decoration: InputDecoration(
                         hintText: '170.246.55.161:9084:login:password',
-                        prefixIcon: const Icon(Icons.link_rounded, size: 19),
+                        hintStyle: TextStyle(
+                          fontSize: 13.5,
+                          fontFamily: 'monospace',
+                          color: hintColor,
+                        ),
+                        prefixIcon: Icon(
+                          Icons.link_rounded,
+                          size: 19,
+                          color: hintColor,
+                        ),
                         suffixIcon: hasInput
                             ? IconButton(
                                 tooltip: 'Очистить',
-                                icon: const Icon(Icons.cancel_rounded, size: 18),
+                                icon: Icon(
+                                  Icons.cancel_rounded,
+                                  size: 18,
+                                  color: hintColor,
+                                ),
                                 onPressed: () => setState(() {
                                   _proxyCtrl.clear();
                                   _error = null;
@@ -9911,17 +10099,17 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         decoration: BoxDecoration(
                           color: (preview.valid
-                                  ? _kWaGreen
+                                  ? activeGreen
                                   : (preview.isWarning
-                                      ? AppTheme.orange(context)
+                                      ? warningAccent
                                       : cs.onSurface))
                               .withAlpha(22),
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
                             color: (preview.valid
-                                    ? _kWaGreen
+                                    ? activeGreen
                                     : (preview.isWarning
-                                        ? AppTheme.orange(context)
+                                        ? warningAccent
                                         : cs.onSurface))
                                 .withAlpha(70),
                             width: 0.75,
@@ -9938,10 +10126,10 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                       : Icons.help_outline_rounded),
                               size: 16,
                               color: preview.valid
-                                  ? _kWaGreen
+                                  ? activeGreen
                                   : (preview.isWarning
-                                      ? AppTheme.orange(context)
-                                      : cs.onSurface.withAlpha(170)),
+                                      ? warningAccent
+                                      : secondaryText),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
@@ -9954,10 +10142,10 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                   color: preview.valid
-                                      ? _kWaGreen
+                                      ? activeGreen
                                       : (preview.isWarning
-                                          ? AppTheme.orange(context)
-                                          : cs.onSurface.withAlpha(185)),
+                                          ? warningAccent
+                                          : secondaryText),
                                 ),
                               ),
                             ),
@@ -9970,10 +10158,10 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                     // Шаг 2: протокол + понятная подсказка
                     Text(
                       '2. Протокол подключения',
-                      style: TextStyle(
-                        fontSize: 12.5,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: cs.onSurface.withAlpha(210),
+                        color: cs.onSurface,
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -9984,14 +10172,16 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                         'socks5': 'SOCKS5',
                       },
                       selected: _scheme,
+                      unselectedTextColor: unselectedSegColor,
                       onChanged: (v) => setState(() => _scheme = v),
                     ),
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 6),
                     Text(
                       _schemeHint(),
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: cs.onSurface.withAlpha(155),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: secondaryText,
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -10015,15 +10205,16 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                   Icon(
                                     Icons.tips_and_updates_outlined,
                                     size: 17,
-                                    color: AppTheme.accent(context),
+                                    color: actionBlue,
                                   ),
                                   const SizedBox(width: 8),
-                                  const Expanded(
+                                  Expanded(
                                     child: Text(
                                       'Подсказка: какой прокси подходит и форматы ввода',
-                                      style: TextStyle(
+                                      style: theme.textTheme.bodyMedium?.copyWith(
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w600,
+                                        color: cs.onSurface,
                                       ),
                                     ),
                                   ),
@@ -10032,7 +10223,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                         ? Icons.keyboard_arrow_up_rounded
                                         : Icons.keyboard_arrow_down_rounded,
                                     size: 20,
-                                    color: cs.onSurface.withAlpha(150),
+                                    color: secondaryText,
                                   ),
                                 ],
                               ),
@@ -10051,7 +10242,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                   _buildGuideBullet(
                                     context,
                                     icon: Icons.check_circle_rounded,
-                                    color: _kWaGreen,
+                                    color: activeGreen,
                                     title: 'Тип',
                                     body:
                                         'IPv4 · SOCKS5 или HTTP(S) (например на px6.net — IPv4 или IPv4 Shared).',
@@ -10059,7 +10250,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                   _buildGuideBullet(
                                     context,
                                     icon: Icons.public_rounded,
-                                    color: AppTheme.accent(context),
+                                    color: actionBlue,
                                     title: 'Страна',
                                     body:
                                         'Зарубежная (США, Нидерланды, Германия и т.д.). Российские IP не подходят.',
@@ -10067,14 +10258,16 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                   _buildGuideBullet(
                                     context,
                                     icon: Icons.block_rounded,
-                                    color: AppTheme.red(context),
+                                    color: isDark
+                                        ? const Color(0xFFFF8A80)
+                                        : const Color(0xFFB71C1C),
                                     title: 'Не подходят',
                                     body: 'Telegram MTproto (tg://proxy…) и IPv6.',
                                   ),
                                   _buildGuideBullet(
                                     context,
                                     icon: Icons.business_rounded,
-                                    color: AppTheme.orange(context),
+                                    color: warningAccent,
                                     title: 'Несколько компаний',
                                     body:
                                         'Каждой организации можно задать свой отдельный IP — так ниже риск блокировки.',
@@ -10082,10 +10275,10 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                   const SizedBox(height: 2),
                                   Text(
                                     'Поддерживаемые форматы строки:',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
+                                    style: theme.textTheme.labelMedium?.copyWith(
+                                      fontSize: 12,
                                       fontWeight: FontWeight.w700,
-                                      color: cs.onSurface.withAlpha(185),
+                                      color: cs.onSurface,
                                     ),
                                   ),
                                   const SizedBox(height: 6),
@@ -10133,25 +10326,25 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                       Container(
                         padding: const EdgeInsets.all(11),
                         decoration: BoxDecoration(
-                          color: _kWaGreen.withAlpha(28),
+                          color: activeGreen.withAlpha(28),
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: _kWaGreen.withAlpha(95)),
+                          border: Border.all(color: activeGreen.withAlpha(95)),
                         ),
                         child: Row(
                           children: [
-                            const Icon(
+                            Icon(
                               Icons.check_circle_rounded,
-                              color: _kWaGreen,
+                              color: activeGreen,
                               size: 19,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 _testSuccess!,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w600,
-                                  color: _kWaGreen,
+                                  color: activeGreen,
                                 ),
                               ),
                             ),
@@ -10201,7 +10394,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
 
               // Закреплённая нижняя панель действий — всегда видна без прокрутки
               Container(
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+                padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 16),
                 decoration: BoxDecoration(
                   border: Border(
                     top: BorderSide(
@@ -10212,6 +10405,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (_proxyConflict) ...[
                       Text(
@@ -10225,38 +10419,58 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                         icon: const Icon(Icons.refresh_rounded),
                         label: const Text('Обновить настройки'),
                       ),
-                    ] else Row(
-                      children: [
-                        OutlinedButton.icon(
-                          key: const Key('wa_proxy_test_btn'),
-                          onPressed: (_testing || _saving) ? null : _testProxy,
-                          icon: _testing
-                              ? const SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.network_check_rounded, size: 18),
-                          label: Text(
-                            hasInput
-                                ? 'Проверить'
-                                : (isConfigured ? 'Проверить текущий' : 'Проверить'),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 13,
+                    ] else
+                      LayoutBuilder(
+                        builder: (context, box) {
+                          final testLabel = hasInput
+                              ? 'Проверить'
+                              : (isConfigured
+                                    ? 'Проверить текущий'
+                                    : 'Проверить');
+                          final stackFooter =
+                              box.maxWidth < (textScale * 380);
+                          final testButton = OutlinedButton.icon(
+                            key: const Key('wa_proxy_test_btn'),
+                            onPressed: (_testing || _saving)
+                                ? null
+                                : _testProxy,
+                            icon: _testing
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.network_check_rounded,
+                                    size: 18,
+                                  ),
+                            label: Text(testLabel),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: actionBlue,
+                              side: BorderSide(
+                                color: isDark
+                                    ? Colors.white.withAlpha(68)
+                                    : const Color(0xFFB3C0D1),
+                                width: 1.1,
+                              ),
+                              minimumSize: const Size(0, 44),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 11,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              textStyle: buttonTextStyle,
                             ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: FilledButton.icon(
+                          );
+                          final saveButton = FilledButton.icon(
                             key: const Key('wa_proxy_save_btn'),
-                            onPressed: (_loading || _testing || _saving) ? null : () => _save(),
+                            onPressed: (_loading || _testing || _saving)
+                                ? null
+                                : () => _save(),
                             icon: _saving
                                 ? const SizedBox(
                                     width: 16,
@@ -10273,17 +10487,39 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                                   : 'Сохранить и применить',
                             ),
                             style: FilledButton.styleFrom(
-                              backgroundColor: _kWaDarkGreen,
+                              backgroundColor: saveGreenBg,
                               foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 13),
+                              minimumSize: const Size(0, 44),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 11,
+                              ),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(14),
                               ),
+                              textStyle: buttonTextStyle,
                             ),
-                          ),
-                        ),
-                      ],
-                    ),
+                          );
+                          if (stackFooter) {
+                            return Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                saveButton,
+                                const SizedBox(height: 8),
+                                testButton,
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              testButton,
+                              const SizedBox(width: 10),
+                              Expanded(child: saveButton),
+                            ],
+                          );
+                        },
+                      ),
                     if (!_proxyConflict && isConfigured && _current?.source == 'org') ...[
                       const SizedBox(height: 6),
                       TextButton.icon(
@@ -10294,7 +10530,9 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                         icon: const Icon(Icons.link_off_rounded, size: 16),
                         label: const Text('Сбросить личный прокси организации'),
                         style: TextButton.styleFrom(
-                          foregroundColor: AppTheme.red(context),
+                          foregroundColor: isDark
+                              ? const Color(0xFFFF8A80)
+                              : const Color(0xFFB71C1C),
                           visualDensity: VisualDensity.compact,
                         ),
                       ),
