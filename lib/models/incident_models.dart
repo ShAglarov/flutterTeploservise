@@ -62,6 +62,12 @@ enum AudienceType {
   @JsonValue('user_based')
   userBased;
 
+  String get deliveryHint => this == AudienceType.broadcast
+      ? 'О создании, изменениях и комментариях узнают сотрудники с доступом. '
+          'Свои действия уведомлений не вызывают.'
+      : 'Получатели, создатель и ответственный получают уведомления '
+          'об инциденте и комментариях. Автор действия уведомление не получает.';
+
   static AudienceType fromAny(dynamic value) {
     if (value is String) {
       final normalized = value.toLowerCase().replaceAll('_', '');
@@ -715,6 +721,8 @@ class IncidentUpdate {
   @JsonKey(includeFromJson: false, includeToJson: false)
   final bool clearBoilerHouse;
   @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearAssignee;
+  @JsonKey(includeFromJson: false, includeToJson: false)
   final bool clearPipeSegment;
   @JsonKey(includeFromJson: false, includeToJson: false)
   final bool clearNetworkNode;
@@ -733,6 +741,7 @@ class IncidentUpdate {
     this.id,
     this.boilerHouseId,
     this.clearBoilerHouse = false,
+    this.clearAssignee = false,
     this.clearAccount = false,
     this.accountId,
     this.gisAnswerPretrialEnabled,
@@ -796,6 +805,7 @@ class IncidentUpdate {
     final base = _$IncidentUpdateFromJson(json);
     bool isExplicitNull(String key) => json.containsKey(key) && json[key] == null;
     final clearBh = isExplicitNull('boiler_house_id');
+    final clearAssignee = isExplicitNull('assigned_to');
     final clearAccount = isExplicitNull('account_id');
     final clearSeg = isExplicitNull('pipe_segment_id');
     final clearNode = isExplicitNull('network_node_id');
@@ -808,6 +818,7 @@ class IncidentUpdate {
     final clearTemp = isExplicitNull('temporary_repair_type') &&
         json['is_temporary_repair'] == false;
     if (!clearBh &&
+        !clearAssignee &&
         !clearAccount &&
         !clearSeg &&
         !clearNode &&
@@ -822,6 +833,7 @@ class IncidentUpdate {
       id: base.id,
       boilerHouseId: base.boilerHouseId,
       clearBoilerHouse: clearBh,
+      clearAssignee: clearAssignee,
       clearAccount: clearAccount,
       accountId: base.accountId,
       gisAnswerPretrialEnabled: base.gisAnswerPretrialEnabled,
@@ -884,6 +896,7 @@ class IncidentUpdate {
 
   Map<String, dynamic> toJson() {
     final map = _$IncidentUpdateToJson(this);
+    if (clearAssignee && assignedTo == null) map['assigned_to'] = null;
     if (clearAccount && accountId == null) map['account_id'] = null;
     if (clearBoilerHouse && boilerHouseId == null) {
       map['boiler_house_id'] = null;

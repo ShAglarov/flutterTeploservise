@@ -120,6 +120,8 @@ class _Fixture {
   final result = <bool?>[];
   late final ProviderContainer container;
   _Fixture({
+    int? assignedTo,
+    NotificationConfig? notificationConfig,
     String? severity = '1',
     String? startedAt,
     String? finishedAt,
@@ -129,6 +131,8 @@ class _Fixture {
          id: 45,
          status: IncidentStatus.open,
          title: 'Порыв',
+         assignedTo: assignedTo,
+         notificationConfig: notificationConfig,
          updatedAt: '2026-12-15T12:00:00Z',
          description: 'Учебное описание',
          severity: severity,
@@ -244,6 +248,54 @@ class _Fixture {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  testWidgets('Снятие ответственного не меняет выбранных получателей', (t) async {
+    f = _Fixture(
+      assignedTo: 7,
+      notificationConfig: NotificationConfig(type: AudienceType.userBased, userIds: [9]),
+    );
+    await f.open(t);
+    final provider = incidentFormControllerProvider(f.original);
+    f.container.read(provider.notifier).updateAssignedTo(null);
+    await t.pumpAndSettle();
+    expect(f.container.read(provider).notificationConfig?.userIds, [9]);
+    await f.save(t);
+    final json = f.service.edits.single.$2.toJson();
+    expect(json, containsPair('assigned_to', null));
+    expect(json, isNot(contains('notification_config')));
+    f.service.done.complete(f.updated);
+    await f.closed(t);
+  });
+
+  testWidgets('Правка статуса сохраняет чужую смену состава получателей', (t) async {
+    f = _Fixture(
+      assignedTo: 7,
+      notificationConfig: NotificationConfig(type: AudienceType.userBased, userIds: [9]),
+    );
+    await f.open(t);
+    f.bus.publish(RealtimeDomainEvent(
+      entityType: 'incident',
+      entityId: '45',
+      entityIdInt: 45,
+      rawAction: 'update',
+      action: RealtimeAction.update,
+      receivedAt: DateTime.now(),
+      entityData: const {
+        'assigned_to': 10,
+        'notification_config': {'type': 'user_based', 'user_ids': [11]},
+      },
+    ));
+    await t.pumpAndSettle();
+    final state = f.container.read(incidentFormControllerProvider(f.original));
+    expect(state.assignedTo, 10);
+    expect(state.notificationConfig?.userIds, [11]);
+    await f.save(t);
+    final json = f.service.edits.single.$2.toJson();
+    expect(json, isNot(contains('assigned_to')));
+    expect(json, isNot(contains('notification_config')));
+    f.service.done.complete(f.updated);
+    await f.closed(t);
+  });
 
   testWidgets('Правка отозванного обращения не меняет статус', (t) async {
     f = _Fixture(

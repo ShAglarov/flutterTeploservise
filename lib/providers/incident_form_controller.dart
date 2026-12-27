@@ -41,6 +41,8 @@ class IncidentFormController extends _$IncidentFormController {
   String? _savedSeverity;
   DateTime? _savedStart;
   DateTime? _savedFinish;
+  bool _assigneeEdited = false;
+  bool _audienceEdited = false;
 
   static String _severityOption(String value) =>
       incidentSeverityCode(value)?.toString() ?? value;
@@ -1147,7 +1149,7 @@ class IncidentFormController extends _$IncidentFormController {
     );
   }
   void updateAutoResolveOnFinish(bool value) => state = state.copyWith(autoResolveOnFinish: value);
-  void updateAssignedTo(int? userId) {
+  void updateAssignedTo(int? userId, {bool fromServer = false}) {
     // Назначение ответственного НЕ меняет аудиторию уведомления.
     //
     // Раньше выбор ответственного молча переписывал notificationConfig на
@@ -1160,13 +1162,17 @@ class IncidentFormController extends _$IncidentFormController {
     // добавляет assignee в получатели для любого типа рассылки
     // (см. «Mandatory Inclusion (Assignee)»), так что терять аудиторию
     // не нужно ни для доставки, ни для чего-либо ещё.
+    _assigneeEdited = !fromServer;
     state = state.copyWith(assignedTo: userId);
   }
-  void updateNotificationConfig(NotificationConfig? config) => state = state.copyWith(notificationConfig: config);
+  void updateNotificationConfig(NotificationConfig? config, {bool fromServer = false}) {
+    _audienceEdited = !fromServer;
+    state = state.copyWith(notificationConfig: config);
+  }
   
   void updateNotificationRoles(List<String> roleIds) {
     final current = state.notificationConfig ?? NotificationConfig(type: AudienceType.roleBased);
-    state = state.copyWith(notificationConfig: NotificationConfig(
+    updateNotificationConfig(NotificationConfig(
       type: current.type,
       userIds: current.userIds,
       roleIds: roleIds,
@@ -1416,8 +1422,10 @@ class IncidentFormController extends _$IncidentFormController {
           resourceHeatingStopped: state.stopHeating ? 1 : 0,
           affectedHouseIds: state.affectedHouseIds.toList(),
           affectedHouseDetails: state.affectedHouseIds.map((id) => AffectedHouseCreate(savedLocationId: id)).toList(),
-          assignedTo: state.assignedTo,
-          notificationConfig: state.notificationConfig,
+          // При правке статуса не перезаписываем выбор с другого устройства.
+          assignedTo: _assigneeEdited ? state.assignedTo : null,
+          clearAssignee: _assigneeEdited && state.assignedTo == null,
+          notificationConfig: _audienceEdited ? state.notificationConfig : null,
           createdAt: gis ? null : state.createdAt.toUtc().toIso8601String(),
           resolvedAt: withdrawn ? null : state.resolvedAt?.toUtc().toIso8601String(),
           startedAt: gis ? null : _changedTime(state.startedAt, _savedStart),

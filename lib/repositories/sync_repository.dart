@@ -991,6 +991,9 @@ class SyncRepository {
           finishedAt: Value(create.finishedAt != null ? DateTime.tryParse(create.finishedAt!) : null),
           lastLocalEditAt: Value(DateTime.now()),
           assignedTo: Value(create.assignedTo),
+          notificationConfigType: Value(create.notificationConfig?.type.name),
+          notificationConfigRoleIds: Value(create.notificationConfig?.roleIds?.join(',')),
+          notificationConfigUserIds: Value(create.notificationConfig?.userIds?.join(',')),
           autoResolveOnFinish: Value(create.autoResolveOnFinish ?? false),
           inactiveBoilerNumbers: Value(jsonEncode(create.inactiveBoilerNumbers ?? [])),
           supplyFullyStopped: Value(create.supplyFullyStopped ?? false),
@@ -1164,7 +1167,16 @@ class SyncRepository {
         resourceHeatingStopped: update.resourceHeatingStopped != null
             ? Value(update.resourceHeatingStopped == 1)
             : const Value.absent(),
-        assignedTo: Value.absentIfNull(update.assignedTo),
+        assignedTo: update.clearAssignee && update.assignedTo == null
+            ? const Value(null)
+            : Value.absentIfNull(update.assignedTo),
+        notificationConfigType: Value.absentIfNull(update.notificationConfig?.type.name),
+        notificationConfigRoleIds: update.notificationConfig == null
+            ? const Value.absent()
+            : Value(update.notificationConfig?.roleIds?.join(',')),
+        notificationConfigUserIds: update.notificationConfig == null
+            ? const Value.absent()
+            : Value(update.notificationConfig?.userIds?.join(',')),
         resolvedAt: gisReopen ? const Value(null) :
             Value.absentIfNull(gisDone ? now : parse(update.resolvedAt)),
         startedAt: Value.absentIfNull(parse(update.startedAt)),

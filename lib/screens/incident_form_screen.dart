@@ -238,6 +238,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
       'severity': s.severity,
       'boiler_house_id': s.boilerHouseId,
       'assigned_to': s.assignedTo,
+      'notification_config': s.notificationConfig?.toJson(),
       'resource_hot_water_stopped': s.stopHotWater ? 1 : 0,
       'resource_heating_stopped': s.stopHeating ? 1 : 0,
       'supply_fully_stopped': s.supplyFullyStopped,
@@ -271,7 +272,16 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
         case 'assigned_to':
           ctrl.updateAssignedTo(
             val is int ? val : (val == null ? null : int.tryParse('$val')),
+            fromServer: true,
           );
+          break;
+        case 'notification_config':
+          if (val == null || val is Map<String, dynamic>) {
+            ctrl.updateNotificationConfig(
+              val == null ? null : NotificationConfig.fromJson(val),
+              fromServer: true,
+            );
+          }
           break;
         case 'resource_hot_water_stopped':
           ctrl.updateStopHotWater(val == 1 || val == true);
@@ -333,6 +343,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           if (prev.severity != next.severity) c.markDirty('severity');
           if (prev.boilerHouseId != next.boilerHouseId) c.markDirty('boiler_house_id');
           if (prev.assignedTo != next.assignedTo) c.markDirty('assigned_to');
+          if (prev.notificationConfig != next.notificationConfig) c.markDirty('notification_config');
           if (prev.stopHotWater != next.stopHotWater) {
             c.markDirty('resource_hot_water_stopped');
           }
@@ -1265,7 +1276,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
 
           final currentAudience = state.notificationConfig?.type ?? AudienceType.broadcast;
           final notificationsSection = _buildSection(
-            title: 'УВЕДОМЛЕНИЯ ПРИ ПУБЛИКАЦИИ',
+            title: 'УВЕДОМЛЕНИЯ ОБ ИНЦИДЕНТЕ',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1316,6 +1327,13 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     onTap: () => _showRoleSelector(context, ref, state, controller),
                   ),
                 ],
+                const SizedBox(height: 10),
+                Text(
+                  currentAudience.deliveryHint,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ],
             ),
           );

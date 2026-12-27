@@ -628,6 +628,7 @@ class _HouseIncidentFormDialogState
                     const SizedBox(height: 16),
                     IosGroupedSection(
                       header: 'Назначение и уведомления',
+                      footer: (state.notificationConfig?.type ?? AudienceType.broadcast).deliveryHint,
                       dividerIndent: 56,
                       children: [
                         _buildAssigneeRow(

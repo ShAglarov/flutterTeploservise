@@ -55,6 +55,52 @@ void main() {
 
   Future<List<PendingChangeDb>> all() => db.select(db.pendingChanges).get();
 
+  test('Офлайн-правка сохраняет аудиторию и отправляет снятие исполнителя', () async {
+    final selected = NotificationConfig(type: AudienceType.userBased, userIds: [7]);
+    await repo.upsertIncidents([
+      IncidentResponse(id: 39, title: 'Порыв', assignedTo: 4, notificationConfig: selected),
+    ]);
+    final replacement = NotificationConfig(type: AudienceType.roleBased, roleIds: ['OPERATOR']);
+    await repo.updateIncidentOffline(IncidentUpdate(
+      id: 39, clearAssignee: true, notificationConfig: replacement,
+    ));
+    final cached = (await repo.watchIncidentById(39).first)!;
+    expect(cached.assignedTo, isNull);
+    expect(cached.notificationConfig?.type, AudienceType.roleBased);
+    expect(cached.notificationConfig?.roleIds, ['OPERATOR']);
+    expect(cached.notificationConfig?.userIds, isNull);
+    server.on('PUT', '/api/v1/incidents/39', (_) => FakeReply(200, {
+      'id': 39, 'title': 'Порыв', 'assigned_to': null, 'notification_config': replacement.toJson(),
+    }));
+    expect(await worker.syncPending(), 1);
+    final data = server.requests.single.data;
+    expect(data, containsPair('assigned_to', null));
+    expect((data['notification_config'] as NotificationConfig).toJson(), replacement.toJson());
+    expect(IncidentUpdate(id: 39, title: 'Новое').toJson(), isNot(contains('assigned_to')));
+  });
+
+  test('Офлайн-создание и правка до отправки сохраняют выбранных сотрудников', () async {
+    final id = await repo.saveIncidentOffline(create: IncidentCreate(
+      title: 'Порыв', assignedTo: 4,
+      notificationConfig: NotificationConfig(type: AudienceType.userBased, userIds: [7]),
+    ));
+    await repo.updateIncidentOffline(IncidentUpdate(id: id, title: 'Уточнение'));
+    var cached = (await repo.watchIncidentById(id).first)!;
+    expect(cached.assignedTo, 4);
+    expect(cached.notificationConfig?.type, AudienceType.userBased);
+    expect(cached.notificationConfig?.userIds, [7]);
+    await repo.updateIncidentOffline(IncidentUpdate(
+      id: id, clearAssignee: true,
+      notificationConfig: NotificationConfig(type: AudienceType.userBased, userIds: []),
+    ));
+    cached = (await repo.watchIncidentById(id).first)!;
+    expect(cached.assignedTo, isNull);
+    expect(cached.notificationConfig?.userIds, isEmpty);
+    final data = SyncRepository.decodePayload((await all()).single);
+    expect(data, containsPair('assigned_to', null));
+    expect(data['notification_config']['user_ids'], isEmpty);
+  });
+
   test('Один исполнитель получает запись, отменённую запись отправить нельзя', () async {
     await repo.saveIncidentOffline(create: IncidentCreate(title: 'Порыв'));
     final id = (await all()).single.id;
