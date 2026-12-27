@@ -65,7 +65,7 @@ final incidentWhatsappResidentsProvider = FutureProvider.autoDispose
           .get<Map<String, dynamic>>(
             '/incidents/${search.scope.incident}/whatsapp/residents',
             queryParameters: {'search': search.query, 'limit': 30},
-            options: _onlineOnly('GET'),
+            options: incidentWhatsappOnlineOnly('GET'),
           );
       return [
         for (final p in response.data!['items'] as List)
@@ -79,7 +79,7 @@ final incidentWhatsappResidentsProvider = FutureProvider.autoDispose
       ];
     }, retry: (_, _) => null);
 
-Options _onlineOnly(String method) => Options(
+Options incidentWhatsappOnlineOnly(String method) => Options(
   method: method,
   headers: const {'Cache-Control': 'no-store'},
   extra: const {
@@ -148,7 +148,7 @@ class IncidentWhatsapp extends AsyncNotifier<IncidentWhatsappSettings?> {
     final response = await dio.request<Map<String, dynamic>>(
       '/incidents/${scope.incident}/whatsapp$suffix',
       data: data,
-      options: _onlineOnly(method),
+      options: incidentWhatsappOnlineOnly(method),
     );
     final raw = response.data!;
     final manage = raw['can_manage'] == true;

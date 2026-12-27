@@ -25,6 +25,7 @@ import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/incident_chat_card.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/whatsapp_delivery_badge.dart';
 import 'package:universal_io/universal_io.dart' show Directory;
 
 import 'offline/fake_adapter.dart';
@@ -127,6 +128,7 @@ void main() {
     Size size,
     List<IncidentComment> messages, {
     bool detail = false,
+    List<Map<String, int>> deliveries = const [],
   }) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = size;
@@ -140,6 +142,16 @@ void main() {
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (request, handler) {
+          if (request.method == 'GET' &&
+              request.path == '/incidents/42/whatsapp/deliveries') {
+            return handler.resolve(
+              Response(
+                requestOptions: request,
+                statusCode: 200,
+                data: {'items': deliveries},
+              ),
+            );
+          }
           if (request.method == 'GET' &&
               request.path == '/incidents/42/whatsapp') {
             return handler.resolve(
@@ -244,6 +256,59 @@ void main() {
   );
 
   for (final detail in [false, true]) {
+    testWidgets('Отправка и пересылка в WhatsApp, карточка = $detail', (
+      tester,
+    ) async {
+      final deliveries = [
+        {'comment_id': 1, 'sent': 1},
+        {'comment_id': 2, 'read': 1, 'delivered': 2, 'failed': 1},
+      ];
+      await open(
+        tester,
+        const Size(320, 568),
+        [
+          _message(1),
+          IncidentComment(
+            id: 2,
+            incidentId: 42,
+            text: 'Вопрос',
+            createdAt: '2026-12-15T12:15:00Z',
+            senderName: 'WhatsApp · Группа дома',
+            clientMessageId: 'wa:2',
+          ),
+        ],
+        detail: detail,
+        deliveries: deliveries,
+      );
+      if (detail) {
+        await tester.ensureVisible(find.byType(IncidentChatCard));
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('WhatsApp · Отправлено'), findsOneWidget);
+      // Квитанция приходит без изменения самого комментария и без перезахода.
+      deliveries[0] = {'comment_id': 1, 'read': 1};
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('WhatsApp · Отправлено'), findsNothing);
+      expect(find.text('WhatsApp · Прочитано'), findsOneWidget);
+      final forwarded = find.text('WhatsApp · Прочитано 1/4');
+      expect(forwarded, findsOneWidget);
+      await tester.ensureVisible(forwarded);
+      await tester.pumpAndSettle();
+      await tester.tap(forwarded);
+      await tester.pumpAndSettle();
+      expect(find.text('Статус в WhatsApp'), findsOneWidget);
+      expect(find.text('Доставлено'), findsOneWidget);
+      expect(find.text('Прочитано'), findsOneWidget);
+      expect(find.text('Ошибка отправки'), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(AlertDialog), matching: find.text('2')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('Вложение WhatsApp показывается один раз, карточка = $detail', (
       tester,
     ) async {
@@ -337,6 +402,7 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(find.byKey(const Key('incident_whatsapp')), findsOneWidget);
+      expect(find.byType(WhatsappDeliveryBadge), findsNothing);
       for (final name in names) {
         expect(tester.widget<Text>(find.text(name)).maxLines, isNull);
       }
@@ -365,6 +431,7 @@ void main() {
         _message(-2, status: 'pending'),
         _message(-1, status: 'failed_needs_review'),
       ]);
+      expect(find.byType(WhatsappDeliveryBadge), findsNothing);
       expect(tester.takeException(), isNull);
       final retry = find.byKey(const Key('chat_retry_77'));
       await tester.ensureVisible(retry);

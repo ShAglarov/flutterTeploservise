@@ -9,6 +9,7 @@ import '../../providers/connectivity_provider.dart';
 import '../../screens/incident_chat_screen.dart';
 import '../../services/chat_hidden_users_service.dart';
 import '../../services/comment_service.dart';
+import '../../services/incident_whatsapp_delivery.dart';
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
 import '../../services/user_service.dart';
@@ -28,6 +29,7 @@ import 'chat_attachment.dart';
 import 'chat_attachment_picker.dart';
 import 'incident_dark_action_theme.dart';
 import 'incident_whatsapp.dart';
+import 'whatsapp_delivery_badge.dart';
 
 class IncidentChatCard extends ConsumerStatefulWidget {
   final int incidentId;
@@ -527,13 +529,21 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
           return Column(
             children: [
               if (showDate) _buildDateSeparator(context, comment.createdAt),
-              _buildBubble(
-                context,
-                comment,
-                isMine: isMine,
-                showAvatar: showAuthorHeader,
-                canEdit: canEdit,
-                canDelete: canDelete,
+              Consumer(
+                builder: (context, deliveryRef, _) => _buildBubble(
+                  context,
+                  comment,
+                  isMine: isMine,
+                  showAvatar: showAuthorHeader,
+                  canEdit: canEdit,
+                  canDelete: canDelete,
+                  whatsappDelivery: watchWhatsappDelivery(
+                    deliveryRef,
+                    widget.incidentId,
+                    comments,
+                    index,
+                  ),
+                ),
               ),
             ],
           );
@@ -648,6 +658,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     required bool showAvatar,
     required bool canEdit,
     required bool canDelete,
+    WhatsappDeliverySummary? whatsappDelivery,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
@@ -996,6 +1007,11 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                                 Icons.error_outline_rounded,
                                 size: 12,
                                 color: AppTheme.red(context),
+                              ),
+                            ] else if (whatsappDelivery != null) ...[
+                              WhatsappDeliveryBadge(
+                                summary: whatsappDelivery,
+                                onAccent: isMine,
                               ),
                             ],
                           ],

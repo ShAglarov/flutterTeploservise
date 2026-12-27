@@ -10,6 +10,7 @@ import '../providers/connectivity_provider.dart';
 import '../services/chat_hidden_users_service.dart';
 import '../services/chat_read_service.dart';
 import '../services/comment_service.dart';
+import '../services/incident_whatsapp_delivery.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
@@ -22,6 +23,7 @@ import '../widgets/incident_ai_reply.dart';
 import '../widgets/incident_detail/chat_attachment.dart';
 import '../widgets/incident_detail/chat_attachment_picker.dart';
 import '../widgets/incident_detail/incident_whatsapp.dart';
+import '../widgets/incident_detail/whatsapp_delivery_badge.dart';
 import '../widgets/incident_text_editor.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/resilient_ui.dart';
@@ -528,13 +530,21 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                   comment.createdAt,
                                   compact: isCramped,
                                 ),
-                              _buildBubble(
-                                comment,
-                                isMine: isMine,
-                                showAvatar: showAvatar,
-                                canEdit: canEdit,
-                                canDelete: canDelete,
-                                compact: ultraCompact,
+                              Consumer(
+                                builder: (context, deliveryRef, _) => _buildBubble(
+                                  comment,
+                                  isMine: isMine,
+                                  showAvatar: showAvatar,
+                                  canEdit: canEdit,
+                                  canDelete: canDelete,
+                                  compact: ultraCompact,
+                                  whatsappDelivery: watchWhatsappDelivery(
+                                    deliveryRef,
+                                    widget.incidentId,
+                                    comments,
+                                    index,
+                                  ),
+                                ),
                               ),
                             ],
                           );
@@ -1008,6 +1018,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     required bool showAvatar,
     required bool canEdit,
     required bool canDelete,
+    WhatsappDeliverySummary? whatsappDelivery,
     bool compact = false,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1509,6 +1520,11 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                       ],
                                     ),
                                   ),
+                                  if (whatsappDelivery != null)
+                                    WhatsappDeliveryBadge(
+                                      summary: whatsappDelivery,
+                                      onAccent: isMine,
+                                    ),
                                 ],
                               ),
                       ),
