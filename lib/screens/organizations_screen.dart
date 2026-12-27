@@ -71,14 +71,17 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
       return states == null ? null : states['$id'] ?? 'revoked';
     }
     final currentOrgId = TenantService.currentOrganizationId;
-    final isWide = MediaQuery.sizeOf(context).width >= 840;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isWide = screenWidth >= 840;
+    final showHeaderAdd = screenWidth >= 540;
     final secondaryColor = _secondaryTextColor(context);
 
     return Scaffold(
       appBar: AppBar(
+        centerTitle: showHeaderAdd && !isWide ? false : null,
         title: const Text('Организации'),
         actions: [
-          if (isWide) ...[
+          if (showHeaderAdd) ...[
             FilledButton.icon(
               onPressed: () => _openForm(context, ref),
               style: FilledButton.styleFrom(
@@ -104,18 +107,39 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
           const SizedBox(width: 12),
         ],
       ),
-      floatingActionButton: isWide
+      bottomNavigationBar: showHeaderAdd
           ? null
-          : FloatingActionButton.extended(
-              onPressed: () => _openForm(context, ref),
-              elevation: 0,
-              hoverElevation: 0,
-              highlightElevation: 0,
-              disabledElevation: 0,
-              focusElevation: 2,
-              focusColor: Colors.white.withAlpha(64),
-              icon: const Icon(Icons.add_business_rounded),
-              label: const Text('Организация'),
+          : Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                border: Border(
+                  top: BorderSide(
+                    color: AppTheme.glassBorder(context),
+                    width: 0.75,
+                  ),
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                  child: FilledButton.icon(
+                    onPressed: () => _openForm(context, ref),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 46),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: const Icon(Icons.add_business_rounded),
+                    label: const Text('Организация'),
+                  ),
+                ),
+              ),
             ),
       body: organizations.when(
         skipLoadingOnReload: true,
@@ -199,7 +223,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                       hPad,
                       12,
                       hPad,
-                      isWide ? 36 : 96,
+                      isWide ? 36 : 24,
                     ),
                     children: [
                       _buildSummaryCard(
@@ -207,28 +231,45 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                         total: list.length,
                         activeCount: activeCount,
                         inactiveCount: inactiveCount,
+                        compact: width < 460,
                       ),
                       const SizedBox(height: 14),
                       _buildSearchAndFilterBar(
                         context,
+                        width: width,
                         isWide: isWide,
                         hasInactive: inactiveCount > 0,
                         effectiveFilter: effectiveFilter,
                       ),
-                      if (access?.value != null)
+                      if (access?.value != null) ...[
+                        const SizedBox(height: 8),
                         Align(
                           alignment: Alignment.centerLeft,
                           child: FilterChip(
-                            label: const Text('Могут вести реестр УК'),
+                            label: Text(
+                              'Могут вести реестр УК',
+                              softWrap: true,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
+                            ),
                             selected: _onlyRegistryEditors,
                             onSelected: (value) => setState(() {
                               _onlyRegistryEditors = value;
                             }),
                           ),
-                        )
-                      else if (access?.hasError == true)
-                        const Text('Статус доступа к реестру УК не загружен'),
-                      const SizedBox(height: 18),
+                        ),
+                      ] else if (access?.hasError == true) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Статус доступа к реестру УК не загружен',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: secondaryColor,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
                       if (filtered.isEmpty)
                         IosGlassCard(
                           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -253,7 +294,7 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                       else if (columns == 1)
                         IosGroupedSection(
                           header: sectionHeader,
-                          dividerIndent: 64,
+                          dividerIndent: width < 460 ? 14 : 64,
                           children: [
                             for (final org in filtered)
                               _OrganizationTile(
@@ -343,11 +384,73 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
     required int total,
     required int activeCount,
     required int inactiveCount,
+    required bool compact,
   }) {
     final cs = Theme.of(context).colorScheme;
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final secondaryColor = _secondaryTextColor(context);
+    final titleWidget = Text(
+      'Всего организаций:\u00A0$total',
+      style: TextStyle(
+        color: cs.onSurface,
+        fontSize: 15,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+    final pills = <Widget>[
+      IosStatusPill(
+        label: 'Активных: $activeCount',
+        color: _readablePillColor(context, green),
+        showDot: true,
+        maxLines: null,
+      ),
+      if (inactiveCount > 0)
+        IosStatusPill(
+          label: 'Отключено: $inactiveCount',
+          color: _readablePillColor(context, orange),
+          showDot: true,
+          maxLines: null,
+        ),
+    ];
+    final description = Text(
+      'Характеристики домов хранятся отдельно у каждой организации. Реестр УК общий.',
+      style: TextStyle(
+        fontSize: 12.5,
+        height: 1.35,
+        color: secondaryColor,
+      ),
+    );
+
+    if (compact) {
+      return IosGlassCard(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                IosSquircleIcon(
+                  icon: Icons.apartment_rounded,
+                  color: green,
+                  size: 36,
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: titleWidget),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: pills,
+            ),
+            const SizedBox(height: 8),
+            description,
+          ],
+        ),
+      );
+    }
 
     return IosGlassCard(
       padding: const EdgeInsets.all(14),
@@ -369,36 +472,12 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      'Всего организаций: $total',
-                      style: TextStyle(
-                        color: cs.onSurface,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    IosStatusPill(
-                      label: 'Активных: $activeCount',
-                      color: _readablePillColor(context, green),
-                      showDot: true,
-                    ),
-                    if (inactiveCount > 0)
-                      IosStatusPill(
-                        label: 'Отключено: $inactiveCount',
-                        color: _readablePillColor(context, orange),
-                        showDot: true,
-                      ),
+                    titleWidget,
+                    ...pills,
                   ],
                 ),
                 const SizedBox(height: 5),
-                Text(
-                  'Характеристики домов хранятся отдельно у каждой организации. Реестр УК общий.',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    height: 1.35,
-                    color: secondaryColor,
-                  ),
-                ),
+                description,
               ],
             ),
           ),
@@ -409,10 +488,15 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
 
   Widget _buildSearchAndFilterBar(
     BuildContext context, {
+    required double width,
     required bool isWide,
     required bool hasInactive,
     required _OrganizationFilter effectiveFilter,
   }) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final segmentColumns =
+        (width < 420 && textScale > 1.15) || width < 320 ? 2 : 3;
+
     final searchBar = IosSearchBar(
       controller: _searchController,
       hintText: 'Поиск по названию или ИНН',
@@ -430,6 +514,8 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
         _OrganizationFilter.inactive: 'Отключённые',
       },
       selected: effectiveFilter,
+      columns: segmentColumns,
+      unselectedTextColor: _secondaryTextColor(context),
       onChanged: (value) => setState(() => _filter = value),
     );
 
@@ -493,104 +579,162 @@ class _OrganizationTile extends StatelessWidget {
     Color pillColor(Color c) =>
         isDark ? c : Color.lerp(c, Colors.black, 0.42)!;
 
+    final pills = <Widget>[
+      if (isCurrent)
+        IosStatusPill(
+          label: 'Ваша',
+          color: pillColor(green),
+          showDot: true,
+          maxLines: null,
+        ),
+      IosStatusPill(
+        label: org.organizationFunction.shortLabel,
+        color: pillColor(
+          organizationFunctionColor(
+            context,
+            org.organizationFunction,
+          ),
+        ),
+        icon: organizationFunctionIcon(
+          org.organizationFunction,
+        ),
+        maxLines: null,
+      ),
+      if (!org.isActive)
+        IosStatusPill(
+          label: 'Отключена',
+          color: pillColor(orange),
+          showDot: true,
+          maxLines: null,
+        ),
+      if (registryStatus != null)
+        IosStatusPill(
+          label: 'Реестр УК · ${registryStatusLabel(registryStatus!)}',
+          color: registryStatus == 'active' ? pillColor(green) : muted,
+          maxLines: null,
+        ),
+      if (org.inn != null && org.inn!.isNotEmpty)
+        IosStatusPill(
+          label: 'ИНН ${org.inn}',
+          color: muted,
+          maxLines: null,
+        ),
+      IosStatusPill(
+        label: '${org.usersCount} сотр.',
+        color: muted,
+        icon: Icons.people_outline_rounded,
+        maxLines: null,
+      ),
+    ];
+
+    final nameWidget = Text(
+      org.name,
+      softWrap: true,
+      style: TextStyle(
+        color: org.isActive ? cs.onSurface : muted,
+        fontSize: 15.5,
+        height: 1.25,
+        fontWeight: FontWeight.w600,
+        letterSpacing: -0.15,
+      ),
+    );
+
+    final backupsBtn = IosCircleIconButton(
+      icon: Icons.backup_outlined,
+      tooltip: 'Резервные копии',
+      size: 34,
+      iconSize: 18,
+      onPressed: onBackups,
+    );
+
+    final chevron = Icon(
+      Icons.chevron_right_rounded,
+      color: muted,
+      size: 20,
+    );
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              IosSquircleIcon(
-                icon: org.isActive
-                    ? Icons.apartment_rounded
-                    : Icons.block_rounded,
-                color: org.isActive ? accent : muted,
-                size: 36,
-              ),
-              const SizedBox(width: 14),
-              Expanded(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compactTile = constraints.maxWidth < 400;
+            if (compactTile) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      org.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: org.isActive
-                            ? cs.onSurface
-                            : cs.onSurface.withAlpha(160),
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.15,
-                      ),
+                    Row(
+                      children: [
+                        IosSquircleIcon(
+                          icon: org.isActive
+                              ? Icons.apartment_rounded
+                              : Icons.block_rounded,
+                          color: org.isActive ? accent : muted,
+                          size: 34,
+                        ),
+                        const Spacer(),
+                        backupsBtn,
+                        const SizedBox(width: 4),
+                        chevron,
+                      ],
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 8),
+                    nameWidget,
+                    const SizedBox(height: 8),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
-                      children: [
-                        if (isCurrent)
-                          IosStatusPill(
-                            label: 'Ваша',
-                            color: pillColor(green),
-                            showDot: true,
-                          ),
-                        IosStatusPill(
-                          label: org.organizationFunction.shortLabel,
-                          color: pillColor(
-                            organizationFunctionColor(
-                              context,
-                              org.organizationFunction,
-                            ),
-                          ),
-                          icon: organizationFunctionIcon(
-                            org.organizationFunction,
-                          ),
-                        ),
-                        if (!org.isActive)
-                          IosStatusPill(
-                            label: 'Отключена',
-                            color: pillColor(orange),
-                            showDot: true,
-                          ),
-                        if (registryStatus != null)
-                          IosStatusPill(
-                            label: 'Реестр УК · ${registryStatusLabel(registryStatus!)}',
-                            color: registryStatus == 'active' ? pillColor(green) : muted,
-                          ),
-                        if (org.inn != null && org.inn!.isNotEmpty)
-                          IosStatusPill(
-                            label: 'ИНН ${org.inn}',
-                            color: muted,
-                          ),
-                        IosStatusPill(
-                          label: '${org.usersCount} сотр.',
-                          color: muted,
-                          icon: Icons.people_outline_rounded,
-                        ),
-                      ],
+                      children: pills,
                     ),
                   ],
                 ),
+              );
+            }
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IosSquircleIcon(
+                    icon: org.isActive
+                        ? Icons.apartment_rounded
+                        : Icons.block_rounded,
+                    color: org.isActive ? accent : muted,
+                    size: 36,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        nameWidget,
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: pills,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  backupsBtn,
+                  const SizedBox(width: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 7),
+                    child: chevron,
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              IosCircleIconButton(
-                icon: Icons.backup_outlined,
-                tooltip: 'Резервные копии',
-                size: 34,
-                iconSize: 18,
-                onPressed: onBackups,
-              ),
-              const SizedBox(width: 6),
-              Icon(
-                Icons.chevron_right_rounded,
-                color: cs.onSurface.withAlpha(85),
-                size: 20,
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );

@@ -421,10 +421,15 @@ class _OrganizationFormScreenState
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
-    final screenWidth = MediaQuery.sizeOf(context).width;
+    final screenSize = MediaQuery.sizeOf(context);
+    final screenWidth = screenSize.width;
+    final shortHeight = screenSize.height < 420;
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final titleScale = textScale.clamp(1.0, 1.34);
     final isCompactHeader = screenWidth < 460 || textScale > 1.15;
-    final stackSaveInBottom = screenWidth < 380 && textScale > 1.15;
+    final stackSaveInBottom = !shortHeight &&
+        ((screenWidth < 380 && textScale > 1.15) ||
+            (screenWidth < 480 && textScale >= 1.4));
     final canPop = Navigator.canPop(context);
     final isWideCreate = !_isEditing && screenWidth >= 960;
 
@@ -440,7 +445,7 @@ class _OrganizationFormScreenState
         ),
         padding: EdgeInsets.symmetric(
           horizontal: isCompactHeader ? 14 : 16,
-          vertical: 8,
+          vertical: shortHeight ? 4 : 8,
         ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(stackSaveInBottom ? 14 : 18),
@@ -471,11 +476,17 @@ class _OrganizationFormScreenState
         appBar: AppBar(
           centerTitle: !isCompactHeader,
           titleSpacing: isCompactHeader ? (canPop ? 4 : 16) : null,
-          toolbarHeight: isCompactHeader
-              ? (textScale > 1.15
-                  ? kToolbarHeight + 16
-                  : (canPop || _isEditing ? kToolbarHeight + 8 : null))
-              : null,
+          toolbarHeight: stackSaveInBottom
+              ? (44 * titleScale + 24).clamp(72.0, 88.0)
+              : (shortHeight
+                  ? (_isEditing ? 72.0 : 56.0)
+                  : (isCompactHeader
+                      ? (textScale > 1.15
+                          ? (38 * titleScale + 22).clamp(72.0, 84.0)
+                          : (canPop || _isEditing
+                              ? kToolbarHeight + 8
+                              : null))
+                      : null)),
           title: Padding(
             padding: EdgeInsets.only(
               right: stackSaveInBottom ? 8 : (isCompactHeader ? 12 : 8),
@@ -504,7 +515,7 @@ class _OrganizationFormScreenState
                       curve: Curves.easeOutCubic,
                       child: isDirty
                           ? Padding(
-                              padding: const EdgeInsets.only(top: 1),
+                              padding: const EdgeInsets.only(top: 2),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -517,12 +528,16 @@ class _OrganizationFormScreenState
                                     ),
                                   ),
                                   const SizedBox(width: 5),
-                                  Text(
-                                    'Есть изменения',
-                                    style: TextStyle(
-                                      color: accent,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
+                                  Flexible(
+                                    child: Text(
+                                      'Есть изменения',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: accent,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -546,7 +561,7 @@ class _OrganizationFormScreenState
           bottom: stackSaveInBottom
               ? PreferredSize(
                   preferredSize: Size.fromHeight(
-                    (40 + (textScale - 1.0) * 18).clamp(48.0, 64.0),
+                    (44 + (textScale - 1.0) * 24).clamp(48.0, 76.0),
                   ),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -646,102 +661,128 @@ class _OrganizationFormScreenState
     final readableGreen = _readableGreen(context);
     final readableOrange = _readableOrange(context);
     final fnPillColor = _readableFunctionColor(context, _organizationFunction);
+    final compactHero = MediaQuery.sizeOf(context).width < 420 ||
+        MediaQuery.textScalerOf(context).scale(1.0) > 1.15;
 
     final heroColor = _isEditing
         ? (_isActive ? green : orange)
         : accent;
 
+    final metaWidget = _isEditing
+        ? Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              IosStatusPill(
+                label: _isActive ? 'Активна' : 'Отключена',
+                color: _isActive ? readableGreen : readableOrange,
+                showDot: true,
+              ),
+              IosStatusPill(
+                label: _organizationFunction.shortLabel,
+                color: fnPillColor,
+                icon: organizationFunctionIcon(
+                  _organizationFunction,
+                ),
+              ),
+              IosStatusPill(
+                label: '${widget.organization!.usersCount} сотр.',
+                color: secondaryColor,
+                icon: Icons.people_outline_rounded,
+              ),
+            ],
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              IosStatusPill(
+                label: _organizationFunction.shortLabel,
+                color: fnPillColor,
+                icon: organizationFunctionIcon(
+                  _organizationFunction,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Новая компания + первый администратор',
+                style: TextStyle(
+                  color: secondaryColor,
+                  fontSize: 13,
+                  height: 1.32,
+                ),
+              ),
+            ],
+          );
+
     return IosGlassCard(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(compactHero ? 14 : 16),
       tintColor: _isEditing && !_isActive ? orange : null,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          IosSquircleIcon(
-            icon: Icons.apartment_rounded,
-            color: heroColor,
-            size: 42,
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: ValueListenableBuilder<TextEditingValue>(
-              valueListenable: _nameController,
-              builder: (context, value, _) {
-                final liveName = value.text.trim();
-                final displayName = liveName.isNotEmpty
-                    ? liveName
-                    : (_isEditing ? 'Без названия' : 'Новая организация');
-                return Column(
+      child: ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _nameController,
+        builder: (context, value, _) {
+          final liveName = value.text.trim();
+          final displayName = liveName.isNotEmpty
+              ? liveName
+              : (_isEditing ? 'Без названия' : 'Новая организация');
+          final titleWidget = Text(
+            displayName,
+            style: TextStyle(
+              color: liveName.isNotEmpty
+                  ? cs.onSurface
+                  : (isDark
+                      ? const Color(0xFFE5E5EA)
+                      : const Color(0xFF2C2C32)),
+              fontSize: compactHero ? 16.5 : 17,
+              height: 1.22,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.25,
+            ),
+          );
+
+          if (compactHero) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      displayName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: liveName.isNotEmpty
-                            ? cs.onSurface
-                            : (isDark
-                                ? const Color(0xFFE5E5EA)
-                                : const Color(0xFF2C2C32)),
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.25,
-                      ),
+                    IosSquircleIcon(
+                      icon: Icons.apartment_rounded,
+                      color: heroColor,
+                      size: 36,
                     ),
-                    const SizedBox(height: 6),
-                    if (_isEditing)
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          IosStatusPill(
-                            label: _isActive ? 'Активна' : 'Отключена',
-                            color: _isActive ? readableGreen : readableOrange,
-                            showDot: true,
-                          ),
-                          IosStatusPill(
-                            label: _organizationFunction.shortLabel,
-                            color: fnPillColor,
-                            icon: organizationFunctionIcon(
-                              _organizationFunction,
-                            ),
-                          ),
-                          IosStatusPill(
-                            label: '${widget.organization!.usersCount} сотр.',
-                            color: secondaryColor,
-                            icon: Icons.people_outline_rounded,
-                          ),
-                        ],
-                      )
-                    else
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          IosStatusPill(
-                            label: _organizationFunction.shortLabel,
-                            color: fnPillColor,
-                            icon: organizationFunctionIcon(
-                              _organizationFunction,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Новая компания + первый администратор',
-                            style: TextStyle(
-                              color: secondaryColor,
-                              fontSize: 13,
-                              height: 1.32,
-                            ),
-                          ),
-                        ],
-                      ),
+                    const SizedBox(width: 12),
+                    Expanded(child: titleWidget),
                   ],
-                );
-              },
-            ),
-          ),
-        ],
+                ),
+                const SizedBox(height: 10),
+                metaWidget,
+              ],
+            );
+          }
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              IosSquircleIcon(
+                icon: Icons.apartment_rounded,
+                color: heroColor,
+                size: 42,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    titleWidget,
+                    const SizedBox(height: 6),
+                    metaWidget,
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -992,7 +1033,12 @@ class _OrganizationFormScreenState
   Widget _buildFirstAdminSection(BuildContext context) {
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
-    final hintStyle = TextStyle(color: _hintTextColor(context));
+    final compact = MediaQuery.sizeOf(context).width < 420 ||
+        MediaQuery.textScalerOf(context).scale(1.0) > 1.15;
+    final hintStyle = TextStyle(
+      color: _hintTextColor(context),
+      fontSize: compact ? 13 : null,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1011,6 +1057,7 @@ class _OrganizationFormScreenState
                   decoration: InputDecoration(
                     hintText: 'Иванов Иван Иванович',
                     hintStyle: hintStyle,
+                    hintMaxLines: 2,
                   ),
                 ),
               ),
@@ -1031,6 +1078,7 @@ class _OrganizationFormScreenState
                   decoration: InputDecoration(
                     hintText: 'admin_teplo',
                     hintStyle: hintStyle,
+                    hintMaxLines: 2,
                   ),
                 ),
               ),
@@ -1056,6 +1104,13 @@ class _OrganizationFormScreenState
                   decoration: InputDecoration(
                     hintText: 'admin@teploservice.ru',
                     hintStyle: hintStyle,
+                    hintMaxLines: 2,
+                    contentPadding: compact
+                        ? const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 12,
+                          )
+                        : null,
                   ),
                 ),
               ),
@@ -1080,6 +1135,13 @@ class _OrganizationFormScreenState
                       decoration: InputDecoration(
                         hintText: 'Минимум 8 символов',
                         hintStyle: hintStyle,
+                        hintMaxLines: 2,
+                        contentPadding: compact
+                            ? const EdgeInsets.fromLTRB(12, 12, 4, 12)
+                            : null,
+                        suffixIconConstraints: compact
+                            ? const BoxConstraints(minWidth: 40, minHeight: 40)
+                            : null,
                         suffixIcon: IconButton(
                           tooltip: _obscurePassword
                               ? 'Показать пароль'
@@ -1131,10 +1193,18 @@ class _OrganizationFormScreenState
             ],
           ),
         ),
-        const IosSectionFooter(
-          'Администратор получит полный набор прав и дальше сам создаст '
-          'остальных сотрудников. Логин уникален для всей системы — '
-          'по нему определяется организация при входе.',
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Text(
+            'Администратор получит полный набор прав и дальше сам создаст '
+            'остальных сотрудников. Логин уникален для всей системы — '
+            'по нему определяется организация при входе.',
+            style: TextStyle(
+              color: _secondaryTextColor(context),
+              fontSize: 13,
+              height: 1.38,
+            ),
+          ),
         ),
       ],
     );
@@ -1164,15 +1234,24 @@ class _OrganizationFormScreenState
     required bool isWideCreate,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final button = SizedBox(
-      height: 50,
-      width: isWideCreate ? 320 : double.infinity,
+    final compact = MediaQuery.sizeOf(context).width < 420 ||
+        MediaQuery.textScalerOf(context).scale(1.0) > 1.15;
+    final button = ConstrainedBox(
+      constraints: BoxConstraints(
+        minHeight: 50,
+        minWidth: isWideCreate ? 320 : double.infinity,
+        maxWidth: isWideCreate ? 320 : double.infinity,
+      ),
       child: FilledButton.icon(
         onPressed: (_isSaving ||
                 (_conflictCtrl != null && !_conflictCtrl!.canSave))
             ? null
             : _save,
         style: FilledButton.styleFrom(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 14 : 20,
+            vertical: 12,
+          ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
@@ -1194,7 +1273,10 @@ class _OrganizationFormScreenState
                     : Icons.add_business_rounded,
                 size: 20,
               ),
-        label: Text(_isEditing ? 'Сохранить' : 'Создать организацию'),
+        label: Text(
+          _isEditing ? 'Сохранить' : 'Создать организацию',
+          textAlign: TextAlign.center,
+        ),
       ),
     );
 
@@ -1205,11 +1287,13 @@ class _OrganizationFormScreenState
   }
 
   Widget _hairlineDivider(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 420 ||
+        MediaQuery.textScalerOf(context).scale(1.0) > 1.15;
     return Divider(
       height: 0.75,
       thickness: 0.75,
       color: AppTheme.glassBorder(context),
-      indent: 56,
+      indent: compact ? 14 : 56,
       endIndent: 14,
     );
   }
@@ -1241,6 +1325,65 @@ class _IosGroupedFieldRow extends StatelessWidget {
     final red = AppTheme.red(context);
     final labelColor =
         isDark ? cs.onSurface.withAlpha(225) : const Color(0xFF2C2C32);
+    final compact = MediaQuery.sizeOf(context).width < 420 ||
+        MediaQuery.textScalerOf(context).scale(1.0) > 1.15;
+
+    final labelWidget = RichText(
+      text: TextSpan(
+        text: label,
+        style: TextStyle(
+          color: labelColor,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        ),
+        children: [
+          if (requiredField)
+            TextSpan(
+              text: ' *',
+              style: TextStyle(
+                color: red,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (compact) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                IosSquircleIcon(
+                  icon: icon,
+                  color: iconColor,
+                  size: 26,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      labelWidget,
+                      ?trailing,
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            child,
+          ],
+        ),
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
@@ -1262,28 +1405,7 @@ class _IosGroupedFieldRow extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Expanded(
-                      child: RichText(
-                        text: TextSpan(
-                          text: label,
-                          style: TextStyle(
-                            color: labelColor,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          children: [
-                            if (requiredField)
-                              TextSpan(
-                                text: ' *',
-                                style: TextStyle(
-                                  color: red,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
+                    Expanded(child: labelWidget),
                     if (trailing != null) ...[
                       const SizedBox(width: 8),
                       trailing!,
@@ -1319,45 +1441,52 @@ class _IosCompactActionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cs = Theme.of(context).colorScheme;
     final enabled = onTap != null;
     final effectiveColor = enabled
         ? color
-        : cs.onSurface.withAlpha(isDark ? 125 : 120);
+        : (isDark ? const Color(0xFF9E9EA8) : const Color(0xFF5C5C66));
 
-    return Material(
-      color: enabled
-          ? color.withAlpha(isDark ? 34 : 20)
-          : AppTheme.subtleFill(context),
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      child: Material(
+        color: enabled
+            ? color.withAlpha(isDark ? 34 : 20)
+            : AppTheme.subtleFill(context),
         borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: enabled
-                  ? color.withAlpha(isDark ? 80 : 55)
-                  : AppTheme.glassBorder(context),
-              width: 0.75,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: effectiveColor),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: TextStyle(
-                  color: effectiveColor,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: enabled
+                    ? color.withAlpha(isDark ? 80 : 55)
+                    : AppTheme.glassBorder(context),
+                width: 0.75,
               ),
-            ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(icon, size: 14, color: effectiveColor),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: effectiveColor,
+                      fontSize: 12,
+                      height: 1.25,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
