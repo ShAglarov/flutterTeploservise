@@ -365,6 +365,17 @@ class HouseAddressSummary extends StatelessWidget {
             child: Text(label,
               style: secondary.copyWith(color: colors.error, fontWeight: FontWeight.w600)),
           ),
+        if (registry?.gisRecordLabel(house.id) case final String label)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              label,
+              style: secondary.copyWith(
+                color: colors.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
         if (!table) ...[
           const SizedBox(height: 4),
           if (facts.isEmpty)
@@ -654,6 +665,8 @@ Future<bool> showAddressDetails(
     'По реестру': ?_value(registry?.byLocation[house.id]?['note']),
     if (registry?.discrepancyLabel(house.id) case final String label)
       label: registry!.byLocation[house.id]!['gis']['reason'] ?? label,
+    if (registry?.gisRecordLabel(house.id) case final String label)
+      label: registry!.byLocation[house.id]!['gis']['other_record_note'],
     if (house.additionalData?['notes'] case final String notes)
       'Примечание': ?_value(notes),
   };

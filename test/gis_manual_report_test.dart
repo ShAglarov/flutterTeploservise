@@ -211,4 +211,81 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  const pending = {
+    ..._blank,
+    'other_record_kind': 'candidate',
+    'other_record_note':
+        'В записи № Mpp03319 есть УК «Юг». Кадастровые номера различаются.',
+    'other_gis_number': 'Mpp03319',
+    'other_gis_name': 'УК «Юг»',
+    'other_gis_address': 'Красноярская, 29',
+  };
+  test('Похожие адреса и подтверждённая вторая запись · поиск и выгрузка', () {
+    final rows = <RegistryData>[
+      pending,
+      {...pending, 'location_id': 30, 'other_record_kind': 'conflict'},
+      {
+        ...pending,
+        'location_id': 31,
+        'other_record_kind': 'identified',
+        'gis_company_name': 'УК «Юг»',
+        'status': 'unchecked',
+      },
+      {
+        ...pending,
+        'location_id': 32,
+        'gis_source': 'manual',
+        'manual_action': 'missing',
+      },
+      {
+        ...pending,
+        'location_id': 33,
+        'status': 'unchecked',
+        'possible_gis_match': true,
+      },
+      {
+        ..._noAssignment,
+        'location_id': 34,
+        'gis_company_name': 'Загруженное имя',
+      },
+    ];
+    expect(
+      GisReportSelection(rows, status: 'gis_missing').rows,
+      unorderedEquals([rows[0], rows[1], rows[3]]),
+    );
+    for (final q in ['oPE03155', 'Mpp03319', 'Юг']) {
+      expect(
+        GisReportSelection(rows, status: 'gis_other_record', query: q).rows,
+        unorderedEquals(rows.take(3)),
+      );
+    }
+    final csv = utf8.decode(
+      registryGisCsv((rows: rows, date: '2026-12-27', revision: 6)),
+    );
+    expect(csv, contains('Вторая запись дома в ГИС ЖКХ'));
+    expect(csv, contains('Mpp03319'));
+    expect(csv, contains('Кадастровые номера различаются.'));
+  });
+  testWidgets(
+    '320 px · выборка УК в другой записи без автоматического изменения',
+    (t) async {
+      final api = await report.launch(
+        t,
+        [pending, _noAssignment],
+        width: 320,
+        update: true,
+      );
+      await report.tap(t, find.text('УК в другой записи · 1'));
+      expect(find.text('Карточек · 1'), findsOneWidget);
+      expect(find.text('УК у похожего дома · проверьте адрес'), findsOneWidget);
+      expect(find.text('В ГИС не указана УК'), findsNothing);
+      expect(
+        find.textContaining('Кадастровые номера различаются.'),
+        findsOneWidget,
+      );
+      expect(api.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
 }

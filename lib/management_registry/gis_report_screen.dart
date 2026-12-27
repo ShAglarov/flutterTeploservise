@@ -58,6 +58,7 @@ const _possibleFilter = 'possible_gis_match';
 const _localFilters = {
   'gis_missing': 'В ГИС не указана УК',
   'gis_mismatch': 'В ГИС другая УК',
+  'gis_other_record': 'УК в другой записи',
   'gis_manual': 'Уточнено вручную',
 };
 
@@ -66,11 +67,15 @@ bool _manual(RegistryData row) => row['gis_source'] == 'manual';
 // An empty company field in a verified record is independent of whether the
 // address is linked or management has been confirmed. Never infer it from null.
 bool _emptyCompany(RegistryData row) =>
-    _status(row) == 'missing' ||
-    (row['gis_missing'] == true &&
-        _status(row) == 'unchecked' &&
-        !registryGisPossible(row) &&
-        !const {'none', 'invalid'}.contains(row['gis_source']));
+    (_manual(row) || row['other_record_kind'] != 'identified') &&
+    _text(row['gis_company_name']).isEmpty &&
+    _text(row['gis_inn']).isEmpty &&
+    _text(row['gis_ogrn']).isEmpty &&
+    (_status(row) == 'missing' ||
+        (row['gis_missing'] == true &&
+            _status(row) == 'unchecked' &&
+            !registryGisPossible(row) &&
+            !const {'none', 'invalid'}.contains(row['gis_source'])));
 
 String _originalResult(RegistryData row) {
   final original = row['gis_original'];
@@ -352,6 +357,12 @@ bool _matches(RegistryData row, List<String> terms) {
       row['possible_gis_name'],
       row['possible_gis_ogrn'],
       row['possible_gis_address'],
+      if (registryGisRecordLabel(row) != null) ...[
+        row['other_gis_number'],
+        row['other_gis_name'],
+        row['other_gis_ogrn'],
+        row['other_gis_address'],
+      ],
       row['gis_inn'],
       row['gis_ogrn'],
       row['number'],
@@ -366,6 +377,7 @@ bool _localMatch(RegistryData row, String filter) =>
       'gis_missing' => _emptyCompany(row),
       'gis_mismatch' => _status(row) == 'mismatch',
       'gis_manual' => _manual(row),
+      'gis_other_record' => registryGisRecordLabel(row) != null,
       _ => false,
     };
 
@@ -424,6 +436,9 @@ Uint8List registryGisCsv(
     'Проверка новых сведений',
   ]);
   for (final r in input.rows) {
+    final recordLabel = registryGisRecordLabel(r);
+    final identified =
+        recordLabel != null && r['other_record_kind'] == 'identified';
     final original = _manual(r) ? r['gis_original'] as RegistryData? : r;
     line([
       r['company_name'],
@@ -444,7 +459,9 @@ Uint8List registryGisCsv(
           : registryGisUnconfirmed(r)
           ? gisUnconfirmedLabel
           : _reasons[_status(r)] ?? _registryResults[_status(r)],
-      _emptyCompany(r)
+      recordLabel != null && !identified
+          ? recordLabel
+          : _emptyCompany(r)
           ? gisIssueLabels['missing']
           : _issue(r)
           ? gisIssueLabels[_status(r)]
@@ -457,7 +474,9 @@ Uint8List registryGisCsv(
           : _status(r) == 'match'
           ? 'размещен в ГИС ЖКХ'
           : '',
-      _reason(r),
+      recordLabel == null
+          ? _reason(r)
+          : {r['other_record_note'], _reason(r)}.join(' '),
       _day(input.date),
       input.revision,
       r['location_id'],
@@ -467,11 +486,12 @@ Uint8List registryGisCsv(
       r['territory'],
       _day(r['start']),
       r['gis_number'],
-      r['possible_gis_number'],
-      r['possible_gis_address'],
-      r['possible_gis_name'],
-      r['possible_gis_ogrn'],
+      recordLabel == null ? r['possible_gis_number'] : r['other_gis_number'],
+      recordLabel == null ? r['possible_gis_address'] : r['other_gis_address'],
+      recordLabel == null ? r['possible_gis_name'] : r['other_gis_name'],
+      recordLabel == null ? r['possible_gis_ogrn'] : r['other_gis_ogrn'],
       switch (r['gis_source']) {
+        _ when identified => 'Вторая запись дома в ГИС ЖКХ',
         'manual' => 'Уточнено вручную',
         'none' => 'Нет выгрузки',
         'invalid' => 'Требуется проверка',
@@ -482,9 +502,13 @@ Uint8List registryGisCsv(
         r['manual_action'] == 'missing' ? 'УК не указана' : 'УК указана'
       else
         '',
-      _manual(r) ? _originalResult(r) : r['gis_company_name'],
-      original?['gis_inn'],
-      original?['gis_ogrn'],
+      identified
+          ? 'УК не указана'
+          : _manual(r)
+          ? _originalResult(r)
+          : r['gis_company_name'],
+      identified ? '' : original?['gis_inn'],
+      identified ? '' : original?['gis_ogrn'],
       _day(original?['gis_date']),
       _day(original?['gis_imported_on']),
       if (r['manual_updated_export'] == true) _newExport else '',
@@ -1015,6 +1039,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
         Text(switch (_statusFilter) {
           'gis_missing' =>
             'В записи ГИС нет УК. Сюда входят и дома без действующего назначения. Отсутствующие в выгрузке дома учитываются отдельно.',
+          'gis_other_record' =>
+            'Если подтверждён один дом, УК уже учтена. Для похожих адресов проверьте обе записи на портале. '
+                '${widget.canLink ? 'Чтобы отметить результат, нажмите «Уточнить УК в ГИС».' : 'Уточнить УК может редактор домов.'}',
           'gis_mismatch' =>
             'Сравните действующую УК по документам с организацией, указанной в ГИС ЖКХ.',
           _ =>
@@ -1063,6 +1090,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       if (_hasRegistry ||
           _quick ||
           _localCounts['gis_manual']! > 0 ||
+          _localCounts['gis_other_record']! > 0 ||
           _localItems.any((r) => r.containsKey('gis_missing')))
         _quickChoices(context),
     ];
@@ -1745,7 +1773,8 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
 
   String _nextStep(RegistryData row) => switch (_status(row)) {
     _ when row['manual_updated_export'] == true => _newExport,
-    _ when registryGisPossible(row) => '',
+    _ when registryGisPossible(row) || registryGisRecordLabel(row) != null =>
+      '',
     _ when RegistryGisCandidate.available(row) => '',
     gisUnconfirmedStatus =>
       'Сверьте дату выгрузки ГИС ЖКХ и историю управления домом.',
@@ -1774,7 +1803,11 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
   Widget _house(BuildContext context, RegistryData row) {
     final theme = Theme.of(context);
     final status = _status(row);
-    final tone = _color(context, status);
+    final recordLabel = registryGisRecordLabel(row);
+    final identified =
+        recordLabel != null && row['other_record_kind'] == 'identified';
+    final pending = recordLabel != null && !identified;
+    final tone = pending ? theme.colorScheme.primary : _color(context, status);
     final nextStep = _nextStep(row);
     final addressOnly = RegistryGisCard.addressOnly(row);
     final possible = registryGisPossible(row);
@@ -1802,13 +1835,19 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     );
     final actual = _organization(
       context,
-      manual ? 'В ГИС ЖКХ · уточнено вручную' : 'Выгрузка ГИС ЖКХ',
+      manual
+          ? 'В ГИС ЖКХ · уточнено вручную'
+          : identified
+          ? 'УК из записи ГИС № ${row['other_gis_number']}'
+          : 'Выгрузка ГИС ЖКХ',
       row['gis_company_name'],
       row['gis_inn'],
       row['gis_ogrn'],
       [
         if (!possible && _text(row['gis_number']).isNotEmpty)
-          '№ ГИС ${row['gis_number']}',
+          identified
+              ? 'В своей записи № ${row['gis_number']} поле УК пустое'
+              : '№ ГИС ${row['gis_number']}',
         if (manual) ...[
           if (date.isNotEmpty) 'Уточнено $date',
           'В выгрузке${originalDate.isEmpty ? '' : ' от $originalDate'} — ${_originalResult(row)}',
@@ -1864,11 +1903,19 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(_resultIcon(status), size: 17, color: tone),
+                      Icon(
+                        pending ? Icons.compare_arrows : _resultIcon(status),
+                        size: 17,
+                        color: tone,
+                      ),
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          _gisAssociation(row)
+                          recordLabel != null &&
+                                  !unconfirmed &&
+                                  status != 'mismatch'
+                              ? recordLabel
+                              : _gisAssociation(row)
                               ? 'По данным ГИС ЖКХ'
                               : possible
                               ? gisPossibleLabel
@@ -1903,16 +1950,26 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             ],
           ),
           const SizedBox(height: 6),
+          if (recordLabel != null) ...[
+            Text(row['other_record_note'], style: theme.textTheme.bodyMedium),
+            if (pending && _text(row['other_gis_address']).isNotEmpty)
+              Text(
+                'Адрес второй записи · ${row['other_gis_address']}',
+                style: theme.textTheme.bodySmall,
+              ),
+          ],
           if (addressOnly)
             Text(
               RegistryGisCard.assignmentReason(row),
               style: theme.textTheme.bodyMedium,
             )
-          else if (possible ||
-              unconfirmed ||
-              _issue(row) ||
-              _gisAssociation(row) ||
-              _text(row['reason']).isNotEmpty)
+          else if (!pending &&
+              _reason(row) != row['other_record_note'] &&
+              (possible ||
+                  unconfirmed ||
+                  _issue(row) ||
+                  _gisAssociation(row) ||
+                  _text(row['reason']).isNotEmpty))
             Text(
               possible
                   ? RegistryPossibleGisMatch.explanation(row)

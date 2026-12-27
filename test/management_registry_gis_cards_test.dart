@@ -531,4 +531,35 @@ void main() {
     expect(find.text('Размещен в ГИС ЖКХ'), findsOneWidget);
     expect(find.text(_report), findsNothing);
   });
+
+  testWidgets(
+    'На карте спорный адрес не становится назначением, вторая запись показывает источник',
+    (t) async {
+      const note =
+          'В записи № Mpp03319 есть УК «Юг». Кадастровые номера различаются.';
+      const row = <String, dynamic>{
+        'status': 'missing',
+        'gis_missing': true,
+        'gis_source': 'export',
+        'gis_number': 'oPE03155',
+        'other_record_kind': 'candidate',
+        'other_record_note': note,
+      };
+      final pending = await _card(t, row);
+      expect(pending.discrepancyLabel(house.id), isNull);
+      expect(find.text(pending.gisRecordLabel(house.id)!), findsOneWidget);
+      expect(find.text(note), findsOneWidget);
+      expect(find.text('В ГИС не указана УК'), findsNothing);
+      final identified = await _card(t, {
+        ...row,
+        'status': 'match',
+        'gis_company_name': _expected,
+        'other_record_kind': 'identified',
+        'other_record_note': 'Использована УК из записи № Mpp03319.',
+      });
+      expect(identified.discrepancy(house.id), isFalse);
+      expect(find.text('УК найдена во второй записи дома'), findsOneWidget);
+      expect(find.textContaining('Mpp03319'), findsOneWidget);
+    },
+  );
 }

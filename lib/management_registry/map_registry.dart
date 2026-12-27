@@ -28,6 +28,24 @@ const gisIssueLabels = {
 bool registryGisPossible(RegistryData? gis) =>
     gis?['status'] == 'unchecked' && gis?['possible_gis_match'] == true;
 
+/// A second GIS record is evidence for review, not a document assigning a UK.
+/// Keep the existing address-link workflow and explicit manual choices separate.
+String? registryGisRecordLabel(RegistryData? row) {
+  if (row == null ||
+      row['gis_source'] == 'manual' ||
+      registryGisPossible(row) ||
+      row['other_record_note'] is! String ||
+      (row['other_record_note'] as String).trim().isEmpty) {
+    return null;
+  }
+  return switch (row['other_record_kind']) {
+    'candidate' => 'УК у похожего дома · проверьте адрес',
+    'conflict' => 'УК по другому адресу · проверьте район',
+    'identified' => 'УК найдена во второй записи дома',
+    _ => null,
+  };
+}
+
 const gisUnconfirmedLabel = 'В ГИС указана УК без действующего основания';
 const gisUnconfirmedReason =
     'Дом указан за этой УК в выгрузке ГИС ЖКХ. В реестре нет действующего назначения по лицензии, конкурсу или постановлению о временном управлении.';
@@ -87,10 +105,16 @@ class RegistryMapSnapshot {
     return name == null || name.isEmpty ? null : name;
   }
 
+  String? gisRecordLabel(int id) =>
+      registryGisRecordLabel(byLocation[id]?['gis']);
+
   String? discrepancyLabel(int id) {
     final gis = byLocation[id]?['gis'];
     if (gis?['gis_source'] == 'manual' && gis?['manual_action'] == 'missing') {
       return gisIssueLabels['missing'];
+    }
+    if (gis?['status'] == 'missing' && gisRecordLabel(id) != null) {
+      return null;
     }
     return gisIssueLabels[gis?['status']];
   }

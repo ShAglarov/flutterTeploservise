@@ -31,6 +31,7 @@ import 'map_registry.dart'
         gisIssueLabels,
         gisPossibleLabel,
         registryGisPossible,
+        registryGisRecordLabel,
         reloadRegistryMap;
 import 'registry_service.dart';
 

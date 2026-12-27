@@ -226,6 +226,19 @@ class _GisDialogState extends ConsumerState<_GisDialog> {
     final id = row['company_id'];
     final basis = registryBasisLabels[row['basis']];
     final hasCompany = assigned.isNotEmpty && id is int && id > 0;
+    final otherId = row['other_company_id'];
+    final otherName = _text(row['other_gis_name']);
+    final otherNumber = _text(row['other_gis_number']);
+    final canChooseOther =
+        const {'candidate', 'identified'}.contains(row['other_record_kind']) &&
+        peer.isEmpty &&
+        note.isNotEmpty &&
+        otherNumber.isNotEmpty &&
+        number != otherNumber &&
+        otherName.isNotEmpty &&
+        otherId is int &&
+        otherId > 0 &&
+        otherId != id;
     final confirm = action != null;
     final reset = action == _Action.reset;
     String original(Object? name) {
@@ -300,7 +313,16 @@ class _GisDialogState extends ConsumerState<_GisDialog> {
                     size: 20,
                   ),
                   const SizedBox(width: 8),
-                  Expanded(child: Text(note)),
+                  Expanded(
+                    child: Text(
+                      [
+                        note,
+                        if (_text(row['other_gis_address']).isNotEmpty &&
+                            row['other_record_kind'] != 'identified')
+                          'Адрес второй записи · ${row['other_gis_address']}',
+                      ].join('\n'),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -321,6 +343,18 @@ class _GisDialogState extends ConsumerState<_GisDialog> {
                   'ogrn': row['company_ogrn'],
                 }),
                 assigned,
+              ),
+            if (canChooseOther)
+              _option(
+                Icons.content_copy_rounded,
+                'Указана та же УК, что в записи № $otherNumber',
+                () => _choose(_Action.company, {
+                  'id': otherId,
+                  'name': otherName,
+                  'ogrn': row['other_gis_ogrn'],
+                  'inn': row['other_gis_inn'],
+                }),
+                otherName,
               ),
             _option(
               Icons.search_rounded,
@@ -356,6 +390,10 @@ class _GisDialogState extends ConsumerState<_GisDialog> {
                 _details(company!['inn'], company!['ogrn']),
               ),
               const SizedBox(height: 8),
+              if (canChooseOther && company!['id'] == otherId)
+                Text(
+                  'Проверьте на портале, что эта УК указана и в записи № $number. Дома останутся раздельными.',
+                ),
               Text(
                 !hasCompany
                     ? 'УК из ГИС сохранится. Назначение по документам требует отдельной проверки.'

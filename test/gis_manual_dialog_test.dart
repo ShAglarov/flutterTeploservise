@@ -481,4 +481,44 @@ void main() {
       }
     },
   );
+
+  const candidate = {
+    ..._row,
+    'other_record_kind': 'candidate',
+    'other_company_id': 44,
+    'other_gis_number': 'Mpp03319',
+    'other_gis_name': _old,
+    'other_gis_ogrn': '1000000000888',
+  };
+  const peerChoice = 'Указана та же УК, что в записи № Mpp03319';
+  testWidgets(
+    'Похожая запись · выбор УК требует сохранения только на исходной карточке',
+    (t) async {
+      await open(t, data: candidate, size: const Size(320, 568), scale: 1.3);
+      await tap(t, find.text(peerChoice));
+      expect(api.calls, ['GET $_route']);
+      expect(find.textContaining('и в записи № оРЕ03155'), findsOneWidget);
+      expect(find.textContaining('В ГИС указана другая УК'), findsOneWidget);
+      await tap(t, find.text('Сохранить'));
+      expect(api.calls, ['GET $_route', 'POST $_route']);
+      expect(api.requests.last.data, {
+        'token': 'v1',
+        'action': 'company',
+        'company_id': 44,
+      });
+    },
+  );
+  for (final (label, change) in <(String, RegistryData)>[
+    ('другой район', {'other_record_kind': 'conflict'}),
+    ('компания уже предложена', {'other_company_id': 33}),
+    ('нет однозначной компании', {'other_company_id': null}),
+  ]) {
+    testWidgets('Нет быстрого выбора УК · $label', (t) async {
+      await open(t, data: {...candidate, ...change});
+      expect(find.text(peerChoice), findsNothing);
+      expect(find.text(_note), findsOneWidget);
+      await tap(t, find.byTooltip('Закрыть'));
+      expect(api.calls, ['GET $_route']);
+    });
+  }
 }

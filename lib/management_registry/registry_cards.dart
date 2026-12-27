@@ -701,7 +701,10 @@ class RegistryGisCard extends ConsumerWidget {
         (gis['link_status'] == 'conflict' ||
             RegistryGisCandidate.available(gis));
     final placed = status == 'match';
-    final issue = gisIssueLabels.containsKey(status);
+    final recordLabel = registryGisRecordLabel(gis);
+    final pending =
+        recordLabel != null && gis['other_record_kind'] != 'identified';
+    final issue = gisIssueLabels.containsKey(status) && !pending;
     final foreground = issue ? colors.onErrorContainer : colors.onSurface;
     final reason = matched
         ? assignmentReason(gis)
@@ -745,6 +748,8 @@ class RegistryGisCard extends ConsumerWidget {
     final values = <String, String>{
       if (!onMap && !possible && gis['location_id'] != null)
         'На моей карте': _text(gis['address']),
+      if (recordLabel != null)
+        'Номер этой записи ГИС': _text(gis['gis_number']),
       if (!onMap || status == 'mismatch') 'УО по документам': expected,
       'ИНН по документам': _text(gis['expected_inn']),
       if (!gisNameInHeader && !possible && actual.isNotEmpty)
@@ -799,6 +804,7 @@ class RegistryGisCard extends ConsumerWidget {
                         _ when issue => gisIssueLabels[status]!,
                         _ when possible => gisPossibleLabel,
                         _ when unconfirmed => gisUnconfirmedLabel,
+                        _ when recordLabel != null => recordLabel,
                         'match' => 'Размещен в ГИС ЖКХ',
                         _ when matched => addressLabel(gis),
                         _ when conflict => 'Нужно проверить привязку',
@@ -822,14 +828,19 @@ class RegistryGisCard extends ConsumerWidget {
               if (unconfirmed &&
                   const {'manual', 'matched'}.contains(gis['link_status']))
                 Text(addressLabel(gis)),
-              Text(
-                placed
-                    ? 'УО совпадает с ГИС ЖКХ'
-                    : possible
-                    ? RegistryPossibleGisMatch.explanation(gis)
-                    : reason,
-              ),
-              if (placed && _text(gis['reason']).isNotEmpty) Text(reason),
+              if (recordLabel != null) Text(gis['other_record_note']),
+              if (pending && _text(gis['other_gis_address']).isNotEmpty)
+                Text('Адрес второй записи · ${gis['other_gis_address']}'),
+              if (placed)
+                const Text('УО совпадает с ГИС ЖКХ')
+              else if (possible)
+                Text(RegistryPossibleGisMatch.explanation(gis))
+              else if (!pending && reason != gis['other_record_note'])
+                Text(reason),
+              if (placed &&
+                  _text(gis['reason']).isNotEmpty &&
+                  reason != gis['other_record_note'])
+                Text(reason),
               if (possible) RegistryPossibleGisMatch(gis),
               if (RegistryGisCandidate.available(gis) ||
                   gis['same_house_confirmed'] == true)
