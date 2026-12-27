@@ -361,6 +361,9 @@ class _Fields extends StatelessWidget {
         ),
       for (final field in item.fields.entries)
         if (field.value.trim().isNotEmpty &&
+            !(item.ref?.kind == 'houses' &&
+                field.key == 'Адрес' &&
+                field.value.trim() == item.title.trim()) &&
             (contacts || !_private.hasMatch(field.key))) ...[
           Padding(
             padding: const EdgeInsets.only(top: 4),

@@ -22,7 +22,11 @@ const _question = 'Найди дом 05:04:0000424:84';
 const _home = {
   'title': 'Дом на Летней',
   'ref': {'kind': 'houses', 'id': 14},
-  'fields': {'Кадастр': '05:04:0000424:84', 'Телефон': '89995553322'},
+  'fields': {
+    'Адрес': 'Дом на Летней',
+    'Кадастр': '05:04:0000424:84',
+    'Телефон': '89995553322',
+  },
   'match': {'type': 'exact', 'field': 'Кадастр'},
 };
 const _basic = {
@@ -797,7 +801,9 @@ void main() {
       ..merged = true;
     await api.open(tester);
     await askPulse(tester, _question);
+    expect(find.textContaining('Дом на Летней'), findsOneWidget);
     await tapPulse(tester, find.text('Дом на Летней'));
+    expect(find.textContaining('Дом на Летней'), findsOneWidget);
     await tapPulse(tester, find.text('Информация о доме'));
     expect(api.requests.last.path, '/locations/27');
     expect(api.requests.last.queryParameters['pulse_house'], true);
