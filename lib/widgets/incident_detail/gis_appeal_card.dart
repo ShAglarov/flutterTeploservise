@@ -1249,29 +1249,87 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           style: TextStyle(fontSize: 16, color: onSurface, height: 1.45),
           decoration: InputDecoration(
             hintText: 'Что сделано по обращению — этот текст уйдёт заявителю',
+            hintStyle: TextStyle(
+              color: theme.brightness == Brightness.dark
+                  ? const Color(0xFF9EA6B8)
+                  : const Color(0xFF5A6070),
+            ),
             isDense: true,
             counterText: review != null ? '' : null,
             counterStyle: TextStyle(
-              fontSize: 11.5,
-              color: onSurface.withAlpha(120),
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: theme.brightness == Brightness.dark
+                  ? const Color(0xFFB6C0D2)
+                  : const Color(0xFF474E5D),
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ),
         if (canEdit)
           ListenableBuilder(
             listenable: _conflictCtrl,
-            builder: (_, _) => IncidentComposerBar(
-              key: ValueKey(_saved.id),
-              controller: _answer,
-              enabled: !_saving,
-              characterLimit: 10000,
-              child: IncidentAiReplyButton(
-                incidentId: _saved.id,
-                controller: _answer,
-                gis: true,
-                onGisDraftInserted: _insertDraft,
-                enabled: _canWrite,
-              ),
+            builder: (_, _) => LayoutBuilder(
+              builder: (composerCtx, box) {
+                final textScale = MediaQuery.textScalerOf(composerCtx).scale(1);
+                final compactComposer = box.maxWidth < 340 * textScale;
+                final bar = IncidentComposerBar(
+                  key: ValueKey(_saved.id),
+                  controller: _answer,
+                  enabled: !_saving,
+                  characterLimit: 10000,
+                  child: IncidentAiReplyButton(
+                    incidentId: _saved.id,
+                    controller: _answer,
+                    gis: true,
+                    onGisDraftInserted: _insertDraft,
+                    enabled: _canWrite,
+                  ),
+                );
+                if (!compactComposer) return bar;
+                final composerTheme = Theme.of(composerCtx);
+                return Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Theme(
+                    data: composerTheme.copyWith(
+                      textButtonTheme: TextButtonThemeData(
+                        style:
+                            (composerTheme.textButtonTheme.style ??
+                                    const ButtonStyle())
+                                .copyWith(
+                                  padding: const WidgetStatePropertyAll(
+                                    EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 6,
+                                    ),
+                                  ),
+                                  minimumSize: const WidgetStatePropertyAll(
+                                    Size(0, 36),
+                                  ),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                      ),
+                      iconButtonTheme: IconButtonThemeData(
+                        style:
+                            (composerTheme.iconButtonTheme.style ??
+                                    const ButtonStyle())
+                                .copyWith(
+                                  padding: const WidgetStatePropertyAll(
+                                    EdgeInsets.all(6),
+                                  ),
+                                  minimumSize: const WidgetStatePropertyAll(
+                                    Size(36, 36),
+                                  ),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                      ),
+                    ),
+                    child: bar,
+                  ),
+                );
+              },
             ),
           ),
         const SizedBox(height: 12),
@@ -1301,97 +1359,93 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           ),
           const SizedBox(height: 12),
         ],
-        if (!_saved.isGisWithdrawn) Container(
-          decoration: BoxDecoration(
-            color: AppTheme.subtleFill(context),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: AppTheme.glassBorder(context),
-              width: AppTheme.cardBorderWidth,
-            ),
+        if (!_saved.isGisWithdrawn)
+          LayoutBuilder(
+            builder: (swCtx, box) {
+              final isDark = theme.brightness == Brightness.dark;
+              final narrow =
+                  box.maxWidth < 340 * MediaQuery.textScalerOf(swCtx).scale(1);
+              final subtitleColor = isDark
+                  ? const Color(0xFFCBD5E1)
+                  : const Color(0xFF474E5D);
+              return Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.subtleFill(swCtx),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: AppTheme.glassBorder(swCtx),
+                    width: AppTheme.cardBorderWidth,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _answerSwitchTile(
+                      context: swCtx,
+                      narrow: narrow,
+                      availableWidth: box.maxWidth - 2 * AppTheme.cardBorderWidth,
+                      value: _markDone,
+                      onChanged: !canEdit || _saving
+                          ? null
+                          : (v) {
+                              _markDone = v;
+                              _trackAnswerField(
+                                'gis_answer_mark_done',
+                                v !=
+                                    (_conflictCtrl
+                                            .lastServerData['gis_answer_mark_done'] ??
+                                        _saved.gisAnswerMarkDone ??
+                                        true),
+                              );
+                            },
+                      title: 'Отметить обращение исполненным',
+                      subtitle: !_markDone
+                          ? 'Ответ сохранится без отметки об исполнении.'
+                          : _saved.needsGisReply
+                          ? 'После сохранения ответа инцидент закроется в приложении. '
+                                'Срок останется на контроле, пока из ГИС не придёт статус '
+                                '«Исполнено» или «Закрыто».'
+                          : 'После сохранения непустого ответа инцидент закроется в приложении.',
+                      titleColor: onSurface,
+                      subtitleColor: subtitleColor,
+                    ),
+                    Divider(
+                      height: 0.75,
+                      thickness: 0.75,
+                      color: AppTheme.glassBorder(swCtx),
+                      indent: 14,
+                      endIndent: 14,
+                    ),
+                    _answerSwitchTile(
+                      context: swCtx,
+                      narrow: narrow,
+                      availableWidth: box.maxWidth - 2 * AppTheme.cardBorderWidth,
+                      value: _autoSend,
+                      onChanged: !canEdit || _saving
+                          ? null
+                          : (v) {
+                              _autoSend = v;
+                              _trackAnswerField(
+                                'gis_answer_auto_send',
+                                v !=
+                                    (_conflictCtrl
+                                            .lastServerData['gis_answer_auto_send'] ??
+                                        _saved.gisAnswerAutoSend ??
+                                        true),
+                              );
+                            },
+                      title: 'Отправить ответ заявителю автоматически',
+                      subtitle:
+                          'При импорте файла на портале. Если выключить, ответ добавится без отправки.',
+                      titleColor: onSurface,
+                      subtitleColor: subtitleColor,
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SwitchListTile.adaptive(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 2,
-                ),
-                dense: true,
-                value: _markDone,
-                onChanged: !canEdit || _saving
-                    ? null
-                    : (v) {
-                        _markDone = v;
-                        _trackAnswerField('gis_answer_mark_done',
-                            v != (_conflictCtrl.lastServerData['gis_answer_mark_done'] ??
-                                _saved.gisAnswerMarkDone ?? true));
-                      },
-                title: Text(
-                  'Отметить обращение исполненным',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
-                    color: onSurface,
-                  ),
-                ),
-                subtitle: Text(
-                  !_markDone
-                      ? 'Ответ сохранится без отметки об исполнении.'
-                      : _saved.needsGisReply
-                      ? 'После сохранения ответа инцидент закроется в приложении. '
-                          'Срок останется на контроле, пока из ГИС не придёт статус '
-                          '«Исполнено» или «Закрыто».'
-                      : 'После сохранения непустого ответа инцидент закроется в приложении.',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: onSurface.withAlpha(135),
-                  ),
-                ),
-              ),
-              Divider(
-                height: 0.75,
-                thickness: 0.75,
-                color: AppTheme.glassBorder(context),
-                indent: 14,
-                endIndent: 14,
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 2,
-                ),
-                dense: true,
-                value: _autoSend,
-                onChanged: !canEdit || _saving
-                    ? null
-                    : (v) {
-                        _autoSend = v;
-                        _trackAnswerField('gis_answer_auto_send',
-                            v != (_conflictCtrl.lastServerData['gis_answer_auto_send'] ??
-                                _saved.gisAnswerAutoSend ?? true));
-                      },
-                title: Text(
-                  'Отправить ответ заявителю автоматически',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
-                    color: onSurface,
-                  ),
-                ),
-                subtitle: Text(
-                  'При импорте файла на портале. Если выключить, ответ добавится без отправки.',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: onSurface.withAlpha(135),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
         const SizedBox(height: 14),
         if (_dirty && !_saving) ...[
           Text(
@@ -1454,6 +1508,101 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     );
   }
 
+  Widget _answerSwitchTile({
+    required BuildContext context,
+    required bool narrow,
+    required double availableWidth,
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+    required String title,
+    required String subtitle,
+    required Color titleColor,
+    required Color subtitleColor,
+  }) {
+    final titleWidget = Text(
+      title,
+      style: TextStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+        height: 1.28,
+        color: titleColor,
+      ),
+    );
+    final subtitleStyle = TextStyle(
+      fontSize: 12.5,
+      height: 1.38,
+      color: subtitleColor,
+    );
+    final subtitleWidget = Text(subtitle, style: subtitleStyle);
+    if (!narrow) {
+      return SwitchListTile.adaptive(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        dense: true,
+        value: value,
+        onChanged: onChanged,
+        title: titleWidget,
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: subtitleWidget,
+        ),
+      );
+    }
+    const horizontalPad = 12.0;
+    final fullSubtitleWidth = (availableWidth - horizontalPad * 2).clamp(
+      120.0,
+      double.infinity,
+    );
+    final effectiveStyle = DefaultTextStyle.of(
+      context,
+    ).style.merge(subtitleStyle);
+    final tp = TextPainter(
+      text: TextSpan(text: subtitle, style: effectiveStyle),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+    );
+    final double subtitleHeight;
+    try {
+      tp.layout(maxWidth: fullSubtitleWidth);
+      subtitleHeight = tp.height.ceilToDouble();
+    } finally {
+      tp.dispose();
+    }
+    return ListTileTheme.merge(
+      titleAlignment: ListTileTitleAlignment.top,
+      child: SwitchListTile.adaptive(
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: horizontalPad,
+          vertical: 4,
+        ),
+        minVerticalPadding: 8,
+        dense: true,
+        value: value,
+        onChanged: onChanged,
+        title: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 42),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: titleWidget,
+          ),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: SizedBox(
+            height: subtitleHeight,
+            child: OverflowBox(
+              alignment: AlignmentDirectional.topStart,
+              minWidth: fullSubtitleWidth,
+              maxWidth: fullSubtitleWidth,
+              minHeight: subtitleHeight,
+              maxHeight: subtitleHeight,
+              child: subtitleWidget,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Выбор исполнителя из справочника организации.
   ///
   /// Справочник у каждой компании свой (tenant), поэтому список приходит
@@ -1474,48 +1623,99 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           child: const LinearProgressIndicator(minHeight: 3),
         ),
       ),
-      error: (_, _) => IosGlassCard(
-        tintColor: AppTheme.red(context),
-        borderRadius: 14,
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            IosSquircleIcon(
-              icon: Icons.error_outline_rounded,
-              color: AppTheme.red(context),
-              size: 28,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Не удалось загрузить исполнителей.',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
+      error: (_, _) => LayoutBuilder(
+        builder: (errCtx, box) {
+          final isDark = theme.brightness == Brightness.dark;
+          final narrow =
+              box.maxWidth < 340 * MediaQuery.textScalerOf(errCtx).scale(1);
+          final errTitle = isDark
+              ? const Color(0xFFFFB4AE)
+              : const Color(0xFFB42318);
+          final errHint = isDark
+              ? const Color(0xFFD9DEE8)
+              : const Color(0xFF3E4554);
+          final retryFg = isDark ? Colors.white : const Color(0xFFB42318);
+          final retryBg = isDark
+              ? Colors.white.withAlpha(20)
+              : Colors.white.withAlpha(220);
+          final retryBorder = isDark
+              ? const Color(0xFFFFB4AE).withAlpha(155)
+              : const Color(0xFFB42318).withAlpha(120);
+          return IosGlassCard(
+            tintColor: AppTheme.red(context),
+            borderRadius: 14,
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    IosSquircleIcon(
+                      icon: Icons.error_outline_rounded,
                       color: AppTheme.red(context),
+                      size: 28,
                     ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    executorHint,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Не удалось загрузить исполнителей.',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              height: 1.28,
+                              color: errTitle,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            executorHint,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.36,
+                              color: errHint,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () => ref.invalidate(gisExecutorsProvider),
+                  icon: Icon(Icons.refresh_rounded, size: 16, color: retryFg),
+                  label: Text(
+                    'Повторить загрузку',
                     style: TextStyle(
-                      fontSize: 11.5,
-                      color: onSurface.withAlpha(140),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: retryFg,
                     ),
                   ),
-                  TextButton(
-                    onPressed: () => ref.invalidate(gisExecutorsProvider),
-                    child: const Text('Повторить загрузку'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: retryFg,
+                    backgroundColor: retryBg,
+                    side: BorderSide(color: retryBorder, width: 1),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    minimumSize: Size(narrow ? double.infinity : 0, 38),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
+          );
+        },
       ),
       data: (list) {
         if (list.isEmpty) {
@@ -1605,79 +1805,263 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         // показываем его отдельным пунктом, а не теряем молча.
         final known = list.any((x) => x.gisGuid == _execGuid.text);
         final current = _execGuid.text.isEmpty ? null : _execGuid.text;
+        final selectedValue = known
+            ? current
+            : (current == null ? null : '__kept__');
+        final isDark = theme.brightness == Brightness.dark;
+        final labelInk = isDark
+            ? const Color(0xFF93C5FD)
+            : const Color(0xFF0055B3);
+        final secondaryInk = isDark
+            ? const Color(0xFFCBD5E1)
+            : const Color(0xFF474E5D);
 
-        return DropdownButtonFormField<String?>(
-          initialValue: known ? current : (current == null ? null : '__kept__'),
-          isExpanded: true,
-          isDense: false,
-          itemHeight: null,
-          borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
-          decoration: InputDecoration(
-            labelText: 'Исполнитель',
-            helperText: 'Без выбора исполнителя ответ оформит текущий пользователь портала.',
-            helperMaxLines: 6,
-            helperStyle: TextStyle(
-              fontSize: 11.5,
-              color: onSurface.withAlpha(130),
-            ),
-            isDense: true,
-          ),
-          items: [
-            DropdownMenuItem<String?>(
-              value: null,
-              child: Text(
-                'Не указывать',
-                style: TextStyle(fontSize: 13.5, color: onSurface),
-              ),
-            ),
-            if (current != null && !known)
-              DropdownMenuItem<String?>(
-                value: '__kept__',
-                child: Text(
-                  '${_execName.text.isEmpty ? "Прежний исполнитель" : _execName.text}'
-                  ' (нет в справочнике)',
-                  style: TextStyle(fontSize: 13.5, color: onSurface),
-                  softWrap: true,
-                ),
-              ),
-            for (final ex in list)
-              DropdownMenuItem<String?>(
-                value: ex.gisGuid,
+        Widget menuItemContent({
+          required String title,
+          String? subtitle,
+          required bool selected,
+          bool showDivider = false,
+        }) => Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: showDivider
+              ? BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                      color: AppTheme.glassBorder(context),
+                      width: 0.75,
+                    ),
+                  ),
+                )
+              : null,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      ex.fullName,
-                      style: TextStyle(fontSize: 13.5, color: onSurface),
+                      title,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        height: 1.28,
+                        color: selected ? labelInk : onSurface,
+                      ),
                       softWrap: true,
                     ),
-                    if (ex.subtitle.isNotEmpty)
+                    if (subtitle != null && subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 3),
                       Text(
-                        ex.subtitle,
+                        subtitle,
                         style: TextStyle(
-                          fontSize: 11,
-                          color: onSurface.withAlpha(140),
+                          fontSize: 12.5,
+                          height: 1.35,
+                          color: secondaryInk,
                         ),
                         softWrap: true,
                       ),
+                    ],
                   ],
                 ),
               ),
-          ],
-          onChanged: !enabled ? null : (value) {
-            if (value == '__kept__') return;
-            setState(() {
-              if (value == null) {
-                _execGuid.text = '';
-                _execName.text = '';
-              } else {
-                final picked = list.firstWhere((x) => x.gisGuid == value);
-                _execGuid.text = picked.gisGuid;
-                _execName.text = picked.fullName;
-              }
-            });
-          },
+              const SizedBox(width: 10),
+              SizedBox(
+                width: 22,
+                child: selected
+                    ? Icon(Icons.check_rounded, size: 20, color: labelInk)
+                    : null,
+              ),
+            ],
+          ),
+        );
+
+        return Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String?>(
+                initialValue: selectedValue,
+                isExpanded: true,
+                isDense: false,
+                itemHeight: null,
+                icon: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  color: secondaryInk,
+                ),
+                borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+                decoration: InputDecoration(
+                  labelText: 'Исполнитель',
+                  floatingLabelBehavior: FloatingLabelBehavior.always,
+                  floatingLabelStyle: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: labelInk,
+                  ),
+                  contentPadding: const EdgeInsets.fromLTRB(14, 14, 10, 12),
+                  isDense: true,
+                ),
+                selectedItemBuilder: (_) => [
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      'Не указывать',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                        color: onSurface,
+                      ),
+                    ),
+                  ),
+                  if (current != null && !known)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text(
+                        '${_execName.text.isEmpty ? "Прежний исполнитель" : _execName.text}'
+                        ' (нет в справочнике)',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          height: 1.28,
+                          color: onSurface,
+                        ),
+                        softWrap: true,
+                      ),
+                    ),
+                  for (final ex in list)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            ex.fullName,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.28,
+                              color: onSurface,
+                            ),
+                            softWrap: true,
+                          ),
+                          if (ex.subtitle.isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              ex.subtitle,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                height: 1.35,
+                                color: secondaryInk,
+                              ),
+                              softWrap: true,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+                items: [
+                  DropdownMenuItem<String?>(
+                    value: null,
+                    child: menuItemContent(
+                      title: 'Не указывать',
+                      selected: selectedValue == null,
+                    ),
+                  ),
+                  if (current != null && !known)
+                    DropdownMenuItem<String?>(
+                      value: '__kept__',
+                      child: menuItemContent(
+                        title:
+                            '${_execName.text.isEmpty ? "Прежний исполнитель" : _execName.text}'
+                            ' (нет в справочнике)',
+                        selected: selectedValue == '__kept__',
+                        showDivider: selectedValue != null &&
+                            selectedValue != '__kept__',
+                      ),
+                    ),
+                  for (int i = 0; i < list.length; i++)
+                    DropdownMenuItem<String?>(
+                      value: list[i].gisGuid,
+                      child: menuItemContent(
+                        title: list[i].fullName,
+                        subtitle: list[i].subtitle,
+                        selected: selectedValue == list[i].gisGuid,
+                        showDivider: selectedValue != list[i].gisGuid &&
+                            (i == 0
+                                ? (current != null && !known
+                                      ? selectedValue != '__kept__'
+                                      : selectedValue != null)
+                                : selectedValue != list[i - 1].gisGuid),
+                      ),
+                    ),
+                ],
+                onChanged: !enabled
+                    ? null
+                    : (value) {
+                        if (value == '__kept__') return;
+                        setState(() {
+                          if (value == null) {
+                            _execGuid.text = '';
+                            _execName.text = '';
+                          } else {
+                            final picked = list.firstWhere(
+                              (x) => x.gisGuid == value,
+                            );
+                            _execGuid.text = picked.gisGuid;
+                            _execName.text = picked.fullName;
+                          }
+                        });
+                      },
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTheme.subtleFill(context),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppTheme.glassBorder(context),
+                    width: 0.75,
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1.5),
+                      child: Icon(
+                        Icons.info_outline_rounded,
+                        size: 15,
+                        color: secondaryInk,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        'Без выбора исполнителя ответ оформит текущий пользователь портала.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.35,
+                          color: secondaryInk,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         );
       },
     );
