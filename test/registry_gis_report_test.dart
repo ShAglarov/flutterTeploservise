@@ -138,6 +138,152 @@ Future<void> tap(WidgetTester t, Finder finder) async {
 }
 
 void main() {
+  const possible = <String, dynamic>{
+    'address': 'Красноярская, 37, мкр. Оазис',
+    'gis_number': 'Xyx06488',
+    'location_id': 8,
+    'house_id': 108,
+    'company_id': 7,
+    'company_name': 'УК Стандарт',
+    'basis': 'license_registry',
+    'registry_status': 'confirmed',
+    'link_status': 'matched',
+    'status': 'unchecked',
+    'reason': 'В другой записи ГИС совпадает название УК.',
+    'possible_gis_match': true,
+    'possible_gis_name': 'ООО Стандарт',
+    'possible_gis_ogrn': '1190571004800',
+    'expected_ogrn': '1190571004800',
+    'possible_gis_address': 'Красноярская, 37',
+    'possible_gis_number': 'OBa03354',
+    'possible_location_id': 9,
+    'can_confirm_same_house': true,
+  };
+  test(
+    'До подтверждения две записи не дают ложного зачёта или расхождения. CSV разделяет источники',
+    () {
+      final selection = GisReportSelection(
+        [possible],
+        status: 'possible_gis_match',
+        query: 'OBa03354',
+      );
+      expect(selection.shown, 1);
+      expect(selection.possible, 1);
+      expect(selection.counts['issues'], 0);
+      expect(selection.counts['match'], 0);
+      expect(selection.counts['unchecked'], 1);
+      expect(selection.confirmed, 1);
+      expect(GisReportSelection([possible], query: '1190571004800').shown, 1);
+      final csv = utf8.decode(
+        registryGisCsv((rows: selection.rows, date: '2026-12-27', revision: 4)),
+      );
+      for (final text in [
+        'Xyx06488',
+        'OBa03354',
+        'ООО Стандарт',
+        '1190571004800',
+        'Красноярская, 37',
+        'УК найдена в другой записи ГИС ЖКХ',
+      ]) {
+        expect(csv, contains(text));
+      }
+      expect(csv, isNot(contains('не размещен в ГИС ЖКХ')));
+    },
+  );
+  testWidgets(
+    'Из карточки с действующей УК подтверждаем только вторую строку ГИС',
+    (t) async {
+      const root = '/api/v1/management-registry';
+      final rows = <RegistryData>[possible];
+      final api = await launch(t, rows, update: true, width: 360);
+      int currentPeer = 25;
+      api
+        ..on(
+          'GET',
+          '$root/version',
+          (_) => const FakeReply(200, {'revision': 4, 'date': '2026-12-27'}),
+        )
+        ..on(
+          'GET',
+          '$root/me',
+          (_) => const FakeReply(200, {'can_write': false, 'actions': []}),
+        )
+        ..on(
+          'GET',
+          '$root/houses',
+          (_) => FakeReply(200, {
+            'revision': 4,
+            'total': 1,
+            'items': [
+              {
+                'id': 108,
+                'address': possible['address'],
+                'company_name': possible['company_name'],
+                'status': 'confirmed',
+                'basis': 'license_registry',
+                'linked_location_id': currentPeer,
+                'linked_gis_number': 'Xyx06488',
+                'location_ids': [currentPeer],
+                'can_confirm_same_house': true,
+                'link_blocked_reason': 'Коды ФИАС разные.',
+              },
+            ],
+          }),
+        )
+        ..on('POST', '$root/locations/9/registry-link', (_) {
+          rows[0] = house(8, bases[2], 'match');
+          return const FakeReply(200, {'house_id': 108, 'location_id': 9});
+        });
+      await tap(t, find.byKey(const Key('gis-filter-possible_gis_match')));
+      await tap(t, find.text('Сравнить записи'));
+      expect(find.text('Это один дом'), findsNothing);
+      expect(find.textContaining('Сведения изменились'), findsOneWidget);
+      expect(find.text('Снять связь'), findsNothing);
+      await tap(t, find.byTooltip('Закрыть'));
+      currentPeer = 8;
+      await tap(t, find.text('Сравнить записи'));
+      expect(
+        api.requests
+            .lastWhere((r) => r.uri.path == '$root/houses')
+            .queryParameters['location_id'],
+        9,
+      );
+      await tap(t, find.text('Это один дом'));
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+      await tap(t, find.text('Связать дом'));
+      final post = api.requests.singleWhere((r) => r.method == 'POST');
+      expect(post.uri.path, '$root/locations/9/registry-link');
+      expect(post.data['house_id'], 108);
+      expect(post.data['confirm_same_house'], true);
+      expect(
+        api.calls.where((call) => call == 'GET $prefix').length,
+        greaterThan(1),
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets('Читателю видны обе строки ГИС без кнопки подтверждения', (
+    t,
+  ) async {
+    final api = await launch(t, [possible]);
+    await tap(t, find.byKey(const Key('gis-filter-possible_gis_match')));
+    expect(find.text('УК найдена в другой записи ГИС ЖКХ'), findsOneWidget);
+    expect(find.textContaining('Xyx06488'), findsOneWidget);
+    expect(find.textContaining('OBa03354'), findsOneWidget);
+    expect(find.text('ООО Стандарт'), findsOneWidget);
+    expect(
+      find.text('ОГРН совпадает с реестром. Коды ФИАС разные.'),
+      findsOneWidget,
+    );
+    expect(find.text('ОГРН 1190571004800'), findsWidgets);
+    expect(
+      find.text('В другой записи ГИС совпадает название УК.'),
+      findsNothing,
+    );
+    expect(find.text('Сравнить записи'), findsNothing);
+    expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
+    expect(api.requests, hasLength(1));
+  });
   testWidgets('Отчёт отличает сопоставленный адрес без назначения от конфликта', (
     t,
   ) async {
@@ -389,7 +535,7 @@ void main() {
         "'-123",
         'Дом; «Тест» ""А""',
         'Временное управление',
-        'не размещен в ГИС ЖКХ',
+        'В ГИС указана другая УК',
         '01.12.2026',
         '22.12.2026',
         '1000000000000',
@@ -397,6 +543,7 @@ void main() {
         expect(text, contains(part));
       }
       expect(text, isNot(contains('Морской, 19')));
+      expect(text, isNot(contains('не размещен в ГИС ЖКХ')));
     },
   );
 
@@ -423,7 +570,8 @@ void main() {
       expect(find.text('пр. Морской, 7'), findsNothing);
       expect(find.text('пр. Морской, 8'), findsOneWidget);
       expect(find.text('Другая организация'), findsOneWidget);
-      expect(find.text('не размещен в ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('В ГИС указана другая УК'), findsOneWidget);
+      expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
       expect(find.text('ИНН 0500000009'), findsOneWidget);
       expect(find.text('Временное управление · № В-12'), findsOneWidget);
       expect(find.byKey(const Key('gis-link-8')), findsNothing);
@@ -474,7 +622,7 @@ void main() {
         t.element(find.byType(RegistryGisReportScreen)),
       );
       final network = scope.read(_offline.notifier);
-      expect(find.text('Не размещены 1'), findsOneWidget);
+      expect(find.text('Расхождения с ГИС ЖКХ 1'), findsOneWidget);
       network.setOffline(true);
       await t.pumpAndSettle();
       expect(find.textContaining('Нет связи.'), findsOneWidget);
@@ -495,7 +643,7 @@ void main() {
       await t.pumpAndSettle();
       expect(api.requests, hasLength(requests + 1));
       expect(find.textContaining('Нет связи.'), findsNothing);
-      expect(find.text('Не размещены 1'), findsNothing);
+      expect(find.text('Расхождения с ГИС ЖКХ 1'), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const Key('gis-filter-match')),

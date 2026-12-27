@@ -292,7 +292,8 @@ void main() {
     (t) async {
       final api = fixture();
       await mount(t, api, houseId: 11);
-      expect(find.text('не размещен в ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('В ГИС указана другая УК'), findsOneWidget);
+      expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
       expect(
         find.textContaining('выгрузкой ГИС ЖКХ на 01.12.2026'),
         findsOneWidget,
@@ -310,6 +311,7 @@ void main() {
       );
       await remote(t, 'saved_location');
       expect(find.text('УО совпадает с ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('В ГИС указана другая УК'), findsNothing);
       expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
       expect(
         find.textContaining('выгрузкой ГИС ЖКХ на 08.12.2026'),
@@ -561,7 +563,8 @@ void main() {
       final fake = fixture();
       await mount(t, fake);
       expect(find.text(note), findsOneWidget);
-      expect(find.text('не размещен в ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('В ГИС указана другая УК'), findsOneWidget);
+      expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
       expect(find.text('В ГИС указана иная УО.'), findsOneWidget);
       expect(find.text('Изменить управление'), findsNothing);
       expect(find.text('Загрузки'), findsNothing);

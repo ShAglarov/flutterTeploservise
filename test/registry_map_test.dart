@@ -141,11 +141,14 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Изменить управление'), findsNothing);
+        expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
         expect(
-          find.text('не размещен в ГИС ЖКХ'),
-          ['missing', 'mismatch'].contains(status)
-              ? findsOneWidget
-              : findsNothing,
+          find.text('В ГИС не указана УК'),
+          status == 'missing' ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.text('В ГИС указана другая УК'),
+          status == 'mismatch' ? findsOneWidget : findsNothing,
         );
         expect(
           find.textContaining('УК Другая'),
@@ -266,7 +269,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('не размещен в ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('В ГИС указана другая УК'), findsOneWidget);
+      expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
       expect(
         find.textContaining('Сохранённые данные на 26.12.2026'),
         findsOneWidget,

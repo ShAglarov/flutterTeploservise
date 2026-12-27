@@ -359,10 +359,10 @@ class HouseAddressSummary extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         address,
-        if (registry?.discrepancy(house.id) == true)
+        if (registry?.discrepancyLabel(house.id) case final String label)
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text('не размещен в ГИС ЖКХ',
+            child: Text(label,
               style: secondary.copyWith(color: colors.error, fontWeight: FontWeight.w600)),
           ),
         if (!table) ...[
@@ -652,8 +652,8 @@ Future<bool> showAddressDetails(
     'ФИАС / ГАР': ?_value(house.fiasHouseGuid),
     'Управляющая компания': ?_value(registryCompanyLabel(house, registry)),
     'По реестру': ?_value(registry?.byLocation[house.id]?['note']),
-    if (registry?.discrepancy(house.id) == true)
-      'не размещен в ГИС ЖКХ': registry!.byLocation[house.id]!['gis']['reason'],
+    if (registry?.discrepancyLabel(house.id) case final String label)
+      label: registry!.byLocation[house.id]!['gis']['reason'] ?? label,
     if (house.additionalData?['notes'] case final String notes)
       'Примечание': ?_value(notes),
   };

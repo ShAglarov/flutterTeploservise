@@ -805,8 +805,9 @@ void main() {
       expect(find.text('Проверено 9 из 12 МКД'), findsOneWidget);
       expect(find.text('Другая УО 1'), findsOneWidget);
       expect(find.text('Нет УО 1'), findsOneWidget);
-      expect(find.text('Не размещены 2'), findsOneWidget);
-      expect(find.text('не размещен в ГИС ЖКХ'), findsWidgets);
+      expect(find.text('Расхождения с ГИС ЖКХ 2'), findsOneWidget);
+      expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
+      expect(find.text('В ГИС указана другая УК'), findsOneWidget);
       expect(find.text('УК «Второй пример»'), findsOneWidget);
       expect(find.textContaining('другой ИНН'), findsOneWidget);
       await _capture(t, key, 'flutter_gis_discrepancies');
@@ -819,7 +820,7 @@ void main() {
       await fixture.tap(t, 'Адрес не найден · 1');
       expect(find.text('Дербент, ул. Учебная, д. 12'), findsOneWidget);
       expect(find.text('Дербент, ул. Учебная, д. 11'), findsNothing);
-      await fixture.tap(t, 'Не размещены');
+      await fixture.tap(t, 'Расхождения с ГИС ЖКХ');
       corrected = true;
       ProviderScope.containerOf(t.element(find.text('Сверка с ГИС ЖКХ')))
           .read(realtimeEventBusProvider)

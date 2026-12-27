@@ -19,9 +19,17 @@ import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import 'gis_report_screen.dart';
+import 'map_link_dialog.dart' show confirmPossibleRegistryLink;
 import 'map_navigation.dart';
 import 'map_registry.dart'
-    show gisUnconfirmedLabel, gisUnconfirmedReason, registryGisUnconfirmed;
+    show
+        gisUnconfirmedLabel,
+        gisUnconfirmedReason,
+        registryGisUnconfirmed,
+        gisIssueLabels,
+        gisPossibleLabel,
+        registryGisPossible,
+        reloadRegistryMap;
 import 'registry_service.dart';
 
 part 'registry_common.dart';

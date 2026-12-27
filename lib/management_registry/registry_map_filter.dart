@@ -184,7 +184,10 @@ class _FilterDialogState extends ConsumerState<_FilterDialog> {
                 discrepancies = v ?? false;
                 if (discrepancies) gisUnconfirmed = false;
               }),
-              title: const Text('Не размещен в ГИС ЖКХ'),
+              title: const Text(gisIssuesLabel),
+              subtitle: const Text(
+                'Дом отсутствует, УК не указана или отличается от указанной в документах.',
+              ),
             ),
             if (gisUnconfirmed || map.byLocation.keys.any(map.gisUnconfirmed))
               CheckboxListTile(

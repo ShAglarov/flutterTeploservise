@@ -55,10 +55,61 @@ Future<bool> chooseRegistryLink(
   SavedLocationResponse location,
   int? houseId, {
   bool assignAfterLink = false,
+}) => _presentRegistryLink(
+  context,
+  ref,
+  location.id,
+  location.name,
+  location.gisUniqueNumber,
+  houseId,
+  assignAfterLink: assignAfterLink,
+);
+
+/// Open the existing confirmation dialog for the *unlinked* GIS row.
+/// The current location is the peer and must never be the write target.
+Future<bool> confirmPossibleRegistryLink(
+  BuildContext context,
+  WidgetRef ref,
+  RegistryData gis,
+) {
+  final peer = gis['location_id'],
+      target = gis['possible_location_id'],
+      house = gis['house_id'];
+  if (gis['possible_gis_match'] != true ||
+      gis['can_confirm_same_house'] != true ||
+      gis['status'] != 'unchecked' ||
+      peer is! int ||
+      target is! int ||
+      target == peer ||
+      house is! int ||
+      house <= 0 ||
+      peer <= 0) {
+    return Future.value(false);
+  }
+  return _presentRegistryLink(
+    context,
+    ref,
+    target,
+    gis['possible_gis_address'] as String? ?? '',
+    gis['possible_gis_number'] as String?,
+    null,
+    expectedPair: (house: house, peer: peer),
+  );
+}
+
+Future<bool> _presentRegistryLink(
+  BuildContext context,
+  WidgetRef ref,
+  int locationId,
+  String name,
+  String? gisNumber,
+  int? houseId, {
+  bool assignAfterLink = false,
+  ({int house, int peer})? expectedPair,
 }) async {
   if (!_mayLink(ref.read(permissionStateProvider)) ||
       ref.read(isOfflineProvider) ||
-      location.id <= 0) {
+      locationId <= 0) {
     return false;
   }
   final service = ref.read(registryServiceProvider);
@@ -67,11 +118,12 @@ Future<bool> chooseRegistryLink(
     barrierDismissible: false,
     builder: (_) => _LinkDialog(
       service,
-      location.id,
-      location.name,
-      location.gisUniqueNumber,
+      locationId,
+      name,
+      gisNumber,
       houseId,
       assignAfterLink,
+      expectedPair,
     ),
   );
   if (result == null ||
@@ -102,6 +154,7 @@ class _LinkDialog extends ConsumerStatefulWidget {
     this.gisNumber,
     this.houseId,
     this.assignAfterLink,
+    this.expectedPair,
   );
   final RegistryService service;
   final int locationId;
@@ -109,6 +162,7 @@ class _LinkDialog extends ConsumerStatefulWidget {
   final String? gisNumber;
   final int? houseId;
   final bool assignAfterLink;
+  final ({int house, int peer})? expectedPair;
   @override
   ConsumerState<_LinkDialog> createState() => _LinkDialogState();
 }
@@ -144,7 +198,10 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
       row?['can_confirm_same_house'] == true &&
       (row?['link_blocked_reason']?.toString().trim().isNotEmpty ?? false);
   String get title => switch (stage) {
-    _Stage.search => 'Связь с реестром',
+    _Stage.search =>
+      widget.expectedPair == null
+          ? 'Связь с реестром'
+          : 'Сравнить записи ГИС ЖКХ',
     _Stage.create => 'Добавить адрес в реестр',
     _Stage.link => _sameHouse ? 'Один дом в двух карточках' : 'Проверить связь',
     _Stage.unlink => 'Снять связь',
@@ -517,6 +574,42 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
         )
         .firstOrNull;
     final current = linked?['id'] as int? ?? widget.houseId;
+    final pair = widget.expectedPair;
+    if (pair != null) {
+      final item = rows
+          .where(
+            (row) =>
+                row['id'] == pair.house &&
+                row['linked_location_id'] == pair.peer,
+          )
+          .firstOrNull;
+      return [
+        if (error != null) _warning(error!),
+        if (waiting)
+          const LinearProgressIndicator()
+        else if (data.hasError) ...[
+          _warning(_linkError(data.error!)),
+          OutlinedButton(
+            onPressed: () => ref.invalidate(provider),
+            child: const Text('Повторить'),
+          ),
+        ] else if (item == null ||
+            !ready ||
+            current != null ||
+            !_mayConfirmSameHouse(item))
+          _warning(
+            item == null || current != null || _blocked(item).isEmpty
+                ? 'Сведения изменились. Закройте окно и обновите сверку.'
+                : _blocked(item),
+          )
+        else ...[
+          const Text(
+            'К дому в реестре уже привязана другая карточка. Сравните адреса и номера ГИС.',
+          ),
+          _blockedRow(item, version: version, current: null),
+        ],
+      ];
+    }
     final single = similar && total == 1 && rows.length == 1;
     final blocked = rows.any((item) => _blocked(item).isNotEmpty);
     final actions = <Widget>[

@@ -246,7 +246,7 @@ void main() {
       expect(find.text('Нет дома в выгрузке · 2'), findsOneWidget);
       expect(find.text('Нет УК · 1'), findsOneWidget);
       expect(find.text('Другая УК · 1'), findsOneWidget);
-      expect(find.text('Не размещены 4'), findsOneWidget);
+      expect(find.text('Расхождения с ГИС ЖКХ 4'), findsOneWidget);
       expect(find.byKey(const Key('gis-group-id-2')), findsNothing);
       expect(find.byKey(const Key('gis-export')), findsOneWidget);
       await gis.tap(t, find.byKey(const Key('gis-filter-absent')));

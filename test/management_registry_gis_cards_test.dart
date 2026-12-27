@@ -87,6 +87,52 @@ Future<RegistryMapSnapshot> _card(
 }
 
 void main() {
+  testWidgets(
+    'УК в другой записи ГИС видна на карте и в реестре до подтверждения',
+    (t) async {
+      final row = {
+        'address': house.name,
+        'location_id': house.id,
+        'house_id': 11,
+        'status': 'unchecked',
+        'link_status': 'matched',
+        'registry_status': 'confirmed',
+        'possible_gis_match': true,
+        'gis_number': 'Xyx06488',
+        'possible_gis_number': 'OBa03354',
+        'possible_gis_name': _gis,
+        'possible_gis_address': 'ул. Мира, 19',
+        'possible_location_id': 43,
+        'can_confirm_same_house': true,
+        'reason': 'Проверьте запись без микрорайона.',
+      };
+      final snapshot = await _card(t, row);
+      expect(snapshot.discrepancy(house.id), isFalse);
+      expect(snapshot.company(house), _expected);
+      expect(find.text('УК найдена в другой записи ГИС ЖКХ'), findsOneWidget);
+      expect(find.text(_gis), findsOneWidget);
+      expect(find.text('Сравнить записи'), findsOneWidget);
+      expect(find.text('Проверить привязку'), findsNothing);
+      expect(find.text(_flag), findsNothing);
+      await _card(t, row, offline: true);
+      expect(find.text('Сравнить записи'), findsNothing);
+      final api = fixture.fixture()
+        ..on(
+          'GET',
+          '${fixture.prefix}/houses/11',
+          (_) => FakeReply(200, {
+            ...fixture.house,
+            'gis': [row],
+          }),
+        );
+      await fixture.mount(t, api, width: 360, houseId: 11);
+      expect(find.text('УК найдена в другой записи ГИС ЖКХ'), findsOneWidget);
+      expect(find.textContaining('OBa03354'), findsOneWidget);
+      expect(find.textContaining('Xyx06488'), findsOneWidget);
+      expect(find.text(_flag), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
   const observation = {
     'gis_source': 'export',
     'gis_company_name': _gis,
@@ -408,7 +454,16 @@ void main() {
         }
         final issue = !{'match', 'unchecked'}.contains(entry.key);
         expect(snapshot.discrepancy(house.id), issue);
-        expect(find.text(_flag), issue ? findsOneWidget : findsNothing);
+        expect(
+          find.text(_flag),
+          entry.key == 'absent' ? findsOneWidget : findsNothing,
+        );
+        if (issue) {
+          expect(
+            find.text(snapshot.discrepancyLabel(house.id)!),
+            findsOneWidget,
+          );
+        }
       }
     },
   );

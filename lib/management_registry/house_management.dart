@@ -312,7 +312,7 @@ class HouseManagement extends ConsumerWidget {
                             : 'Изменить управление',
                       ),
                     ),
-                  if (canLink && hid != null)
+                  if (canLink && hid != null && !registryGisPossible(gis))
                     TextButton(
                       onPressed: () => link(),
                       child: Text(

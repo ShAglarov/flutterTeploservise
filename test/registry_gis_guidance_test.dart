@@ -63,7 +63,9 @@ void main() {
     await fixture.tap(t, toggle);
     expect(find.textContaining('Проверьте на портале'), findsOneWidget);
     expect(find.textContaining('Сверьте ИНН и ОГРН'), findsOneWidget);
-    expect(find.text('не размещен в ГИС ЖКХ'), findsNWidgets(2));
+    expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
+    expect(find.text('В ГИС не указана УК'), findsOneWidget);
+    expect(find.text('В ГИС указана другая УК'), findsOneWidget);
     expect(find.byKey(const Key('gis-location-3')), findsNothing);
     await fixture.tap(t, toggle);
     expect(find.byKey(const Key('gis-location-1')), findsNothing);

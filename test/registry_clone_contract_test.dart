@@ -223,6 +223,7 @@ void main() {
             expect(gis!['house_id'], hid, reason: stamp);
           }
           final mismatch = const {
+            'absent',
             'missing',
             'mismatch',
           }.contains(gis?['status']);
@@ -286,9 +287,16 @@ void main() {
           );
           expect(
             find.text(_warning),
-            mismatch ? findsOneWidget : findsNothing,
+            gis?['status'] == 'absent' ? findsOneWidget : findsNothing,
             reason: stamp,
           );
+          if (mismatch) {
+            expect(
+              find.text(projection.discrepancyLabel(lid)!),
+              findsOneWidget,
+              reason: stamp,
+            );
+          }
           expect(
             find.text('УО совпадает с ГИС ЖКХ'),
             gis?['status'] == 'match' ? findsOneWidget : findsNothing,

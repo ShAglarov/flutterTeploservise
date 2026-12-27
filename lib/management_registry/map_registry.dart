@@ -16,6 +16,17 @@ import 'registry_service.dart';
 // Only the server can distinguish a verified absence of an appointment
 // from an unresolved address, old data or a homeowners' association.
 const gisUnconfirmedStatus = 'gis_unconfirmed';
+const gisPossibleLabel = 'УК найдена в другой записи ГИС ЖКХ';
+const gisIssuesLabel = 'Расхождения с ГИС ЖКХ';
+const gisIssueLabels = {
+  'absent': 'не размещен в ГИС ЖКХ',
+  'missing': 'В ГИС не указана УК',
+  'mismatch': 'В ГИС указана другая УК',
+};
+
+bool registryGisPossible(RegistryData? gis) =>
+    gis?['status'] == 'unchecked' && gis?['possible_gis_match'] == true;
+
 const gisUnconfirmedLabel = 'В ГИС указана УК без действующего основания';
 const gisUnconfirmedReason =
     'Дом указан за этой УК в выгрузке ГИС ЖКХ. В реестре нет действующего назначения по лицензии, конкурсу или постановлению о временном управлении.';
@@ -54,11 +65,9 @@ class RegistryMapSnapshot {
     return name == null || name.isEmpty ? null : name;
   }
 
-  bool discrepancy(int id) => const {
-    'absent',
-    'missing',
-    'mismatch',
-  }.contains(byLocation[id]?['gis']?['status']);
+  String? discrepancyLabel(int id) =>
+      gisIssueLabels[byLocation[id]?['gis']?['status']];
+  bool discrepancy(int id) => discrepancyLabel(id) != null;
 
   bool gisUnconfirmed(int id) => registryGisUnconfirmed(byLocation[id]?['gis']);
 }

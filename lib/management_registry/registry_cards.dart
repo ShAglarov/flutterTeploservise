@@ -513,6 +513,126 @@ class RegistryGisCandidate extends ConsumerWidget {
   }
 }
 
+/// Two distinct source records. Never substitute the other name in the first
+/// record or count it as a discrepancy before the user confirms the pair.
+class RegistryPossibleGisMatch extends ConsumerWidget {
+  const RegistryPossibleGisMatch(this.gis, {super.key});
+  final RegistryData gis;
+  static String explanation(RegistryData row) {
+    final ogrn = _text(row['possible_gis_ogrn']);
+    return ogrn.isNotEmpty && ogrn == _text(row['expected_ogrn'])
+        ? 'ОГРН совпадает с реестром. Коды ФИАС разные.'
+        : 'УК совпадает с реестром. Коды ФИАС разные.';
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final alternate = gis['possible_location_id'];
+    final online = !ref.watch(isOfflineProvider);
+    final rights = ref.watch(permissionStateProvider);
+    final canCompare =
+        online &&
+        gis['can_confirm_same_house'] == true &&
+        alternate is int &&
+        alternate != gis['location_id'] &&
+        gis['location_id'] is int &&
+        gis['house_id'] is int &&
+        rights.hasPermission(PermissionKey.savedLocationRead) &&
+        rights.hasPermission(PermissionKey.savedLocationUpdate) &&
+        rights.hasPermission(PermissionKey.managementCompanyRead);
+    Widget record(
+      String label,
+      Object? number,
+      Object? address,
+      Object? company,
+    ) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          [label, if (_text(number).isNotEmpty) 'ГИС № $number'].join(' · '),
+          style: theme.textTheme.labelLarge?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        if (_text(address).isNotEmpty) Text(_text(address)),
+        Text(_text(company, 'УК не указана'), style: _strong),
+      ],
+    );
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        border: Border.all(color: colors.outlineVariant),
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: DefaultTextStyle(
+        style: theme.textTheme.bodyMedium!.copyWith(color: colors.onSurface),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            record(
+              'Связана с реестром',
+              gis['gis_number'],
+              gis['address'],
+              gis['gis_company_name'],
+            ),
+            const Divider(height: 20),
+            record(
+              'Похожая запись',
+              gis['possible_gis_number'],
+              gis['possible_gis_address'],
+              gis['possible_gis_name'],
+            ),
+            if (_text(gis['possible_gis_ogrn']).isNotEmpty)
+              Text('ОГРН ${gis['possible_gis_ogrn']}'),
+            const SizedBox(height: 8),
+            if (canCompare) ...[
+              const Text(
+                'Сравните обе записи. Подтверждайте связь, только если это один дом.',
+              ),
+              FilledButton.tonalIcon(
+                icon: const Icon(Icons.compare_arrows_rounded, size: 18),
+                label: const Text('Сравнить записи'),
+                onPressed: () async {
+                  final saved = await confirmPossibleRegistryLink(
+                    context,
+                    ref,
+                    gis,
+                  );
+                  if (!saved || !context.mounted) return;
+                  reloadRegistryMap(ref);
+                  ref.invalidate(registryGisReportProvider);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Связь второй карточки подтверждена. Сверка обновляется.',
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ] else if (online &&
+                !rights.hasPermission(PermissionKey.savedLocationUpdate))
+              const Text('Попросите редактора карты сравнить записи.'),
+            if (online &&
+                alternate is int &&
+                ref.read(registryMapTargetProvider).show != null)
+              TextButton.icon(
+                onPressed: () => openRegistryLocation(context, ref, alternate),
+                icon: const Icon(Icons.map_outlined, size: 18),
+                label: const Text('Открыть похожую запись на карте'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// One comparison for a house on the tenant's map or in the shared register.
 /// The server decides whether the export covers the address. A missing link
 /// alone never means the house is absent from GIS.
@@ -557,17 +677,20 @@ class RegistryGisCard extends ConsumerWidget {
     final association = gis['gis_only_association'] == true;
     final matched = addressOnly(gis);
     final unconfirmed = registryGisUnconfirmed(gis);
+    final possible = registryGisPossible(gis);
     final conflict =
         !association &&
         (gis['link_status'] == 'conflict' ||
             RegistryGisCandidate.available(gis));
     final placed = status == 'match';
-    final issue = const {'absent', 'missing', 'mismatch'}.contains(status);
+    final issue = gisIssueLabels.containsKey(status);
     final foreground = issue ? colors.onErrorContainer : colors.onSurface;
     final reason = matched
         ? assignmentReason(gis)
         : _text(gis['reason'], switch (status) {
             _ when unconfirmed => gisUnconfirmedReason,
+            _ when possible =>
+              'Проверьте, относятся ли две записи ГИС ЖКХ к одному дому.',
             _ when conflict =>
               'Сверьте адрес и идентификаторы дома на карте и в реестре.',
             _ when association =>
@@ -601,11 +724,12 @@ class RegistryGisCard extends ConsumerWidget {
         legacy ||
         const {'direct', 'snapshot', 'export'}.contains(gis['gis_source']);
     final values = <String, String>{
-      if (!onMap && gis['location_id'] != null)
+      if (!onMap && !possible && gis['location_id'] != null)
         'На моей карте': _text(gis['address']),
       if (!onMap) 'УО по документам': expected,
       'ИНН по документам': _text(gis['expected_inn']),
-      if (!gisNameInHeader && actual.isNotEmpty) 'УО в ГИС ЖКХ': actual,
+      if (!gisNameInHeader && !possible && actual.isNotEmpty)
+        'УО в ГИС ЖКХ': actual,
       'ИНН в ГИС ЖКХ': _text(gis['gis_inn']),
       'ОГРН в ГИС ЖКХ': _text(gis['gis_ogrn']),
     }..removeWhere((_, value) => value.isEmpty);
@@ -653,7 +777,8 @@ class RegistryGisCard extends ConsumerWidget {
                   Expanded(
                     child: Text(
                       switch (status) {
-                        _ when issue => 'не размещен в ГИС ЖКХ',
+                        _ when issue => gisIssueLabels[status]!,
+                        _ when possible => gisPossibleLabel,
                         _ when unconfirmed => gisUnconfirmedLabel,
                         'match' => 'Размещен в ГИС ЖКХ',
                         _ when matched => addressLabel(gis),
@@ -676,8 +801,15 @@ class RegistryGisCard extends ConsumerWidget {
               if (unconfirmed &&
                   const {'manual', 'matched'}.contains(gis['link_status']))
                 Text(addressLabel(gis)),
-              Text(placed ? 'УО совпадает с ГИС ЖКХ' : reason),
+              Text(
+                placed
+                    ? 'УО совпадает с ГИС ЖКХ'
+                    : possible
+                    ? RegistryPossibleGisMatch.explanation(gis)
+                    : reason,
+              ),
               if (placed && _text(gis['reason']).isNotEmpty) Text(reason),
+              if (possible) RegistryPossibleGisMatch(gis),
               if (RegistryGisCandidate.available(gis) ||
                   gis['same_house_confirmed'] == true)
                 RegistryGisCandidate(gis),
