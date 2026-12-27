@@ -498,6 +498,8 @@ void main() {
           (_) => const FakeReply(200, batch),
         )
         ..on('GET', '$prefix/changes', (_) => const FakeReply(200, {}))
+        ..on('GET', '$prefix/gis-report', (_) => const FakeReply(200, {}))
+        ..on('GET', '$prefix/houses/111', (_) => const FakeReply(200, {}))
         ..on(
           'POST',
           '$prefix/imports/8/confirm-addresses',
@@ -510,7 +512,12 @@ void main() {
       final service = RegistryService(dio);
       final access = RegistryAccess.fromJson(await service.get('/me'));
       expect(api.requests.last.connectTimeout, normal);
-      for (final route in ['/imports/8/preview', '/changes']) {
+      for (final route in [
+        '/imports/8/preview',
+        '/changes',
+        '/gis-report',
+        '/houses/111',
+      ]) {
         await service.get(route);
         expect(api.requests.last.connectTimeout, heavy);
       }

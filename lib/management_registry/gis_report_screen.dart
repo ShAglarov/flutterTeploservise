@@ -465,8 +465,28 @@ class RegistryGisReportScreen extends ConsumerWidget {
                       !report.isLoading &&
                       !offline,
                 ),
-                loading: () =>
-                    const Center(child: CircularProgressIndicator.adaptive()),
+                loading: () => const Center(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator.adaptive(),
+                        SizedBox(height: 18),
+                        Text(
+                          'Сверяем дома и управляющие организации',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        SizedBox(height: 6),
+                        Text(
+                          'Сравниваем действующие записи реестра с вашей выгрузкой ГИС ЖКХ. При первом открытии это может занять несколько десятков секунд.',
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
                 error: (e, _) => Center(
                   child: SingleChildScrollView(
                     child: IosEmptyState(
@@ -1394,7 +1414,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       row['gis_ogrn'],
       [
         if (date.isNotEmpty ||
-            row['gis_source'] != 'none' && row['location_id'] != null)
+            uploaded.isEmpty &&
+                row['gis_source'] != 'none' &&
+                row['location_id'] != null)
           date.isEmpty ? 'Дата сведений не указана' : 'Сведения на $date',
         if (uploaded.isNotEmpty) 'Загружено $uploaded',
         if (const {'legacy', 'legacy_snapshot'}.contains(row['gis_source']))

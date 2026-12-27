@@ -172,6 +172,9 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
       );
   String get preferred => widget.rights.source(_text(h['basis']))
       ? h['basis']
+      : widget.rights.source('association') &&
+            _items(h['gis']).any((g) => g['gis_only_association'] == true)
+      ? 'association'
       : widget.rights.allows('admin')
       ? 'competition'
       : 'license_registry';

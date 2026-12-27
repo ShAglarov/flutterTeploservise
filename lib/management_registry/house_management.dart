@@ -270,8 +270,10 @@ class HouseManagement extends ConsumerWidget {
                           hid == null ? link(assign: true) : open(edit: true),
                       icon: const Icon(Icons.business_outlined, size: 18),
                       label: Text(
-                        hid == null ||
-                                item?['company_id'] == null && company.isEmpty
+                        association && access?.source('association') == true
+                            ? 'Указать решение собственников'
+                            : hid == null ||
+                                  item?['company_id'] == null && company.isEmpty
                             ? 'Назначить УО'
                             : 'Изменить управление',
                       ),

@@ -97,6 +97,7 @@ void main() {
         'gis_source': 'export',
         'gis_company_name': association,
         'gis_only_association': true,
+        'gis_imported_on': '2026-12-21',
         'reason': reason,
       },
       linked: false,
@@ -104,6 +105,8 @@ void main() {
     );
     expect(find.text('По выгрузке ГИС ЖКХ'), findsOneWidget);
     expect(find.text(association), findsOneWidget);
+    expect(find.text('Загружено 21.12.2026'), findsOneWidget);
+    expect(find.text('Дата выгрузки не указана'), findsNothing);
     expect(find.text(reason), findsOneWidget);
     expect(find.textContaining('Объекты жилищного фонда'), findsOneWidget);
     expect(find.text('Связать с домом'), findsNothing);

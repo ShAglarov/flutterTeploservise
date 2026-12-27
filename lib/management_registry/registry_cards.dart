@@ -563,7 +563,7 @@ class RegistryGisCard extends ConsumerWidget {
                         ? 'Выгрузка на $date'
                         : 'Сверка с выгрузкой ГИС ЖКХ на $date.',
                   )
-                else
+                else if (imported.isEmpty)
                   const Text('Дата выгрузки не указана'),
                 if (imported.isNotEmpty) Text('Загружено $imported'),
               ],

@@ -210,6 +210,11 @@ class RegistryService {
     connectTimeout:
         kIsWeb &&
             (route == '/changes' ||
+                route == '/gis-report' ||
+                route == '/houses' ||
+                route.startsWith('/houses/') ||
+                route == '/organizations' ||
+                route.startsWith('/organizations/') ||
                 route.endsWith('/preview') ||
                 (write && route.startsWith('/imports')))
         ? const Duration(minutes: 3)
