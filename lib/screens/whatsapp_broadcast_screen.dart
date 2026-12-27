@@ -152,9 +152,10 @@ class _WhatsappBroadcastScreenState
   // ── Встроенный бот и вкладка «Диалоги» ──
   WhatsappDialogsPage? _dialogsPage;
   WhatsappBotSummary _botSummary = const WhatsappBotSummary();
+  WhatsappBotSummary _dialogCounts = const WhatsappBotSummary();
   bool _dialogsLoading = false;
   String? _dialogsError;
-  String _dialogsFilter = 'active'; // active | needs_operator | owner_phone | bot_active | closed | all
+  String _dialogsFilter = 'active'; // active | unread | needs_operator | owner_phone | bot_active | closed | all
   bool _onlyResidents = true; // По умолчанию скрываем всех, кроме жильцов дома (привязанных к Л/С)
   final TextEditingController _dialogsSearchCtrl = TextEditingController();
   Timer? _dialogsSearchDebounce;
@@ -238,6 +239,18 @@ class _WhatsappBroadcastScreenState
       (_, _) => _loadRecipients(),
     );
     _loadInitialData();
+    _dialogsPollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (!mounted || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          ref.read(realtimeTransportProvider).replayActive ||
+          ref.read(isOfflineProvider) || ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      if (_activeTab == 'dialogs') {
+        _loadDialogs(silent: true);
+      } else {
+        _loadBotSummarySilent();
+      }
+    });
     subscribeRealtime(
       const {
         'whatsapp_campaign', 'whatsapp_dialog', 'whatsapp_group',
@@ -373,7 +386,6 @@ class _WhatsappBroadcastScreenState
       return;
     }
     setState(() => _activeTab = 'dialogs');
-    _syncDialogsPolling(true);
     WhatsappDialogItem? existing;
     for (final item in _dialogsPage?.items ?? const <WhatsappDialogItem>[]) {
       if (item.id == conversationId) {
@@ -411,7 +423,6 @@ class _WhatsappBroadcastScreenState
       _activeTab = 'dialogs';
       _groupsExpanded = true;
     });
-    _syncDialogsPolling(true);
     if (_groupsPage == null && !ref.read(isOfflineProvider)) {
       await _loadGroupsSilent();
     }
@@ -438,19 +449,27 @@ class _WhatsappBroadcastScreenState
     await _openGroupActivitySheet(group, canCreate: canCreate);
   }
 
-  int _versionBotSummarySilent = 0;
+  // Сводка и список возвращают один счётчик. Запоздалый ответ не должен
+  // вернуть старое число после прочтения или смены фильтра жильцов.
+  int _versionBotSummary = 0;
   // Both GETs carry the DM setting. SQLite can give successive writes the same updated_at.
   int _pulseDmRevision = 0;
 
+  void _acceptDialogSummary(WhatsappBotSummary summary, int pulseRevision) {
+    // В офлайн-снимке есть счётчики, но нет версии настроек бота.
+    _dialogCounts = summary;
+    if (pulseRevision == _pulseDmRevision) _acceptBotSummary(summary);
+  }
+
   Future<void> _loadBotSummarySilent() async {
-    final version = ++_versionBotSummarySilent;
+    final version = ++_versionBotSummary;
     final pulseRevision = _pulseDmRevision;
     try {
       final sum = await ref
           .read(whatsappBroadcastServiceProvider)
           .getBotSettings(residentsOnly: _onlyResidents);
-      if (!mounted || version != _versionBotSummarySilent || pulseRevision != _pulseDmRevision) return;
-      setState(() => _acceptBotSummary(sum));
+      if (!mounted || version != _versionBotSummary) return;
+      setState(() => _acceptDialogSummary(sum, pulseRevision));
     } catch (_) {
       // Не блокируем основной экран при отсутствии данных бота
     }
@@ -459,6 +478,7 @@ class _WhatsappBroadcastScreenState
   int _versionDialogs = 0;
   Future<void> _loadDialogs({bool silent = false}) async {
     final version = ++_versionDialogs;
+    final summaryVersion = ++_versionBotSummary;
     final pulseRevision = _pulseDmRevision;
     if (!silent) {
       setState(() {
@@ -477,7 +497,9 @@ class _WhatsappBroadcastScreenState
       if (!mounted || version != _versionDialogs) return;
       setState(() {
         _dialogsPage = page;
-        if (pulseRevision == _pulseDmRevision) _acceptBotSummary(page.summary);
+        if (summaryVersion == _versionBotSummary) {
+          _acceptDialogSummary(page.summary, pulseRevision);
+        }
         _dialogsLoading = false;
       });
     } catch (e) {
@@ -490,27 +512,6 @@ class _WhatsappBroadcastScreenState
         }
       });
     }
-  }
-
-  void _syncDialogsPolling(bool active) {
-    if (!active) {
-      _dialogsPollTimer?.cancel();
-      _dialogsPollTimer = null;
-      return;
-    }
-    _dialogsPollTimer ??= Timer.periodic(
-      const Duration(seconds: 12),
-      (_) {
-        if (!mounted || _activeTab != 'dialogs') {
-          _dialogsPollTimer?.cancel();
-          _dialogsPollTimer = null;
-          return;
-        }
-        if (!ref.read(realtimeTransportProvider).replayActive) {
-          _loadDialogs(silent: true);
-        }
-      },
-    );
   }
 
   Future<void> _toggleBotEnabled(bool nextVal) async {
@@ -852,7 +853,6 @@ class _WhatsappBroadcastScreenState
         _selectedAccounts.clear();
         _selectAllFiltered = false;
       });
-      _syncDialogsPolling(false);
       await _loadRecipients(review: draft);
     } catch (_) {
       if (mounted) _toast('Не удалось открыть локальный черновик', AppTheme.red(context));
@@ -1744,12 +1744,13 @@ class _WhatsappBroadcastScreenState
     final tabs = {
       'recipients': 'Получатели${_recipientsPage != null ? ' (${_recipientsPage!.total})' : ''}',
       'campaigns': activeCount > 0 ? 'Рассылки · $activeCount' : 'Рассылки (${_campaigns.length})',
-      'dialogs': _botSummary.attentionCount > 0 ? 'Диалоги · ${_botSummary.attentionCount}' : 'Диалоги',
+      'dialogs': _dialogCounts.totalUnreadCount > 0
+          ? 'Диалоги · ${_dialogCounts.totalUnreadCount}'
+          : 'Диалоги',
       'monthly': 'По месяцам',
     };
     void selectTab(String value) {
       setState(() => _activeTab = value);
-      _syncDialogsPolling(value == 'dialogs');
       if (value == 'campaigns') {
         _loadCampaigns();
       } else if (value == 'dialogs') {
@@ -1821,6 +1822,7 @@ class _WhatsappBroadcastScreenState
       onPressed: () {
         _loadSessionStatus(silent: true);
         _loadPulseReviewSummarySilent();
+        if (_activeTab != 'dialogs') _loadBotSummarySilent();
         if (_activeTab == 'recipients') {
           _loadRecipients();
         } else if (_activeTab == 'dialogs') {
@@ -5012,29 +5014,30 @@ class _WhatsappBroadcastScreenState
             : List<WhatsappDialogItem>.from(rawItems))
       ..sort((a, b) {
         final ta = DateTime.tryParse(a.lastMessageAt ?? a.createdAt ?? '')
-                ?.millisecondsSinceEpoch ??
+                ?.microsecondsSinceEpoch ??
             0;
         final tb = DateTime.tryParse(b.lastMessageAt ?? b.createdAt ?? '')
-                ?.millisecondsSinceEpoch ??
+                ?.microsecondsSinceEpoch ??
             0;
         if (tb != ta) return tb.compareTo(ta);
         return b.id.compareTo(a.id);
       });
-    final sum = _botSummary;
-    final canToggleDm = canCreate && _canReadRecipients && sum.pulseDmEnabled != null &&
+    final sum = _dialogCounts;
+    final bot = _botSummary;
+    final canToggleDm = canCreate && _canReadRecipients && bot.pulseDmEnabled != null &&
         !_togglingBot && !_togglingPulseDm && !ref.watch(isOfflineProvider);
-    final dmHint = sum.pulseDmAutomatic == false && sum.pulseDmEnabled == false
+    final dmHint = bot.pulseDmAutomatic == false && bot.pulseDmEnabled == false
         ? 'Выключено вручную. Автоматически не включится.'
         : 'Автоответы включены по умолчанию, если бот работает и доступен Pulse AI.';
-    final dmReason = sum.pulseDmStatusText ?? '';
-    final dmStatus = switch (sum) {
+    final dmReason = bot.pulseDmStatusText ?? '';
+    final dmStatus = switch (bot) {
       WhatsappBotSummary(pulseDmWaiting: true, botEnabled: false) => 'Авто · бот на паузе',
       WhatsappBotSummary(pulseDmWaiting: true) =>
         dmReason.isEmpty ? 'Авто · ожидает запуска' : 'Авто · $dmReason',
       _ when dmReason.isNotEmpty => dmReason,
       WhatsappBotSummary(pulseDmEnabled: true, botEnabled: false) =>
         'Бот на паузе. Автоответы не отправляются.',
-      _ => sum.pulseDmEnabled == true ? 'Включено для всей организации' : 'Выключено',
+      _ => bot.pulseDmEnabled == true ? 'Включено для всей организации' : 'Выключено',
     };
 
     return RefreshIndicator(
@@ -5055,13 +5058,13 @@ class _WhatsappBroadcastScreenState
                       width: 38,
                       height: 38,
                       decoration: BoxDecoration(
-                        color: (sum.botEnabled ? successClr : Colors.grey)
+                        color: (bot.botEnabled ? successClr : Colors.grey)
                             .withAlpha(28),
                         borderRadius: BorderRadius.circular(11),
                       ),
                       child: Icon(
                         Icons.smart_toy_rounded,
-                        color: sum.botEnabled ? successClr : Colors.grey,
+                        color: bot.botEnabled ? successClr : Colors.grey,
                         size: 20,
                       ),
                     ),
@@ -5071,7 +5074,7 @@ class _WhatsappBroadcastScreenState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            sum.botEnabled
+                            bot.botEnabled
                                 ? 'Умный бот WhatsApp включён'
                                 : 'Умный бот WhatsApp на паузе',
                             style: const TextStyle(
@@ -5093,13 +5096,13 @@ class _WhatsappBroadcastScreenState
                     if (canCreate)
                       Switch.adaptive(
                         key: const Key('wa_bot_enabled_switch'),
-                        value: sum.botEnabled,
+                        value: bot.botEnabled,
                         activeTrackColor: _kWaGreen,
                         onChanged: _togglingBot || _togglingPulseDm ? null : _toggleBotEnabled,
                       ),
                   ],
                 ),
-                if (sum.pulseDmEnabled != null && _canReadRecipients) ...[
+                if (bot.pulseDmEnabled != null && _canReadRecipients) ...[
                   const Divider(height: 16),
                   SwitchListTile.adaptive(
                     key: const Key('wa_pulse_dm_switch'),
@@ -5110,10 +5113,10 @@ class _WhatsappBroadcastScreenState
                       style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
                     ),
                     subtitle: Text(dmStatus, style: const TextStyle(fontSize: 11.5)),
-                    value: sum.pulseDmEnabled!,
+                    value: bot.pulseDmEnabled!,
                     onChanged: canToggleDm ? _togglePulseDm : null,
                   ),
-                  if (sum.pulseDmWaiting && canCreate)
+                  if (bot.pulseDmWaiting && canCreate)
                     TextButton(
                       onPressed: canToggleDm ? () => _togglePulseDm(false) : null,
                       child: const Text('Отключить автозапуск Pulse AI'),
@@ -5274,6 +5277,7 @@ class _WhatsappBroadcastScreenState
                   children: [
                     for (final (code, lbl, cnt, clr) in [
                       ('active', 'Активные', sum.activeDialogsCount, _kWaDarkGreen),
+                      ('unread', 'Непрочитанные', sum.totalUnreadCount, successClr),
                       ('needs_operator', 'Нужен оператор', sum.needsOperatorCount, AppTheme.red(context)),
                       (
                         'owner_phone',
@@ -5342,14 +5346,21 @@ class _WhatsappBroadcastScreenState
               child: IosEmptyState(
                 icon: Icons.forum_outlined,
                 iconColor: _kWaDarkGreen,
-                title: _dialogsFilter == 'closed'
-                    ? 'Закрытых диалогов пока нет'
-                    : 'Диалогов пока нет',
-                subtitle: _dialogsFilter == 'active' && sum.closedDialogsCount > 0
-                    ? 'Все уведомлённые жильцы перенесены во вкладку «Закрытые» (${sum.closedDialogsCount}). Новые ответы поднимутся сюда автоматически.'
-                    : (_onlyResidents && sum.nonResidentsCount > 0
-                        ? 'Среди жильцов дома диалогов в этом разделе нет (скрыто посторонних контактов: ${sum.nonResidentsCount}).'
-                        : 'Здесь появятся переписки бота с жильцами, присланные номера собственников и обращения к оператору.'),
+                title: switch (_dialogsFilter) {
+                  'unread' => 'Нет непрочитанных сообщений',
+                  'closed' => 'Закрытых диалогов пока нет',
+                  _ => 'Диалогов пока нет',
+                },
+                subtitle: switch (_dialogsFilter) {
+                  'unread' => _dialogsSearchCtrl.text.trim().isEmpty
+                      ? null
+                      : 'Попробуйте изменить запрос.',
+                  'active' when sum.closedDialogsCount > 0 =>
+                    'Новые ответы из закрытых диалогов появятся здесь автоматически.',
+                  _ when _onlyResidents && sum.nonResidentsCount > 0 =>
+                    'Среди жильцов дома диалогов в этом разделе нет (скрыто посторонних контактов: ${sum.nonResidentsCount}).',
+                  _ => 'Здесь появятся переписки бота с жильцами, присланные номера собственников и обращения к оператору.',
+                },
               ),
             )
           else
@@ -5377,7 +5388,8 @@ class _WhatsappBroadcastScreenState
     final textScale =
         (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
     final stackOwnerAction = screenW < 460 || textScale > 1.15;
-    final wrapHeaderBadge = screenW < 420 && textScale > 1.15;
+    final hasUnread = d.unreadCount > 0;
+    final wrapHeaderBadge = screenW < 420 && (textScale > 1.15 || hasUnread);
 
     final (statusLbl, statusClr) = () {
       if (d.state == 'closed') {
@@ -5467,36 +5479,42 @@ class _WhatsappBroadcastScreenState
                                       : (d.phoneDisplay ?? d.phone),
                                   maxLines: wrapHeaderBadge ? 2 : 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 14,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: hasUnread ? FontWeight.w800 : FontWeight.w700,
                                   ),
                                 ),
                               ),
-                              if (d.unreadCount > 0) ...[
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.red(context),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Text(
-                                    '${d.unreadCount}',
-                                    style: const TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ],
                               if (!wrapHeaderBadge) ...[
                                 const SizedBox(width: 6),
                                 statusBadge,
+                              ],
+                              if (hasUnread) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  key: Key('wa_dialog_unread_${d.id}'),
+                                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: const ShapeDecoration(
+                                    color: _kWaGreen,
+                                    shape: StadiumBorder(),
+                                  ),
+                                  child: Center(
+                                    widthFactor: 1,
+                                    child: Text(
+                                      '${d.unreadCount}',
+                                      semanticsLabel: 'Непрочитанных сообщений ${d.unreadCount}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        color: Color(0xFF062C1E),
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               ],
                             ],
                           );
@@ -5557,7 +5575,8 @@ class _WhatsappBroadcastScreenState
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 12.5,
-                            color: cs.onSurface.withAlpha(205),
+                            color: hasUnread ? cs.onSurface : cs.onSurface.withAlpha(205),
+                            fontWeight: hasUnread ? FontWeight.w600 : FontWeight.normal,
                             height: 1.3,
                           ),
                         ),

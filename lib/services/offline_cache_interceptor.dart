@@ -51,7 +51,8 @@ class OfflineCacheInterceptor extends Interceptor {
     '/residents', '/announcements', '/legal-cases', '/debt-notices',
     '/tariffs', '/extra-services', '/org-requisites', '/gis/executors',
     '/house-documents', '/house-works', '/work-plans', '/work-reports',
-    '/whatsapp/campaigns', '/whatsapp/dialogs',
+    // Онлайн список диалогов сразу запрашивает актуальные непрочитанные.
+    '/whatsapp/campaigns',
   };
   final bool Function(String path)? canRead;
 

@@ -286,6 +286,34 @@ void _expectNoStore(Iterable<RequestOptions> requests) {
 }
 
 void main() {
+  testWidgets('Скрытый чат не отмечает новые сообщения прочитанными', (tester) async {
+    final api = _Api();
+    await _open(tester, api);
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.paused);
+    api.messages.add(_incoming(12, 'Пока приложение свёрнуто'));
+    await tester.pump(const Duration(seconds: 10));
+    expect(api.calls, hasLength(1));
+    lifecycle(AppLifecycleState.hidden);
+    lifecycle(AppLifecycleState.inactive);
+    lifecycle(AppLifecycleState.resumed);
+    await _settle(tester);
+    expect(api.calls, hasLength(2));
+
+    final navigator = Navigator.of(tester.element(find.byType(WhatsappDialogChatSheet)));
+    unawaited(navigator.push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
+    await _settle(tester);
+    api.messages.add(_incoming(13, 'Пока открыто досье'));
+    await tester.pump(const Duration(seconds: 10));
+    expect(api.calls, hasLength(2));
+    navigator.pop();
+    await _settle(tester);
+    expect(api.calls, hasLength(3));
+    expect(api.calls.map((r) => r.path), everyElement(_dialog));
+  });
+
   testWidgets('Pulse AI в чате обновляет текст и этап до отправки', (tester) async {
     final api = _Api();
     final message = {

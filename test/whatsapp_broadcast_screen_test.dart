@@ -13,6 +13,7 @@ import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/whatsapp_broadcast_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/widgets/whatsapp_groups_widgets.dart';
@@ -2808,6 +2809,162 @@ void main() {
         find.textContaining('Писать в группу могут только администраторы'),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'Диалоги WhatsApp обновляют порядок и число непрочитанных при получении и открытии сообщений',
+    (tester) async {
+      tester.view.physicalSize = const Size(1024, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final dialogs = {
+        for (final id in [902, 901])
+          id: <String, dynamic>{
+            'id': id,
+            'account_id': id,
+            'contact_name': 'Жилец $id',
+            'state': id == 902 ? 'needs_operator' : 'bot_active',
+            'needs_operator': id == 902,
+            'unread_count': 0,
+            'last_message_at': '2026-12-13T10:00:00Z',
+            'last_message_direction': 'in',
+            'last_message_text': 'Первый вопрос',
+          },
+      };
+      Map<String, dynamic> summary() => {
+        'total_dialogs': 2,
+        'active_dialogs_count': 2,
+        'needs_operator_count': 1,
+        'total_unread_count': dialogs.values.fold<int>(
+          0,
+          (sum, row) => sum + (row['unread_count'] as int),
+        ),
+      };
+      final adapter = _StubAdapter((options) {
+        final path = options.path;
+        if (path.endsWith('/session/status')) return {'status': 'ready'};
+        if (path.endsWith('/bot/settings')) {
+          // У локального списка диалогов версии настроек нет.
+          return {...summary(), 'gis_policy_version': 3};
+        }
+        if (path.endsWith('/dialogs')) {
+          final unreadOnly = options.queryParameters['filter'] == 'unread';
+          return {
+            'items': [
+              for (final row in dialogs.values)
+                if (!unreadOnly || row['unread_count'] > 0) row,
+            ],
+            'summary': summary(),
+          };
+        }
+        if (path.contains('/dialogs/') && options.method == 'GET') {
+          final row = dialogs[int.parse(path.split('/').last)]!;
+          row['unread_count'] = 0;
+          return {
+            ...row,
+            'messages': [
+              {'id': 1, 'text': row['last_message_text'], 'direction': 'in'},
+            ],
+          };
+        }
+        if (path.endsWith('/')) return const [];
+        return {'items': []};
+      });
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bus = ProviderScope.containerOf(
+        tester.element(find.byType(WhatsappBroadcastScreen)),
+        listen: false,
+      ).read(realtimeEventBusProvider);
+      Future<void> receive(int id, int count, String time) async {
+        dialogs[id]!.addAll({
+          'unread_count': count,
+          'last_message_at': time,
+          'last_message_text': 'Новый вопрос от $id',
+        });
+        bus.publish(
+          RealtimeDomainEvent.fromActionMap({
+            'entity_type': 'whatsapp_dialog',
+            'action_type': 'update',
+            'entity_id': '$id',
+          }),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Finder card(int id) => find.byKey(Key('wa_dialog_$id'));
+      Finder badge(int id) => find.byKey(Key('wa_dialog_unread_$id'));
+      void expectBadge(int id, int count) {
+        expect(
+          find.descendant(
+            of: badge(id),
+            matching: find.text('$count'),
+            matchRoot: true,
+          ),
+          findsOneWidget,
+        );
+      }
+
+      Future<void> readDialog(int id) async {
+        await tester.tap(card(id));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Закрыть окно'));
+        await tester.pumpAndSettle();
+      }
+
+      // Запрос на помощь оператора не означает новое сообщение.
+      expect(find.text('Диалоги'), findsOneWidget);
+      await receive(902, 1, '2026-12-13T11:00:00Z');
+      await tester.tap(find.text('Диалоги · 1'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(card(902)).dy,
+        lessThan(tester.getTopLeft(card(901)).dy),
+      );
+      expectBadge(902, 1);
+      expect(badge(901), findsNothing);
+
+      // Сервер возвращает строки в прежнем порядке, обновляется только их содержимое.
+      await receive(901, 2, '2026-12-13T12:00:00Z');
+      expect(
+        tester.getTopLeft(card(901)).dy,
+        lessThan(tester.getTopLeft(card(902)).dy),
+      );
+      expect(find.textContaining('Новый вопрос от 901'), findsOneWidget);
+      expect(find.text('Диалоги · 3'), findsOneWidget);
+      expectBadge(901, 2);
+      expectBadge(902, 1);
+
+      await readDialog(901);
+      expect(card(901), findsOneWidget);
+      expect(badge(901), findsNothing);
+      expectBadge(902, 1);
+      expect(find.text('Диалоги · 1'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('wa_dialog_filter_unread')));
+      await tester.pumpAndSettle();
+      expect(card(901), findsNothing);
+      expect(card(902), findsOneWidget);
+      await readDialog(902);
+      expect(find.text('Диалоги'), findsOneWidget);
+      expect(card(902), findsNothing);
+      expect(find.text('Нет непрочитанных сообщений'), findsOneWidget);
     },
   );
 

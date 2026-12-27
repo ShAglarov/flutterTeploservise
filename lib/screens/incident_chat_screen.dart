@@ -1,13 +1,8 @@
-import 'package:universal_io/universal_io.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../providers/chat_providers.dart';
@@ -15,23 +10,20 @@ import '../providers/connectivity_provider.dart';
 import '../services/chat_hidden_users_service.dart';
 import '../services/chat_read_service.dart';
 import '../services/comment_service.dart';
-import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/chat_resilience.dart';
 import '../utils/error_message_mapper.dart';
-import '../utils/media_permission_helper.dart';
 import '../utils/offline_write.dart';
-import '../utils/platform_info.dart';
 import '../widgets/chat_report_dialog.dart';
 import '../widgets/incident_ai_reply.dart';
+import '../widgets/incident_detail/chat_attachment.dart';
+import '../widgets/incident_detail/chat_attachment_picker.dart';
+import '../widgets/incident_detail/incident_whatsapp.dart';
 import '../widgets/incident_text_editor.dart';
 import '../widgets/ios_ui.dart';
-import '../services/offline_blob_store.dart';
-import '../widgets/pending_photo_image.dart';
-import '../widgets/offline_photo_image.dart';
 import '../widgets/resilient_ui.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/user_profile_sheet.dart';
@@ -53,17 +45,12 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   final FocusNode _focusNode = FocusNode();
 
   bool _sending = false;
-  String? _pendingAttachmentPath;
-  Uint8List? _pendingAttachmentBytes;
-  String? _pendingAttachmentName;
+  PlatformFile? _pending;
   bool _restoringDraft = false;
   IncidentComment? _editingComment;
   String? _savedDraftBeforeEdit;
   final Set<int> _temporarilyRevealedIds = {};
   late final UnreadCountsNotifier _unreadNotifier;
-
-  bool get _hasPendingAttachment =>
-      _pendingAttachmentPath != null || _pendingAttachmentBytes != null;
 
   int get _orgId => ref.read(currentOrganizationProvider) ?? 0;
 
@@ -111,9 +98,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       Future.microtask(() {
         _unreadNotifier.enterIncident(widget.incidentId);
       });
-      _pendingAttachmentPath = null;
-      _pendingAttachmentBytes = null;
-      _pendingAttachmentName = null;
+      _pending = null;
       _editingComment = null;
       _savedDraftBeforeEdit = null;
       _controller.clear();
@@ -131,188 +116,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   }
 
   int? get _currentUserId => ref.watch(currentUserIdProvider);
-
-  Future<void> _pickAttachment() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: Theme.of(ctx).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(
-            top: Radius.circular(AppTheme.sheetCornerRadius),
-          ),
-        ),
-        padding: EdgeInsets.fromLTRB(
-          16,
-          12,
-          16,
-          MediaQuery.of(ctx).padding.bottom + 16,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const IosSheetHeader(
-                title: 'Прикрепить к сообщению',
-                titleMaxLines: 2,
-                subtitleMaxLines: 2,
-                subtitle: 'Файл сохранится локально даже без сети',
-                icon: Icons.attach_file_rounded,
-              ),
-              const SizedBox(height: 8),
-              ListTile(
-                leading: IosSquircleIcon(
-                  icon: Icons.photo_library_rounded,
-                  color: AppTheme.accent(ctx),
-                  size: 34,
-                ),
-                title: const Text('Фото из галереи'),
-                onTap: () => Navigator.pop(ctx, 'gallery'),
-              ),
-              if (AppPlatform.isMobile)
-                ListTile(
-                  leading: IosSquircleIcon(
-                    icon: Icons.photo_camera_rounded,
-                    color: AppTheme.green(ctx),
-                    size: 34,
-                  ),
-                  title: const Text('Сделать фото'),
-                  onTap: () => Navigator.pop(ctx, 'camera'),
-                ),
-              ListTile(
-                leading: IosSquircleIcon(
-                  icon: Icons.insert_drive_file_rounded,
-                  color: AppTheme.orange(ctx),
-                  size: 34,
-                ),
-                title: const Text('Документ или файл'),
-                subtitle: const Text('PDF, DOC, XLS, JPG, PNG, ZIP до 20 МБ'),
-                onTap: () => Navigator.pop(ctx, 'file'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (choice == null || !mounted) return;
-
-    try {
-      String? pickedPath;
-      Uint8List? pickedBytes;
-      String? pickedName;
-      if (choice == 'gallery' || choice == 'camera') {
-        final picker = ImagePicker();
-        final xfile = await picker.pickImage(
-          source: choice == 'camera' ? ImageSource.camera : ImageSource.gallery,
-          imageQuality: 85,
-        );
-        if (xfile != null) {
-          if (kIsWeb) {
-            pickedBytes = await xfile.readAsBytes();
-          } else {
-            pickedPath = xfile.path;
-          }
-          pickedName = xfile.name.isNotEmpty ? xfile.name : 'photo.jpg';
-        }
-      } else if (choice == 'file') {
-        final result = await FilePicker.pickFiles(
-          type: FileType.custom,
-          allowedExtensions: const [
-            'jpg', 'jpeg', 'png', 'webp', 'heic', 'gif',
-            'pdf', 'rtf', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'zip',
-          ],
-          withData: kIsWeb,
-        );
-        final file = result?.files.singleOrNull;
-        if (kIsWeb && file?.bytes != null) {
-          pickedBytes = file!.bytes;
-          pickedName = file.name;
-        } else if (!kIsWeb && file?.path != null) {
-          pickedPath = file!.path;
-          pickedName = file.name;
-        }
-      }
-      if ((pickedPath != null || pickedBytes != null) && mounted) {
-        setState(() {
-          _pendingAttachmentPath = pickedPath;
-          _pendingAttachmentBytes = pickedBytes;
-          _pendingAttachmentName = pickedName ??
-              pickedPath?.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last ??
-              'Файл';
-        });
-      }
-    } catch (e) {
-      if (!mounted) return;
-      handleMediaPickerError(context, e, fallbackPrefix: 'Не удалось выбрать файл');
-    }
-  }
-
-  Future<void> _openAttachment(IncidentComment comment) async {
-    try {
-      if (AppPlatform.isWeb) {
-        final safeName = (comment.attachmentName ?? 'attachment_${comment.id}')
-            .replaceAll(RegExp(r'[/\\]'), '_');
-        final List<int> bytes;
-        if (comment.attachmentUrl == null || comment.attachmentUrl!.isEmpty) {
-          final photo = await ref.read(offlineBlobStoreProvider).get('chat:${comment.clientMessageId}');
-          if (photo == null) return;
-          bytes = photo.bytes;
-        } else {
-          bytes = await ref
-              .read(commentServiceProvider)
-              .downloadAttachmentBytes(comment.attachmentUrl!);
-        }
-        await FileExportHelper.exportBytes(
-          bytes: Uint8List.fromList(bytes),
-          fileName: safeName,
-          subject: comment.attachmentName,
-        );
-        return;
-      }
-      String? pathToShare;
-      if (comment.localAttachmentPath != null &&
-          await File(comment.localAttachmentPath!).exists()) {
-        pathToShare = comment.localAttachmentPath!;
-      } else if (comment.attachmentUrl != null && comment.attachmentUrl!.isNotEmpty) {
-        final tmp = await getTemporaryDirectory();
-        final safeName = (comment.attachmentName ?? 'attachment_${comment.id}')
-            .replaceAll(RegExp(r'[/\\]'), '_');
-        final savePath = '${tmp.path}${AppPlatform.pathSeparator}$safeName';
-        await ref
-            .read(commentServiceProvider)
-            .downloadAttachment(comment.attachmentUrl!, savePath);
-        pathToShare = savePath;
-      }
-      if (pathToShare == null || !mounted) return;
-      final box = context.findRenderObject() as RenderBox?;
-      final origin = box != null && box.hasSize
-          ? Rect.fromCenter(
-              center: box.localToGlobal(
-                Offset(box.size.width / 2, box.size.height / 2),
-              ),
-              width: 1,
-              height: 1,
-            )
-          : const Rect.fromLTWH(0, 0, 1, 1);
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(pathToShare)],
-          text: comment.attachmentName,
-          sharePositionOrigin: origin,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Не удалось открыть вложение: ${ErrorMessageMapper.map(e)}'),
-          backgroundColor: AppTheme.red(context),
-        ),
-      );
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -535,6 +338,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           ],
         ),
         actions: [
+          IncidentWhatsappButton(incidentId: widget.incidentId, compact: true),
           IconButton(
             tooltip: 'Догрузить сообщения',
             icon: const Icon(Icons.refresh_rounded),
@@ -636,6 +440,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                               (prev == null ||
                                   showDate ||
                                   prev.isSystemMessage ||
+                                  comment.isWhatsappComment ||
+                                  prev.senderName != comment.senderName ||
                                   prev.userId != comment.userId ||
                                   prev.residentId != comment.residentId);
 
@@ -729,6 +535,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     bool compact = false,
     bool ultraCompact = false,
   }) {
+    final destination = widget.incidentId;
     final accent = AppTheme.accent(context);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -816,64 +623,24 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 ),
               ),
             ),
-            if (_hasPendingAttachment && _editingComment == null) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: accent.withAlpha(20),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: accent.withAlpha(70)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.attach_file_rounded, size: 16, color: accent),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        _pendingAttachmentName ?? 'Файл',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: onSurface,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    InkWell(
-                      onTap: () => setState(() {
-                        _pendingAttachmentPath = null;
-                        _pendingAttachmentBytes = null;
-                        _pendingAttachmentName = null;
-                      }),
-                      child: Icon(Icons.close_rounded, size: 16, color: onSurface.withAlpha(160)),
-                    ),
-                  ],
-                ),
+            if (_pending != null && _editingComment == null)
+              PendingChatAttachment(
+                file: _pending!,
+                onClear: () => setState(() => _pending = null),
               ),
-            ],
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 if (widget.incidentId > 0 && _editingComment == null)
-                  IconButton(
+                  ChatAttachmentButton(
                     key: const Key('chat_attach_btn'),
-                    tooltip: 'Прикрепить фото или файл',
-                    onPressed: _sending ? null : _pickAttachment,
-                    icon: Icon(
-                      Icons.attach_file_rounded,
-                      color: _hasPendingAttachment
-                          ? accent
-                          : onSurface.withAlpha(150),
-                    ),
-                    constraints: BoxConstraints.tightFor(
-                      width: actionBtnSize,
-                      height: actionBtnSize,
-                    ),
-                    padding: EdgeInsets.zero,
+                    selected: _pending != null,
+                    size: actionBtnSize,
+                    onPicked: _sending ? null : (file) {
+                      if (widget.incidentId == destination) {
+                        setState(() => _pending = file);
+                      }
+                    },
                   ),
                 const SizedBox(width: 4),
                 Expanded(
@@ -932,7 +699,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                   builder: (context, value, _) {
                     final isEditing = _editingComment != null;
                     final hasPayload = value.text.trim().isNotEmpty ||
-                        (!isEditing && _hasPendingAttachment);
+                        (!isEditing && _pending != null);
                     final active = hasPayload && !_sending;
 
                     return AnimatedContainer(
@@ -1132,94 +899,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     }
   }
 
-  Widget _buildAttachmentPreview(IncidentComment comment, Color textColor) {
-    final localPath = comment.localAttachmentPath;
-    final hasLocalFile =
-        localPath != null && AppPlatform.fileExistsSync(localPath);
-    final name = comment.attachmentName ?? 'Вложение';
-
-    if (kIsWeb && comment.isImageAttachment && comment.isPendingLocal && comment.clientMessageId != null) {
-      return InkWell(
-        onTap: () => _openAttachment(comment),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 220, maxHeight: 180),
-          child: PendingPhotoImage('chat:${comment.clientMessageId}', fit: BoxFit.contain),
-        ),
-      );
-    }
-    if (comment.isImageAttachment && comment.attachmentUrl != null &&
-        !hasLocalFile && !comment.isPendingLocal) {
-      return InkWell(
-        onTap: () => _openAttachment(comment),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 220, maxHeight: 180),
-          child: OfflinePhotoImage(comment.attachmentUrl!, fit: BoxFit.contain,
-              errorBuilder: (_, _, _) => _attachmentChip(name, textColor, comment)),
-        ),
-      );
-    }
-    if (!kIsWeb && comment.isImageAttachment && hasLocalFile) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 220, maxHeight: 180),
-            child: Image.file(
-              File(localPath),
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => _attachmentChip(name, textColor, comment),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: _attachmentChip(name, textColor, comment),
-    );
-  }
-
-  Widget _attachmentChip(String name, Color textColor, IncidentComment comment) {
-    return InkWell(
-      onTap: () => _openAttachment(comment),
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-        decoration: BoxDecoration(
-          color: Colors.black.withAlpha(28),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              comment.isImageAttachment
-                  ? Icons.image_rounded
-                  : Icons.insert_drive_file_rounded,
-              size: 16,
-              color: textColor,
-            ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                name,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: textColor,
-                  decoration: TextDecoration.underline,
-                  decorationColor: textColor.withAlpha(140),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildBubble(
     IncidentComment comment, {
     required bool isMine,
@@ -1312,7 +991,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         : (Color.lerp(AppTheme.systemMint, onSurface, 0.42) ?? AppTheme.systemMint);
 
     final canReport = !isMine && !isPending && !isFailed && comment.id > 0;
-    final canCopy = comment.text.trim().isNotEmpty;
+    final canCopy = comment.chatCaption.trim().isNotEmpty;
 
     final deleteButton = canDelete && AppTheme.isDesktopPlatform
         ? Tooltip(
@@ -1443,8 +1122,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                               Flexible(
                                 child: Text(
                                   comment.displayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: comment.isWhatsappComment ? null : 1,
+                                  overflow: comment.isWhatsappComment
+                                      ? TextOverflow.visible
+                                      : TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
@@ -1452,7 +1133,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                   ),
                                 ),
                               ),
-                              if (comment.isResidentComment) ...[
+                              if (comment.isResidentComment && !comment.isWhatsappComment) ...[
                                 const SizedBox(width: 6),
                                 Container(
                                   padding: const EdgeInsets.symmetric(
@@ -1478,10 +1159,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                           ),
                         ),
                       if (comment.hasAttachment)
-                        _buildAttachmentPreview(comment, textColor),
-                      if (comment.text.isNotEmpty)
+                        ChatAttachment(comment: comment, color: textColor),
+                      if (comment.chatCaption.isNotEmpty)
                         Text(
-                          comment.text,
+                          comment.chatCaption,
                           style: TextStyle(
                             fontSize: 15.5,
                             color: textColor,
@@ -1702,9 +1383,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   }
 
   Future<void> _copyComment(IncidentComment comment) async {
-    if (comment.text.trim().isEmpty) return;
+    if (comment.chatCaption.trim().isEmpty) return;
     try {
-      await Clipboard.setData(ClipboardData(text: comment.text));
+      await Clipboard.setData(ClipboardData(text: comment.chatCaption));
       if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
@@ -1736,8 +1417,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       _editingComment = comment;
     });
     _restoringDraft = true;
-    _controller.text = comment.text;
-    _controller.selection = TextSelection.collapsed(offset: comment.text.length);
+    _controller.text = comment.chatCaption;
+    _controller.selection = TextSelection.collapsed(offset: comment.chatCaption.length);
     _restoringDraft = false;
     _focusNode.requestFocus();
   }
@@ -1975,16 +1656,15 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     }
 
     final text = _controller.text.trim();
-    final attPath = _pendingAttachmentPath;
-    final attBytes = _pendingAttachmentBytes;
-    final attName = _pendingAttachmentName;
-    if (text.isEmpty && attPath == null && attBytes == null) return;
+    final attachment = _pending;
+    if (text.isEmpty && attachment == null) return;
+    final destination = widget.incidentId;
+    final organization = _orgId;
+    final session = TenantService.sessionGeneration;
 
     setState(() {
       _sending = true;
-      _pendingAttachmentPath = null;
-      _pendingAttachmentBytes = null;
-      _pendingAttachmentName = null;
+      _pending = null;
     });
     _restoringDraft = true;
     _controller.clear();
@@ -1996,13 +1676,13 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           .read(incidentChatProvider(widget.incidentId).notifier)
           .sendComment(
             text,
-            attachmentPath: attPath,
-            attachmentBytes: attBytes,
-            attachmentName: attName,
+            attachmentPath: attachment?.path,
+            attachmentBytes: attachment?.bytes,
+            attachmentName: attachment?.name,
           );
       await ChatDraftStorage.clear(
-        organizationId: _orgId,
-        incidentId: widget.incidentId,
+        organizationId: organization,
+        incidentId: destination,
       );
       if (outcome == WriteOutcome.queued && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2015,18 +1695,16 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       }
     } catch (e) {
       // Возвращаем текст и вложение при ошибке, чтобы ничего не пропало.
-      if (!mounted) return;
+      if (!mounted ||
+          widget.incidentId != destination ||
+          session != TenantService.sessionGeneration) {
+        return;
+      }
       if (_controller.text.isEmpty && text.isNotEmpty) {
         _controller.text = text;
         _controller.selection = TextSelection.collapsed(offset: text.length);
       }
-      if (attPath != null || attBytes != null) {
-        setState(() {
-          _pendingAttachmentPath = attPath;
-          _pendingAttachmentBytes = attBytes;
-          _pendingAttachmentName = attName;
-        });
-      }
+      setState(() => _pending = attachment);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(

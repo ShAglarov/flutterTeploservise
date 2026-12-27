@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,7 +24,10 @@ import '../ios_ui.dart';
 import '../resilient_ui.dart';
 import '../user_avatar_widget.dart';
 import '../user_profile_sheet.dart';
+import 'chat_attachment.dart';
+import 'chat_attachment_picker.dart';
 import 'incident_dark_action_theme.dart';
+import 'incident_whatsapp.dart';
 
 class IncidentChatCard extends ConsumerStatefulWidget {
   final int incidentId;
@@ -39,6 +43,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   final FocusNode _focusNode = FocusNode();
 
   bool _sending = false;
+  PlatformFile? _pending;
   final Set<int> _temporarilyRevealedIds = {};
   bool _restoringDraft = false;
   IncidentComment? _editingComment;
@@ -82,6 +87,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   void didUpdateWidget(covariant IncidentChatCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
+      _pending = null;
       _editingComment = null;
       _savedDraftBeforeEdit = null;
       _controller.clear();
@@ -202,6 +208,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
               ),
             ],
           ),
+          IncidentWhatsappButton(incidentId: widget.incidentId),
           const SizedBox(height: 12),
           if (ref.watch(isOfflineProvider)) ...[
             OfflineFreshnessBadge(
@@ -286,6 +293,11 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                 enabled: !_sending,
               ),
             ),
+            if (_pending != null && _editingComment == null)
+              PendingChatAttachment(
+                file: _pending!,
+                onClear: () => setState(() => _pending = null),
+              ),
             _buildInputRow(context, accent, onSurface, isDark),
           ] else
             _buildReadOnlyBanner(context, onSurface),
@@ -397,6 +409,8 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
               (prev == null ||
                   showDate ||
                   prev.isSystemMessage ||
+                  comment.isWhatsappComment ||
+                  prev.senderName != comment.senderName ||
                   prev.userId != comment.userId ||
                   prev.residentId != comment.residentId);
 
@@ -596,7 +610,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
         !comment.isPendingLocal &&
         !comment.isFailedLocal &&
         comment.id > 0;
-    final canCopy = comment.text.trim().isNotEmpty;
+    final canCopy = comment.chatCaption.trim().isNotEmpty;
 
     final reportButton = canReport && AppTheme.isDesktopPlatform
         ? Tooltip(
@@ -699,8 +713,10 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                               Flexible(
                                 child: Text(
                                   comment.displayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: comment.isWhatsappComment ? null : 1,
+                                  overflow: comment.isWhatsappComment
+                                      ? TextOverflow.visible
+                                      : TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
@@ -708,7 +724,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                                   ),
                                 ),
                               ),
-                              if (comment.isResidentComment) ...[
+                              if (comment.isResidentComment && !comment.isWhatsappComment) ...[
                                 const SizedBox(width: 6),
                                 Container(
                                   padding: const EdgeInsets.symmetric(
@@ -734,34 +750,16 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                           ),
                         ),
                       if (comment.hasAttachment)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.attach_file_rounded, size: 13, color: textColor),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  comment.attachmentName ?? 'Вложение',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: textColor,
-                                  ),
-                                ),
-                              ),
-                            ],
+                        ChatAttachment(comment: comment, color: textColor, compact: true),
+                      if (comment.chatCaption.isNotEmpty)
+                        Text(
+                          comment.chatCaption,
+                          style: TextStyle(
+                            fontSize: 14,
+                            height: 1.32,
+                            color: textColor,
                           ),
                         ),
-                      Text(
-                        comment.text,
-                        style: TextStyle(
-                          fontSize: 14,
-                          height: 1.32,
-                          color: textColor,
-                        ),
-                      ),
                       const SizedBox(height: 3),
                       Align(
                         alignment: Alignment.centerRight,
@@ -949,9 +947,9 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   }
 
   Future<void> _copyComment(IncidentComment comment) async {
-    if (comment.text.trim().isEmpty) return;
+    if (comment.chatCaption.trim().isEmpty) return;
     try {
-      await Clipboard.setData(ClipboardData(text: comment.text));
+      await Clipboard.setData(ClipboardData(text: comment.chatCaption));
       if (!mounted) return;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
@@ -983,8 +981,8 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
       _editingComment = comment;
     });
     _restoringDraft = true;
-    _controller.text = comment.text;
-    _controller.selection = TextSelection.collapsed(offset: comment.text.length);
+    _controller.text = comment.chatCaption;
+    _controller.selection = TextSelection.collapsed(offset: comment.chatCaption.length);
     _restoringDraft = false;
     _focusNode.requestFocus();
   }
@@ -1147,9 +1145,20 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     Color onSurface,
     bool isDark,
   ) {
+    final destination = widget.incidentId;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
+        if (widget.incidentId > 0 && _editingComment == null)
+          ChatAttachmentButton(
+            key: const Key('chat_card_attach_btn'),
+            selected: _pending != null,
+            onPicked: _sending ? null : (file) {
+              if (widget.incidentId == destination) {
+                setState(() => _pending = file);
+              }
+            },
+          ),
         Expanded(
           child: Container(
             decoration: BoxDecoration(
@@ -1201,7 +1210,8 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
           valueListenable: _controller,
           builder: (context, value, _) {
             final hasText = value.text.trim().isNotEmpty;
-            final active = hasText && !_sending;
+            final hasAttachment = _editingComment == null && _pending != null;
+            final active = (hasText || hasAttachment) && !_sending;
 
             return AnimatedContainer(
               duration: const Duration(milliseconds: 180),
@@ -1324,9 +1334,16 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     }
 
     final text = _controller.text.trim();
-    if (text.isEmpty) return;
+    final attachment = _pending;
+    if (text.isEmpty && attachment == null) return;
+    final destination = widget.incidentId;
+    final organization = _orgId;
+    final session = TenantService.sessionGeneration;
 
-    setState(() => _sending = true);
+    setState(() {
+      _sending = true;
+      _pending = null;
+    });
     _restoringDraft = true;
     _controller.clear();
     _restoringDraft = false;
@@ -1334,13 +1351,23 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
     try {
       await ref
           .read(incidentChatProvider(widget.incidentId).notifier)
-          .sendComment(text);
+          .sendComment(
+            text,
+            attachmentPath: attachment?.path,
+            attachmentBytes: attachment?.bytes,
+            attachmentName: attachment?.name,
+          );
       await ChatDraftStorage.clear(
-        organizationId: _orgId,
-        incidentId: widget.incidentId,
+        organizationId: organization,
+        incidentId: destination,
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted ||
+          widget.incidentId != destination ||
+          session != TenantService.sessionGeneration) {
+        return;
+      }
+      setState(() => _pending = attachment);
       if (_controller.text.isEmpty) {
         _controller.text = text;
         _controller.selection = TextSelection.collapsed(offset: text.length);

@@ -11,6 +11,7 @@ import '../utils/app_theme.dart';
 import '../utils/pulse_ai.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
+import 'whatsapp_audio.dart';
 import '../widgets/house_selection_dialog.dart';
 
 const Color _kGroupWaGreen = Color(0xFF25D366);
@@ -963,6 +964,7 @@ class WhatsappGroupActivitySheet extends ConsumerStatefulWidget {
 class _WhatsappGroupActivitySheetState
     extends ConsumerState<WhatsappGroupActivitySheet>
     with RealtimeScreenMixin<WhatsappGroupActivitySheet> {
+  late final WhatsappAudioOwner _audioOwner;
   int _version = 0;
   WhatsappGroupActivity? _activity;
   bool _loading = true;
@@ -973,6 +975,7 @@ class _WhatsappGroupActivitySheetState
   @override
   void initState() {
     super.initState();
+    _audioOwner = whatsappAudioOwner(ref);
     subscribeRealtime(const {'whatsapp_group'}, readsFromServer: true, onEvents: (_) => _load());
     _load();
   }
@@ -1455,6 +1458,7 @@ class _WhatsappGroupActivitySheetState
         isDark ? AppTheme.orange(context) : const Color(0xFFB45309);
     final (badgeLabel, badgeColor) =
         _classificationBadge(context, m.classification);
+    final caption = whatsappAudioCaption(m.text, m.audio, incoming: !m.isOutgoing);
     final isFailed = m.isOutgoing && m.deliveryStatus == 'failed';
     final pulseReply = m.isOutgoing && m.isBot &&
         const {'pulse_hourly', 'pulse_direct_reply', 'pulse_direct_local'}.contains(m.classification);
@@ -1545,10 +1549,19 @@ class _WhatsappGroupActivitySheetState
             ],
           ),
           const SizedBox(height: 4),
+          if (caption.showAudio)
+            WhatsappAudioControl(
+              key: ValueKey(m.id),
+              owner: _audioOwner,
+              group: true,
+              chatId: widget.group.id,
+              messageId: m.id,
+              audio: m.groupChatId == widget.group.id ? m.audio : null,
+            ),
           if (pulseReply)
             _pulseReply(m.text, cs.primary)
-          else
-            Text(m.text, style: const TextStyle(fontSize: 12.5)),
+          else if (caption.text.isNotEmpty)
+            Text(caption.text, style: const TextStyle(fontSize: 12.5)),
           if (m.isOutgoing && !isFailed && delivery != null) ...[
             const SizedBox(height: 4),
             Text(

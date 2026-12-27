@@ -1055,6 +1055,10 @@ class IncidentComment {
 
   bool get isFailedLocal => localOutboxStatus == 'failed_needs_review';
 
+  bool get isWhatsappComment =>
+      userId == null && residentId == null &&
+      clientMessageId?.startsWith('wa:') == true;
+
   bool get hasAttachment =>
       (attachmentUrl != null && attachmentUrl!.isNotEmpty) ||
       (localAttachmentPath != null && localAttachmentPath!.isNotEmpty) ||
@@ -1069,7 +1073,8 @@ class IncidentComment {
         name.endsWith('.png') ||
         name.endsWith('.webp') ||
         name.endsWith('.gif') ||
-        name.endsWith('.heic');
+        name.endsWith('.heic') ||
+        name.endsWith('.heif');
   }
 
   /// Имя автора для подписи сообщения.

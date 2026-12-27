@@ -102,54 +102,68 @@ void main() {
       }
     });
 
-    test('Web: вложение из памяти хранится до подтверждения и уходит с тем же ключом', () async {
-      final adapter = FakeAdapter();
-      final dio = fakeDio(adapter);
-      final realtime = _FakeRealtimeService();
-      addTearDown(realtime.closeTestStreams);
-      const actor = OutboxActorScope(organizationId: 10, userId: 7);
-      final container = ProviderContainer(overrides: [
-        databaseProvider.overrideWithValue(db),
-        dioProvider.overrideWithValue(dio),
-        realtimeServiceProvider.overrideWithValue(realtime),
-        isOfflineProvider.overrideWithValue(true),
-        effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
-        canEditOfflineProvider.overrideWithValue(true),
-        permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
-        outboxActorScopeProvider.overrideWithValue(actor),
-        currentUserIdProvider.overrideWithValue(7),
-      ]);
-      addTearDown(container.dispose);
-      final sub = container.listen(incidentChatProvider(77), (_, _) {});
-      addTearDown(sub.close);
-      final bytes = Uint8List.fromList([1, 2, 3, 4]);
-      final sent = await container.read(incidentChatProvider(77).notifier)
-          .sendComment('Котельная', attachmentBytes: bytes, attachmentName: 'котёл.jpg');
-      expect(sent, WriteOutcome.queued);
-      final row = (await outboxRepo.getUnsyncedForOrganization(10,userId:7)).single;
-      final key = 'chat:${row.idempotencyKey}';
-      expect((await outboxRepo.blobs.get(key))?.bytes, bytes);
-      adapter.on('POST','/api/v1/incidents/77/comments/with-attachment', (req) {
-        final form = req.data as FormData;
-        expect(form.files.single.value.filename, 'котёл.jpg');
-        expect(form.files.single.value.length, bytes.length);
-        expect(req.headers['Idempotency-Key'], row.idempotencyKey);
-        return FakeReply(201, {
-          'id': 903, 'incident_id':77, 'text':'Котельная', 'user_id':7,
-          'created_at':'2026-11-24T12:00:00Z', 'client_message_id':row.idempotencyKey,
-          'attachment_url':'/api/v1/incidents/77/comments/903/attachment',
-          'attachment_name':'котёл.jpg', 'attachment_content_type':'image/jpeg',
-        });
-      });
-      final service = OutboxSyncService(
-        repository: outboxRepo, dio: dio, actorScope: () => actor,
-        isServerUnreachable: () => false, syncRepository: syncRepo,
-      );
-      addTearDown(service.dispose);
-      expect(await service.syncNow(), 1);
-      expect(await outboxRepo.blobs.get(key), isNull);
-      expect(await service.syncNow(), 0);
+    test('Вложения чата ограничены 20 МБ и поддерживаемыми форматами', () {
+      for (final name in ['photo.heic', 'VIDEO.MP4', 'voice.wav', 'voice.ogg', 'акт.pdf']) {
+        checkChatAttachment(name, 20 * 1024 * 1024);
+      }
+      expect(() => checkChatAttachment('video.mp4', 20 * 1024 * 1024 + 1), throwsFormatException);
+      expect(() => checkChatAttachment('voice.wav', 0), throwsFormatException);
+      expect(() => checkChatAttachment('photo.jpg.exe', 42), throwsFormatException);
     });
+
+    for (final (name, mime) in [
+      ('котёл.jpg', 'image/jpeg'), ('лифт.mp4', 'video/mp4'),
+      ('voice.wav', 'audio/wav'), ('наряд.pdf', 'application/pdf'),
+    ]) {
+      test('Вложение $name из памяти хранится до подтверждения и уходит с тем же ключом', () async {
+        final adapter = FakeAdapter();
+        final dio = fakeDio(adapter);
+        final realtime = _FakeRealtimeService();
+        addTearDown(realtime.closeTestStreams);
+        const actor = OutboxActorScope(organizationId: 10, userId: 7);
+        final container = ProviderContainer(overrides: [
+          databaseProvider.overrideWithValue(db),
+          dioProvider.overrideWithValue(dio),
+          realtimeServiceProvider.overrideWithValue(realtime),
+          isOfflineProvider.overrideWithValue(true),
+          effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
+          canEditOfflineProvider.overrideWithValue(true),
+          permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+          outboxActorScopeProvider.overrideWithValue(actor),
+          currentUserIdProvider.overrideWithValue(7),
+        ]);
+        addTearDown(container.dispose);
+        final sub = container.listen(incidentChatProvider(77), (_, _) {});
+        addTearDown(sub.close);
+        final bytes = Uint8List.fromList([1, 2, 3, 4]);
+        final sent = await container.read(incidentChatProvider(77).notifier)
+            .sendComment('Котельная', attachmentBytes: bytes, attachmentName: name);
+        expect(sent, WriteOutcome.queued);
+        final row = (await outboxRepo.getUnsyncedForOrganization(10,userId:7)).single;
+        final key = 'chat:${row.idempotencyKey}';
+        expect((await outboxRepo.blobs.get(key))?.bytes, bytes);
+        adapter.on('POST','/api/v1/incidents/77/comments/with-attachment', (req) {
+          final form = req.data as FormData;
+          expect(form.files.single.value.filename, name);
+          expect(form.files.single.value.length, bytes.length);
+          expect(req.headers['Idempotency-Key'], row.idempotencyKey);
+          return FakeReply(201, {
+            'id': 903, 'incident_id':77, 'text':'Котельная', 'user_id':7,
+            'created_at':'2026-11-24T12:00:00Z', 'client_message_id':row.idempotencyKey,
+            'attachment_url':'/api/v1/incidents/77/comments/903/attachment',
+            'attachment_name':name, 'attachment_content_type':mime,
+          });
+        });
+        final service = OutboxSyncService(
+          repository: outboxRepo, dio: dio, actorScope: () => actor,
+          isServerUnreachable: () => false, syncRepository: syncRepo,
+        );
+        addTearDown(service.dispose);
+        expect(await service.syncNow(), 1);
+        expect(await outboxRepo.blobs.get(key), isNull);
+        expect(await service.syncNow(), 0);
+      });
+    }
 
     test('текст и вложение без сети: постоянная копия, outbox, отправка 1 раз, дедуп и удаление копии',
         () async {

@@ -12,12 +12,13 @@ final pulseRecorderFactory = Provider<AudioRecorder Function()>(
 
 /// One recording. No temporary file or persistent audio buffer.
 class PulseMicrophone {
-  PulseMicrophone(this._recorder);
+  PulseMicrophone(this._recorder, {this.maxSeconds = seconds});
 
   static const seconds = 30;
   static const _sampleRate = 16000;
   static const _bytesPerSecond = _sampleRate * 2;
-  static const _capacity = seconds * _bytesPerSecond;
+  final int maxSeconds;
+  int get _capacity => maxSeconds * _bytesPerSecond;
   static const _config = RecordConfig(
     encoder: AudioEncoder.pcm16bits,
     sampleRate: _sampleRate,
@@ -73,7 +74,7 @@ class PulseMicrophone {
       );
       onSeconds(0);
       timer = Timer.periodic(const Duration(seconds: 1), (tick) {
-        if (tick.tick >= seconds) {
+        if (tick.tick >= maxSeconds) {
           stop();
         } else {
           onSeconds(tick.tick);

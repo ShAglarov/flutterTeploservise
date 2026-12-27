@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -6,7 +8,8 @@ import '../models/whatsapp_broadcast_models.dart';
 import 'base_api_service.dart';
 import 'snapshot_pagination.dart';
 import 'offline_cache_interceptor.dart';
-import 'retry_interceptor.dart' show retrySkipExtraKey;
+import 'realtime_transport.dart' show httpOnlyExtraKey;
+import 'retry_interceptor.dart' show offlineSkipFallbackExtraKey, retrySkipExtraKey;
 
 /// Сервис API WhatsApp-рассылок и быстрого обновления телефона Л/С.
 class WhatsappBroadcastService {
@@ -620,6 +623,52 @@ class WhatsappBroadcastService {
     return WhatsappDialogItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
+  }
+
+  /// Нельзя передавать токен произвольному URL из сообщения, даже на том же сервере.
+  /// Строим путь только из известных ID. Не используем кэш Drift и WebSocket.
+  Future<Uint8List> downloadAudio({
+    required bool group,
+    required int chatId,
+    required int messageId,
+    required WhatsappAudio audio,
+    required bool m4a,
+    required CancelToken cancelToken,
+  }) async {
+    const limit = 20 * 1024 * 1024;
+    final path = '/whatsapp/${group ? 'groups' : 'dialogs'}/$chatId/messages/$messageId/audio';
+    if (chatId <= 0 || messageId <= 0 || audio.url != '/api/v1$path' ||
+        audio.size <= 0 || audio.size > limit || !audio.mime.startsWith('audio/')) {
+      throw const FormatException('Запись недоступна');
+    }
+    final response = await _dio.get<List<int>>(
+      path,
+      queryParameters: m4a ? const {'audio': 'm4a'} : null,
+      cancelToken: cancelToken,
+      options: Options(
+        responseType: ResponseType.bytes,
+        followRedirects: false,
+        receiveTimeout: const Duration(seconds: 45),
+        headers: const {'Cache-Control': 'no-store'},
+        extra: const {
+          httpOnlyExtraKey: true,
+          offlineBypassExtraKey: true,
+          offlineNoStoreExtraKey: true,
+          offlineSkipFallbackExtraKey: true,
+          retrySkipExtraKey: true,
+        },
+      ),
+      onReceiveProgress: (received, total) {
+        if (received > limit || total > limit) cancelToken.cancel();
+      },
+    );
+    final bytes = response.data;
+    final mime = response.headers.value('content-type')?.split(';').first.trim().toLowerCase();
+    if (response.statusCode != 200 || bytes == null || bytes.isEmpty || bytes.length > limit ||
+        mime != (m4a ? 'audio/mp4' : audio.mime) || (!m4a && bytes.length != audio.size)) {
+      throw const FormatException('Невозможно прочитать аудиозапись');
+    }
+    return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
   }
 
   Future<WhatsappDialogItem> replyDialog(

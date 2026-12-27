@@ -64,7 +64,7 @@ class CommentService {
     );
   }
 
-  /// Отправляет сообщение в чат инцидента вместе с фото или документом.
+  /// Отправляет сообщение в чат инцидента вместе с вложением.
   Future<IncidentComment> postCommentWithAttachment(
     int incidentId, {
     required String filePath,
@@ -132,7 +132,10 @@ class CommentService {
   }
 
   /// Скачивает вложение сообщения чата в байты (для Web и кроссплатформенного экспорта).
-  Future<List<int>> downloadAttachmentBytes(String attachmentUrl) async {
+  Future<List<int>> downloadAttachmentBytes(
+    String attachmentUrl, {
+    bool audioPreview = false,
+  }) async {
     final base = Uri.parse(_dio.options.baseUrl);
     final url = base.resolve(attachmentUrl);
     final cleanPath = url.path.startsWith('/api/v1/')
@@ -144,7 +147,8 @@ class CommentService {
     }
     final resp = await _dio.get<List<int>>(
       cleanPath,
-      options: Options(responseType: ResponseType.bytes),
+      queryParameters: audioPreview ? const {'audio': 'm4a'} : null,
+      options: Options(responseType: ResponseType.bytes, followRedirects: false),
     );
     return resp.data ?? const <int>[];
   }

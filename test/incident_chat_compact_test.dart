@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart' show InterceptorsWrapper, Response;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
@@ -16,12 +18,39 @@ import 'package:teploservice_flutter/screens/incident_chat_screen.dart';
 import 'package:teploservice_flutter/screens/incident_detail_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
+import 'package:teploservice_flutter/services/comment_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/pulse_microphone.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/incident_chat_card.dart';
+import 'package:universal_io/universal_io.dart' show Directory;
 
 import 'offline/fake_adapter.dart';
+
+class _Recorder extends Fake implements AudioRecorder {
+  final stream = StreamController<Uint8List>();
+  bool disposed = false;
+
+  @override
+  Future<bool> hasPermission({bool request = true}) async => true;
+
+  @override
+  Future<Stream<Uint8List>> startStream(RecordConfig config) async {
+    stream.add(Uint8List.fromList([0, 1, 0, 2]));
+    return stream.stream;
+  }
+
+  @override
+  Future<String?> stop() async {
+    await stream.close();
+    return null;
+  }
+
+  @override
+  Future<void> dispose() async => disposed = true;
+}
 
 class _Read extends UnreadCountsNotifier {
   final events = <int>[];
@@ -43,6 +72,20 @@ class _Chat extends IncidentChat {
   final List<IncidentComment> first;
   final stream = StreamController<List<IncidentComment>>();
   final retries = <int>[];
+  final sent = <(String, String?, Uint8List?)>[];
+
+  @override
+  Future<WriteOutcome> sendComment(
+    String text, {
+    String? attachmentPath,
+    Uint8List? attachmentBytes,
+    String? attachmentName,
+    Directory? permanentAttachmentsDir,
+  }) async {
+    sent.add((text, attachmentName, attachmentBytes));
+    return WriteOutcome.sent;
+  }
+
   @override
   Stream<List<IncidentComment>> build(int id) {
     ref.onDispose(stream.close);
@@ -76,6 +119,7 @@ IncidentComment _message(
 );
 
 void main() {
+  late _Recorder recorder;
   late _Read read;
   late _Chat chat;
   Future<void> open(
@@ -97,6 +141,21 @@ void main() {
       InterceptorsWrapper(
         onRequest: (request, handler) {
           if (request.method == 'GET' &&
+              request.path == '/incidents/42/whatsapp') {
+            return handler.resolve(
+              Response(
+                requestOptions: request,
+                statusCode: 200,
+                data: const {
+                  'enabled': true,
+                  'can_manage': false,
+                  'active_count': 1,
+                  'participants': [],
+                },
+              ),
+            );
+          }
+          if (request.method == 'GET' &&
               request.path == '/incidents/42/attachments') {
             return handler.resolve(
               Response(
@@ -115,6 +174,7 @@ void main() {
       ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(dio),
+          pulseRecorderFactory.overrideWithValue(() => recorder = _Recorder()),
           currentOrganizationProvider.overrideWithBuild((_, _) => 1),
           currentOrganizationFunctionProvider.overrideWithBuild(
             (_, _) => OrganizationFunction.uk,
@@ -160,6 +220,130 @@ void main() {
 
   ScrollPosition history(WidgetTester tester) =>
       tester.widget<ListView>(find.byType(ListView).first).controller!.position;
+
+  test(
+    'Превью m4a и оригинал загружаются отдельно и только с сервера приложения',
+    () async {
+      final adapter = FakeAdapter();
+      final dio = fakeDio(adapter);
+      addTearDown(dio.close);
+      final service = CommentService(dio);
+      const url = '/api/v1/incidents/42/comments/8/attachment';
+      adapter.on('GET', url, (req) => const FakeReply(200, [0, 1]));
+      await service.downloadAttachmentBytes(url, audioPreview: true);
+      await service.downloadAttachmentBytes(url);
+      expect(adapter.requests.first.uri.query, 'audio=m4a');
+      expect(adapter.requests.last.uri.query, isEmpty);
+      expect(adapter.requests.first.followRedirects, isFalse);
+      await expectLater(
+        service.downloadAttachmentBytes('https://outside.invalid$url'),
+        throwsFormatException,
+      );
+      expect(adapter.requests, hasLength(2));
+    },
+  );
+
+  for (final detail in [false, true]) {
+    testWidgets('Вложение WhatsApp показывается один раз, карточка = $detail', (
+      tester,
+    ) async {
+      await open(tester, const Size(320, 568), [
+        for (final (id, name) in ['video.mp4', 'voice.ogg', 'акт.pdf'].indexed)
+          IncidentComment(
+            id: id + 1,
+            incidentId: 42,
+            text: id == 1
+                ? '[Голосовое сообщение] Не работает лифт'
+                : '📎 $name',
+            createdAt: '2026-12-15T12:15:00Z',
+            senderName: 'WhatsApp · Дом 27, кв. 14',
+            clientMessageId: 'wa:$id',
+            attachmentName: name,
+          ),
+      ], detail: detail);
+      if (detail) {
+        await tester.ensureVisible(find.byType(IncidentChatCard));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Не работает лифт'), findsOneWidget);
+      expect(find.textContaining('📎 '), findsNothing);
+      expect(find.byIcon(Icons.audio_file_rounded), findsOneWidget);
+      expect(find.text('акт.pdf'), findsOneWidget);
+      history(tester).jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.video_file_rounded), findsOneWidget);
+      expect(find.textContaining('📎 '), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'Голосовое отправляется только по нажатию, карточка = $detail',
+      (tester) async {
+        await open(tester, const Size(320, 568), [], detail: detail);
+        final attach = find.byKey(
+          Key(detail ? 'chat_card_attach_btn' : 'chat_attach_btn'),
+        );
+        await tester.ensureVisible(attach);
+        await tester.pumpAndSettle();
+        await tester.tap(attach);
+        await tester.pumpAndSettle();
+        expect(find.text('Видео из галереи'), findsOneWidget);
+        final start = find.text('Записать голосовое сообщение');
+        await tester.ensureVisible(start);
+        await tester.pumpAndSettle();
+        await tester.tap(start);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Остановить'));
+        await tester.pumpAndSettle();
+        expect(recorder.disposed, isTrue);
+        expect(find.text('Голосовое сообщение'), findsOneWidget);
+        expect(chat.sent, isEmpty);
+        final send = find.byKey(
+          Key(detail ? 'chat_card_send_btn' : 'chat_send_btn'),
+        );
+        await tester.ensureVisible(send);
+        await tester.pumpAndSettle();
+        await tester.tap(send);
+        await tester.pumpAndSettle();
+        final message = chat.sent.single;
+        expect(message.$1, isEmpty);
+        expect(message.$2, 'voice.wav');
+        expect(message.$3!.take(4), 'RIFF'.codeUnits);
+        expect(message.$3!.skip(44), [0, 1, 0, 2]);
+        expect(find.text('Голосовое сообщение'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+    testWidgets('Входящие WhatsApp подписаны отдельно, карточка = $detail', (
+      tester,
+    ) async {
+      const names = [
+        'WhatsApp · Группа дома 27 · Житель дома 27, кв. 14',
+        'WhatsApp · +79000000001',
+      ];
+      await open(tester, const Size(320, 568), [
+        for (final (i, name) in names.indexed)
+          IncidentComment(
+            id: i + 1,
+            incidentId: 42,
+            text: 'Текст $i',
+            createdAt: '2026-12-15T12:15:00Z',
+            senderName: name,
+            clientMessageId: 'wa:$i',
+          ),
+      ], detail: detail);
+      if (detail) {
+        await tester.ensureVisible(find.byType(IncidentChatCard));
+        await tester.pumpAndSettle();
+      }
+      expect(find.byKey(const Key('incident_whatsapp')), findsOneWidget);
+      for (final name in names) {
+        expect(tester.widget<Text>(find.text(name)).maxLines, isNull);
+      }
+      expect(find.text('жилец'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final size in [const Size(320, 568), const Size(568, 300)]) {
     testWidgets('Вложение и список действий при $size', (tester) async {

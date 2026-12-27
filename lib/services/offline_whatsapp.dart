@@ -118,10 +118,11 @@ class OfflineWhatsapp {
     if (q['residents_only'] == 'true') {
       rows.removeWhere((r) => r['account_id'] == null);
     }
+    bool active(_Row r) => r['state'] != 'closed' || _number(r['unread_count']) > 0;
     bool matches(_Row r, String? choice) => switch (choice) {
-      'active' => r['state'] != 'closed',
+      'active' => active(r),
       'closed' => r['state'] == 'closed',
-      'needs_operator' => r['state'] != 'closed' && r['needs_operator'] == true,
+      'needs_operator' => active(r) && r['needs_operator'] == true,
       'owner_phone' =>
         r['extracted_owner_phone'] != null && r['owner_phone_applied'] != true,
       'unread' => _number(r['unread_count']) > 0,
@@ -146,7 +147,6 @@ class OfflineWhatsapp {
       'owner_phones_pending_count': count('owner_phone'),
       'bot_active_count': count('bot_active'),
       'total_unread_count': rows
-          .where((r) => r['state'] != 'closed')
           .fold<int>(0, (total, r) => total + _number(r['unread_count'])),
     };
     // Поиск с учётом написания адреса доступен только в журнале диалогов.
@@ -164,9 +164,13 @@ class OfflineWhatsapp {
             'last_message_text',
           ]) && !address.matches(r['address']?.toString() ?? '')),
     );
-    String stamp(_Row row) =>
-        "${row['last_message_at'] ?? row['created_at'] ?? ''}";
-    rows.sort((a, b) => stamp(b).compareTo(stamp(a)));
+    int stamp(_Row row) =>
+        DateTime.tryParse("${row['last_message_at'] ?? row['created_at'] ?? ''}")
+            ?.microsecondsSinceEpoch ?? 0;
+    rows.sort((a, b) {
+      final byTime = stamp(b).compareTo(stamp(a));
+      return byTime != 0 ? byTime : _number(b['id']).compareTo(_number(a['id']));
+    });
     final items = _slice(rows, q);
     return {'summary': summary, 'items': items, 'total': items.length};
   }

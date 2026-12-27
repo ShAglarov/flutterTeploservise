@@ -1153,12 +1153,26 @@ class WhatsappBotSummary {
       );
 }
 
+/// В истории остаются только метаданные. Загрузка записи — по нажатию.
+typedef WhatsappAudio = ({String url, String mime, int size});
+
+WhatsappAudio? _messageAudio(Map<String, dynamic> j) {
+  final url = j['audio_url'];
+  if (url is! String || url.isEmpty) return null;
+  return (
+    url: url,
+    mime: (j['audio_content_type'] ?? '').toString().split(';').first.trim().toLowerCase(),
+    size: _toInt(j['audio_size']),
+  );
+}
+
 class WhatsappDialogMessage {
   final int id;
   final String direction; // in | out
   final String senderType; // resident | bot | campaign | operator
   final int? senderUserId;
   final String text;
+  final WhatsappAudio? audio;
   final String? intent;
   final String deliveryStatus; // received | queued | sending | sent | failed
   final String? scheduledSendAt;
@@ -1171,6 +1185,7 @@ class WhatsappDialogMessage {
     required this.senderType,
     this.senderUserId,
     required this.text,
+    this.audio,
     this.intent,
     required this.deliveryStatus,
     this.scheduledSendAt,
@@ -1189,6 +1204,7 @@ class WhatsappDialogMessage {
             ? null
             : _toInt(j['sender_user_id']),
         text: (j['text'] ?? '').toString(),
+        audio: _messageAudio(j),
         intent: j['intent']?.toString(),
         deliveryStatus: (j['delivery_status'] ?? 'received').toString(),
         scheduledSendAt: j['scheduled_send_at']?.toString(),
@@ -1549,6 +1565,7 @@ class WhatsappGroupMessageItem {
   final String? senderPhoneDisplay;
   final String? senderName;
   final String text;
+  final WhatsappAudio? audio;
   final String classification;
   final String deliveryStatus;
   final String? errorMessage;
@@ -1565,6 +1582,7 @@ class WhatsappGroupMessageItem {
     this.senderPhoneDisplay,
     this.senderName,
     required this.text,
+    this.audio,
     this.classification = 'normal',
     this.deliveryStatus = 'received',
     this.errorMessage,
@@ -1589,6 +1607,7 @@ class WhatsappGroupMessageItem {
         senderPhoneDisplay: j['sender_phone_display']?.toString(),
         senderName: j['sender_name']?.toString(),
         text: (j['text'] ?? '').toString(),
+        audio: _messageAudio(j),
         classification: (j['classification'] ?? 'normal').toString(),
         deliveryStatus: (j['delivery_status'] ?? 'received').toString(),
         errorMessage: j['sender_type'] == 'bot'

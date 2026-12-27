@@ -99,7 +99,7 @@ Set<String> realtimeHttpPrefixes(String type) {
     'address_matcher_session' || 'address_matcher_rule' => const {'/address-matcher'},
     'backup' => const {'/backups'},
     'whatsapp_campaign' => const {'/whatsapp/campaigns', '/whatsapp/recipients', '/whatsapp/monthly-report'},
-    'whatsapp_dialog' => const {'/whatsapp/dialogs'},
+    'whatsapp_dialog' => const {'/whatsapp/dialogs', '/whatsapp/bot/settings'},
     'whatsapp_group' => const {'/whatsapp/groups'},
     'whatsapp_settings' => const {
       '/whatsapp/bot/settings', '/whatsapp/dialogs',

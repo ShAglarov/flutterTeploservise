@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/services/offline_blob_store.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/whatsapp_broadcast_service.dart';
@@ -66,6 +67,52 @@ void main() {
     },
   );
 
+  test('Снимок сохраняет расшифровку и ссылку, скачивание не кэширует звук', () async {
+    const url = '/api/v1/whatsapp/dialogs/1/messages/20/audio';
+    await seed(OfflineCollections.whatsappConversation, [
+      {'id': 1},
+    ]);
+    await seed(OfflineCollections.whatsappMessage, [
+      {
+        'id': 20,
+        'conversation_id': 1,
+        'text': '[Голосовое сообщение] Застрял лифт',
+        'audio_url': url,
+        'audio_content_type': 'audio/ogg',
+        'audio_size': 3,
+      },
+    ]);
+    final message = (await service.getDialogDetail(1)).messages.single;
+    expect(message.text, '[Голосовое сообщение] Застрял лифт');
+    expect(message.audio, (url: url, mime: 'audio/ogg', size: 3));
+
+    late RequestOptions request;
+    final online = fakeDio(adapter)
+      ..interceptors.add(OfflineCacheInterceptor(() => store, () => false))
+      ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        request = options;
+        handler.resolve(Response<List<int>>(
+          requestOptions: options,
+          data: [1, 2, 3],
+          statusCode: 200,
+          headers: Headers.fromMap({Headers.contentTypeHeader: ['audio/ogg']}),
+        ), true);
+      }));
+    addTearDown(online.close);
+    final bytes = await WhatsappBroadcastService(online).downloadAudio(
+      group: false,
+      chatId: 1,
+      messageId: message.id,
+      audio: message.audio!,
+      m4a: false,
+      cancelToken: CancelToken(),
+    );
+    expect(bytes, [1, 2, 3]);
+    final key = OfflineCacheInterceptor.cacheKey(request);
+    expect(await OfflineBlobStore(db).get('http:$key'), isNull);
+    expect(await store.getHttp(key), isNull);
+  });
+
   test('Жильцы по ЛС, счётчики, поиск и порядок сообщений в чате', () async {
     await seed(OfflineCollections.whatsappConversation, [
       {
@@ -74,9 +121,17 @@ void main() {
         'state': 'bot_active',
         'unread_count': 3,
         'contact_name': 'Семён',
+        'last_message_at': '2026-12-10T12:15:00+03:00',
       },
-      {'id': 2, 'account_id': 9, 'state': 'closed', 'unread_count': 5},
+      {
+        'id': 2,
+        'account_id': 9,
+        'state': 'closed',
+        'unread_count': 5,
+        'last_message_at': '2026-12-10T09:30:00Z',
+      },
       {'id': 3, 'state': 'bot_active', 'unread_count': 1},
+      {'id': 4, 'account_id': 10, 'state': 'closed', 'unread_count': 0},
     ]);
     await seed(OfflineCollections.whatsappMessage, [
       for (final id in [20, 10, 30])
@@ -93,7 +148,11 @@ void main() {
     );
     expect(page.items.single.id, 1);
     expect(page.summary.nonResidentsCount, 1);
-    expect(page.summary.totalUnreadCount, 3);
+    expect(page.summary.totalUnreadCount, 8);
+    expect(page.summary.activeDialogsCount, 2);
+    final active = await service.listDialogs(residentsOnly: true, limit: 1);
+    expect(active.items.single.id, 2);
+    expect(active.summary.totalUnreadCount, 8);
     expect((await service.getDialogDetail(1)).messages.map((m) => m.id), [
       10,
       20,
@@ -102,6 +161,27 @@ void main() {
       OfflineCollections.whatsappConversation,
       OfflineCollections.whatsappMessage,
     });
+  });
+
+  test('При наличии сети диалоги сразу показывают новые сообщения с сервера', () async {
+    await seed(OfflineCollections.whatsappConversation, [
+      {'id': 1, 'state': 'bot_active', 'unread_count': 0},
+    ]);
+    await store.markWarmed('all');
+    final server = FakeAdapter()
+      ..on('GET', '/api/v1/whatsapp/dialogs', (_) => const FakeReply(200, {
+        'items': [{'id': 1, 'unread_count': 2}],
+        'summary': {'total_unread_count': 2},
+      }));
+    final online = fakeDio(server)
+      ..interceptors.add(OfflineCacheInterceptor(
+        () => store, () => false, revalidate: (_) async {},
+      ));
+    addTearDown(online.close);
+    final page = await WhatsappBroadcastService(online).listDialogs();
+    expect(page.items.single.unreadCount, 2);
+    expect(page.summary.totalUnreadCount, 2);
+    expect(server.calls, hasLength(1));
   });
 
   test('Офлайн считаются только контакты ГИС из снимка получателей WhatsApp', () async {

@@ -13,6 +13,7 @@ import '../utils/realtime_screen_mixin.dart';
 import '../services/realtime_transport.dart';
 import '../utils/network_errors.dart';
 import '../widgets/incident_ai_reply.dart';
+import '../widgets/whatsapp_audio.dart';
 import 'resident_dossier_screen.dart';
 
 const Color _kDialogWaGreen = Color(0xFF25D366);
@@ -43,8 +44,11 @@ class WhatsappDialogChatSheet extends ConsumerStatefulWidget {
 
 class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatSheet>
     with RealtimeScreenMixin<WhatsappDialogChatSheet> {
+  late final WhatsappAudioOwner _audioOwner;
   bool _pendingUpdate = false;
   bool _opening = false;
+  bool _visible = true;
+  late final AppLifecycleListener _lifecycle;
   int _dialogRevision = 0;
 
   void _updated() {
@@ -53,7 +57,11 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
   }
 
   void _flushUpdates() {
-    if (!_pendingUpdate || !mounted || _opening || _loading ||
+    // Загрузка истории отмечает сообщения прочитанными для всей организации.
+    // Пока приложение свёрнуто или вместо чата открыто досье, отложим её.
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (!_pendingUpdate || !mounted || !_visible ||
+        (state != null && state != AppLifecycleState.resumed) || _opening || _loading ||
         _sending || _busyAction || _silentRefreshing) {
       return;
     }
@@ -76,6 +84,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
   @override
   void initState() {
     super.initState();
+    _audioOwner = whatsappAudioOwner(ref);
+    _lifecycle = AppLifecycleListener(onResume: _updated);
     _dialog = widget.initialDialog;
     if (widget.canCreate) _restoreReplyDraft();
     _load();
@@ -87,15 +97,25 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     _pollTimer = Timer.periodic(
       const Duration(seconds: 5),
       (_) {
-        if (mounted && !ref.read(realtimeTransportProvider).replayActive) {
-          _refreshSilent();
+        if (mounted && !ref.read(realtimeTransportProvider).replayActive &&
+            !ref.read(isOfflineProvider)) {
+          _updated();
         }
       },
     );
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final wasVisible = _visible;
+    _visible = TickerMode.valuesOf(context).enabled;
+    if (_visible && !wasVisible) _updated();
+  }
+
+  @override
   void dispose() {
+    _lifecycle.dispose();
     _pollTimer?.cancel();
     _replyCtrl.dispose();
     _scrollCtrl.dispose();
@@ -106,7 +126,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     if (d == null) return '';
     // Pulse replaces the queued fallback in place without changing its id.
     final msgSig = d.messages
-        .map((m) => '${m.id}:${m.deliveryStatus}:${m.intent}:${m.text.hashCode}:${m.errorMessage ?? ''}')
+        .map((m) => '${m.id}:${m.deliveryStatus}:${m.intent}:${m.text.hashCode}:${m.audio}:${m.errorMessage ?? ''}')
         .join(',');
     return '${d.state}|${d.botPaused}|${d.needsOperator}|${d.ownerPhoneApplied}|${d.extractedOwnerPhone ?? ''}|$msgSig';
   }
@@ -133,9 +153,6 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
   }
 
   Future<void> _refreshSilent() async {
-    if (!mounted || _opening || _loading || _sending || _busyAction || _silentRefreshing) {
-      return;
-    }
     final revision = _dialogRevision;
     _silentRefreshing = true;
     try {
@@ -1288,7 +1305,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                     ? AppTheme.accent(context)
                     : const Color(0xFF0B6B60)))
             : metaColor);
-    final showCopy = !preparing && m.text.trim().isNotEmpty;
+    final caption = whatsappAudioCaption(m.text, m.audio, incoming: incoming);
+    final showCopy = !preparing && caption.text.trim().isNotEmpty;
     final bubbleMaxWidth = ((sheetWidth - 28) * (sheetWidth < 460 ? 0.90 : 0.78))
         .clamp(200.0, 480.0);
 
@@ -1381,7 +1399,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                     IconButton(
                       key: Key('wa_msg_copy_btn_${m.id}'),
                       tooltip: 'Копировать сообщение',
-                      onPressed: () => _copyMessage(m.text),
+                      onPressed: () => _copyMessage(caption.text),
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(
                         minWidth: 44,
@@ -1417,9 +1435,18 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                           color: cs.onSurfaceVariant,
                         ),
                       )
-                    else
+                    else if (caption.showAudio)
+                      WhatsappAudioControl(
+                        key: ValueKey(m.id),
+                        owner: _audioOwner,
+                        group: false,
+                        chatId: widget.conversationId,
+                        messageId: m.id,
+                        audio: m.audio,
+                      ),
+                    if (!preparing && caption.text.isNotEmpty)
                       SelectableText(
-                        m.text,
+                        caption.text,
                         style: const TextStyle(fontSize: 13.5, height: 1.38),
                       ),
                     if (m.errorMessage != null &&

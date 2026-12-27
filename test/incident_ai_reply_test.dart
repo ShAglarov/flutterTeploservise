@@ -155,6 +155,14 @@ class _Api implements HttpClientAdapter {
             Headers.contentTypeHeader: ['application/json'],
           },
         );
+    if (options.method == 'GET' && options.path == '/incidents/21/whatsapp') {
+      return json({
+        'enabled': true,
+        'can_manage': false,
+        'active_count': 1,
+        'participants': [],
+      });
+    }
     if (options.method == 'GET' && options.path == '/incidents/ai/providers') {
       if (providerForbidden) return json({}, 403);
       if (providerTimeouts > 0) {
@@ -3146,9 +3154,10 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(api.requests.map((r) => r.path), [
-        '/incidents/ai/providers',
-        '/incidents/21/ai-draft-reply',
+      expect(api.requests.map((r) => (r.method, r.path)), [
+        ('GET', '/incidents/21/whatsapp'),
+        ('GET', '/incidents/ai/providers'),
+        ('POST', '/incidents/21/ai-draft-reply'),
       ]);
     },
   );
@@ -3206,9 +3215,10 @@ void main() {
       await tester.enterText(find.byType(TextField), _initialText);
       await _settle(tester);
       expect(_text(tester), _initialText);
-      expect(api.requests.map((r) => r.path), [
-        '/incidents/ai/providers',
-        '/incidents/21/ai-draft-reply',
+      expect(api.requests.map((r) => (r.method, r.path)), [
+        ('GET', '/incidents/21/whatsapp'),
+        ('GET', '/incidents/ai/providers'),
+        ('POST', '/incidents/21/ai-draft-reply'),
       ]);
       expect(tester.takeException(), isNull);
     },

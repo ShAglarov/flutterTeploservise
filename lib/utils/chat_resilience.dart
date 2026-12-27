@@ -5,6 +5,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'platform_info.dart';
 
+const chatAudioExtensions = ['ogg', 'opus', 'mp3', 'aac', 'm4a', 'wav', 'amr', 'flac'];
+const chatVideoExtensions = ['mp4', 'mov', 'm4v', '3gp', 'webm', 'avi', 'mkv'];
+const chatAttachmentExtensions = [
+  'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'gif',
+  ...chatVideoExtensions, ...chatAudioExtensions,
+  'pdf', 'rtf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+  'odt', 'ods', 'odp', 'csv', 'txt', 'zip',
+];
+
+void checkChatAttachment(String name, int size) {
+  if (size <= 0) throw const FormatException('Файл пуст');
+  if (size > 20 * 1024 * 1024) {
+    throw const FormatException('Выберите файл размером до 20 МБ');
+  }
+  if (!name.contains('.') ||
+      !chatAttachmentExtensions.contains(name.split('.').last.toLowerCase())) {
+    throw const FormatException('Этот формат файла не поддерживается');
+  }
+}
+
 /// Постоянная локальная папка для вложений чатов, ожидающих отправки.
 ///
 /// КРИТИЧНО: никогда не полагаемся на системный `/tmp` или кэш камеры — ОС
