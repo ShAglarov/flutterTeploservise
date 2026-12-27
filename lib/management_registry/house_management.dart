@@ -30,7 +30,12 @@ class HouseManagement extends ConsumerWidget {
     final item = source == null
         ? original
         : snapshot?.displayAssignment(location.id, card: location);
-    final gis = item?['gis'] as RegistryData?;
+    final rawGis = item?['gis'] as RegistryData?;
+    // The comparison widget can also launch a link confirmation, independent
+    // of editLocationId. Allow that only on the actual source record.
+    final gis = source != null && rawGis?['can_confirm_same_house'] == true
+        ? {...rawGis!, 'can_confirm_same_house': false}
+        : rawGis;
     final offline = allowed && ref.watch(isOfflineProvider);
     final eligible =
         location.id > 0 && !{'ZHD', 'BLOCK'}.contains(location.gisHouseKind);

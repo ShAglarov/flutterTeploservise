@@ -113,14 +113,18 @@ class _Locations extends Fake implements LocationService {
   ];
 }
 
-Future<void> _open(WidgetTester t, Widget page) async {
+Future<void> _open(
+  WidgetTester t,
+  Widget page, {
+  RegistryMapSnapshot? snapshot,
+}) async {
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = const Size(355, 760);
   addTearDown(t.view.reset);
   await t.pumpWidget(
     ProviderScope(
       overrides: [
-        registryMapProvider.overrideWithValue(_map()),
+        registryMapProvider.overrideWithValue(snapshot ?? _map()),
         locationServiceProvider.overrideWithValue(_Locations()),
         mapDataProvider.overrideWithBuild(
           (_, _) => MapDataState(locations: [primary, other]),
@@ -242,6 +246,44 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets('Подтверждать связь можно только в самой связанной записи', (
+    t,
+  ) async {
+    final snapshot = _map();
+    final gis = snapshot.byLocation[102]!['gis'] as RegistryData;
+    gis.addAll({
+      'status': 'unchecked',
+      'possible_gis_match': true,
+      'possible_location_id': 101,
+      'can_confirm_same_house': true,
+    });
+    await _open(
+      t,
+      Scaffold(
+        body: SingleChildScrollView(
+          child: Column(
+            children: [
+              HouseManagement(primary),
+              HouseManagement(other, sourceOnly: true),
+            ],
+          ),
+        ),
+      ),
+      snapshot: snapshot,
+    );
+    for (final id in [101, 102]) {
+      final parent = find.byWidgetPredicate(
+        (w) => w is HouseManagement && w.location.id == id,
+      );
+      final buttons = find.descendant(
+        of: parent,
+        matching: find.text('Сравнить записи'),
+      );
+      expect(buttons, id == 102 ? findsOneWidget : findsNothing);
+    }
+    expect(gis['can_confirm_same_house'], isTrue);
+  });
 
   testWidgets('Исходные карточки открывают редактирование своей записи ГИС', (
     t,
