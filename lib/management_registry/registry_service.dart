@@ -21,6 +21,7 @@ const registryBasisLabels = {
   'license_registry': 'Реестр лицензий',
   'competition': 'По результатам конкурса',
   'temporary_order': 'Временное управление',
+  'association': 'ТСЖ, ТСН или кооператив',
 };
 
 class RegistryAccess {
@@ -38,7 +39,7 @@ class RegistryAccess {
   bool allows(String action) =>
       (canWrite || action == 'originals') && actions.contains(action);
   bool source(String key) => switch (key) {
-    'gji' || 'docx' || 'license_registry' => allows('gji'),
+    'gji' || 'docx' || 'license_registry' || 'association' => allows('gji'),
     'admin' || 'competition' || 'temporary_order' => allows('admin'),
     _ => false,
   };

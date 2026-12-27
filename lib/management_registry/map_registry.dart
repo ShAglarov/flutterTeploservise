@@ -32,15 +32,31 @@ class RegistryMapSnapshot {
       ? loc.managementCompanyName
       : byLocation[loc.id]?['company_name'] as String?;
 
-  bool discrepancy(int id) =>
-      const {'missing', 'mismatch'}.contains(byLocation[id]?['gis']?['status']);
+  // This is the tenant's observation, never a regional assignment.
+  String? gisCompanyFallback(SavedLocationResponse loc) {
+    if (const {'BLOCK', 'ZHD'}.contains(loc.gisHouseKind)) return null;
+    if (revision > 0 && (company(loc)?.trim().isNotEmpty ?? false)) return null;
+    final gis = byLocation[loc.id]?['gis'];
+    if (gis == null || gis['gis_source'] == 'invalid') return null;
+    final name = (gis['gis_company_name'] as String?)?.trim();
+    return name == null || name.isEmpty ? null : name;
+  }
+
+  bool discrepancy(int id) => const {
+    'absent',
+    'missing',
+    'mismatch',
+  }.contains(byLocation[id]?['gis']?['status']);
 }
 
 String? registryCompanyLabel(
   SavedLocationResponse house,
   RegistryMapSnapshot? snapshot,
 ) {
-  final name = snapshot == null
+  final gis = snapshot?.gisCompanyFallback(house);
+  final name = gis != null
+      ? '$gis · по выгрузке ГИС ЖКХ'
+      : snapshot == null
       ? house.managementCompanyName
       : snapshot.company(house);
   if (name == null ||
@@ -48,7 +64,7 @@ String? registryCompanyLabel(
       const {'BLOCK', 'ZHD'}.contains(house.gisHouseKind)) {
     return name;
   }
-  if (snapshot == null || snapshot.revision == 0) {
+  if (snapshot == null || snapshot.revision == 0 && gis == null) {
     return '$name · локальные сведения';
   }
   if (!snapshot.cached) return name;

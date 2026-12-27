@@ -381,7 +381,9 @@ class _WorkspaceState extends ConsumerState<_Workspace>
     if (!local) return;
     Navigator.push<void>(
       context,
-      MaterialPageRoute(builder: (_) => const RegistryGisReportScreen()),
+      MaterialPageRoute(
+        builder: (_) => RegistryGisReportScreen(territory: territory),
+      ),
     );
   }
 

@@ -545,6 +545,7 @@ class GisService {
   Future<Map<String, dynamic>> importPortalBundle(
     List<String> filePaths, {
     String? registryName,
+    String? ozhfFullCity,
     bool fillEmptyOnly = true,
     bool reconcile = true,
     bool reconcileOnly = false,
@@ -552,6 +553,7 @@ class GisService {
       importPortalBundleFiles(
         filePaths.map(UploadFile.fromPath).toList(),
         registryName: registryName,
+        ozhfFullCity: ozhfFullCity,
         fillEmptyOnly: fillEmptyOnly,
         reconcile: reconcile,
         reconcileOnly: reconcileOnly,
@@ -560,6 +562,7 @@ class GisService {
   Future<Map<String, dynamic>> importPortalBundleFiles(
     List<UploadFile> files, {
     String? registryName,
+    String? ozhfFullCity,
     bool fillEmptyOnly = true,
     bool reconcile = true,
     bool reconcileOnly = false,
@@ -570,8 +573,10 @@ class GisService {
     bool dryRun = false,
     int? previewLimit,
   }) async {
+    final city = ozhfFullCity?.trim() ?? '';
     final form = FormData.fromMap({
       if (!reconcileOnly) 'registry_name': ?importRegistryName(registryName),
+      if (!reconcileOnly && city.isNotEmpty) 'ozhf_full_city': city,
     });
     for (final file in files) {
       // Пересоздаём MultipartFile на каждый вызов (Dry-Run -> Apply безопасно на Web/IO).

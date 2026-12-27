@@ -100,6 +100,15 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   final _gisKindFieldKey = GlobalKey<FormFieldState<String>>();
   int? _selectedBoilerHouseId;
   final _registryName = TextEditingController();
+  final _ozhfCityField = GlobalKey<FormFieldState<String>>();
+  bool _fullCityExport = false;
+  String? _ozhfFullCity;
+
+  // Полноту подтверждают для конкретного набора файлов, не для профиля.
+  void _resetCityCoverage() {
+    _fullCityExport = false;
+    _ozhfFullCity = null;
+  }
 
   // Параметры Шага 2 (таблица ЛС)
   final _numberTemplate = TextEditingController(text: '{house}-{apt}');
@@ -386,6 +395,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _numberTemplate.text.trim(),
       _jkuTemplate.text.trim(),
       if (_supportsRegistryName) _registryName.text.trim(),
+      if (_scenario == ImportScenario.gisPortalBundle)
+        'ozhf:$_fullCityExport:${_ozhfFullCity ?? ''}',
       basePolicyJson,
     ].join('::');
   }
@@ -520,6 +531,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _scenario = next;
       _inspectingXls = false;
       _files.clear();
+      _resetCityCoverage();
       _registryName.clear();
       _xlsFile2 = null;
       _periodAutoDetected = false;
@@ -591,6 +603,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       if (!mounted || picked == null || picked.files.isEmpty) return;
 
       setState(() {
+        _resetCityCoverage();
         if (!multiple) {
           _files.clear();
           _registryName.clear();
@@ -829,6 +842,16 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       setState(() => _error = 'За раз принимается не больше трёх файлов');
       return null;
     }
+    if (!reconcileOnly && _fullCityExport && _ozhfFullCity == null) {
+      _ozhfCityField.currentState?.validate();
+      final field = _ozhfCityField.currentContext;
+      if (field != null) {
+        await Scrollable.ensureVisible(field, alignment: .35);
+      } else {
+        setState(() => _error = 'В блоке выбора файлов укажите город полной выгрузки МКД.');
+      }
+      return null;
+    }
     final activeOverrides = overridesOverride ?? _itemOverrides;
     final policy = _currentPolicy.copyWith(
       itemOverrides: activeOverrides.isNotEmpty ? activeOverrides : null,
@@ -873,6 +896,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               registryName: _supportsRegistryName && !isReconcileOnly
                   ? _registryName.text
                   : null,
+              ozhfFullCity: isReconcileOnly ? null : _ozhfFullCity,
               numberTemplate: _numberTemplate.text.trim().isEmpty
                   ? '{house}-{apt}'
                   : _numberTemplate.text.trim(),
@@ -1337,12 +1361,17 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final createsHouses = policy.missing.createMissingHouses;
     final needsConfirm = hasOverwrite ||
         createsHouses ||
+        _fullCityExport ||
         _replaceExisting ||
         criticalDiagnostics.isNotEmpty ||
         _scenario == ImportScenario.legacyMigration;
     if (!needsConfirm) return true;
 
     final preview = _result;
+    final coverage = preview?.raw['ozhf_coverage'];
+    final partial = preview?.dryRun == true &&
+        coverage is Map &&
+        coverage['complete'] == false;
     final plannedNewHouses = <(String, int?)>[];
     var plannedTotal = 0;
     if (createsHouses && preview != null && preview.dryRun) {
@@ -1394,6 +1423,23 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       _registryName.text.trim().isNotEmpty)
                     Text('Реестр «${_registryName.text.trim()}»'),
                   const SizedBox(height: 8),
+                  if (_ozhfFullCity != null) ...[
+                    Text(
+                      partial
+                          ? 'Полнота выгрузки МКД по городу «$_ozhfFullCity» не подтверждена'
+                          : 'Полная выгрузка МКД по городу «$_ozhfFullCity»',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      partial
+                          ? 'Проверка показала, что выгрузка частичная. '
+                              'Сверка с реестром УК не сможет определить отсутствующие дома.'
+                          : 'Если в выгрузке пропущены дома, при сверке с реестром УК '
+                              'они могут получить отметку «не размещен в ГИС ЖКХ». '
+                              'Если выгрузка частичная, отмените загрузку и снимите отметку о полноте.',
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   if (criticalDiagnostics.isNotEmpty)
                     Container(
                       key: const ValueKey('confirm_xls_critical_diagnostics'),
@@ -1941,6 +1987,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         ..clear()
                         ..addEntries(files.map((f) => MapEntry(f.key, f)));
                       _xlsFile2 = second;
+                      _resetCityCoverage();
                       _registryName.text = registryName ?? '';
                       if (period != null) _selectedPeriod = period;
                       _dumpPreview = null;
@@ -2480,6 +2527,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                           : () {
                               setState(() {
                                 _files.remove(entry.key);
+                                _resetCityCoverage();
                                 if (_files.isEmpty) _registryName.clear();
                                 if (_scenario == ImportScenario.billingXls) {
                                   _applyAutoPeriodFromMainXls();
@@ -2511,6 +2559,59 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   }
                 },
               ),
+            ],
+            if (isBundle) ...[
+              const Divider(height: 20),
+              CheckboxListTile(
+                key: const ValueKey('ozhf_full_city_toggle'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _fullCityExport,
+                title: const Text('Это полная выгрузка МКД по городу'),
+                subtitle: const Text(
+                  'Отметьте, только если файл «Объекты жилищного фонда» содержит '
+                  'все многоквартирные дома одного города. Тогда сверка с реестром УК '
+                  'покажет и дома, которых нет в выгрузке ГИС ЖКХ.',
+                ),
+                onChanged: _busy
+                    ? null
+                    : (checked) => setState(() {
+                          _fullCityExport = checked == true;
+                          _ozhfFullCity = null;
+                          _error = null;
+                          _invalidatePreview(clearOverrides: false);
+                        }),
+              ),
+              if (_fullCityExport) ...[
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  key: _ozhfCityField,
+                  initialValue: _ozhfFullCity,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Город из выгрузки *',
+                    hintText: 'Например, Махачкала',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final city in const [
+                      'Буйнакск', 'Дагестанские Огни', 'Дербент', 'Избербаш',
+                      'Каспийск', 'Кизилюрт', 'Кизляр', 'Махачкала',
+                      'Хасавюрт', 'Южно-Сухокумск',
+                    ])
+                      DropdownMenuItem(value: city, child: Text(city)),
+                  ],
+                  validator: (city) => city == null ? 'Выберите город' : null,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  onChanged: _busy
+                      ? null
+                      : (city) => setState(() {
+                            _ozhfFullCity = city;
+                            _error = null;
+                            _invalidatePreview(clearOverrides: false);
+                          }),
+                ),
+              ],
             ],
           ],
           if (_scenario == ImportScenario.billingXls) ...[
@@ -3316,6 +3417,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
+    final coverage = res.raw['ozhf_coverage'];
 
     final hasErrors = res.errorsTotal > 0;
     final (headerText, statusColor, statusIcon) = switch (res) {
@@ -3372,6 +3474,21 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
             ],
           ),
           if (!res.reconcileOnly) ...[
+            if (coverage is Map && _ozhfFullCity != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                '$_ozhfFullCity · строк МКД в выгрузке — ${coverage['rows'] ?? '—'}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                coverage['complete'] != true
+                    ? 'Выгрузка частичная. По ней нельзя определить, какие дома отсутствуют в ГИС ЖКХ.'
+                    : res.dryRun
+                        ? 'Выгрузка полная. После переноса можно будет проверить отсутствующие дома.'
+                        : 'Выгрузка полная. Результат доступен в разделе «Управляющие компании» → «Сверка с ГИС ЖКХ».',
+                style: TextStyle(color: coverage['complete'] == true ? null : orange),
+              ),
+            ],
             const SizedBox(height: 10),
             Wrap(
               spacing: 6,

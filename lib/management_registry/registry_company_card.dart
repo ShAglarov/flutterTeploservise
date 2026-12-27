@@ -954,6 +954,7 @@ class _CompanyCardState extends State<_CompanyCard> {
     final type = switch (period['basis']) {
       'license_registry' => 'Лицензия',
       'temporary_order' => 'Постановление',
+      'association' => 'Протокол собственников',
       _ => 'Документ',
     };
     final details = _cardLine([

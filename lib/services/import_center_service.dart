@@ -238,6 +238,7 @@ class ImportCenterService {
     // Для Шага 3 (портал / доп. шаблоны ГИС):
     bool reconcile = true,
     bool reconcileOnly = false,
+    String? ozhfFullCity,
     String gisExtraKind = 'pd',
     // Для Шага 4 (XLS):
     UploadFile? xlsFile2,
@@ -309,6 +310,7 @@ class ImportCenterService {
         final raw = await _gisService.importPortalBundleFiles(
           files,
           registryName: reconcileOnly ? null : registryName,
+          ozhfFullCity: reconcileOnly ? null : ozhfFullCity,
           reconcile: reconcile,
           reconcileOnly: reconcileOnly,
           boilerHouseId: boilerHouseId,

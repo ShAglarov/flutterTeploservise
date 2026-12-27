@@ -407,6 +407,193 @@ class _RegistryRow extends StatelessWidget {
   }
 }
 
+/// One comparison for a house on the tenant's map or in the shared register.
+/// The server decides whether the export covers the address. A missing link
+/// alone never means the house is absent from GIS.
+class RegistryGisCard extends ConsumerWidget {
+  const RegistryGisCard({
+    required this.gis,
+    this.assignedCompany,
+    this.onMap = false,
+    this.gisNameInHeader = false,
+    this.showReport = true,
+    super.key,
+  });
+
+  final RegistryData gis;
+  final String? assignedCompany;
+  final bool onMap, gisNameInHeader, showReport;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final colors = Theme.of(context).colorScheme;
+    final status = gis['status'];
+    final association = gis['gis_only_association'] == true;
+    final placed = status == 'match';
+    final issue = const {'absent', 'missing', 'mismatch'}.contains(status);
+    final foreground = issue ? colors.onErrorContainer : colors.onSurface;
+    final reason = _text(gis['reason'], switch (status) {
+      _ when association =>
+        'Для ТСЖ, ТСН и кооперативов связь с реестром лицензий не требуется.',
+      'absent' => 'Дома нет в выгрузке ГИС ЖКХ по этой территории.',
+      'missing' =>
+        'Дом есть в выгрузке, но управляющая организация не указана.',
+      'mismatch' =>
+        'Управляющая организация в выгрузке отличается от указанной в документах.',
+      _ => 'Недостаточно данных для сверки.',
+    });
+    final actual = _text(gis['gis_company_name']);
+    final expected = _text(gis['company_name'], assignedCompany ?? '');
+    final date = _date(gis['gis_date']);
+    final imported = _date(gis['gis_imported_on']);
+    final legacy = const {
+      'legacy',
+      'legacy_snapshot',
+    }.contains(gis['gis_source']);
+    final source = switch (gis['gis_source']) {
+      'export' => 'Выгрузка вашей организации · Объекты жилищного фонда',
+      _ when legacy => 'Архивная выгрузка вашей организации',
+      _ => 'Выгрузка вашей организации',
+    };
+    final hasExport =
+        placed ||
+        issue ||
+        actual.isNotEmpty ||
+        date.isNotEmpty ||
+        imported.isNotEmpty ||
+        legacy ||
+        const {'direct', 'snapshot', 'export'}.contains(gis['gis_source']);
+    final values = <String, String>{
+      if (!onMap && gis['location_id'] != null)
+        'На моей карте': _text(gis['address']),
+      if (!onMap) 'УО по документам': expected,
+      'ИНН по документам': _text(gis['expected_inn']),
+      if (!gisNameInHeader && actual.isNotEmpty) 'УО в ГИС ЖКХ': actual,
+      'ИНН в ГИС ЖКХ': _text(gis['gis_inn']),
+      'ОГРН в ГИС ЖКХ': _text(gis['gis_ogrn']),
+    }..removeWhere((_, value) => value.isEmpty);
+
+    return Semantics(
+      liveRegion: true,
+      container: true,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: issue ? colors.errorContainer : colors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: DefaultTextStyle(
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall!.copyWith(color: foreground),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    issue
+                        ? Icons.warning_amber_rounded
+                        : placed
+                        ? Icons.check_circle_outline
+                        : Icons.info_outline,
+                    color: placed ? AppTheme.green(context) : foreground,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      switch (status) {
+                        _ when issue => 'не размещен в ГИС ЖКХ',
+                        'match' => 'Размещен в ГИС ЖКХ',
+                        _ when association =>
+                          gisNameInHeader
+                              ? 'Дом указан в выгрузке ГИС ЖКХ'
+                              : 'По выгрузке ГИС ЖКХ',
+                        _ => 'Сверка не выполнена',
+                      },
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(placed ? 'УО совпадает с ГИС ЖКХ' : reason),
+              if (values.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                for (final entry in values.entries)
+                  if (onMap)
+                    Text('${entry.key} — ${entry.value}')
+                  else
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 4, child: Text(entry.key)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            flex: 7,
+                            child: SelectableText(
+                              entry.value,
+                              style: TextStyle(
+                                color: foreground,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+              ],
+              if (hasExport) ...[
+                const SizedBox(height: 8),
+                Text(
+                  source,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                if (date.isNotEmpty)
+                  Text(
+                    onMap
+                        ? 'Выгрузка на $date'
+                        : 'Сверка с выгрузкой ГИС ЖКХ на $date.',
+                  )
+                else
+                  const Text('Дата выгрузки не указана'),
+                if (imported.isNotEmpty) Text('Загружено $imported'),
+              ],
+              // The report itself opens both kinds of house cards. Do not
+              // push another copy of that report onto the same stack.
+              if (showReport &&
+                  !ref.watch(isOfflineProvider) &&
+                  !ref.exists(registryGisReportProvider))
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: foreground,
+                    padding: EdgeInsets.zero,
+                    alignment: Alignment.centerLeft,
+                  ),
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => const RegistryGisReportScreen(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.compare_arrows_rounded, size: 18),
+                  label: const Text('Сверка по всем домам'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Detail extends ConsumerStatefulWidget {
   const _Detail({
     super.key,
@@ -476,6 +663,12 @@ class _DetailState extends ConsumerState<_Detail> {
             .toList();
         final history = _items(data['history']);
         final present = widget.asOf == null && widget.knownAt == null;
+        final comparisons = present && canSeeLocal
+            ? _items(data['gis'])
+            : const <RegistryData>[];
+        final association =
+            data['status'] == 'unknown' &&
+            comparisons.any((gis) => gis['gis_only_association'] == true);
         final allowed = present && _canDecide(widget.rights, data);
         if (widget.editInitially && !opened) {
           opened = true;
@@ -501,7 +694,7 @@ class _DetailState extends ConsumerState<_Detail> {
               style: _muted(context),
             ),
             _gap,
-            _houseBadges(context, data),
+            if (!association) _houseBadges(context, data),
             if (!conflict && assigned != null)
               Tooltip(
                 message: 'Открыть карточку организации',
@@ -544,13 +737,21 @@ class _DetailState extends ConsumerState<_Detail> {
                 'Документы указывают одну УК и разные основания управления. Сравните записи в истории.',
                 warning: true,
               )
-            else if (data['status'] == 'unknown')
+            else if (data['status'] == 'unknown' && !association)
               _info(
                 context,
                 data['future'] == true
                     ? 'На эту дату нет действующего назначения. Начало будущего управления указано в истории.'
                     : 'На эту дату в реестре нет действующего назначения. У дома может быть УК, сведения о которой ещё не поступили.',
               ),
+            for (final gis in comparisons) ...[
+              _gap,
+              RegistryGisCard(
+                gis: gis,
+                assignedCompany: data['company_name'] as String?,
+                showReport: identical(gis, comparisons.last),
+              ),
+            ],
             if (allowed)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
@@ -594,7 +795,8 @@ class _DetailState extends ConsumerState<_Detail> {
                   'Характеристики на вашей карте сохраняются отдельно.',
                 ].join(' · '),
               ),
-            if (!conflict &&
+            if (!association &&
+                !conflict &&
                 (_text(data['note']).isNotEmpty ||
                     data['in_registry'] == true)) ...[
               const Text('Примечание к дому', style: _strong),
@@ -640,57 +842,6 @@ class _DetailState extends ConsumerState<_Detail> {
                   warning: true,
                 ),
             ]),
-          if (present && canSeeLocal)
-            for (final gis in _items(data['gis']))
-              _panel('Сверка с ГИС ЖКХ', [
-                if (const {'missing', 'mismatch'}.contains(gis['status']))
-                  _badge('не размещен в ГИС ЖКХ', AppTheme.red(context))
-                else if (gis['status'] == 'match')
-                  _badge('УО совпадает с ГИС ЖКХ', Colors.teal)
-                else
-                  _badge(
-                    'Сверка не выполнена',
-                    Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                _gap,
-                if (gis['status'] != 'match') ...[
-                  Text(
-                    _text(gis['reason'], switch (gis['status']) {
-                      'missing' =>
-                        'В ГИС ЖКХ не указана управляющая организация.',
-                      'mismatch' =>
-                        'В ГИС ЖКХ указана другая управляющая организация.',
-                      _ => 'Недостаточно данных для сверки.',
-                    }),
-                  ),
-                  _gap,
-                ],
-                Text(
-                  _text(gis['gis_date']).isEmpty
-                      ? 'Сверка по загруженным данным. Дата сведений ГИС ЖКХ не указана.'
-                      : 'Сверка с выгрузкой ГИС ЖКХ на ${_date(gis['gis_date'])}.',
-                  style: _muted(context),
-                ),
-                _gap,
-                _values(context, {
-                  'Мой объект': gis['address'],
-                  'УО по документам':
-                      gis['company_name'] ?? data['company_name'],
-                  'ИНН по документам': gis['expected_inn'],
-                  'УО в ГИС ЖКХ': _text(
-                    gis['gis_company_name'],
-                    'Нет сведений',
-                  ),
-                  'ИНН в ГИС ЖКХ': gis['gis_inn'],
-                  'Загружено': _date(gis['gis_imported_on']),
-                  'Источник ГИС': switch (gis['gis_source']) {
-                    'legacy' ||
-                    'legacy_snapshot' => 'Архивная выгрузка вашей организации',
-                    'direct' || 'snapshot' => 'Выгрузка вашей организации',
-                    _ => null,
-                  },
-                }),
-              ]),
           if (canSeeLocal)
             _panel('Моя карта', [
               if (local.isEmpty)

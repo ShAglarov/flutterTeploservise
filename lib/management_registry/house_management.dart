@@ -22,7 +22,7 @@ class HouseManagement extends ConsumerWidget {
     final colors = Theme.of(context).colorScheme;
     final permissions = ref.watch(permissionStateProvider);
     final allowed = readsRegistryMap(permissions);
-    final snapshot = ref.watch(registryMapProvider);
+    final snapshot = allowed ? ref.watch(registryMapProvider) : null;
     final item = snapshot?.byLocation[location.id];
     final gis = item?['gis'] as RegistryData?;
     final offline = allowed && ref.watch(isOfflineProvider);
@@ -46,23 +46,29 @@ class HouseManagement extends ConsumerWidget {
         !snapshot.cached &&
         access?.canAssign == true;
     final canDecide = canAssign && hid != null && access!.canDecideFor(item!);
-    final name =
+    final company =
         (snapshot == null
                 ? location.managementCompanyName
                 : snapshot.company(location))
             ?.trim() ??
         '';
-    final problem = snapshot?.discrepancy(location.id) == true;
-    final title = switch (item?['basis']) {
-      'license_registry' => 'Реестр лицензий',
-      'competition' => 'Конкурс',
-      'temporary_order' => 'Временное управление',
-      _ when hid != null => 'Управляющая организация',
-      _ when !allowed => 'УК / УО',
-      _ when snapshot == null || snapshot.revision == 0 =>
-        'УО · локальные сведения',
-      _ => 'Управляющая организация',
-    };
+    final gisName = snapshot?.gisCompanyFallback(location);
+    final fromGis = gisName != null;
+    final association = fromGis && gis?['gis_only_association'] == true;
+    final name = gisName ?? company;
+    final title = fromGis
+        ? 'По выгрузке ГИС ЖКХ'
+        : switch (item?['basis']) {
+            'license_registry' => 'Реестр лицензий',
+            'competition' => 'Конкурс',
+            'temporary_order' => 'Временное управление',
+            'association' => 'Решение собственников',
+            _ when hid != null => 'Управляющая организация',
+            _ when !allowed => 'УК / УО',
+            _ when snapshot == null || snapshot.revision == 0 =>
+              'УО · локальные сведения',
+            _ => 'Управляющая организация',
+          };
     final reason = switch (item?['match']) {
       'unlinked' => 'Привязка снята в вашей организации.',
       'changed' => 'Адрес изменился. Проверьте прежнюю привязку.',
@@ -117,10 +123,16 @@ class HouseManagement extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        title,
-                        style: text.labelMedium?.copyWith(
+                      DefaultTextStyle(
+                        style: text.labelMedium!.copyWith(
                           color: colors.onSurfaceVariant,
+                        ),
+                        child: Wrap(
+                          children: [
+                            if (!fromGis && hid != null && name.isNotEmpty)
+                              const Text('По документам · '),
+                            Text(title),
+                          ],
                         ),
                       ),
                       Text(
@@ -145,7 +157,43 @@ class HouseManagement extends ConsumerWidget {
                   ),
               ],
             ),
-            if (note.isNotEmpty)
+            if (fromGis && !association)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  hid == null
+                      ? canLink
+                            ? 'Управление по документам не подтверждено. Свяжите дом с реестром, чтобы проверить организацию.'
+                            : 'Управление по документам не подтверждено. Для сверки нужна связь дома с реестром.'
+                      : 'Управление по документам не подтверждено.',
+                  style: text.bodyMedium,
+                ),
+              )
+            else if (!association &&
+                allowed &&
+                snapshot != null &&
+                snapshot.revision > 0 &&
+                hid == null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(reason, style: text.bodyMedium),
+              ),
+            if (gis != null ||
+                (snapshot != null && location.gisHouseKind == 'MKD')) ...[
+              const SizedBox(height: 10),
+              RegistryGisCard(
+                gis:
+                    gis ??
+                    {
+                      'reason': hid == null
+                          ? 'Нет подтверждённой связи с реестром.'
+                          : 'Нет исходных сведений ГИС ЖКХ.',
+                    },
+                onMap: true,
+                gisNameInHeader: fromGis,
+              ),
+            ],
+            if (note.isNotEmpty && !association)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(note, style: text.bodyMedium),
@@ -171,98 +219,6 @@ class HouseManagement extends ConsumerWidget {
                 ),
               ),
             if (allowed &&
-                snapshot != null &&
-                snapshot.revision > 0 &&
-                hid == null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(reason, style: text.bodyMedium),
-              ),
-            if (gis != null ||
-                (allowed &&
-                    snapshot != null &&
-                    location.gisHouseKind == 'MKD')) ...[
-              const SizedBox(height: 10),
-              Semantics(
-                liveRegion: true,
-                container: true,
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: problem
-                        ? colors.errorContainer
-                        : colors.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: DefaultTextStyle(
-                    style: text.bodySmall!.copyWith(
-                      color: problem
-                          ? colors.onErrorContainer
-                          : colors.onSurfaceVariant,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              problem
-                                  ? Icons.warning_amber_rounded
-                                  : gis?['status'] == 'match'
-                                  ? Icons.check_circle_outline
-                                  : Icons.info_outline,
-                              color: problem
-                                  ? colors.onErrorContainer
-                                  : colors.onSurfaceVariant,
-                              size: 19,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                problem
-                                    ? 'не размещен в ГИС ЖКХ'
-                                    : gis?['status'] == 'match'
-                                    ? 'УО совпадает с ГИС ЖКХ'
-                                    : 'Сверка не выполнена',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 14,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (gis?['status'] != 'match')
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              gis?['reason'] ??
-                                  (hid == null
-                                      ? 'Нет подтверждённой связи с реестром.'
-                                      : 'Нет исходных сведений ГИС ЖКХ.'),
-                            ),
-                          ),
-                        if ((gis?['gis_company_name'] ?? '')
-                            .toString()
-                            .isNotEmpty)
-                          Text('УО в ГИС ЖКХ — ${gis?['gis_company_name']}'),
-                        if ((gis?['gis_inn'] ?? '').toString().isNotEmpty)
-                          Text('ИНН в ГИС ЖКХ — ${gis?['gis_inn']}'),
-                        if ((gis?['gis_ogrn'] ?? '').toString().isNotEmpty)
-                          Text('ОГРН в ГИС ЖКХ — ${gis?['gis_ogrn']}'),
-                        if (gis?['gis_date'] != null)
-                          Text('Выгрузка на ${_day(gis?['gis_date'])}')
-                        else if (gis != null && gis['status'] != 'unchecked')
-                          const Text('Дата выгрузки не указана'),
-                        if (gis?['gis_imported_on'] != null)
-                          Text('Загружено ${_day(gis?['gis_imported_on'])}'),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-            if (allowed &&
                 (offline || snapshot?.cached == true || snapshot == null))
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -275,7 +231,7 @@ class HouseManagement extends ConsumerWidget {
                   ),
                 ),
               ),
-            if (canAssign && hid == null && !canLink)
+            if (canAssign && hid == null && !canLink && !association)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
@@ -315,12 +271,12 @@ class HouseManagement extends ConsumerWidget {
                       icon: const Icon(Icons.business_outlined, size: 18),
                       label: Text(
                         hid == null ||
-                                item?['company_id'] == null && name.isEmpty
+                                item?['company_id'] == null && company.isEmpty
                             ? 'Назначить УО'
                             : 'Изменить управление',
                       ),
                     ),
-                  if (canLink)
+                  if (canLink && (!association || hid != null))
                     TextButton(
                       onPressed: () => link(),
                       child: Text(

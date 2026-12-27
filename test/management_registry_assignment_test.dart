@@ -175,6 +175,19 @@ void main() {
     'history': [order],
   };
   const term = 'Срок по постановлению включительно · 21.03.2024';
+  testWidgets('Оператор ГЖИ выбирает протокол собственников без лицензии', (
+    t,
+  ) async {
+    final api = await card(t, roles: ['gji', 'publish']);
+    await tap(t, assign);
+    await tap(t, 'Реестр лицензий');
+    await tap(t, 'ТСЖ, ТСН или кооператив');
+    expect(find.text('Номер лицензии'), findsNothing);
+    expect(find.text('Номер протокола'), findsOneWidget);
+    expect(find.text('Общее собрание собственников'), findsOneWidget);
+    expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+    expect(t.takeException(), isNull);
+  });
   testWidgets(
     'Временное управление продолжается на карте, в реестре и в истории после срока акта',
     (t) async {

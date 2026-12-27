@@ -24,6 +24,7 @@ String _historyDocument(RegistryData e) {
   final name = switch (e['basis']) {
     'license_registry' => 'Лицензия',
     'competition' => 'Конкурс · протокол',
+    'association' => 'Решение собственников · протокол',
     'temporary_order' => 'Временное управление · постановление',
     _ => 'Документ',
   };

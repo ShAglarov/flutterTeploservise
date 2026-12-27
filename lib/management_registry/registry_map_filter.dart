@@ -8,6 +8,7 @@ const _bases = {
   'license_registry': 'Реестр лицензий',
   'competition': 'Конкурс',
   'temporary_order': 'Временное управление',
+  'association': 'ТСЖ, ТСН или кооператив',
 };
 
 class RegistryPointFilter {

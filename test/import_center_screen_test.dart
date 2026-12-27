@@ -18,10 +18,12 @@ import 'package:teploservice_flutter/screens/import_center/import_center_screen.
 import 'package:teploservice_flutter/screens/settings_screen.dart';
 import 'package:teploservice_flutter/services/auth_service.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/services/sync_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/upload_file.dart';
 
@@ -93,6 +95,20 @@ class _DarkTheme extends ThemeController {
   ThemePreference build() => ThemePreference.dark;
 }
 
+// Exercise the real multipart import without starting the app's background
+// database and device synchronization after each simulated write.
+class _PostImportSync extends Fake implements DataSyncService, SyncService {
+  @override
+  Future<void> performSystemReload({
+    List<String> scopes = const [],
+    int? organizationId,
+    bool publishEvent = true,
+  }) async {}
+
+  @override
+  Future<void> incrementalSync() async {}
+}
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -105,9 +121,12 @@ void main() {
   }) {
     final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'));
     dio.httpClientAdapter = adapter;
+    final sync = _PostImportSync();
     return ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(dio),
+        dataSyncServiceProvider.overrideWithValue(sync),
+        syncServiceProvider.overrideWithValue(sync),
         permissionStateProvider.overrideWith(
           () => _FixedPermissions(
             perms ??
@@ -712,6 +731,7 @@ void main() {
         await tester.enterText(name, 'Выгрузка ГИС');
         final remove = find.byTooltip('Убрать').first;
         await tester.ensureVisible(remove);
+        await tester.pumpAndSettle();
         await tester.tap(remove);
         await tester.pumpAndSettle();
         expect(field.controller!.text, 'Выгрузка ГИС');
@@ -721,6 +741,82 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('Полный город ОЖФ уходит в проверку и перенос после подтверждения', (tester) async {
+    tester.view.physicalSize = const Size(680, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter, housesTotal: 1);
+    const endpoint = '/gis/import/portal-bundle';
+    var complete = true;
+    adapter.on('POST', endpoint, (opts) {
+      final preview = opts.queryParameters['dry_run'] == true;
+      final fields = Map.fromEntries((opts.data as FormData).fields);
+      return {
+        'dry_run': preview,
+        'matched': 2,
+        if (fields.containsKey('ozhf_full_city'))
+          'ozhf_coverage': {'city': 'махачкала', 'rows': 2, 'complete': complete},
+      };
+    });
+    await tester.pumpWidget(wrapApp(
+      adapter,
+      ImportCenterScreen(
+        initialScenario: ImportScenario.gisPortalBundle,
+        initialFiles: [
+          UploadFile(name: 'Объекты жилищного фонда.xlsx', bytes: Uint8List(4)),
+          UploadFile(name: 'ЛС.xlsx', bytes: Uint8List(4)),
+        ],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final requests = adapter.requests.where((r) => r.path == endpoint);
+    final toggle = find.byKey(const ValueKey('ozhf_full_city_toggle'));
+    final check = find.byKey(const ValueKey('import_center_dry_run_btn'));
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    expect(tester.widget<CheckboxListTile>(toggle).value, isFalse);
+    await tap(check);
+    await tap(toggle);
+    await tap(check);
+    expect(find.text('Выберите город'), findsOneWidget);
+    expect(requests, hasLength(1));
+    await tap(find.widgetWithText(DropdownButtonFormField<String>, 'Город из выгрузки *'));
+    await tap(find.text('Махачкала').last);
+    await tap(check);
+    expect(find.textContaining('Выгрузка полная.'), findsOneWidget);
+    await tap(find.byKey(const ValueKey('gis_transfer_run_btn')));
+    expect(find.textContaining('Полная выгрузка МКД по городу «Махачкала»'), findsOneWidget);
+    expect(requests, hasLength(2));
+    await tap(find.byKey(const ValueKey('import_apply_confirm_btn')));
+    expect(find.textContaining('Выгрузка полная.'), findsOneWidget);
+    await tap(find.byKey(const ValueKey('gis_transfer_reconcile_only_btn')));
+    expect(requests, hasLength(4));
+    expect(requests.map((r) => r.queryParameters['dry_run'] == true), [true, true, false, false]);
+    expect(requests.last.queryParameters['reconcile_only'], isTrue);
+    expect(
+      requests.map((r) => Map.fromEntries((r.data as FormData).fields)['ozhf_full_city']),
+      [null, 'Махачкала', 'Махачкала', null],
+    );
+    expect(requests.every((r) => !r.queryParameters.containsKey('ozhf_full_city')), isTrue);
+    complete = false;
+    await tap(check);
+    expect(find.textContaining('Выгрузка частичная.'), findsOneWidget);
+    await tap(find.byKey(const ValueKey('gis_transfer_run_btn')));
+    expect(find.textContaining('Полнота выгрузки МКД по городу «Махачкала» не подтверждена'), findsOneWidget);
+    await tap(find.text('Отмена').last);
+    expect(requests, hasLength(5));
+    await tap(find.byTooltip('Убрать').last);
+    expect(tester.widget<CheckboxListTile>(toggle).value, isFalse);
+    expect(find.text('Город из выгрузки *'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('Файл с одними оплатами не предлагает создать реестр домов', (tester) async {
     final adapter = _CenterAdapter();

@@ -113,6 +113,7 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
   bool get changed =>
       !addressed && h['company_id'] != null && company != h['company_id'];
   bool get fixed => close || extend;
+  bool get association => basis == 'association';
   bool get license => basis == 'license_registry';
   List<RegistryData> records(String action) => _items(h['history'])
       .where(
@@ -215,7 +216,12 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
   void document(RegistryData? r, {bool keepPeriod = false}) {
     // Termination is a different legal act, never copy the appointment.
     number.text = close ? '' : _text(r?['number']);
-    issuer.text = close ? '' : _text(r?['issuer']);
+    issuer.text = close
+        ? ''
+        : _text(
+            r?['issuer'],
+            association ? 'Общее собрание собственников' : '',
+          );
     docDate = close ? null : r?['document_date'];
     url.text = close || license ? '' : _text(r?['document_url']);
     if (!keepPeriod) {
@@ -275,6 +281,14 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
         error = null;
         company = result['id'];
         name = result['name'];
+        if (!addressed &&
+            mode != 'basis' &&
+            widget.rights.source('association') &&
+            RegExp(
+              r'^(тсж|тсн|жск|жк|жнк|тсжн|товарищество собственников (жилья|недвижимости)|жилищный кооператив|жилищно[- ]строительный кооператив)(?:[^а-яёa-z0-9]|$)',
+            ).hasMatch(name.trim().toLowerCase())) {
+          basis = 'association';
+        }
         document(
           mode == 'assign' && basis == h['basis'] && !changed ? h : null,
           keepPeriod: mode == 'change' || mode == 'plan',
@@ -463,7 +477,11 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
                         'auto_renew': true,
                     }),
               'Будет на сегодня': _line(next),
-              'Источник': license ? 'ГЖИ' : 'Администрация',
+              'Источник': association
+                  ? 'Решение собственников'
+                  : license
+                  ? 'ГЖИ'
+                  : 'Администрация',
               'Причина': value['reason'],
             }),
             if (close)
@@ -649,7 +667,7 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
                     )
                   else
                     Text(
-                      'Для завершения этой записи обратитесь к оператору с допуском к источнику «${e['basis'] == 'license_registry' ? 'ГЖИ' : 'Администрация'}».',
+                      'Для завершения этой записи обратитесь к оператору с допуском к источнику «${{'license_registry', 'association'}.contains(e['basis']) ? 'ГЖИ' : 'Администрация'}».',
                       style: _muted(context),
                     ),
                   _gap,
@@ -669,6 +687,11 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
                       ? 'Первый день без управления может быть позже срока по постановлению.'
                       : 'После срока по постановлению управление продлевается автоматически до отдельного решения о прекращении. Для продления срока самого документа выберите «Продлить».',
                 ),
+              if (association && !close)
+                _info(
+                  context,
+                  'Укажите номер и дату протокола о выборе ТСЖ, ТСН или кооператива. Номер лицензии не нужен.',
+                ),
               if (blockers.isEmpty) ...[
                 _field(
                   number,
@@ -676,7 +699,7 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
                       ? 'Номер акта о прекращении'
                       : license
                       ? 'Номер лицензии'
-                      : basis == 'competition'
+                      : basis == 'competition' || association
                       ? 'Номер протокола'
                       : 'Номер постановления',
                   enabled: !extend || _text(selected?['number']).isEmpty,
@@ -699,6 +722,8 @@ class _DecisionFormState extends ConsumerState<_DecisionForm> {
                     issuer,
                     close
                         ? 'Орган, выдавший акт'
+                        : association
+                        ? 'Кто принял решение'
                         : basis == 'competition'
                         ? 'Организатор конкурса'
                         : 'Орган администрации',
