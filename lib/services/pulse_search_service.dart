@@ -33,6 +33,7 @@ class PulseSearchService {
     String path, {
     String method = 'GET',
     Map<String, dynamic>? data,
+    Map<String, dynamic>? query,
     bool bytes = false,
     CancelToken? cancel,
   }) async {
@@ -46,6 +47,7 @@ class PulseSearchService {
       final result = await _dio.request<T>(
         path.startsWith('/') ? path : '/ai-reports/$path',
         data: data,
+        queryParameters: query,
         options: options,
         cancelToken: cancel ?? _scope,
       );
@@ -87,17 +89,31 @@ class PulseSearchService {
   Future<PulseSearchItem> record(SearchRef ref) async {
     final json = await _request<Map>('search/records/${ref.kind}/${ref.id}');
     final item = PulseSearchItem.fromJson(json!);
-    if (item.ref != ref) throw const FormatException();
+    if (item.ref != ref &&
+        !(ref.kind == 'houses' &&
+            item.ref?.kind == 'houses' &&
+            json['canonical_from'] == ref.id)) {
+      throw const FormatException();
+    }
     return item;
   }
 
   /// Explicitly opened from a server-resolved record. Do not warm the
   /// offline map cache with an address reached from a private search.
-  Future<SavedLocationResponse> house(int id) async {
-    final data = await _request<Map<String, dynamic>>('/locations/$id');
+  Future<({SavedLocationResponse house, bool merged, int? year})> house(
+    int id,
+  ) async {
+    final data = await _request<Map<String, dynamic>>(
+      '/locations/$id',
+      query: const {'pulse_house': true},
+    );
     final location = SavedLocationResponse.fromJson(data!);
     if (location.id != id) throw const FormatException();
-    return location;
+    return (
+      house: location,
+      merged: data['pulse_merged'] == true,
+      year: data['gis_commissioning_year'] as int?,
+    );
   }
 
   Future<Uint8List> export(

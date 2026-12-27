@@ -450,7 +450,7 @@ class _RecordState extends ConsumerState<_Record> {
           final full = switch (reference.kind) {
             'houses' when has(PermissionKey.savedLocationRead) => _HouseInfo(
               widget.session.api,
-              reference.id,
+              item.ref!.id,
             ),
             'meters' when has(PermissionKey.meterRead) => MeterDetailScreen(
               meterId: reference.id,
@@ -527,7 +527,8 @@ class _HouseInfo extends ConsumerStatefulWidget {
 }
 
 class _HouseInfoState extends ConsumerState<_HouseInfo> {
-  late Future<SavedLocationResponse> _location = widget.api.house(widget.id);
+  late Future<({SavedLocationResponse house, bool merged, int? year})> _location =
+      widget.api.house(widget.id);
   @override
   Widget build(BuildContext context) {
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
@@ -539,15 +540,28 @@ class _HouseInfoState extends ConsumerState<_HouseInfo> {
           if (snapshot.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
           }
-          final location = snapshot.data;
-          if (location == null) {
+          final data = snapshot.data;
+          if (data == null) {
             return _Failure(
               snapshot.error,
               () => setState(() => _location = widget.api.house(widget.id)),
             );
           }
           return _Body([
-            HouseInfoCard(location: location, management: HouseManagement(location), showThermalServices: hasRso),
+            if (data.merged)
+              const ListTile(
+                leading: Icon(Icons.merge_rounded),
+                title: Text('Объединённый дом'),
+                subtitle: Text(
+                  'Показаны выбранные характеристики. В отчётах дом учитывается один раз.',
+                ),
+              ),
+            HouseInfoCard(
+              location: data.house,
+              commissioningYear: data.year,
+              management: HouseManagement(data.house),
+              showThermalServices: hasRso,
+            ),
           ]);
         },
       ),

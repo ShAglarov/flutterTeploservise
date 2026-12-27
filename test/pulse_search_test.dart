@@ -43,6 +43,7 @@ class _Fake {
   bool owned = true;
   bool canExport = true;
   bool canReadHouse = false;
+  bool merged = false;
   bool denyPreview = false;
   bool denyExport = false;
   bool raw = true;
@@ -55,9 +56,14 @@ class _Fake {
     final path = request.path;
     final body = request.data;
     if (path == '/ai-reports/search/export') return [80, 75];
-    if (path == '/locations/14') {
+    if (path == '/locations/14' || path == '/locations/27') {
       return {
-        'id': 14,
+        'id': merged ? 27 : 14,
+        if (merged && request.queryParameters['pulse_house'] == true) ...{
+          'pulse_merged': true,
+          'total_area': 2489.7,
+          'fias_house_guid': '881a434a-e5b3-4dcf-82f0-f40bda1eb6b3',
+        },
         'name': 'Переулок Летний, 14',
         'latitude': 55.1,
         'longitude': 33.9,
@@ -93,6 +99,10 @@ class _Fake {
     if (path.endsWith('/records/houses/14')) {
       return {
         ..._home,
+        if (merged) ...{
+          'canonical_from': 14,
+          'ref': {'kind': 'houses', 'id': 27},
+        },
         'related': [
           {'id': 'accounts', 'title': 'Лицевые счета'},
           {'id': 'phones', 'title': 'Телефоны'},
@@ -777,6 +787,24 @@ void main() {
     await tapPulse(tester, find.byTooltip('Разделы поиска'));
     expect(find.text('Уведомления'), findsNothing);
     expect(find.text('Настройки поиска'), findsNothing);
+  });
+
+  testWidgets('По второй записи открывается один дом с выбранной площадью', (
+    tester,
+  ) async {
+    final api = _Fake()
+      ..canReadHouse = true
+      ..merged = true;
+    await api.open(tester);
+    await askPulse(tester, _question);
+    await tapPulse(tester, find.text('Дом на Летней'));
+    await tapPulse(tester, find.text('Информация о доме'));
+    expect(api.requests.last.path, '/locations/27');
+    expect(api.requests.last.queryParameters['pulse_house'], true);
+    expect(api.requests.last.extra[offlineNoStoreExtraKey], true);
+    expect(find.text('Объединённый дом'), findsOneWidget);
+    expect(find.textContaining('2489.7'), findsOneWidget);
+    expect(find.text('881a434a-e5b3-4dcf-82f0-f40bda1eb6b3'), findsOneWidget);
   });
 
   testWidgets(
