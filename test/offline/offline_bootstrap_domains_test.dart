@@ -7,6 +7,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:teploservice_flutter/repositories/offline_bulk_accounts.dart';
 import 'package:teploservice_flutter/repositories/offline_accounts.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
@@ -15,6 +16,7 @@ import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/realtime_transport.dart' show httpOnlyExtraKey;
+import 'package:teploservice_flutter/services/receipt_reconcile_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 
 import 'fake_adapter.dart';
@@ -233,6 +235,40 @@ void main() {
       addTearDown(reader.dispose);
       return reader;
     }
+
+    test('прогрев загружает чеки без расчёта диагностики, открытый отчёт доступен без сети', () async {
+      sections.clear();
+      sections['receipt_reconcile'] = [
+        {'id': 42, 'batch_id': 3},
+      ];
+      const path = '/api/v1/receipt-reconcile/diagnostics';
+      var reports = 0;
+      server.on('GET', path, (_) => FakeReply(200, {'organization_id': 7, 'checked_accounts_count': ++reports}));
+      server.on('GET', '/api/v1/organizations/current', (_) => const FakeReply(200, {'id': 7}));
+      var offline = false;
+      dio.interceptors.add(OfflineCacheInterceptor(() => store, () => offline));
+      final reader = OfflineCacheService(
+        dio: dio,
+        store: store,
+        repository: SyncRepository(db),
+        hasPermission: (key) => key == PermissionKey.receiptReconcileRead,
+        refreshProfile: () async {},
+      );
+      addTearDown(reader.dispose);
+      await reader.warmCache();
+      await reader.warmCache(force: true);
+      expect(reader.progress.value.lastError, isNull);
+      expect(server.calls.where((c) => c == 'GET /api/v1/organizations/current'), hasLength(2));
+      expect(await store.countServerRecords(OfflineCollections.receiptReconcile), 1);
+      expect(reports, 0);
+
+      final service = ReceiptReconcileService(dio);
+      expect((await service.getDiagnostics()).checkedAccountsCount, 1);
+      expect((await service.getDiagnostics()).checkedAccountsCount, 2);
+      offline = true;
+      expect((await service.getDiagnostics()).checkedAccountsCount, 2);
+      expect(reports, 2);
+    });
 
     test('проверка домов переживает обрыв без полной загрузки и ограничивает повторы', () async {
       final reader = allowedReader();

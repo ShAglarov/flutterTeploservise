@@ -1132,6 +1132,8 @@ class OfflineCacheService {
   }
 
   Future<void> _warmCatalogs() async {
+    // Чеки загружаются постранично через bootstrap. Расчёт аномалий по всем
+    // лицевым счетам запускает экран диагностики, его ответ сохраняется для офлайна.
     final paths = [
       '/organizations/current',
       if (_hasReportAccess) '/payment-documents/reports/presets',
@@ -1159,7 +1161,6 @@ class OfflineCacheService {
         '/house-works/summary',
       ],
       if (_hasPermission(PermissionKey.dataExport)) '/gis/templates',
-      if (_hasPermission(PermissionKey.receiptReconcileRead)) '/receipt-reconcile/diagnostics',
       if (_hasPermission(PermissionKey.dataImport)) ...[
         '/import/policy-schema',
         '/import/status-overview',
