@@ -78,8 +78,20 @@ class _RetryTile extends Interceptor {
       final delay = Duration(milliseconds: 300 + request.uri.hashCode % 300);
       await Future.any([Future<void>.delayed(delay), cancel.whenCancel]);
       if (cancel.isCancelled) return handler.next(cancel.cancelError!);
+      // Older versions of our tile proxy marked even 502s as fresh for 14 days.
+      // Revalidate the same cache entry once, without changing the Hive key or
+      // sending a non-simple header to third-party tile servers.
+      final uri = request.uri;
+      final revalidate = uri.origin == 'https://standart.teploservis05.ru' &&
+          uri.path.startsWith('/tiles/osm/') &&
+          (!kIsWeb || Uri.base.origin == uri.origin);
       final response = await dio.fetch<List<int>>(
-        request.copyWith(extra: {...request.extra, _retried: true}),
+        request.copyWith(
+          extra: {...request.extra, _retried: true},
+          headers: revalidate
+              ? {...request.headers, 'cache-control': 'no-cache'}
+              : null,
+        ),
       );
       handler.resolve(response);
     } on DioException catch (error) {

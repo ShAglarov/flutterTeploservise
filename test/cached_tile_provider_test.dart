@@ -68,6 +68,7 @@ void main() {
         for (final request in server.calls) {
           expect(request.cancelToken, same(token));
           expect(request.uri.toString(), _url);
+          expect(request.headers['cache-control'], isNot('no-cache'));
           expect(
             request.headers.keys.map((k) => k.toLowerCase()),
             isNot(contains('authorization')),
@@ -78,6 +79,24 @@ void main() {
         await store?.close();
       },
     );
+
+    test('Только повтор после 502 просит обновить тайл Pulse, кэш $cached', () async {
+      const url = 'https://standart.teploservis05.ru/tiles/osm/13/5176/3009.png';
+      final store = cached ? MemCacheStore() : null;
+      final dio = CachedTileProviderManager.onlineProvider(store).dio;
+      final server = _Tiles()..recover = true;
+      dio.httpClientAdapter = server;
+      final token = CancelToken();
+      expect((await _load(dio, token, url: url)).statusCode, 200);
+      expect(server.calls, hasLength(2));
+      expect(server.calls.first.headers['cache-control'], isNot('no-cache'));
+      expect(server.calls.last.headers['cache-control'], 'no-cache');
+      expect(server.calls.last.uri, Uri.parse(url));
+      expect(server.calls.last.cancelToken, same(token));
+      expect((await _load(dio, CancelToken(), url: url)).data, [1, 2, 3]);
+      expect(server.calls, hasLength(cached ? 2 : 3));
+      await store?.close();
+    });
   }
 
   test('Отмена загрузки при движении карты исключает повтор', () async {
