@@ -1880,6 +1880,20 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           ),
         );
 
+        Widget selectedItem({
+          required bool active,
+          required Widget Function() build,
+        }) {
+          if (!active) return const SizedBox.shrink();
+          return ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 24),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: build(),
+            ),
+          );
+        }
+
         return Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Column(
@@ -1908,21 +1922,23 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   isDense: true,
                 ),
                 selectedItemBuilder: (_) => [
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Text(
+                  selectedItem(
+                    active: selectedValue == null,
+                    build: () => Text(
                       'Не указывать',
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w500,
+                        height: 1.28,
                         color: onSurface,
                       ),
+                      softWrap: true,
                     ),
                   ),
                   if (current != null && !known)
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Text(
+                    selectedItem(
+                      active: selectedValue == '__kept__',
+                      build: () => Text(
                         '${_execName.text.isEmpty ? "Прежний исполнитель" : _execName.text}'
                         ' (нет в справочнике)',
                         style: TextStyle(
@@ -1935,35 +1951,38 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                       ),
                     ),
                   for (final ex in list)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            ex.fullName,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              height: 1.28,
-                              color: onSurface,
-                            ),
-                            softWrap: true,
-                          ),
-                          if (ex.subtitle.isNotEmpty) ...[
-                            const SizedBox(height: 3),
+                    selectedItem(
+                      active: selectedValue == ex.gisGuid,
+                      build: () => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
                             Text(
-                              ex.subtitle,
+                              ex.fullName,
                               style: TextStyle(
-                                fontSize: 12.5,
-                                height: 1.35,
-                                color: secondaryInk,
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                height: 1.28,
+                                color: onSurface,
                               ),
                               softWrap: true,
                             ),
+                            if (ex.subtitle.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                ex.subtitle,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.35,
+                                  color: secondaryInk,
+                                ),
+                                softWrap: true,
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                 ],
@@ -2022,42 +2041,47 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                       },
               ),
               const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: AppTheme.subtleFill(context),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: AppTheme.glassBorder(context),
-                    width: 0.75,
+              Semantics(
+                container: true,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
                   ),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 1.5),
-                      child: Icon(
-                        Icons.info_outline_rounded,
-                        size: 15,
-                        color: secondaryInk,
-                      ),
+                  decoration: BoxDecoration(
+                    color: AppTheme.subtleFill(context),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppTheme.glassBorder(context),
+                      width: 0.75,
                     ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        'Без выбора исполнителя ответ оформит текущий пользователь портала.',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.35,
-                          color: secondaryInk,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ExcludeSemantics(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 1.5),
+                          child: Icon(
+                            Icons.info_outline_rounded,
+                            size: 15,
+                            color: secondaryInk,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          'Без выбора исполнителя ответ оформит текущий пользователь портала.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.35,
+                            color: secondaryInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
