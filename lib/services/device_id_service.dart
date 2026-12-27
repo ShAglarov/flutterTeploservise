@@ -55,16 +55,21 @@ class DeviceInfoData {
 class DeviceIdService {
   final SecureStorageService _storage;
   String? _cachedId;
+  Future<String>? _loadingId;
   DeviceInfoData? _cachedDeviceInfo;
 
   DeviceIdService(this._storage);
 
-  Future<String> getDeviceId() async {
-    if (_cachedId != null) return _cachedId!;
+  Future<String> getDeviceId() {
+    if (_cachedId != null) return Future.value(_cachedId!);
+    // В первый запуск push, HTTP и WebSocket могут запросить ID одновременно.
+    return _loadingId ??= _loadDeviceId().whenComplete(() => _loadingId = null);
+  }
 
+  Future<String> _loadDeviceId() async {
     // Try to get from secure storage
     final id = await _storage.getDeviceId();
-    if (id != null) {
+    if (id != null && id.trim().isNotEmpty) {
       _cachedId = id;
       return id;
     }

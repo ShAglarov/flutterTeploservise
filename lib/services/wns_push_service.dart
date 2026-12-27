@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../utils/platform_info.dart';
 import 'base_api_service.dart';
+import 'realtime_transport.dart' show httpOnlyExtraKey;
 import 'device_id_service.dart';
 import 'tenant_service.dart';
 import '../utils/app_logger.dart';
@@ -42,6 +43,7 @@ class WnsPushService {
   Future<void> registerIfWindows() async {
     if (!AppPlatform.isWindows) return;
 
+    final generation = TenantService.sessionGeneration;
     try {
       logDebug('🪟 [WnsPush] Requesting WNS channel URI...');
       final String? channelUri =
@@ -56,9 +58,10 @@ class WnsPushService {
 
       final deviceId = await _deviceIdService.getDeviceId();
 
-      // Register with backend
-      await _dio.post(
+      if (generation != TenantService.sessionGeneration) return;
+      final response = await _dio.post<dynamic>(
         '/push/register',
+        options: Options(extra: const {httpOnlyExtraKey: true}),
         data: {
           'device_id': deviceId,
           'platform': 'windows',
@@ -67,7 +70,11 @@ class WnsPushService {
         },
       );
 
-      logDebug('✅ [WnsPush] Channel URI registered with backend');
+      if (response.data case {'success': true}) {
+        logDebug('✅ [WnsPush] Channel URI registered with backend');
+      } else {
+        logDebug('⚠️ [WnsPush] Сервер не подтвердил регистрацию');
+      }
     } on PlatformException catch (e) {
       logDebug('❌ [WnsPush] Platform error: ${e.code} - ${e.message}');
     } on DioException catch (e) {

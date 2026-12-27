@@ -165,6 +165,11 @@ class Auth extends _$Auth {
 
   /// Переключение сервера не удаляет офлайн-очереди и сохранённые профили.
   Future<void> resetForServerSwitch() => _changeSession(() async {
+    // Пока адрес и авторизация ещё принадлежат старому серверу.
+    if (state.status == AuthStatus.authenticated &&
+        (AppPlatform.isMobile || AppPlatform.isWindows)) {
+      await ref.read(mobilePushServiceProvider).unregister();
+    }
     await Future.wait([
       _resetSession('server_switch'),
       ref.read(secureStorageServiceProvider).clearAuthData(),
@@ -516,7 +521,7 @@ class Auth extends _$Auth {
       BackgroundProcessMode.transitioning,
       reason: 'logout',
     );
-    if (AppPlatform.isMobile) {
+    if (AppPlatform.isMobile || AppPlatform.isWindows) {
       await ref.read(mobilePushServiceProvider).unregister();
     }
     try {

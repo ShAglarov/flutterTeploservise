@@ -13,6 +13,9 @@ import 'utils/constants.dart';
 import 'screens/map_screen.dart';
 import 'widgets/operator_shortcuts.dart';
 import 'screens/login_screen.dart';
+import 'screens/incident_chat_screen.dart';
+import 'screens/incident_detail_screen.dart';
+import 'services/incident_push_navigation.dart';
 import 'providers/auth_providers.dart';
 import 'services/server_manager.dart';
 import 'providers/cached_tile_provider.dart';
@@ -131,6 +134,9 @@ class MyApp extends ConsumerStatefulWidget {
 
 class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   final _mapKey = GlobalKey<MapScreenState>();
+  StreamSubscription<Map<String, dynamic>>? _pushOpens;
+  Route<void>? _pushRoute;
+  int _tapSequence = 0;
   OfflineIdentity? _syncIdentity;
   int _sessionEpoch = 0;
   bool get _syncInitialized => _syncIdentity != null;
@@ -372,6 +378,15 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   void _cancelSessionSubscriptions() {
     _sessionEpoch++;
     _syncIdentity = null;
+    unawaited(_pushOpens?.cancel());
+    _pushOpens = null;
+    final oldRoute = _pushRoute;
+    _pushRoute = null;
+    if (oldRoute != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (oldRoute.isActive) oldRoute.navigator?.removeRoute(oldRoute);
+      });
+    }
     _catchingUp = false;
     _wasOffline = false;
     _permissionSub?.cancel();
@@ -428,7 +443,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       final realtime = ref.read(realtimeServiceProvider);
       final offlineNow = ref.read(isOfflineProvider);
       // После изменения разрешений в Настройках запрашиваем актуальный токен.
-      if (AppPlatform.isIOS && pausedAt != null && !offlineNow &&
+      if (AppPlatform.isMobile && pausedAt != null && !offlineNow &&
           ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
         ref.read(mobilePushServiceProvider).start();
       }
@@ -532,6 +547,48 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _openPush(
+    Map<String, dynamic> payload,
+    OfflineIdentity identity,
+    bool Function() currentSession,
+  ) async {
+    if (!currentSession() || identity.user == null) return;
+    final sequence = ++_tapSequence;
+    bool current() => sequence == _tapSequence && currentSession();
+    try {
+      final target = await incidentPushTarget(
+        payload,
+        session: (user: identity.user!, organization: identity.org, generation: _sessionEpoch),
+        current: current,
+        permissions: () async {
+          await ref.read(permissionStateProvider.notifier).ensureLoaded();
+          return current() ? ref.read(permissionStateProvider) : const PermissionSnapshot();
+        },
+      );
+      if (target == null || !current()) return;
+      if (_mapKey.currentContext == null) await WidgetsBinding.instance.endOfFrame;
+      if (!current()) return;
+      final context = _mapKey.currentContext;
+      if (context == null || !context.mounted) return;
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final previous = _pushRoute;
+      if (previous?.isCurrent == true && previous?.settings.arguments == target) return;
+      final route = MaterialPageRoute<void>(
+        settings: RouteSettings(arguments: target),
+        builder: (_) => target.chat
+            ? IncidentChatScreen(incidentId: target.incidentId)
+            : IncidentDetailScreen(incidentId: target.incidentId),
+      );
+      _pushRoute = route;
+      final closed = navigator.push(route);
+      if (previous != null && previous.isActive) navigator.removeRoute(previous);
+      await closed;
+      if (identical(_pushRoute, route)) _pushRoute = null;
+    } catch (error) {
+      logDebug('Не удалось открыть уведомление (${error.runtimeType})');
+    }
+  }
+
   /// Called once when the user is authenticated.
   /// Connects WebSocket, starts DataSyncService, runs initial incremental sync.
   void _initializeSyncPipeline(OfflineIdentity identity) {
@@ -556,9 +613,15 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     Future.microtask(() async {
       if (!currentSession()) return;
 
-      // Регистрация устройства не зависит от успешного подключения WebSocket.
-      if (AppPlatform.isMobile && !initialOffline && gate.isGenerationCurrent(initGen)) {
-        ref.read(mobilePushServiceProvider).start();
+      // Нажатие на уведомление доступно и без сети. При восстановлении
+      // связи _onServerBack повторит регистрацию устройства.
+      if (AppPlatform.isMobile) {
+        final push = ref.read(mobilePushServiceProvider);
+        _pushOpens = push.notificationOpens.listen(
+          (data) => unawaited(_openPush(data, identity, currentSession)),
+          onError: (Object error) => logDebug('Уведомления (${error.runtimeType})'),
+        );
+        push.start();
       }
 
       // 0. Force fresh re-read from local DB

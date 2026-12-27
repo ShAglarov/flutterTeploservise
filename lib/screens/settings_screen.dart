@@ -37,6 +37,7 @@ import '../services/print_service.dart';
 import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
+import '../utils/platform_info.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/time_formatter.dart';
 import '../widgets/user_avatar_widget.dart';
@@ -54,6 +55,7 @@ import 'accounts_mass_screen.dart';
 import 'cashier_help_screen.dart';
 import 'gis_contact_transfer_screen.dart';
 import 'incident_ai_settings_screen.dart';
+import 'ios_push_settings_screen.dart';
 import 'action_log_list_screen.dart';
 import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
@@ -1969,6 +1971,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
       if (kIsWeb)
         _webDownloads(hostContext, r),
+
+      if (AppPlatform.isIOS)
+        SettingsCategory(
+          id: 'ios_notifications',
+          title: 'Уведомления iPhone',
+          shortSummary: 'Разрешение iOS и регистрация в Pulse',
+          introDescription: 'Проверьте, может ли Pulse присылать уведомления на этот iPhone.',
+          icon: Icons.notifications_rounded,
+          color: const Color(0xFFFF3B30),
+          groupIndex: 2,
+          subgroups: [
+            SettingsSubgroup(entries: [
+              SettingsEntry(
+                id: 'ios_push_registration',
+                title: 'Уведомления iPhone',
+                subtitle: 'Разрешить уведомления и проверить регистрацию устройства',
+                icon: Icons.notifications_rounded,
+                iconColor: const Color(0xFFFF3B30),
+                keywords: const ['push', 'пуш', 'айфон', 'ios', 'apns', 'токен'],
+                customBuilder: (_) => const IosPushSettingsPanel(),
+              ),
+            ]),
+          ],
+        ),
 
       if (kIsWeb || NativeUpdatePanel.enabled(r))
         SettingsCategory(
