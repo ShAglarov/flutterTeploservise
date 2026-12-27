@@ -54,7 +54,12 @@ class HouseManagement extends ConsumerWidget {
         '';
     final gisName = snapshot?.gisCompanyFallback(location);
     final fromGis = gisName != null;
+    final placementCard = gis?.containsKey('gis_placement') == true;
+    final archivedAssociation =
+        gis?['gis_placement'] == 'absent' &&
+        gis?['gis_placement_original']?['gis_only_association'] == true;
     final association = fromGis && gis?['gis_only_association'] == true;
+    final simple = placementCard && (association || archivedAssociation);
     final unconfirmed = registryGisUnconfirmed(gis);
     final matched = RegistryGisCard.addressOnly(gis) || unconfirmed;
     final conflict =
@@ -62,9 +67,18 @@ class HouseManagement extends ConsumerWidget {
         (item?['match'] == 'conflict' ||
             gis?['link_status'] == 'conflict' ||
             RegistryGisCandidate.available(gis));
-    final name = gisName ?? company;
+    final archivedName = archivedAssociation && company.isEmpty
+        ? (gis?['gis_placement_original']?['gis_company_name'] ?? '')
+              .toString()
+              .trim()
+        : '';
+    final name = archivedName.isNotEmpty ? archivedName : gisName ?? company;
     final manualGis = gis?['gis_source'] == 'manual';
-    final title = fromGis
+    final title = archivedName.isNotEmpty
+        ? 'По прежним сведениям ГИС ЖКХ'
+        : association && placementCard
+        ? 'Управление домом'
+        : fromGis
         ? manualGis
               ? 'ГИС ЖКХ · уточнено вручную'
               : 'По выгрузке ГИС ЖКХ'
@@ -162,12 +176,20 @@ class HouseManagement extends ConsumerWidget {
                 ),
                 if (name.isNotEmpty)
                   IconButton(
-                    tooltip: 'Скопировать название УК',
+                    tooltip: simple
+                        ? 'Скопировать название организации'
+                        : 'Скопировать название УК',
                     icon: const Icon(Icons.copy_rounded, size: 18),
                     onPressed: () {
                       Clipboard.setData(ClipboardData(text: name));
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('УК скопирована')),
+                        SnackBar(
+                          content: Text(
+                            association
+                                ? 'Название скопировано'
+                                : 'УК скопирована',
+                          ),
+                        ),
                       );
                     },
                   ),
@@ -185,7 +207,8 @@ class HouseManagement extends ConsumerWidget {
                   style: text.bodyMedium,
                 ),
               )
-            else if (!association &&
+            else if (!simple &&
+                !association &&
                 !matched &&
                 (!conflict || gis == null) &&
                 allowed &&
@@ -203,6 +226,11 @@ class HouseManagement extends ConsumerWidget {
                 gis:
                     gis ??
                     {
+                      'location_id': location.id,
+                      'gis_number': location.gisUniqueNumber,
+                      'can_set_gis_placement': true,
+                      'gis_placement': 'unknown',
+                      'gis_placement_source': 'none',
                       'reason': hid == null
                           ? 'Нет подтверждённой связи с реестром.'
                           : 'Нет исходных сведений ГИС ЖКХ.',
@@ -215,10 +243,10 @@ class HouseManagement extends ConsumerWidget {
                         location.gisHouseKind == 'MKD'
                     ? location.id
                     : null,
-                gisNameInHeader: fromGis,
+                gisNameInHeader: fromGis || archivedName.isNotEmpty,
               ),
             ],
-            if (note.isNotEmpty && !association && !unconfirmed)
+            if (note.isNotEmpty && !simple && !association && !unconfirmed)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(note, style: text.bodyMedium),
@@ -256,7 +284,8 @@ class HouseManagement extends ConsumerWidget {
                   ),
                 ),
               ),
-            if (canAssign &&
+            if (!simple &&
+                canAssign &&
                 hid == null &&
                 !canLink &&
                 !association &&
@@ -268,71 +297,107 @@ class HouseManagement extends ConsumerWidget {
                   style: text.bodySmall,
                 ),
               ),
-            if (allowed && !offline)
-              Wrap(
-                spacing: 8,
-                children: [
-                  if (canLink && hid == null && !association)
-                    FilledButton.tonalIcon(
-                      onPressed: () => link(),
-                      icon: const Icon(Icons.link_rounded, size: 18),
-                      label: Text(
-                        conflict ? 'Проверить привязку' : 'Связать с домом',
-                      ),
-                    ),
-                  TextButton(
-                    onPressed: () => open(),
-                    child: Text(
-                      hid != null
-                          ? 'Основание и история'
-                          : canAssign && !canLink
-                          ? 'Найти дом в реестре'
-                          : 'Открыть реестр',
-                    ),
+            if (allowed && !offline) ...[
+              if (simple)
+                ExpansionTile(
+                  title: Text(
+                    'Документы об управлении',
+                    style: text.labelLarge,
                   ),
-                  if (item?['company_id'] is int)
-                    TextButton(
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => ManagementRegistryScreen(
-                            companyId: item!['company_id'] as int,
-                          ),
+                  dense: true,
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  tilePadding: EdgeInsets.zero,
+                  expandedAlignment: Alignment.centerLeft,
+                  children: [
+                    if (hid != null)
+                      TextButton(
+                        onPressed: () => open(),
+                        child: const Text('Основание и история'),
+                      ),
+                    if (access?.source('association') == true &&
+                        ((hid == null && canAssign && canLink) || canDecide))
+                      TextButton(
+                        onPressed: () =>
+                            hid == null ? link(assign: true) : open(edit: true),
+                        child: const Text('Указать решение собственников'),
+                      ),
+                    if (hid == null &&
+                        !(access?.source('association') == true &&
+                            canAssign &&
+                            canLink))
+                      Text(
+                        'Управление товариществом или кооперативом отражается отдельно от лицензий УК.',
+                        style: text.bodySmall,
+                      ),
+                  ],
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    if (canLink && hid == null && !association)
+                      FilledButton.tonalIcon(
+                        onPressed: () => link(),
+                        icon: const Icon(Icons.link_rounded, size: 18),
+                        label: Text(
+                          conflict ? 'Проверить привязку' : 'Связать с домом',
                         ),
                       ),
-                      child: const Text('Карточка УО'),
-                    ),
-                  if (!conflict && hid == null && canAssign && canLink)
                     TextButton(
-                      onPressed: () => link(assign: true),
+                      onPressed: () => open(),
                       child: Text(
-                        association && access?.source('association') == true
-                            ? 'Указать решение собственников'
-                            : 'Назначить УО',
+                        hid != null
+                            ? 'Основание и история'
+                            : canAssign && !canLink
+                            ? 'Найти дом в реестре'
+                            : 'Открыть реестр',
                       ),
                     ),
-                  if (!conflict && canDecide)
-                    FilledButton.tonalIcon(
-                      onPressed: () => open(edit: true),
-                      icon: const Icon(Icons.business_outlined, size: 18),
-                      label: Text(
-                        association && access.source('association')
-                            ? 'Указать решение собственников'
-                            : item['company_id'] == null && company.isEmpty
-                            ? 'Назначить УО'
-                            : 'Изменить управление',
+                    if (item?['company_id'] is int)
+                      TextButton(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => ManagementRegistryScreen(
+                              companyId: item!['company_id'] as int,
+                            ),
+                          ),
+                        ),
+                        child: const Text('Карточка УО'),
                       ),
-                    ),
-                  if (canLink && hid != null && !registryGisPossible(gis))
-                    TextButton(
-                      onPressed: () => link(),
-                      child: Text(
-                        gis?['same_house_confirmed'] == true
-                            ? 'Проверить или снять связь'
-                            : 'Проверить привязку',
+                    if (!conflict && hid == null && canAssign && canLink)
+                      TextButton(
+                        onPressed: () => link(assign: true),
+                        child: Text(
+                          association && access?.source('association') == true
+                              ? 'Указать решение собственников'
+                              : 'Назначить УО',
+                        ),
                       ),
-                    ),
-                ],
-              ),
+                    if (!conflict && canDecide)
+                      FilledButton.tonalIcon(
+                        onPressed: () => open(edit: true),
+                        icon: const Icon(Icons.business_outlined, size: 18),
+                        label: Text(
+                          association && access.source('association')
+                              ? 'Указать решение собственников'
+                              : item['company_id'] == null && company.isEmpty
+                              ? 'Назначить УО'
+                              : 'Изменить управление',
+                        ),
+                      ),
+                    if (canLink && hid != null && !registryGisPossible(gis))
+                      TextButton(
+                        onPressed: () => link(),
+                        child: Text(
+                          gis?['same_house_confirmed'] == true
+                              ? 'Проверить или снять связь'
+                              : 'Проверить привязку',
+                        ),
+                      ),
+                  ],
+                ),
+            ],
           ],
         ),
       ),

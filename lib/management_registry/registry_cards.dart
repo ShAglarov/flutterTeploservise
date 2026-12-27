@@ -758,7 +758,7 @@ class RegistryGisCard extends ConsumerWidget {
       'ОГРН в ГИС ЖКХ': _text(gis['gis_ogrn']),
     }..removeWhere((_, value) => value.isEmpty);
 
-    return Semantics(
+    final comparison = Semantics(
       liveRegion: true,
       container: true,
       child: Container(
@@ -805,7 +805,10 @@ class RegistryGisCard extends ConsumerWidget {
                         _ when possible => gisPossibleLabel,
                         _ when unconfirmed => gisUnconfirmedLabel,
                         _ when recordLabel != null => recordLabel,
-                        'match' => 'Размещен в ГИС ЖКХ',
+                        'match' =>
+                          gis.containsKey('gis_placement')
+                              ? 'Организация совпадает с документами'
+                              : 'Размещен в ГИС ЖКХ',
                         _ when matched => addressLabel(gis),
                         _ when conflict => 'Нужно проверить привязку',
                         _ when manual && association =>
@@ -814,7 +817,10 @@ class RegistryGisCard extends ConsumerWidget {
                           gisNameInHeader
                               ? 'Дом указан в выгрузке ГИС ЖКХ'
                               : 'По выгрузке ГИС ЖКХ',
-                        _ => 'Сверка не выполнена',
+                        _ =>
+                          gis.containsKey('gis_placement')
+                              ? 'Управление домом'
+                              : 'Сверка не выполнена',
                       },
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
@@ -831,11 +837,13 @@ class RegistryGisCard extends ConsumerWidget {
               if (recordLabel != null) Text(gis['other_record_note']),
               if (pending && _text(gis['other_gis_address']).isNotEmpty)
                 Text('Адрес второй записи · ${gis['other_gis_address']}'),
-              if (placed)
+              if (placed && !gis.containsKey('gis_placement'))
                 const Text('УО совпадает с ГИС ЖКХ')
               else if (possible)
                 Text(RegistryPossibleGisMatch.explanation(gis))
-              else if (!pending && reason != gis['other_record_note'])
+              else if (!placed &&
+                  !pending &&
+                  reason != gis['other_record_note'])
                 Text(reason),
               if (placed &&
                   _text(gis['reason']).isNotEmpty &&
@@ -873,7 +881,11 @@ class RegistryGisCard extends ConsumerWidget {
                       ),
                     ),
               ],
-              if (hasExport) ...[
+              if (hasExport &&
+                  (!gis.containsKey('gis_placement') ||
+                      manual ||
+                      gisPlacementManual(gis) ||
+                      legacy)) ...[
                 const SizedBox(height: 8),
                 Text(
                   source,
@@ -946,6 +958,15 @@ class RegistryGisCard extends ConsumerWidget {
           ),
         ),
       ),
+    );
+    if (!gis.containsKey('gis_placement')) return comparison;
+    return _GisPlacementCard(
+      gis: gis,
+      editId: canReview ? lid : null,
+      nameInHeader: gisNameInHeader,
+      onMap: onMap,
+      showReport: showReport,
+      comparison: comparison,
     );
   }
 }

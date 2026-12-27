@@ -212,6 +212,7 @@ class RegistryService {
             (route == '/changes' ||
                 route == '/gis-report' ||
                 route.endsWith('/gis-manual') ||
+                route.endsWith('/gis-placement') ||
                 route == '/houses' ||
                 route.startsWith('/houses/') ||
                 route == '/organizations' ||
@@ -364,6 +365,9 @@ class RegistryService {
 
   Future<RegistryData> saveGisManual(int locationId, RegistryData body) =>
       _readerCommand('/locations/$locationId/gis-manual', body);
+
+  Future<RegistryData> saveGisPlacement(int locationId, RegistryData body) =>
+      _readerCommand('/locations/$locationId/gis-placement', body);
 
   Future<RegistryData> houseDuplicates() => get('/house-duplicates');
 

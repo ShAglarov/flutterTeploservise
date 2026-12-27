@@ -16,6 +16,8 @@ import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import 'gis_manual_dialog.dart';
+import 'gis_placement.dart';
+import 'gis_placement_dialog.dart';
 import 'management_registry_screen.dart';
 import 'map_link_dialog.dart';
 import 'map_navigation.dart';
@@ -34,7 +36,7 @@ const _resultLabels = {
 };
 const _registryResults = {
   'issues': gisIssuesLabel,
-  'match': 'Размещены',
+  'match': 'УК совпадает',
   'unchecked': 'Без сверки',
 };
 const _reasons = {
@@ -55,6 +57,13 @@ const _linkFilters = {
   'unlinked': 'Связь снята',
 };
 const _possibleFilter = 'possible_gis_match';
+// Placement concerns the house itself. Company comparisons never decide it.
+const _placementFilters = {
+  'placement_placed': 'Размещены',
+  'placement_absent': 'Не размещены',
+  'placement_unknown': 'Не проверены',
+  'placement_manual': 'Статус указан вручную',
+};
 const _localFilters = {
   'gis_missing': 'В ГИС не указана УК',
   'gis_mismatch': 'В ГИС другая УК',
@@ -62,7 +71,17 @@ const _localFilters = {
   'gis_manual': 'Уточнено вручную',
 };
 
+const _quickKeys = {..._localFilters, ..._placementFilters};
+
+bool _placementCard(RegistryData row) =>
+    row['location_id'] is int && row['can_set_gis_placement'] == true;
+
 bool _manual(RegistryData row) => row['gis_source'] == 'manual';
+
+bool _manualAbsent(RegistryData row) =>
+    gisPlacementManual(row) && gisPlacement(row) == 'absent';
+
+const _manualAbsenceLabel = 'Дом не размещён';
 
 // An empty company field in a verified record is independent of whether the
 // address is linked or management has been confirmed. Never infer it from null.
@@ -144,12 +163,12 @@ String _normalize(String value) => value
     .replaceAll(RegExp(r'[^а-яa-z0-9]+'), ' ')
     .trim();
 
-bool _gisAssociation(RegistryData row) => row['gis_only_association'] == true;
+bool _gisAssociation(RegistryData row) => gisAssociationOnly(row);
 
 String _status(RegistryData row) => switch (row['status']) {
+  'absent' => 'absent',
   _ when _gisAssociation(row) => 'unchecked',
   gisUnconfirmedStatus => gisUnconfirmedStatus,
-  'absent' => 'absent',
   'missing' => 'missing',
   'mismatch' => 'mismatch',
   'match' => 'match',
@@ -205,21 +224,25 @@ String _assignmentLabel(RegistryData row) => _gisAssociation(row)
               : 'Управление не подтверждено',
       };
 
-String _reason(RegistryData row) => _text(row['reason'], switch (_status(row)) {
-  _ when registryGisPossible(row) =>
-    'Проверьте, относятся ли две записи ГИС ЖКХ к одному дому.',
-  gisUnconfirmedStatus => gisUnconfirmedReason,
-  _ when _gisAssociation(row) =>
-    'Организация указана в ГИС ЖКХ. Назначения в общем реестре нет.',
-  'absent' => 'Дом не найден в выгрузке ГИС ЖКХ вашей организации',
-  'missing' => 'В ГИС ЖКХ не указана управляющая организация',
-  'mismatch' => 'В ГИС ЖКХ указана другая управляющая организация',
-  'match' => 'УО совпадает с ГИС ЖКХ',
-  _ => 'Сверка не выполнена',
-});
+String _reason(RegistryData row) {
+  if (_gisAssociation(row) && _status(row) != 'absent') {
+    return 'Для товарищества или кооператива сверка с реестром лицензий не требуется.';
+  }
+  return _text(row['reason'], switch (_status(row)) {
+    _ when registryGisPossible(row) =>
+      'Проверьте, относятся ли две записи ГИС ЖКХ к одному дому.',
+    gisUnconfirmedStatus => gisUnconfirmedReason,
+    'absent' => 'Дом не найден в выгрузке ГИС ЖКХ вашей организации',
+    'missing' => 'В ГИС ЖКХ не указана управляющая организация',
+    'mismatch' => 'В ГИС ЖКХ указана другая управляющая организация',
+    'match' => 'УО совпадает с ГИС ЖКХ',
+    _ => 'Сверка не выполнена',
+  });
+}
 
-String _basis(RegistryData row) =>
-    _basisLabels[row['basis']] ?? 'Основание не подтверждено';
+String _basis(RegistryData row) => _gisAssociation(row)
+    ? 'По данным ГИС ЖКХ'
+    : _basisLabels[row['basis']] ?? 'Основание не подтверждено';
 
 // Only map rows without a current appointment may use the GIS observation. A
 // discrepancy always belongs to the company appointed by the documents.
@@ -377,6 +400,9 @@ bool _localMatch(RegistryData row, String filter) =>
       'gis_missing' => _emptyCompany(row),
       'gis_mismatch' => _status(row) == 'mismatch',
       'gis_manual' => _manual(row),
+      'placement_manual' => _placementCard(row) && gisPlacementManual(row),
+      'placement_placed' || 'placement_absent' || 'placement_unknown' =>
+        _placementCard(row) && filter == 'placement_${gisPlacement(row)}',
       'gis_other_record' => registryGisRecordLabel(row) != null,
       _ => false,
     };
@@ -434,12 +460,18 @@ Uint8List registryGisCsv(
     'Дата исходной выгрузки',
     'Дата загрузки исходной выгрузки',
     'Проверка новых сведений',
+    'Размещение дома в ГИС ЖКХ',
+    'Источник статуса размещения',
+    'Дата статуса размещения',
   ]);
   for (final r in input.rows) {
     final recordLabel = registryGisRecordLabel(r);
     final identified =
         recordLabel != null && r['other_record_kind'] == 'identified';
-    final original = _manual(r) ? r['gis_original'] as RegistryData? : r;
+    final raw = r['gis_placement_original'] as RegistryData? ?? r;
+    // The management observation keeps its import at the top level, even
+    // when the placement flag suppresses its display in the report.
+    final original = _manual(raw) ? r['gis_original'] as RegistryData? : raw;
     line([
       r['company_name'],
       r['expected_inn'],
@@ -452,7 +484,9 @@ Uint8List registryGisCsv(
       r['gis_ogrn'],
       _day(r['gis_date']),
       _day(r['gis_imported_on']),
-      _gisAssociation(r)
+      _manualAbsent(r)
+          ? _manualAbsenceLabel
+          : _gisAssociation(r)
           ? 'По данным ГИС ЖКХ'
           : registryGisPossible(r)
           ? gisPossibleLabel
@@ -491,6 +525,7 @@ Uint8List registryGisCsv(
       recordLabel == null ? r['possible_gis_name'] : r['other_gis_name'],
       recordLabel == null ? r['possible_gis_ogrn'] : r['other_gis_ogrn'],
       switch (r['gis_source']) {
+        _ when _manualAbsent(r) => 'Дом не размещён по ручной проверке',
         _ when identified => 'Вторая запись дома в ГИС ЖКХ',
         'manual' => 'Уточнено вручную',
         'none' => 'Нет выгрузки',
@@ -504,14 +539,27 @@ Uint8List registryGisCsv(
         '',
       identified
           ? 'УК не указана'
-          : _manual(r)
+          : _manual(raw)
           ? _originalResult(r)
-          : r['gis_company_name'],
+          : original?['gis_company_name'],
       identified ? '' : original?['gis_inn'],
       identified ? '' : original?['gis_ogrn'],
       _day(original?['gis_date']),
       _day(original?['gis_imported_on']),
-      if (r['manual_updated_export'] == true) _newExport else '',
+      if (r['manual_updated_export'] == true ||
+          r['gis_placement_new_export'] == true)
+        _newExport
+      else
+        '',
+      gisPlacementLabel(r),
+      switch (r['gis_placement_source']) {
+        'manual' => 'Уточнено вручную',
+        'export' => 'Выгрузка ГИС ЖКХ',
+        'snapshot' => 'Данные ГИС ЖКХ',
+        'company' => 'По ручной проверке организации',
+        _ => 'Нет сведений',
+      },
+      _day(r['gis_placement_date']),
     ]);
   }
   return utf8.encode(out.toString());
@@ -672,7 +720,8 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
   late Map<String, int> _localCounts;
   bool _originalMap = false;
   String _originalBasis = 'all';
-  bool get _quick => _localFilters.containsKey(_statusFilter);
+  bool get _quick => _quickKeys.containsKey(_statusFilter);
+  bool get _byPlacement => _placementFilters.containsKey(_statusFilter);
   late List<RegistryData> _unconfirmedItems;
   late int _unconfirmedCount;
   late List<String> _territories;
@@ -681,6 +730,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
   bool get _hasRegistry => widget.data['registry_items'] is List;
   bool get _registry => _hasRegistry && !_map;
   bool get _showUnconfirmed => _statusFilter == gisUnconfirmedStatus;
+  String _issueName(String key) => key == 'absent' && _items.any(_manualAbsent)
+      ? _manualAbsenceLabel
+      : _reasons[key]!;
 
   void _scope({bool reset = false}) {
     // The registry scope lists active assignments only. These observations
@@ -764,10 +816,10 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
 
   void _select() {
     final terms = _terms(_search.text);
-    _localCounts = {for (final key in _localFilters.keys) key: 0};
+    _localCounts = {for (final key in _quickKeys.keys) key: 0};
     for (final row in _localItems) {
       if (!_matches(row, terms)) continue;
-      for (final key in _localFilters.keys) {
+      for (final key in _quickKeys.keys) {
         if (_localMatch(row, key)) {
           _localCounts[key] = _localCounts[key]! + 1;
         }
@@ -983,11 +1035,56 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     );
   }
 
+  Widget _placementFilter(BuildContext context) {
+    final total =
+        _localCounts['placement_placed']! +
+        _localCounts['placement_absent']! +
+        _localCounts['placement_unknown']!;
+    final selected = _byPlacement ? _statusFilter : 'all';
+    return DropdownButtonFormField<String>(
+      key: ValueKey('gis-placement-filter-$selected'),
+      initialValue: selected,
+      isExpanded: true,
+      decoration: const InputDecoration(
+        labelText: 'Размещение домов в ГИС ЖКХ',
+        prefixIcon: Icon(Icons.apartment_rounded, size: 19),
+        border: OutlineInputBorder(),
+        isDense: true,
+      ),
+      items: [
+        DropdownMenuItem(
+          value: 'all',
+          child: Text('Все статусы · $total', overflow: TextOverflow.ellipsis),
+        ),
+        for (final item in _placementFilters.entries)
+          DropdownMenuItem(
+            value: item.key,
+            child: Text(
+              '${item.value} · ${_localCounts[item.key]}',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: (key) {
+        if (key == null || key == selected) return;
+        if (key == 'all') {
+          _filter(status: 'all');
+        } else {
+          _quickFilter(key);
+        }
+      },
+    );
+  }
+
   Widget _quickChoices(BuildContext context) {
     final theme = Theme.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (_byPlacement || _localItems.any(_placementCard)) ...[
+          _placementFilter(context),
+          const SizedBox(height: 10),
+        ],
         Text(
           'УК в ГИС ЖКХ · дома на карте вашей организации',
           style: theme.textTheme.titleSmall?.copyWith(
@@ -1037,6 +1134,14 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(switch (_statusFilter) {
+          'placement_placed' =>
+            'Дом есть в ГИС ЖКХ. Кто им управляет, проверяется отдельно.',
+          'placement_absent' =>
+            'Дома, которых нет в полной выгрузке, и дома с ручной отметкой «Не размещён». Пустое поле УК сюда не относится.',
+          'placement_unknown' =>
+            'Недостаточно данных о самом доме. Проверьте адрес на портале ГИС ЖКХ.',
+          'placement_manual' =>
+            'Статус дома указан вручную в вашей организации. Его можно изменить или вернуться к данным выгрузки.',
           'gis_missing' =>
             'В записи ГИС нет УК. Сюда входят и дома без действующего назначения. Отсутствующие в выгрузке дома учитываются отдельно.',
           'gis_other_record' =>
@@ -1089,6 +1194,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       ],
       if (_hasRegistry ||
           _quick ||
+          _localItems.any(_placementCard) ||
           _localCounts['gis_manual']! > 0 ||
           _localCounts['gis_other_record']! > 0 ||
           _localItems.any((r) => r.containsKey('gis_missing')))
@@ -1141,7 +1247,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     final selected =
         (_statusFilter == _possibleFilter ? gisPossibleLabel : null) ??
         results[_statusFilter] ??
-        _reasons[_statusFilter] ??
+        (_reasons.containsKey(_statusFilter)
+            ? _issueName(_statusFilter)
+            : null) ??
         _workLabels[_statusFilter] ??
         _linkFilters[_statusFilter] ??
         (_showUnconfirmed
@@ -1293,7 +1401,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                       ChoiceChip(
                         key: Key('gis-filter-${item.key}'),
                         label: Text(
-                          '${item.value} · ${_selection.counts[item.key] ?? 0}',
+                          '${_issueName(item.key)} · ${_selection.counts[item.key] ?? 0}',
                         ),
                         selected: _statusFilter == item.key,
                         showCheckmark: false,
@@ -1328,7 +1436,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                       ? 'До подтверждения связи эти дома остаются в группе «Без сверки».'
                       : _statusFilter == 'unchecked'
                       ? 'Сверка невозможна без адреса, подтверждённой УО или данных ГИС. Откройте дом, чтобы узнать причину.'
-                      : 'В зачёт УК не входят дома, которых нет в полной выгрузке города, а также дома без УК или с другой УК. Отметку «не размещен» получают только отсутствующие дома.',
+                      : 'Сравниваем организации по документам и в ГИС ЖКХ. Дом может быть размещён, даже если УК не указана или отличается.',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                     height: 1.4,
@@ -1355,7 +1463,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 ),
                 if (_statusFilter == 'gis_association')
                   Text(
-                    'У этих домов нет подтверждённого назначения в реестре. Они не входят в «Расхождения с ГИС ЖКХ».',
+                    'Для товариществ и кооперативов сверка с реестром лицензий не требуется. Статус размещения виден в карточке дома.',
                     style: theme.textTheme.bodySmall,
                   ),
               ],
@@ -1653,7 +1761,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
           'issues': group.issues,
         }.entries)
           Text(
-            '${summary[item.key] ?? _reasons[item.key]} ${item.value}',
+            '${summary[item.key] ?? _issueName(item.key)} ${item.value}',
             style: TextStyle(
               fontSize: 13,
               fontWeight: item.key == 'issues'
@@ -1749,13 +1857,16 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _editGis(int locationId) async {
+  Future<void> _editGis(int locationId, {RegistryData? placement}) async {
     if (!widget.canLink || _linking != null || ref.read(isOfflineProvider)) {
       return;
     }
     final generation = TenantService.sessionGeneration;
     final service = ref.read(registryServiceProvider);
-    if (!await showGisManualDialog(context, locationId) ||
+    final saved = await (placement == null
+        ? showGisManualDialog(context, locationId)
+        : showGisPlacementDialog(context, locationId, placement));
+    if (!saved ||
         !mounted ||
         generation != TenantService.sessionGeneration ||
         !identical(service, ref.read(registryServiceProvider))) {
@@ -1772,7 +1883,11 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
   }
 
   String _nextStep(RegistryData row) => switch (_status(row)) {
-    _ when row['manual_updated_export'] == true => _newExport,
+    _
+        when row['manual_updated_export'] == true ||
+            row['gis_placement_new_export'] == true =>
+      _newExport,
+    _ when _manualAbsent(row) => '',
     _ when registryGisPossible(row) || registryGisRecordLabel(row) != null =>
       '',
     _ when RegistryGisCandidate.available(row) => '',
@@ -1800,6 +1915,54 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     _ => 'Проверьте реквизиты УО и дату выгрузки ГИС ЖКХ.',
   };
 
+  Widget _placementStatus(BuildContext context, RegistryData row) {
+    final theme = Theme.of(context);
+    final status = gisPlacement(row);
+    final source = gisPlacementSource(row);
+    final tone = _color(context, status == 'placed' ? 'match' : status);
+    return Wrap(
+      spacing: 10,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              switch (status) {
+                'placed' => Icons.check_circle_outline_rounded,
+                'absent' => Icons.location_off_outlined,
+                _ => Icons.help_outline_rounded,
+              },
+              size: 18,
+              color: tone,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                gisPlacementLabel(row),
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: tone,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (source.isNotEmpty) Text(source, style: theme.textTheme.bodySmall),
+        if (widget.canLink && _placementCard(row))
+          TextButton.icon(
+            key: Key("gis-placement-edit-${row['location_id']}"),
+            onPressed: _linking == null
+                ? () => _editGis(row['location_id'] as int, placement: row)
+                : null,
+            icon: const Icon(Icons.edit_outlined, size: 17),
+            label: const Text('Изменить статус дома'),
+          ),
+      ],
+    );
+  }
+
   Widget _house(BuildContext context, RegistryData row) {
     final theme = Theme.of(context);
     final status = _status(row);
@@ -1809,7 +1972,10 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     final pending = recordLabel != null && !identified;
     final tone = pending ? theme.colorScheme.primary : _color(context, status);
     final nextStep = _nextStep(row);
-    final addressOnly = RegistryGisCard.addressOnly(row);
+    final association = _gisAssociation(row);
+    final manualAbsent = _manualAbsent(row);
+    final hasPlacement = row.containsKey('gis_placement');
+    final addressOnly = !association && RegistryGisCard.addressOnly(row);
     final possible = registryGisPossible(row);
     final unconfirmed = registryGisUnconfirmed(row);
     final conflict =
@@ -1835,7 +2001,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     );
     final actual = _organization(
       context,
-      manual
+      association && hasPlacement
+          ? 'По данным ГИС ЖКХ'
+          : manual
           ? 'В ГИС ЖКХ · уточнено вручную'
           : identified
           ? 'УК из записи ГИС № ${row['other_gis_number']}'
@@ -1885,70 +2053,79 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: tone.withAlpha(20),
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
+          if (hasPlacement) ...[
+            _placementStatus(context, row),
+            const SizedBox(height: 6),
+          ],
+          if (!hasPlacement || !association && status != 'absent')
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tone.withAlpha(20),
+                    borderRadius: BorderRadius.circular(9),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        pending ? Icons.compare_arrows : _resultIcon(status),
-                        size: 17,
-                        color: tone,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          recordLabel != null &&
-                                  !unconfirmed &&
-                                  status != 'mismatch'
-                              ? recordLabel
-                              : _gisAssociation(row)
-                              ? 'По данным ГИС ЖКХ'
-                              : possible
-                              ? gisPossibleLabel
-                              : _emptyCompany(row)
-                              ? gisIssueLabels['missing']!
-                              : _issue(row)
-                              ? gisIssueLabels[status]!
-                              : unconfirmed
-                              ? gisUnconfirmedLabel
-                              : addressOnly
-                              ? RegistryGisCard.addressLabel(row)
-                              : conflict
-                              ? 'Нужно проверить привязку'
-                              : _hasRegistry
-                              ? _reasons[status] ??
-                                    (status == 'match'
-                                        ? 'Размещен в ГИС ЖКХ'
-                                        : 'Без сверки')
-                              : status == 'match'
-                              ? 'УО совпадает с ГИС ЖКХ'
-                              : 'Сверка не выполнена',
-                          style: TextStyle(
-                            color: tone,
-                            fontWeight: FontWeight.w700,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          association
+                              ? Icons.groups_outlined
+                              : pending
+                              ? Icons.compare_arrows
+                              : _resultIcon(status),
+                          size: 17,
+                          color: tone,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            recordLabel != null &&
+                                    !unconfirmed &&
+                                    status != 'mismatch'
+                                ? recordLabel
+                                : _gisAssociation(row)
+                                ? 'По данным ГИС ЖКХ'
+                                : possible
+                                ? gisPossibleLabel
+                                : _emptyCompany(row)
+                                ? gisIssueLabels['missing']!
+                                : _issue(row)
+                                ? gisIssueLabels[status]!
+                                : unconfirmed
+                                ? gisUnconfirmedLabel
+                                : addressOnly
+                                ? RegistryGisCard.addressLabel(row)
+                                : conflict
+                                ? 'Нужно проверить привязку'
+                                : _hasRegistry
+                                ? _reasons[status] ??
+                                      (status == 'match'
+                                          ? 'УК совпадает с документами'
+                                          : 'Без сверки')
+                                : status == 'match'
+                                ? 'УО совпадает с ГИС ЖКХ'
+                                : 'Сверка не выполнена',
+                            style: TextStyle(
+                              color: tone,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
           const SizedBox(height: 6),
           if (recordLabel != null) ...[
             Text(row['other_record_note'], style: theme.textTheme.bodyMedium),
@@ -1964,6 +2141,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
               style: theme.textTheme.bodyMedium,
             )
           else if (!pending &&
+              !manualAbsent &&
               _reason(row) != row['other_record_note'] &&
               (possible ||
                   unconfirmed ||
@@ -1976,15 +2154,21 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                   : _reason(row),
               style: theme.textTheme.bodyMedium,
             ),
-          if (RegistryGisCandidate.available(row) ||
-              row['same_house_confirmed'] == true)
+          if (!association &&
+              !manualAbsent &&
+              (RegistryGisCandidate.available(row) ||
+                  row['same_house_confirmed'] == true))
             RegistryGisCandidate(row),
           if (unconfirmed && _linked(row))
             Text(
               RegistryGisCard.addressLabel(row),
               style: theme.textTheme.bodySmall,
             )
-          else if (!addressOnly && !conflict && !unconfirmed)
+          else if (!association &&
+              !manualAbsent &&
+              !addressOnly &&
+              !conflict &&
+              !unconfirmed)
             Text(
               [
                 _linkLabel(row),
@@ -1994,8 +2178,10 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-          const Divider(height: 22),
-          if (possible) ...[
+          if (!manualAbsent || _confirmed(row)) const Divider(height: 22),
+          if (manualAbsent) ...[
+            if (_confirmed(row)) expected,
+          ] else if (possible) ...[
             expected,
             RegistryPossibleGisMatch(row),
           ] else if (_gisOnly(row) || addressOnly || conflict || unconfirmed)
@@ -2032,7 +2218,21 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
           Wrap(
             spacing: 8,
             children: [
-              if (widget.canLink && row['location_id'] is int)
+              if (widget.canLink &&
+                  row['location_id'] is int &&
+                  !manualAbsent &&
+                  association)
+                TextButton.icon(
+                  key: Key("gis-edit-${row['location_id']}"),
+                  onPressed: _linking == null
+                      ? () => _editGis(row['location_id'] as int)
+                      : null,
+                  icon: const Icon(Icons.groups_outlined, size: 18),
+                  label: const Text('Изменить организацию'),
+                )
+              else if (widget.canLink &&
+                  row['location_id'] is int &&
+                  !manualAbsent)
                 FilledButton.tonalIcon(
                   key: Key("gis-edit-${row['location_id']}"),
                   onPressed: _linking == null
@@ -2045,8 +2245,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 ),
               if (widget.canLink &&
                   !possible &&
+                  !manualAbsent &&
                   row['location_id'] is int &&
-                  !_gisAssociation(row))
+                  !association)
                 TextButton.icon(
                   key: Key("gis-link-${row['location_id']}"),
                   onPressed: _linking != null ? null : () => _link(row),
@@ -2061,7 +2262,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                         : 'Сопоставить дом',
                   ),
                 ),
-              if (row['house_id'] is int)
+              if (!association && row['house_id'] is int)
                 TextButton.icon(
                   key: Key("gis-open-house-${row['house_id']}"),
                   onPressed: () => _openHouse(row['house_id'] as int),

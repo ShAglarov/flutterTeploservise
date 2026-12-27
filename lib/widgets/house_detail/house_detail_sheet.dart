@@ -625,9 +625,9 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                 onClose: () => Navigator.pop(sheetCtx),
                 actions: [
                   IosCircleIconButton(
-                    icon: Icons.warning_amber_rounded,
+                    icon: Icons.add_alert_outlined,
                     tooltip: 'Создать инцидент',
-                    iconColor: AppTheme.orange(sheetCtx),
+                    iconColor: Theme.of(sheetCtx).colorScheme.primary,
                     size: 32,
                     iconSize: 18,
                     onPressed: () => _handleCreateIncident(sheetCtx, loc),

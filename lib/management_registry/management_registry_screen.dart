@@ -19,6 +19,8 @@ import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import 'gis_manual_dialog.dart';
+import 'gis_placement.dart';
+import 'gis_placement_dialog.dart';
 import 'gis_report_screen.dart';
 import 'house_duplicates_screen.dart';
 import 'map_link_dialog.dart' show confirmPossibleRegistryLink;
@@ -37,6 +39,7 @@ import 'registry_service.dart';
 
 part 'registry_common.dart';
 part 'registry_cards.dart';
+part 'gis_placement_card.dart';
 part 'registry_company_card.dart';
 part 'registry_company_history.dart';
 part 'registry_edits.dart';
