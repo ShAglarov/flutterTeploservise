@@ -21,16 +21,26 @@ class IncidentFilterSheet extends ConsumerWidget {
     final isDark = theme.brightness == Brightness.dark;
     final onSurface = theme.colorScheme.onSurface;
     final secondary = isDark
-        ? const Color(0xFFD1D1D6)
-        : const Color(0xFF484852);
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
     final accent = AppTheme.accent(context);
+    final actionBlue = isDark ? const Color(0xFF6CB8FF) : accent;
     final screenSize = MediaQuery.sizeOf(context);
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final narrowLarge = screenSize.width < 460 && textScale > 1.15;
+    final compactHeader = narrowLarge || screenSize.width < 380;
     final shortH = screenSize.height < 420;
     final hPad = narrowLarge ? 12.0 : 16.0;
+    final dividerColor = onSurface.withAlpha(isDark ? 28 : 22);
+    final buttonTextStyle = theme.textTheme.labelLarge?.copyWith(
+      fontSize: compactHeader ? 14 : 15,
+      fontWeight: FontWeight.w600,
+    );
 
     return Container(
+      constraints: BoxConstraints(
+        maxHeight: screenSize.height * 0.9,
+      ),
       decoration: BoxDecoration(
         color: theme.scaffoldBackgroundColor,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
@@ -41,41 +51,41 @@ class IncidentFilterSheet extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (narrowLarge || screenSize.width < 360)
+            if (compactHeader)
               _CompactFilterHeader(
                 title: 'Фильтры',
                 icon: Icons.filter_list_rounded,
                 iconColor: accent,
-                onReset: () => filterNotifier.reset(showAll: true),
+                dividerColor: dividerColor,
                 onClose: () => Navigator.pop(context),
               )
             else
-              IosSheetHeader(
+              _WideFilterHeader(
                 title: 'Фильтры',
                 icon: Icons.filter_list_rounded,
                 iconColor: accent,
-                actions: [
-                  TextButton(
-                    onPressed: () => filterNotifier.reset(showAll: true),
-                    child: const Text('Сбросить'),
-                  ),
-                ],
+                actionColor: actionBlue,
+                dividerColor: dividerColor,
+                onReset: () => filterNotifier.reset(showAll: true),
+                onClose: () => Navigator.pop(context),
               ),
             Flexible(
               child: SingleChildScrollView(
                 padding: EdgeInsets.fromLTRB(
                   hPad,
-                  shortH ? 10 : 14,
+                  shortH ? 10 : 12,
                   hPad,
-                  shortH ? 14 : 20,
+                  shortH ? 12 : 16,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const IosSectionHeader(
+                    _FilterSectionHeader(
                       'Период',
-                      padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      color: secondary,
+                      compact: narrowLarge,
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
                     ),
                     IosSegmentedControl<IncidentPeriod>(
                       segments: const {
@@ -104,6 +114,7 @@ class IncidentFilterSheet extends ConsumerWidget {
                         style: TextStyle(
                           fontSize: narrowLarge ? 14.5 : 15,
                           height: 1.25,
+                          fontWeight: FontWeight.w500,
                           color: onSurface,
                         ),
                       ),
@@ -111,9 +122,14 @@ class IncidentFilterSheet extends ConsumerWidget {
                       onChanged: filterNotifier.setOverdueOnly,
                     ),
                     if (hasRso) ...[
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
+                      _FilterSectionHeader(
+                        'Остановленные ресурсы',
+                        color: secondary,
+                        compact: narrowLarge,
+                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      ),
                       IosGroupedSection(
-                        header: 'Остановленные ресурсы',
                         dividerIndent: narrowLarge ? 48 : 56,
                         children: [
                           SwitchListTile.adaptive(
@@ -122,8 +138,11 @@ class IncidentFilterSheet extends ConsumerWidget {
                                     horizontal: 10,
                                     vertical: 2,
                                   )
-                                : null,
-                            horizontalTitleGap: narrowLarge ? 10 : null,
+                                : const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 2,
+                                  ),
+                            horizontalTitleGap: narrowLarge ? 10 : 12,
                             secondary: IosSquircleIcon(
                               icon: Icons.water_drop_rounded,
                               color: accent,
@@ -134,12 +153,13 @@ class IncidentFilterSheet extends ConsumerWidget {
                               style: TextStyle(
                                 fontSize: narrowLarge ? 14.5 : 15,
                                 height: 1.25,
+                                fontWeight: FontWeight.w500,
                                 color: onSurface,
                               ),
                             ),
                             value: filterState.stoppedHotWater ?? false,
-                            onChanged: (value) =>
-                                filterNotifier.setStoppedHotWater(value ? true : null),
+                            onChanged: (value) => filterNotifier
+                                .setStoppedHotWater(value ? true : null),
                           ),
                           SwitchListTile.adaptive(
                             contentPadding: narrowLarge
@@ -147,8 +167,11 @@ class IncidentFilterSheet extends ConsumerWidget {
                                     horizontal: 10,
                                     vertical: 2,
                                   )
-                                : null,
-                            horizontalTitleGap: narrowLarge ? 10 : null,
+                                : const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 2,
+                                  ),
+                            horizontalTitleGap: narrowLarge ? 10 : 12,
                             secondary: IosSquircleIcon(
                               icon: Icons.local_fire_department_rounded,
                               color: AppTheme.red(context),
@@ -159,19 +182,22 @@ class IncidentFilterSheet extends ConsumerWidget {
                               style: TextStyle(
                                 fontSize: narrowLarge ? 14.5 : 15,
                                 height: 1.25,
+                                fontWeight: FontWeight.w500,
                                 color: onSurface,
                               ),
                             ),
                             value: filterState.stoppedHeating ?? false,
-                            onChanged: (value) =>
-                                filterNotifier.setStoppedHeating(value ? true : null),
+                            onChanged: (value) => filterNotifier
+                                .setStoppedHeating(value ? true : null),
                           ),
                         ],
                       ),
                       const SizedBox(height: 16),
-                      const IosSectionHeader(
+                      _FilterSectionHeader(
                         'Верификация телеметрией',
-                        padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                        color: secondary,
+                        compact: narrowLarge,
+                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
                       ),
                       Wrap(
                         spacing: 8,
@@ -187,19 +213,25 @@ class IncidentFilterSheet extends ConsumerWidget {
                             (
                               IncidentTelemetryFilter.confirmed,
                               'Подтверждено',
-                              isDark ? AppTheme.red(context) : const Color(0xFFC62828),
+                              isDark
+                                  ? AppTheme.red(context)
+                                  : const Color(0xFFC62828),
                               Icons.sensors_rounded,
                             ),
                             (
                               IncidentTelemetryFilter.notConfirmed,
                               'Норма на кот.',
-                              isDark ? AppTheme.green(context) : const Color(0xFF146C2E),
+                              isDark
+                                  ? AppTheme.green(context)
+                                  : const Color(0xFF146C2E),
                               Icons.verified_outlined,
                             ),
                             (
                               IncidentTelemetryFilter.relapse,
                               'Рецидив!',
-                              isDark ? AppTheme.red(context) : const Color(0xFFC62828),
+                              isDark
+                                  ? AppTheme.red(context)
+                                  : const Color(0xFFC62828),
                               Icons.warning_amber_rounded,
                             ),
                           ])
@@ -208,21 +240,107 @@ class IncidentFilterSheet extends ConsumerWidget {
                               color: item.$3,
                               icon: item.$4,
                               selected: filterState.telemetryFilter == item.$1,
-                              onTap: () => filterNotifier.setTelemetryFilter(item.$1),
+                              onTap: () =>
+                                  filterNotifier.setTelemetryFilter(item.$1),
                             ),
                         ],
                       ),
                     ],
-                    const SizedBox(height: 18),
-                    FilledButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Применить'),
-                    ),
                   ],
                 ),
               ),
             ),
+            Divider(height: 0.75, thickness: 0.75, color: dividerColor),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                hPad,
+                shortH ? 8 : 10,
+                hPad,
+                shortH ? 10 : 14,
+              ),
+              child: compactHeader
+                  ? Row(
+                      children: [
+                        OutlinedButton(
+                          onPressed: () => filterNotifier.reset(showAll: true),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: actionBlue,
+                            side: BorderSide(
+                              color: actionBlue.withAlpha(isDark ? 125 : 95),
+                              width: 1,
+                            ),
+                            backgroundColor:
+                                actionBlue.withAlpha(isDark ? 24 : 14),
+                            minimumSize: const Size(0, 44),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            textStyle: buttonTextStyle,
+                          ),
+                          child: const Text('Сбросить'),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: () => Navigator.pop(context),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 44),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              textStyle: buttonTextStyle,
+                            ),
+                            child: const Text('Применить'),
+                          ),
+                        ),
+                      ],
+                    )
+                  : FilledButton(
+                      onPressed: () => Navigator.pop(context),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 46),
+                        textStyle: buttonTextStyle,
+                      ),
+                      child: const Text('Применить'),
+                    ),
+            ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterSectionHeader extends StatelessWidget {
+  const _FilterSectionHeader(
+    this.title, {
+    required this.color,
+    required this.compact,
+    required this.padding,
+  });
+
+  final String title;
+  final Color color;
+  final bool compact;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: padding,
+      child: Text(
+        title.toUpperCase(),
+        style: TextStyle(
+          fontSize: compact ? 12.5 : 13,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.55,
+          height: 1.25,
+          color: color,
         ),
       ),
     );
@@ -251,10 +369,24 @@ class _TopicFilter extends ConsumerWidget {
     final selectedKey = incidentTopicKey(selected);
     if (selectedKey.isNotEmpty) topics[selectedKey] = selected;
     final keys = topics.keys.toList()..sort();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final labelInk = isDark
+        ? const Color(0xFF93C5FD)
+        : const Color(0xFF0055B3);
     return Padding(
-      padding: const EdgeInsets.only(top: 18),
+      padding: const EdgeInsets.only(top: 16),
       child: InputDecorator(
-        decoration: const InputDecoration(labelText: 'Тема обращения'),
+        decoration: InputDecoration(
+          labelText: 'Тема обращения',
+          floatingLabelBehavior: FloatingLabelBehavior.always,
+          floatingLabelStyle: TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            color: labelInk,
+          ),
+          contentPadding: const EdgeInsets.fromLTRB(12, 12, 10, 10),
+          isDense: true,
+        ),
         child: DropdownButtonHideUnderline(
           child: DropdownButton<String>(
             key: const Key('incident_topic_filter'),
@@ -268,11 +400,16 @@ class _TopicFilter extends ConsumerWidget {
               for (final key in keys)
                 DropdownMenuItem(
                   value: key,
-                  child: Text(topics[key]!, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  child: Text(
+                    topics[key]!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
             ],
-            onChanged: (key) =>
-                ref.read(incidentFilterProvider.notifier).setGisTopic(topics[key]),
+            onChanged: (key) => ref
+                .read(incidentFilterProvider.notifier)
+                .setGisTopic(topics[key]),
           ),
         ),
       ),
@@ -308,7 +445,7 @@ class _TelemetryFilterPill extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
@@ -327,20 +464,20 @@ class _TelemetryFilterPill extends StatelessWidget {
                 color: selected
                     ? color
                     : (isDark
-                        ? onSurface.withValues(alpha: 0.78)
-                        : const Color(0xFF484852)),
+                        ? onSurface.withValues(alpha: 0.82)
+                        : const Color(0xFF3E4554)),
               ),
               const SizedBox(width: 5),
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected
                       ? color
                       : (isDark
-                          ? onSurface.withValues(alpha: 0.9)
-                          : const Color(0xFF2C2C32)),
+                          ? onSurface.withValues(alpha: 0.92)
+                          : const Color(0xFF1F2430)),
                 ),
               ),
             ],
@@ -351,11 +488,13 @@ class _TelemetryFilterPill extends StatelessWidget {
   }
 }
 
-class _CompactFilterHeader extends StatelessWidget {
-  const _CompactFilterHeader({
+class _WideFilterHeader extends StatelessWidget {
+  const _WideFilterHeader({
     required this.title,
     required this.icon,
     required this.iconColor,
+    required this.actionColor,
+    required this.dividerColor,
     required this.onReset,
     required this.onClose,
   });
@@ -363,15 +502,17 @@ class _CompactFilterHeader extends StatelessWidget {
   final String title;
   final IconData icon;
   final Color iconColor;
+  final Color actionColor;
+  final Color dividerColor;
   final VoidCallback onReset;
   final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final onSurface = theme.colorScheme.onSurface;
     return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Center(
           child: Container(
@@ -385,15 +526,96 @@ class _CompactFilterHeader extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 4, 12, 4),
+          padding: const EdgeInsets.fromLTRB(16, 4, 12, 12),
           child: Row(
             children: [
-              IosSquircleIcon(icon: icon, color: iconColor, size: 34),
+              IosSquircleIcon(icon: icon, color: iconColor, size: 36),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: onSurface,
+                    fontSize: 17.5,
+                    height: 1.2,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.25,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: onReset,
+                style: TextButton.styleFrom(
+                  foregroundColor: actionColor,
+                  textStyle: theme.textTheme.labelLarge?.copyWith(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                child: const Text('Сбросить'),
+              ),
+              const SizedBox(width: 4),
+              IosCircleIconButton(
+                icon: Icons.close_rounded,
+                tooltip: 'Закрыть',
+                size: 32,
+                iconSize: 18,
+                onPressed: onClose,
+              ),
+            ],
+          ),
+        ),
+        Divider(height: 0.75, thickness: 0.75, color: dividerColor),
+      ],
+    );
+  }
+}
+
+class _CompactFilterHeader extends StatelessWidget {
+  const _CompactFilterHeader({
+    required this.title,
+    required this.icon,
+    required this.iconColor,
+    required this.dividerColor,
+    required this.onClose,
+  });
+
+  final String title;
+  final IconData icon;
+  final Color iconColor;
+  final Color dividerColor;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Container(
+            margin: const EdgeInsets.only(top: 8, bottom: 4),
+            width: 38,
+            height: 4,
+            decoration: BoxDecoration(
+              color: onSurface.withAlpha(55),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 10, 8),
+          child: Row(
+            children: [
+              IosSquircleIcon(icon: icon, color: iconColor, size: 32),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   title,
-                  maxLines: 2,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: onSurface,
@@ -415,22 +637,7 @@ class _CompactFilterHeader extends StatelessWidget {
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 0, 12, 6),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton(
-              onPressed: onReset,
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                minimumSize: const Size(0, 36),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: const Text('Сбросить'),
-            ),
-          ),
-        ),
-        Divider(height: 0.75, thickness: 0.75, color: onSurface.withAlpha(18)),
+        Divider(height: 0.75, thickness: 0.75, color: dividerColor),
       ],
     );
   }
