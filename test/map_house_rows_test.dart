@@ -179,6 +179,46 @@ class _Schedule extends Fake implements IncidentScheduleManager {}
 
 void main() {
   test(
+    'Локальное объединение требует обеих карточек и работает без общего дома',
+    () {
+      RegistryMapSnapshot local({bool partial = false, bool conflict = false}) {
+        final rows = _merged().byLocation;
+        for (final item in rows.values) {
+          final data =
+              item['gis'].remove('house_merge') as Map<String, dynamic>;
+          item['gis'].remove('same_house_confirmed');
+          if (conflict) {
+            item['id'] = item['location_id'];
+          } else {
+            item.remove('id');
+          }
+          if (!partial || item['location_id'] == 101) {
+            item['local_house_merge'] = {...data, 'local_only': true};
+          }
+        }
+        return RegistryMapSnapshot({
+          'date': '2026-12-27',
+          'revision': 0,
+          'items': rows.values.toList(),
+        });
+      }
+
+      final snapshot = local();
+      final a = _card(101), b = _card(100);
+      expect(snapshot.mergeFor(b)!.localOnly, isTrue);
+      expect(snapshot.mergeFor(a)!.display(a).totalArea, b.totalArea);
+      expect(MapHouseRows([a, b], snapshot).length, 1);
+      expect(
+        mergedMapMarkers(MapDataState(locations: [b, a]), snapshot).locations,
+        [a],
+      );
+      expect(snapshot.confirmedPairIds, isEmpty);
+      expect(local(partial: true).mergedHouses, isEmpty);
+      expect(local(conflict: true).mergedHouses, isEmpty);
+    },
+  );
+
+  test(
     'Решение сохраняет отдельные исходники и инциденты на единственной точке',
     () {
       for (final main in [100, 101]) {

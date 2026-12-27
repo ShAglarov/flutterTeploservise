@@ -50,9 +50,10 @@ class RegistryMapSnapshot {
   final int revision;
   final bool cached;
   final Map<int, RegistryData> byLocation;
-  late final mergedHouses = revision > 0
-      ? MergedHouse.index(byLocation)
-      : const <int, MergedHouse>{};
+  late final mergedHouses = MergedHouse.index(
+    byLocation,
+    regional: revision > 0,
+  );
 
   MergedHouse? mergeFor(SavedLocationResponse card) {
     final pair = mergedHouses[card.id];

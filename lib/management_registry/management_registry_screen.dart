@@ -19,6 +19,7 @@ import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import 'gis_report_screen.dart';
+import 'house_duplicates_screen.dart';
 import 'map_link_dialog.dart' show confirmPossibleRegistryLink;
 import 'map_navigation.dart';
 import 'map_registry.dart'
@@ -862,6 +863,15 @@ class _WorkspaceState extends ConsumerState<_Workspace>
           onPressed: _showGis,
           icon: const Icon(Icons.compare_arrows_rounded, size: 19),
           label: const Text('Сверка с ГИС ЖКХ'),
+        ),
+      if (local)
+        TextButton.icon(
+          onPressed: () => Navigator.push<void>(
+            context,
+            MaterialPageRoute(builder: (_) => const HouseDuplicatesScreen()),
+          ),
+          icon: const Icon(Icons.content_copy_rounded, size: 18),
+          label: const Text('Дубли домов'),
         ),
       TextButton.icon(
         onPressed: () => _dialog<void>(context, const _RevisionHistory()),

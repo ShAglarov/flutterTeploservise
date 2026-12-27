@@ -361,8 +361,24 @@ class RegistryService {
     return Uint8List.fromList(bytes);
   }
 
-  Future<RegistryData> houseMergePreview(int locationId) =>
-      get('/locations/$locationId/house-merge');
+  Future<RegistryData> houseDuplicates() => get('/house-duplicates');
+
+  Future<RegistryData> classifyHouseDuplicate(
+    int locationId,
+    int peerId, {
+    required String token,
+    required bool dismiss,
+  }) => _readerCommand('/house-duplicates/$locationId/$peerId/classification', {
+    'token': token,
+    'dismiss': dismiss,
+  });
+
+  String _mergeRoute(int locationId, int? peerId) => peerId == null
+      ? '/locations/$locationId/house-merge'
+      : '/house-duplicates/$locationId/$peerId';
+
+  Future<RegistryData> houseMergePreview(int locationId, {int? peerId}) =>
+      get(_mergeRoute(locationId, peerId));
 
   // Only send source IDs. The server checks the current tenant, both source
   // records and the preview token before resolving the selected values.
@@ -372,7 +388,14 @@ class RegistryService {
     required int primaryId,
     required Map<String, int> choices,
     bool undo = false,
-  }) => _readerCommand('/locations/$locationId/house-merge', {
+    int? peerId,
+    bool confirmSameHouse = false,
+    bool confirmCadastre = false,
+  }) => _readerCommand(_mergeRoute(locationId, peerId), {
+    if (peerId != null && !undo) ...{
+      'confirm_same_house': confirmSameHouse,
+      'confirm_cadastre': confirmCadastre,
+    },
     'token': token,
     'primary_id': primaryId,
     'choices': choices,

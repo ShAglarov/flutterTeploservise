@@ -14,7 +14,11 @@ bool _allowed(PermissionSnapshot p) =>
     readsRegistryMap(p) && p.hasPermission(PermissionKey.savedLocationUpdate);
 
 /// Choose values for the local map. No regional publishing grant is required.
-Future<bool> showHouseMergeDialog(BuildContext context, int locationId) async {
+Future<bool> showHouseMergeDialog(
+  BuildContext context,
+  int locationId, {
+  int? peerId,
+}) async {
   final scope = ProviderScope.containerOf(context, listen: false);
   if (locationId <= 0 ||
       !_allowed(scope.read(permissionStateProvider)) ||
@@ -25,14 +29,14 @@ Future<bool> showHouseMergeDialog(BuildContext context, int locationId) async {
   final result = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _MergeDialog(service, locationId),
+    builder: (_) => _MergeDialog(service, locationId, peerId),
   );
   return result == true &&
       context.mounted &&
       identical(scope.read(registryServiceProvider), service);
 }
 
-typedef _Source = ({int id, String address, String number});
+typedef _Source = ({int id, String address, String number, String? cadastre});
 typedef _Field = ({String key, String label, List values});
 typedef _Change = ({
   String key,
@@ -42,14 +46,17 @@ typedef _Change = ({
 });
 
 class _Preview {
-  _Preview(RegistryData data, int locationId)
-    : token = data['token'] as String,
+  _Preview(RegistryData data, int locationId, int? peerId)
+    : warning = data['warning'] as String? ?? '',
+      undoOnly = data['undo_only'] == true,
+      token = data['token'] as String,
       sources = [
         for (final card in data['cards'] as List)
           (
             id: card['id'] as int,
             address: card['name'] as String,
             number: card['gis_number'] as String,
+            cadastre: card['cadastre'] as String?,
           ),
       ],
       fields = [
@@ -75,6 +82,8 @@ class _Preview {
         sources.length != 2 ||
         ids.length != 2 ||
         !ids.contains(locationId) ||
+        (peerId != null && (locationId == peerId || !ids.contains(peerId))) ||
+        (undoOnly && merged == null) ||
         sources.any(
           (s) => s.id <= 0 || s.address.isEmpty || s.number.isEmpty,
         ) ||
@@ -109,7 +118,8 @@ class _Preview {
     }
   }
 
-  final String token;
+  final String token, warning;
+  final bool undoOnly;
   final List<_Source> sources;
   final List<_Field> fields;
   final List<_Change> changes;
@@ -146,7 +156,8 @@ String _display(Object? value, String key) {
 }
 
 class _MergeDialog extends ConsumerStatefulWidget {
-  const _MergeDialog(this.service, this.locationId);
+  const _MergeDialog(this.service, this.locationId, this.peerId);
+  final int? peerId;
   final RegistryService service;
   final int locationId;
 
@@ -161,6 +172,8 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
   final choices = <String, int>{};
   bool saving = false;
   bool acceptChanges = false;
+  bool confirmSameHouse = false;
+  bool confirmCadastre = false;
 
   bool get active =>
       mounted &&
@@ -182,11 +195,16 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
       primary = null;
       choices.clear();
       acceptChanges = false;
+      confirmSameHouse = false;
+      confirmCadastre = false;
     });
     try {
-      final data = await widget.service.houseMergePreview(widget.locationId);
+      final data = await widget.service.houseMergePreview(
+        widget.locationId,
+        peerId: widget.peerId,
+      );
       if (!mounted) return;
-      final next = _Preview(data, widget.locationId);
+      final next = _Preview(data, widget.locationId, widget.peerId);
       setState(() {
         preview = next;
         // A re-import can change the value even if its source ID is unchanged.
@@ -208,7 +226,8 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
       preview = null;
       saving = false;
       error = switch (response?.statusCode) {
-        409 when detail is String && RegExp('[А-Яа-я]').hasMatch(detail) =>
+        409 || 422
+            when detail is String && RegExp('[А-Яа-я]').hasMatch(detail) =>
           detail,
         409 =>
           'Карточки изменились. Обновите данные и выберите значения заново.',
@@ -222,6 +241,9 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
 
   bool _ready(_Preview p) =>
       primary != null &&
+      !p.undoOnly &&
+      (widget.peerId == null ||
+          (confirmSameHouse && (p.warning.isEmpty || confirmCadastre))) &&
       p.fields.every((f) => choices.containsKey(f.key)) &&
       (p.changes.isEmpty || acceptChanges) &&
       (p.review ||
@@ -264,6 +286,9 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
       await widget.service.saveHouseMerge(
         widget.locationId,
         token: p.token,
+        peerId: widget.peerId,
+        confirmSameHouse: confirmSameHouse,
+        confirmCadastre: confirmCadastre,
         primaryId: undo ? p.merged!['primary_id'] : primary!,
         choices: undo ? const {} : Map.of(choices),
         undo: undo,
@@ -306,7 +331,7 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
           child: InkWell(
             key: ValueKey('merge-${field?.key ?? 'primary'}-${source.id}'),
             borderRadius: radius,
-            onTap: saving
+            onTap: saving || p.undoOnly
                 ? null
                 : () => setState(() {
                     if (field == null) {
@@ -346,6 +371,12 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
                             color: colors.onSurfaceVariant,
                           ),
                         ),
+                        if (field == null &&
+                            source.cadastre?.isNotEmpty == true)
+                          Text(
+                            'Кадастр · ${source.cadastre}',
+                            style: theme.textTheme.bodySmall,
+                          ),
                       ],
                     ),
                   ),
@@ -408,6 +439,23 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
                 label: const Text('Отменить объединение'),
               ),
             ),
+          if (widget.peerId != null) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Объединение действует только на вашей карте. Привязки к реестру и сведения об УК останутся у исходных записей.',
+            ),
+            if (p.warning.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  p.warning,
+                  style: TextStyle(
+                    color: theme.colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+          ],
           heading('Основной адрес'),
           const Padding(
             padding: EdgeInsets.only(bottom: 8),
@@ -416,6 +464,31 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
           if (p.review && old?['primary_address'] != null)
             prior(old!['primary_address']),
           _options(p),
+          if (widget.peerId != null && !p.undoOnly) ...[
+            if (p.warning.isNotEmpty)
+              CheckboxListTile(
+                key: const ValueKey('merge-confirm-cadastre'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text(
+                  'Я сверил документы и проверил разные кадастровые номера',
+                ),
+                value: confirmCadastre,
+                onChanged: saving
+                    ? null
+                    : (v) => setState(() => confirmCadastre = v == true),
+              ),
+            CheckboxListTile(
+              key: const ValueKey('merge-confirm-same'),
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('Подтверждаю, что это один и тот же дом'),
+              value: confirmSameHouse,
+              onChanged: saving
+                  ? null
+                  : (v) => setState(() => confirmSameHouse = v == true),
+            ),
+          ],
           if (p.fields.isNotEmpty) ...[
             const Divider(height: 26),
             Text(
@@ -489,7 +562,12 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
         ? error
         : 'Проверьте подключение, организацию и свои права.';
     final remaining = p == null ? 0 : p.fields.length - choices.length;
-    final confirmNeeded = p != null && p.changes.isNotEmpty && !acceptChanges;
+    final confirmNeeded =
+        p != null &&
+        (p.changes.isNotEmpty && !acceptChanges ||
+            widget.peerId != null &&
+                (!confirmSameHouse ||
+                    p.warning.isNotEmpty && !confirmCadastre));
     return PopScope(
       canPop: !saving,
       child: Dialog(
@@ -522,7 +600,8 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
                 if (p != null) ...[
                   Flexible(child: _content(p)),
                   const Divider(height: 20),
-                  if (primary == null || remaining > 0 || confirmNeeded)
+                  if (!p.undoOnly &&
+                      (primary == null || remaining > 0 || confirmNeeded))
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
                       child: Text(
@@ -535,16 +614,17 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
-                  FilledButton(
-                    onPressed: !saving && _ready(p) ? () => _save(p) : null,
-                    child: Text(
-                      saving
-                          ? 'Сохраняем…'
-                          : p.merged == null
-                          ? 'Объединить'
-                          : 'Сохранить изменения',
+                  if (!p.undoOnly)
+                    FilledButton(
+                      onPressed: !saving && _ready(p) ? () => _save(p) : null,
+                      child: Text(
+                        saving
+                            ? 'Сохраняем…'
+                            : p.merged == null
+                            ? 'Объединить'
+                            : 'Сохранить изменения',
+                      ),
                     ),
-                  ),
                 ] else if (message != null) ...[
                   Flexible(child: SingleChildScrollView(child: Text(message))),
                   if (allowed)

@@ -7,7 +7,8 @@ import 'registry_service.dart';
 /// accounting, editing and sync. No matching by street or house number here.
 class MergedHouse {
   MergedHouse._(RegistryData row)
-    : primaryId = row['primary_id'],
+    : localOnly = row['local_only'] == true,
+      primaryId = row['primary_id'],
       otherId = row['other_id'],
       primaryNumber = row['primary_number'],
       otherNumber = row['other_number'],
@@ -18,7 +19,7 @@ class MergedHouse {
 
   final int primaryId, otherId;
   final String primaryNumber, otherNumber, primaryAddress, otherAddress;
-  final bool needsReview;
+  final bool needsReview, localOnly;
   final RegistryData values;
 
   bool accepts(SavedLocationResponse card) =>
@@ -74,9 +75,67 @@ class MergedHouse {
   }
 
   /// Index both IDs only when the two sides agree in the same map snapshot.
-  static Map<int, MergedHouse> index(Map<int, RegistryData> rows) {
+  static Map<int, MergedHouse> index(
+    Map<int, RegistryData> rows, {
+    bool regional = true,
+  }) {
     final result = <int, MergedHouse>{};
     for (final entry in rows.entries) {
+      // A local decision never fabricates a common registry address or a
+      // confirmed appointment. Require both copies in this tenant snapshot.
+      final local = entry.value['local_house_merge'];
+      if (local is RegistryData && local['local_only'] == true) {
+        final a = local['primary_id'], b = local['other_id'];
+        if (a is! int ||
+            b is! int ||
+            a != entry.key ||
+            a == b ||
+            b <= 0 ||
+            a <= 0 ||
+            !rows.containsKey(b)) {
+          continue;
+        }
+        final secondary = rows[b]!;
+        final twin = secondary['local_house_merge'];
+        if (twin is! RegistryData ||
+            local['values'] is! RegistryData ||
+            twin['values'] is! RegistryData ||
+            !mapEquals(
+              local['values'] as RegistryData,
+              twin['values'] as RegistryData,
+            ) ||
+            const [
+              'primary_id',
+              'other_id',
+              'primary_number',
+              'other_number',
+              'primary_address',
+              'other_address',
+              'local_only',
+              'needs_review',
+            ].any((key) => local[key] != twin[key]) ||
+            const [
+              'primary_number',
+              'other_number',
+              'primary_address',
+              'other_address',
+            ].any((key) => local[key] is! String || local[key].isEmpty) ||
+            local['primary_number'] == local['other_number'] ||
+            entry.value['location_id'] != a ||
+            secondary['location_id'] != b ||
+            entry.value['gis']?['address'] != local['primary_address'] ||
+            secondary['gis']?['address'] != local['other_address'] ||
+            entry.value['id'] != null &&
+                secondary['id'] != null &&
+                entry.value['id'] != secondary['id'] ||
+            entry.value['gis']?['house_merge'] != null ||
+            secondary['gis']?['house_merge'] != null) {
+          continue;
+        }
+        result[a] = result[b] = MergedHouse._(local);
+        continue;
+      }
+      if (!regional) continue;
       final left = entry.value['gis'];
       if (left is! RegistryData || left['same_house_confirmed'] != true) {
         continue;

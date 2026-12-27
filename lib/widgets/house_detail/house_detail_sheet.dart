@@ -407,6 +407,12 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
             : 'Дом объединён из двух записей ГИС',
             style: TextStyle(fontWeight: FontWeight.w600,
                 color: pair.needsReview ? AppTheme.orange(context) : colors.primary)),
+        if (pair.localOnly) ...[
+          const SizedBox(height: 4),
+          const Text('Объединено на карте вашей организации. Сведения об управлении ниже относятся к основной записи.'),
+          if (ref.watch(registryMapProvider)?.byLocation[pair.otherId]?['company_name'] case String company)
+            Text('По второй записи ГИС № ${pair.otherNumber} в реестре указана УК · $company'),
+        ],
         if (pair.values['gis_commissioning_year'] case int year)
           Text('Год ввода в эксплуатацию по ГИС ЖКХ — $year'),
         const SizedBox(height: 4),
@@ -430,7 +436,10 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
           icon: const Icon(Icons.merge_rounded, size: 18),
           label: Text(pair == null ? 'Объединить в один дом' : 'Изменить выбор данных'),
           onPressed: () async {
-            if (await showHouseMergeDialog(context, loc.id) && mounted) {
+            if (await showHouseMergeDialog(context, loc.id,
+                peerId: pair != null && pair.localOnly
+                    ? (loc.id == pair.primaryId ? pair.otherId : pair.primaryId)
+                    : null) && mounted) {
               // The user may have picked a different primary ID.
               if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
             }
@@ -515,7 +524,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         perms.hasPermission(PermissionKey.savedLocationUpdate);
     final canMerge = !widget.sourceOnly && canUpdateLocation &&
         registry != null && !registry.cached &&
-        registry.confirmedPairIds.contains(loc.id) &&
+        (pair?.localOnly == true || registry.confirmedPairIds.contains(loc.id)) &&
         registry.byLocation[loc.id]?['gis']?['house_merge_blocked_reason'] == null &&
         !ref.watch(isOfflineProvider);
     final isOffBalance = loc.isOffBalance == true;

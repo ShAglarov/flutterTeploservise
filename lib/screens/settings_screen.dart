@@ -91,6 +91,7 @@ import 'address_compare_screen.dart' if (dart.library.js_interop) 'web_modules.d
 import 'account_deletion_screen.dart';
 import 'hidden_users_screen.dart';
 import 'legal_info_screen.dart';
+import '../management_registry/house_duplicates_screen.dart';
 import '../management_registry/management_registry_screen.dart';
 import '../widgets/logout_confirm.dart';
 import '../providers/pending_count_provider.dart';
@@ -1674,6 +1675,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         feature: 'Сравнение адресов',
                         child: AddressCompareScreen(),
                       ),
+                    ),
+                  if (canLocationRead && canMcRead)
+                    SettingsEntry(
+                      id: 'house_duplicates',
+                      title: 'Дубли домов',
+                      subtitle: 'Сравнить записи ГИС ЖКХ и оставить один дом на карте организации',
+                      icon: Icons.content_copy_rounded,
+                      iconColor: Colors.deepPurple,
+                      keywords: const [
+                        'дубли', 'дубликаты', 'карточки', 'повтор', 'адреса', 'объединить', 'объединение', 'гис жкх', 'мкд',
+                      ],
+                      page: const HouseDuplicatesScreen(),
                     ),
                   if (canMcRead)
                     SettingsEntry(

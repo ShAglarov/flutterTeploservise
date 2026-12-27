@@ -12,7 +12,9 @@ import '../services/permission_service.dart';
 /// of a pair. Keep the label stable as those cards arrive on different pages.
 final mapHasGisPairsProvider = Provider.autoDispose<bool>((ref) {
   final map = ref.watch(registryMapProvider);
-  if (map == null || map.revision == 0) return false;
+  if (map == null) return false;
+  if (map.mergedHouses.isNotEmpty) return true;
+  if (map.revision == 0) return false;
   return map.byLocation.values.any((item) {
     final gis = item['gis'];
     return gis is Map<String, dynamic> &&
@@ -34,7 +36,7 @@ typedef _Pair = ({
 class MapHouseRows {
   MapHouseRows(List<SavedLocationResponse> cards, RegistryMapSnapshot? snapshot)
     : _rows = cards {
-    if (cards.length < 2 || snapshot == null || snapshot.revision == 0) {
+    if (cards.length < 2 || snapshot == null) {
       return;
     }
     // Only the explicit, persisted decision collapses the address into a
@@ -62,7 +64,7 @@ class MapHouseRows {
       }
       cards = _rows;
     }
-    if (snapshot.cached) return;
+    if (snapshot.cached || snapshot.revision == 0) return;
     Map<int, SavedLocationResponse>? visible;
     final pairs = <int, _Pair>{};
     final conflicts = <int>{};
