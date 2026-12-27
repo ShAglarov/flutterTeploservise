@@ -14,6 +14,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/utils/heating_network_geometry.dart';
 import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
 
 import 'offline/fake_adapter.dart';
@@ -42,9 +43,13 @@ const _house = {
   ],
 };
 
-class _UK extends CurrentOrganizationFunction {
+class _Mode extends CurrentOrganizationFunction {
+  _Mode(this.mode);
+
+  final OrganizationFunction mode;
+
   @override
-  OrganizationFunction build() => OrganizationFunction.uk;
+  OrganizationFunction build() => mode;
 }
 
 class _Permissions extends PermissionStateNotifier {
@@ -100,6 +105,9 @@ void main() {
     bool create = false,
     bool update = true,
     bool offline = false,
+    OrganizationFunction mode = OrganizationFunction.uk,
+    int? initialFloors,
+    Map<String, dynamic>? footprint,
     Map<String, dynamic> initial = _house,
   }) async {
     t.view.devicePixelRatio = 1;
@@ -129,10 +137,10 @@ void main() {
           canEditOfflineProvider.overrideWithValue(offline),
           syncRepositoryProvider.overrideWithValue(repo),
           locationServiceProvider.overrideWithValue(
-            LocationService(dio, repo, hasRso: false),
+            LocationService(dio, repo, hasRso: mode.hasRso),
           ),
           permissionStateProvider.overrideWith(() => _Permissions(update)),
-          currentOrganizationFunctionProvider.overrideWith(_UK.new),
+          currentOrganizationFunctionProvider.overrideWith(() => _Mode(mode)),
           realtimeEventBusProvider.overrideWithValue(bus),
         ],
         child: MaterialApp(
@@ -144,6 +152,8 @@ void main() {
                   builder: (_) => HouseFormDialog(
                     position: const LatLng(42.98, 47.5),
                     boilerHouseId: 0,
+                    initialFloors: initialFloors,
+                    initialAdditionalData: footprint,
                     initialLocation: create
                         ? null
                         : SavedLocationResponse.fromJson(initial),
@@ -228,6 +238,155 @@ void main() {
     expect(repo.local?.additionalData, {
       'notes': 'Ключ у диспетчера\nПодъезд 2',
     });
+  });
+
+  testWidgets('Ошибка 400 видна в карточке, данные остаются для повтора', (
+    t,
+  ) async {
+    await open(t, create: true, update: false);
+    const reason = 'Проверьте полный адрес или код ФИАС.';
+    server.on('POST', '/api/v1/locations/', (req) {
+      final data = req.data as Map;
+      return data['name'] == 'Мира'
+          ? const FakeReply(400, {'detail': reason})
+          : FakeReply(201, {..._house, ...data});
+    });
+    final address = find.byType(TextFormField).first;
+    await t.enterText(address, 'Мира');
+    await t.enterText(note, 'Ключ у диспетчера');
+    await t.tap(find.text('Сохранить'));
+    await t.pumpAndSettle();
+
+    expect(find.text(reason).hitTestable(), findsOneWidget);
+    expect(find.text('Сохранить без привязки'), findsNothing);
+    expect(find.textContaining('DioException'), findsNothing);
+    expect(repo.local, isNull);
+    await t.tap(find.text('Вернуться к форме'));
+    await t.pumpAndSettle();
+    expect(find.text('Мира'), findsOneWidget);
+    expect(find.text('Ключ у диспетчера'), findsOneWidget);
+    await t.enterText(address, 'Мира, 2');
+    await save(t);
+    expect(repo.local?.name, 'Мира, 2');
+    expect(repo.local?.additionalData?['notes'], 'Ключ у диспетчера');
+  });
+
+  const reason = 'Не найдена однозначная связь с действующей УК.';
+  const unassigned = FakeReply(400, {
+    'detail': {'code': 'location_unassigned', 'message': reason},
+  });
+  final address = find.byType(TextFormField).first;
+
+  testWidgets('Без привязки повторяется только подтверждённое создание 3D-дома', (
+    t,
+  ) async {
+    final footprint = {
+      kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(
+        defaultBoilerBuildingFootprint(const LatLng(42.98, 47.5)),
+      ),
+      kBoilerBuildingHeightMKey: 10.5,
+      'building_footprint_source': 'manual',
+      'building_footprint_checked': true,
+    };
+    await open(t, create: true, update: false, footprint: footprint);
+    server.on('POST', '/api/v1/locations/', (req) {
+      if (req.uri.queryParameters['allow_unassigned'] != 'true') {
+        return unassigned;
+      }
+      return FakeReply(201, {..._house, ...req.data as Map});
+    });
+    await t.enterText(address, 'Мира, 2');
+    await t.enterText(note, 'Ключ у диспетчера');
+    await t.tap(find.text('Сохранить'));
+    await t.pumpAndSettle();
+    expect(find.text(reason), findsOneWidget);
+    final creates = server.requests.where((r) => r.method == 'POST');
+    expect(creates.single.queryParameters, isNot(contains('allow_unassigned')));
+    expect(repo.local, isNull);
+    await t.tap(find.text('Сохранить без привязки'));
+    await t.pumpAndSettle();
+    expect(creates, hasLength(2));
+    expect(creates.last.data, creates.first.data);
+    expect(find.byType(HouseFormDialog), findsNothing);
+    expect(repo.local?.additionalData, {...footprint, 'notes': 'Ключ у диспетчера'});
+  });
+
+  testWidgets('Уточнение адреса в РСО не отправляет повторный запрос', (
+    t,
+  ) async {
+    await open(t, create: true, mode: OrganizationFunction.rso);
+    t.view.physicalSize = const Size(320, 700);
+    await t.pumpAndSettle();
+    server.on('POST', '/api/v1/locations/', (_) => unassigned);
+    await t.enterText(address, 'Мира, 2');
+    await t.tap(find.text('Сохранить'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('в раздел «Снятые с баланса»'), findsOneWidget);
+    await t.tap(find.text('Уточнить адрес'));
+    await t.pumpAndSettle();
+    expect(find.text('Мира, 2').hitTestable(), findsOneWidget);
+    expect(server.requests.where((r) => r.method == 'POST'), hasLength(1));
+    expect(repo.local, isNull);
+  });
+
+  testWidgets('Неполный адрес и ноль этажей исправляются до отправки', (
+    t,
+  ) async {
+    await open(t, create: true, initialFloors: 0);
+    await t.enterText(address, '  ');
+    await t.tap(find.text('Сохранить'));
+    await t.pumpAndSettle();
+    expect(find.text('Укажите название или адрес дома'), findsOneWidget);
+    await t.enterText(address, ' Мира, 2 ');
+    await t.tap(find.text('Сохранить'));
+    await t.pumpAndSettle();
+    expect(find.text('Минимум 1 этаж'), findsOneWidget);
+    expect(server.calls, isNot(contains('POST /api/v1/locations/')));
+    await t.enterText(find.widgetWithText(TextFormField, '0'), '');
+    await save(t);
+    expect(repo.local?.name, 'Мира, 2');
+    expect(repo.local?.floors, isNull);
+  });
+
+  testWidgets('Координаты проверяются и принимают десятичную запятую', (
+    t,
+  ) async {
+    await open(t, create: true);
+    await t.enterText(address, 'Мира, 2');
+    final latitude = find.widgetWithText(TextFormField, '42.980000000000');
+    await t.ensureVisible(latitude);
+    await t.enterText(latitude, '91');
+    await t.tap(find.text('Сохранить'));
+    await t.pumpAndSettle();
+    expect(find.text('Укажите число от −90 до 90'), findsOneWidget);
+    expect(server.calls, isNot(contains('POST /api/v1/locations/')));
+    await t.enterText(find.widgetWithText(TextFormField, '91'), '42,99');
+    await save(t);
+    expect(repo.local?.latitude, 42.99);
+  });
+
+  testWidgets('При ошибке контура показана причина из списка ошибок', (
+    t,
+  ) async {
+    await open(t, create: true);
+    const reason = 'Контур здания вырожден или содержит пересечение стен';
+    server.on(
+      'POST',
+      '/api/v1/locations/',
+      (_) => const FakeReply(400, {
+        'detail': 'Validation Error',
+        'errors': [
+          {'field': 'additional_data', 'message': 'Value error, $reason'},
+        ],
+      }),
+    );
+    await t.enterText(find.byType(TextFormField).first, 'Мира, 2');
+    await t.tap(find.text('Сохранить'));
+    await t.pumpAndSettle();
+    expect(find.text(reason), findsOneWidget);
+    expect(find.textContaining('Validation Error'), findsNothing);
+    expect(find.textContaining('DioException'), findsNothing);
+    expect(find.text('Сохранить без привязки'), findsNothing);
   });
 
   testWidgets('Можно править только примечание и отменить выход', (t) async {

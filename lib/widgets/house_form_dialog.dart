@@ -20,6 +20,7 @@ import '../services/user_service.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/building_form_data.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/gis_validators.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -66,6 +67,7 @@ class HouseFormDialog extends ConsumerStatefulWidget {
 class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     with RealtimeScreenMixin<HouseFormDialog> {
   final _formKey = GlobalKey<FormState>();
+  final _addressKey = GlobalKey();
   LiveConflictController? _conflictCtrl;
   Map<String, dynamic> _baselineValues = const {};
   /// Снимок полей на момент открытия — см. `_snapshot`.
@@ -307,8 +309,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         'total_area': parseGisDecimal(_areaController.text),
         'year_built': int.tryParse(_yearController.text),
         'rooms': int.tryParse(_roomsController.text),
-        'latitude': double.tryParse(_latController.text),
-        'longitude': double.tryParse(_lngController.text),
+        'latitude': parseGisDecimal(_latController.text),
+        'longitude': parseGisDecimal(_lngController.text),
         'fias_house_guid': _textOrNull(_fiasHouseController),
         'fias_ao_guid': _textOrNull(_fiasAOController),
         'cadastral_number': _textOrNull(_cadastralController),
@@ -520,19 +522,53 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
   int? _commissioningYear(String raw) => _parseCommissioningDate(raw)?.year;
 
+  // В SavedLocationCreate диапазон года постройки уже, чем у года ввода в ГИС.
+  static const _minYearBuilt = 1800;
+  static const _maxYearBuilt = 2100;
+
+  static String? _yearBuiltError(String raw) {
+    if (raw.trim().isEmpty) return null;
+    final year = int.tryParse(raw);
+    if (year == null || year < _minYearBuilt || year > _maxYearBuilt) {
+      return 'От $_minYearBuilt до $_maxYearBuilt';
+    }
+    return null;
+  }
+
+  static String? _coordinateError(String? raw, int limit) {
+    final value = parseGisDecimal(raw);
+    return value == null || !value.isFinite || value.abs() > limit
+        ? 'Укажите число от −$limit до $limit'
+        : null;
+  }
+
+  static String? _heatLoadError(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final value = parseGisDecimal(raw);
+    return value == null || !value.isFinite || value < 0
+        ? 'Укажите число не меньше нуля'
+        : null;
+  }
+
+  static String? _floorsError(String? raw) {
+    final error = gisIntError(raw, maxDigits: 3);
+    if (error != null || raw == null || raw.trim().isEmpty) return error;
+    return int.tryParse(raw) == 0 ? 'Минимум 1 этаж' : null;
+  }
+
   Future<({bool cleared, int? year})?> _showYearBuiltPicker({
     required int? currentYear,
     required bool canClear,
     int? fallbackYear,
   }) {
-    final nowYear = DateTime.now().year.clamp(gisYearMin, gisYearMax);
+    final nowYear = DateTime.now().year.clamp(_minYearBuilt, _maxYearBuilt);
     final seedYear = (currentYear != null &&
-            currentYear >= gisYearMin &&
-            currentYear <= gisYearMax)
+            currentYear >= _minYearBuilt &&
+            currentYear <= _maxYearBuilt)
         ? currentYear
         : ((fallbackYear != null &&
-                fallbackYear >= gisYearMin &&
-                fallbackYear <= gisYearMax)
+                fallbackYear >= _minYearBuilt &&
+                fallbackYear <= _maxYearBuilt)
             ? fallbackYear
             : nowYear);
 
@@ -568,8 +604,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
               width: pickerWidth,
               height: pickerHeight,
               child: YearPicker(
-                firstDate: DateTime(gisYearMin),
-                lastDate: DateTime(gisYearMax),
+                firstDate: DateTime(_minYearBuilt),
+                lastDate: DateTime(_maxYearBuilt),
                 currentDate: DateTime(nowYear),
                 selectedDate: DateTime(seedYear),
                 onChanged: (date) => Navigator.of(dialogCtx).pop(
@@ -1036,32 +1072,72 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     super.dispose();
   }
 
+  void _showField(int tab, BuildContext field) {
+    if (_activeTab != tab) setState(() => _activeTab = tab);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && field.mounted) {
+        Scrollable.ensureVisible(field, alignment: 0.3);
+      }
+    });
+  }
+
+  Future<SavedLocationResponse?> _createHouse(SavedLocationCreate location) async {
+    final service = ref.read(locationServiceProvider);
+    try {
+      return await service.createSavedLocation(location);
+    } on DioException catch (error) {
+      final data = error.response?.data;
+      final detail = data is Map ? data['detail'] : null;
+      if (error.response?.statusCode != 400 ||
+          detail is! Map ||
+          detail['code'] != 'location_unassigned') {
+        rethrow;
+      }
+      if (!mounted) return null;
+      final offBalance = ref.read(currentOrganizationFunctionProvider).isRsoOnly &&
+          location.boilerHouseId == null;
+      final reason = ErrorMessageMapper.map(error);
+      setState(() => _isSaving = false);
+      final confirmed = await showIosConfirmDialog(
+        context,
+        title: 'Сохранить дом без привязки?',
+        message: offBalance
+            ? '$reason\n\nБез котельной дом попадёт в раздел «Снятые с баланса».'
+            : reason,
+        cancelLabel: 'Уточнить адрес',
+        confirmLabel: 'Сохранить без привязки',
+        barrierDismissible: false,
+      );
+      if (!mounted) return null;
+      if (!confirmed) {
+        _showField(0, _addressKey.currentContext!);
+        return null;
+      }
+      // Подтверждение относится только к текущей попытке и её данным.
+      setState(() => _isSaving = true);
+      return service.createSavedLocation(location, allowUnassigned: true);
+    }
+  }
+
   Future<void> _save() async {
+    if (_isSaving) return;
     if (!ref.read(permissionStateProvider).hasPermission(_writePermission)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Нет прав на сохранение дома')),
       );
       return;
     }
-    if (!_formKey.currentState!.validate()) {
-      final hasGisErr = gisGuidError(_fiasHouseController.text) != null ||
-          gisGuidError(_fiasAOController.text) != null ||
-          gisOktmoError(_gisOktmoController.text) != null ||
-          gisIntError(_gisUndergroundController.text, maxDigits: 2) != null;
-      final targetTab = hasGisErr ? 1 : 0;
-      if (_activeTab != targetTab) {
-        setState(() => _activeTab = targetTab);
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            hasGisErr
-                ? 'Проверьте поля на вкладке «ГИС ЖКХ»'
-                : 'Проверьте выделенные поля на вкладке «Основное»',
-          ),
-          backgroundColor: AppTheme.orange(context),
-        ),
-      );
+    final invalid = _formKey.currentState!.validateGranularly();
+    if (invalid.isNotEmpty) {
+      final first = invalid.first;
+      final input = first.widget;
+      final gis = input is TextFormField && [
+        _fiasHouseController,
+        _fiasAOController,
+        _gisOktmoController,
+        _gisUndergroundController,
+      ].contains(input.controller);
+      _showField(gis ? 1 : 0, first.context);
       return;
     }
 
@@ -1098,6 +1174,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
     try {
       final isEditing = widget.initialLocation != null;
+      final latitude = parseGisDecimal(_latController.text)!;
+      final longitude = parseGisDecimal(_lngController.text)!;
       final legacySelection = _localCompanyChanged &&
           (ref.read(registryMapProvider)?.revision ?? 0) == 0
           ? _selectedManagementCompanyId : null;
@@ -1113,8 +1191,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         final update = SavedLocationUpdate(
           clearHouseKind: _clearHouseKind,
           name: _nameController.text,
-          latitude: double.parse(_latController.text),
-          longitude: double.parse(_lngController.text),
+          latitude: latitude,
+          longitude: longitude,
           boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
           floors: int.tryParse(_floorsController.text),
           residentsCount: int.tryParse(_residentsController.text),
@@ -1181,8 +1259,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         final update = SavedLocationUpdate(
           clearHouseKind: _clearHouseKind,
           name: _nameController.text,
-          latitude: double.parse(_latController.text),
-          longitude: double.parse(_lngController.text),
+          latitude: latitude,
+          longitude: longitude,
           boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
           floors: int.tryParse(_floorsController.text),
           residentsCount: int.tryParse(_residentsController.text),
@@ -1247,8 +1325,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         final update = SavedLocationUpdate(
           clearHouseKind: _clearHouseKind,
           name: _nameController.text,
-          latitude: double.parse(_latController.text),
-          longitude: double.parse(_lngController.text),
+          latitude: latitude,
+          longitude: longitude,
           boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
           floors: int.tryParse(_floorsController.text),
           residentsCount: int.tryParse(_residentsController.text),
@@ -1291,9 +1369,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         );
       } else {
         final location = SavedLocationCreate(
-          name: _nameController.text,
-          latitude: double.parse(_latController.text),
-          longitude: double.parse(_lngController.text),
+          name: _nameController.text.trim(),
+          latitude: latitude,
+          longitude: longitude,
           boilerHouseId: widget.boilerHouseId == 0 ? null : widget.boilerHouseId,
           floors: int.tryParse(_floorsController.text),
           residentsCount: int.tryParse(_residentsController.text),
@@ -1331,7 +1409,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           additionalData: mergedAdditionalData,
           isOffBalance: _isOffBalance ? true : null,
         );
-        result = await ref.read(locationServiceProvider).createSavedLocation(location);
+        result = await _createHouse(location);
+        if (result == null) return;
       }
 
       if (mounted) {
@@ -1342,10 +1421,20 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         return;
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка сохранения: $e'),
-            backgroundColor: AppTheme.red(context),
+        // На карте SnackBar скрыт за формой. Завершаем сохранение сразу,
+        // чтобы индикатор загрузки не крутился за сообщением.
+        showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: const Text('Не удалось сохранить дом'),
+            content: Text(ErrorMessageMapper.map(e)),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Вернуться к форме'),
+              ),
+            ],
           ),
         );
       }
@@ -1747,6 +1836,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                             accent,
                             'Название / адрес',
                             _nameController,
+                            key: _addressKey,
+                            validator: (v) => (v ?? '').trim().isEmpty
+                                ? 'Укажите название или адрес дома'
+                                : null,
                             hint: 'ул. Ленина, д. 1',
                             stacked: true,
                             maxLines: 2,
@@ -1781,6 +1874,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                               orange,
                               'Нагрузка отопления, Гкал/ч',
                               _heatLoadHeatingController,
+                              validator: _heatLoadError,
                               hint: '—',
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             ),
@@ -1790,6 +1884,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                               accent,
                               'Нагрузка ГВС, Гкал/ч',
                               _heatLoadDhwController,
+                              validator: _heatLoadError,
                               hint: '—',
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             ),
@@ -1891,7 +1986,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                           _buildInputRow(Icons.layers_rounded, AppTheme.systemIndigo, 'Этажей', _floorsController,
                               hint: '—', keyboardType: TextInputType.number,
                               inputFormatters: gisIntFormatters(3),
-                              validator: (v) => gisIntError(v, maxDigits: 3)),
+                              validator: _floorsError),
                           _buildDivider(),
                           _buildInputRow(Icons.meeting_room_rounded, AppTheme.systemIndigo,
                               'Подъездов', _entrancesController,
@@ -1931,7 +2026,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                             initialValue: _yearController.text,
                             autovalidateMode:
                                 AutovalidateMode.onUserInteraction,
-                            validator: (_) => gisYearError(_yearController.text),
+                            validator: (_) => _yearBuiltError(_yearController.text),
                             builder: (field) {
                               final yearText = _yearController.text.trim();
                               return Column(
@@ -2075,6 +2170,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                             red,
                             'Широта',
                             _latController,
+                            validator: (v) => _coordinateError(v, 90),
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             monospace: true,
                             stackOnNarrow: true,
@@ -2085,6 +2181,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                             red,
                             'Долгота',
                             _lngController,
+                            validator: (v) => _coordinateError(v, 180),
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             monospace: true,
                             stackOnNarrow: true,
@@ -3245,6 +3342,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     Color iconColor,
     String label,
     TextEditingController controller, {
+    Key? key,
     String? hint,
     TextInputType? keyboardType,
     List<TextInputFormatter>? inputFormatters,
@@ -3257,6 +3355,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     TextCapitalization textCapitalization = TextCapitalization.none,
   }) {
     return _IosFormInputRow(
+      key: key,
       icon: icon,
       iconColor: iconColor,
       label: label,
@@ -3921,6 +4020,7 @@ class _IosFormInputRow extends StatefulWidget {
   final TextCapitalization textCapitalization;
 
   const _IosFormInputRow({
+    super.key,
     required this.icon,
     required this.iconColor,
     required this.label,

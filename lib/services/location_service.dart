@@ -457,8 +457,15 @@ class LocationService {
     return SavedLocationResponse.fromJson(response.data);
   }
 
-  Future<SavedLocationResponse> createSavedLocation(SavedLocationCreate location) async {
-    final response = await _dio.post('/locations/', data: location.toJson());
+  Future<SavedLocationResponse> createSavedLocation(
+    SavedLocationCreate location, {
+    bool allowUnassigned = false,
+  }) async {
+    final response = await _dio.post(
+      '/locations/',
+      data: location.toJson(),
+      queryParameters: {if (allowUnassigned) 'allow_unassigned': true},
+    );
     final result = SavedLocationResponse.fromJson(response.data);
     
     // Cache to local DB so map UI updates immediately on this device
