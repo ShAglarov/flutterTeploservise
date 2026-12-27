@@ -247,6 +247,16 @@ class _IncidentPrintSheetState extends ConsumerState<_IncidentPrintSheet> {
 
   Widget _options(PermissionSnapshot rights, bool offline) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final unselectedSegColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF3E4554);
+    final secondaryTextColor = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final showChatToggle =
+        !_table && rights.hasPermission(PermissionKey.incidentCommentRead);
     final count = _records.length;
     final filtered = widget.filtered;
     return Column(
@@ -259,6 +269,7 @@ class _IncidentPrintSheetState extends ConsumerState<_IncidentPrintSheet> {
               true: 'По фильтру · ${filtered.length}',
             },
             selected: _filtered,
+            unselectedTextColor: unselectedSegColor,
             onChanged: (v) {
               if (_busy) return;
               setState(() {
@@ -273,6 +284,7 @@ class _IncidentPrintSheetState extends ConsumerState<_IncidentPrintSheet> {
           IosSegmentedControl<bool>(
             segments: const {true: 'Таблица', false: 'Карточки'},
             selected: _table,
+            unselectedTextColor: unselectedSegColor,
             onChanged: (v) {
               if (_busy) return;
               setState(() {
@@ -284,7 +296,12 @@ class _IncidentPrintSheetState extends ConsumerState<_IncidentPrintSheet> {
           const SizedBox(height: 12),
         ],
         IosGlassCard(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: EdgeInsets.fromLTRB(
+            14,
+            12,
+            14,
+            showChatToggle && !offline ? 4 : 12,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -294,22 +311,56 @@ class _IncidentPrintSheetState extends ConsumerState<_IncidentPrintSheet> {
                     : widget.incidents.single.title ?? 'Инцидент',
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                  height: 1.25,
+                  color: cs.onSurface,
+                ),
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 6),
               Text(
                 _table
                     ? 'Компактный журнал А4. Длинные названия и адреса сокращаются.'
                     : 'Подробная карточка А4 с описанием, адресами и сохранённым ответом. '
                           '${_multiple ? "Каждый инцидент с новой страницы." : "Несохранённые правки в PDF не попадут."}',
-                style: theme.textTheme.bodySmall,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12.5,
+                  height: 1.38,
+                  color: secondaryTextColor,
+                ),
               ),
-              if (!_table &&
-                  rights.hasPermission(PermissionKey.incidentCommentRead))
+              if (showChatToggle) ...[
+                const SizedBox(height: 11),
+                Divider(
+                  height: 1,
+                  thickness: 0.75,
+                  color: isDark
+                      ? Colors.white.withAlpha(32)
+                      : Colors.black.withAlpha(28),
+                ),
+                const SizedBox(height: 2),
                 SwitchListTile.adaptive(
                   key: const Key('incident_print_chat'),
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Переписка'),
+                  visualDensity: const VisualDensity(vertical: -2),
+                  title: Text(
+                    'Переписка',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Включить в документ',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 12,
+                      height: 1.3,
+                      color: secondaryTextColor,
+                    ),
+                  ),
                   value: _chat,
                   onChanged: _busy
                       ? null
@@ -318,11 +369,19 @@ class _IncidentPrintSheetState extends ConsumerState<_IncidentPrintSheet> {
                           _error = null;
                         }),
                 ),
+              ],
               if (offline)
-                Text(
-                  'Без сети доступны только сохранённые на устройстве данные.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: AppTheme.orange(context),
+                Padding(
+                  padding: EdgeInsets.only(top: showChatToggle ? 4 : 8),
+                  child: Text(
+                    'Без сети доступны только сохранённые на устройстве данные.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 12.5,
+                      height: 1.35,
+                      color: isDark
+                          ? AppTheme.orange(context)
+                          : const Color(0xFFB25900),
+                    ),
                   ),
                 ),
             ],

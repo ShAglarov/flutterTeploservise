@@ -774,7 +774,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               borderRadius: BorderRadius.circular(14),
               onTap: () => notifier.setOverdueOnly(!filterState.overdueOnly),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
+                padding: const EdgeInsets.symmetric(vertical: 2),
                 child: IosStatusPill(
                   label: filterState.overdueOnly ? 'Только просроченные · $overdueCount' : 'Просрочено: $overdueCount',
                   color: AppTheme.red(context),
@@ -910,74 +910,163 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final counterColor = isDark
-        ? const Color(0xFFD1D1D6)
-        : const Color(0xFF484852);
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final counterText = Text(
+      'Показано: ${viewModels.length}',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+        fontFeatures: const [FontFeature.tabularFigures()],
+        color: counterColor,
+      ),
+    );
+    final createSummaryButton = showCreateInSummary
+        ? SizedBox.square(
+            dimension: 40,
+            child: IconButton.filled(
+              tooltip: 'Создать инцидент',
+              onPressed: _createIncident,
+              icon: const Icon(Icons.add_rounded),
+            ),
+          )
+        : null;
+
+    if (showMobileGisBar) {
+      final countersWrap = Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          counterText,
+          ...chips,
+        ],
+      );
+      if (stackMobileGisBar) {
+        final gisBar = _buildMobileLargeGisBar(
+          context,
+          canImport: canImportGis,
+          canExport: canExportGis,
+        );
+        return Padding(
+          padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              countersWrap,
+              const SizedBox(height: 8),
+              if (createSummaryButton != null)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(child: gisBar),
+                    const SizedBox(width: 8),
+                    createSummaryButton,
+                  ],
+                )
+              else
+                gisBar,
+            ],
+          ),
+        );
+      }
+
+      final gisExchangeBar = GisAppealsExchangeBar(
+        canImport: canImportGis,
+        canExport: canExportGis,
+        isExporting: _isGisExporting,
+        compact: false,
+        onImport: _importGisAppeals,
+        onExport: _exportGisAppeals,
+      );
+      final trailingActions = createSummaryButton != null
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                createSummaryButton,
+                const SizedBox(width: 8),
+                gisExchangeBar,
+              ],
+            )
+          : gisExchangeBar;
+
+      return Padding(
+        padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 8),
+        child: chips.isEmpty
+            ? LayoutBuilder(
+                builder: (context, box) => Row(
+                  children: [
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: box.maxWidth * 0.5),
+                      child: counterText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: trailingActions,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            : SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: [
+                    countersWrap,
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: trailingActions,
+                    ),
+                  ],
+                ),
+              ),
+      );
+    }
+
+    final hasInlineTrailing = showCreateInSummary;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Flexible(
-                fit: showMobileGisBar && !stackMobileGisBar
-                    ? FlexFit.loose
-                    : FlexFit.tight,
-                child: Text(
-                  'Показано: ${viewModels.length}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: counterColor,
-                  ),
-                ),
-              ),
-              if (showCreateInSummary) ...[
-                const SizedBox(width: 8),
-                SizedBox.square(
-                  dimension: 40,
-                  child: IconButton.filled(
-                    tooltip: 'Создать инцидент',
-                    onPressed: _createIncident,
-                    icon: const Icon(Icons.add_rounded),
-                  ),
-                ),
+          if (!hasInlineTrailing)
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                counterText,
+                ...chips,
               ],
-              if (showMobileGisBar && !stackMobileGisBar) ...[
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
-                      child: GisAppealsExchangeBar(
-                        canImport: canImportGis,
-                        canExport: canExportGis,
-                        isExporting: _isGisExporting,
-                        compact: false,
-                        onImport: _importGisAppeals,
-                        onExport: _exportGisAppeals,
-                      ),
-                    ),
-                  ),
+            )
+          else
+            Row(
+              children: [
+                Flexible(
+                  fit: FlexFit.tight,
+                  child: counterText,
                 ),
+                if (createSummaryButton != null) ...[
+                  const SizedBox(width: 8),
+                  createSummaryButton,
+                ],
               ],
-            ],
-          ),
-          if (stackMobileGisBar) ...[
-            const SizedBox(height: 8),
-            _buildMobileLargeGisBar(
-              context,
-              canImport: canImportGis,
-              canExport: canExportGis,
             ),
-          ],
-          if (chips.isNotEmpty) ...[
+          if (hasInlineTrailing && chips.isNotEmpty) ...[
             const SizedBox(height: 6),
             Wrap(
               spacing: 8,

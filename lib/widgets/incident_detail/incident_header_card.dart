@@ -100,22 +100,29 @@ class IncidentHeaderCard extends ConsumerWidget {
     String getNotificationTarget() {
       final config = incident.notificationConfig;
       if (config == null || config.type == AudienceType.broadcast) {
-        return 'Всем пользователям';
+        return 'Всем сотрудникам с доступом';
       }
+      final participants = incident.assignedTo != null && incident.assignedTo != incident.reportedBy
+          ? 'Создатель и ответственный'
+          : 'Создатель инцидента';
       if (config.type == AudienceType.roleBased) {
-        final roleIds = config.roleIds ?? [];
-        if (roleIds.isEmpty) return 'Никому (роли не выбраны)';
+        final roleIds = config.roleIds;
+        if (roleIds == null) return 'По сохранённому списку подписчиков';
+        if (roleIds.isEmpty) return participants;
         if (roleIds.length == 1) {
           final role = UserRole.fromAnyString(roleIds.first);
-          return 'Роль: ${role.title}';
+          return '$participants · ${role.title}';
         }
-        return 'Выбрано ролей: ${roleIds.length}';
+        return '$participants · выбрано ролей — ${roleIds.length}';
       }
       if (config.type == AudienceType.userBased) {
-        final ids = config.userIds ?? [];
-        if (ids.isEmpty) return 'Никому (список пуст)';
-        if (ids.length == 1) return getUsername(ids.first);
-        return 'Выбрано: ${ids.length}';
+        if (config.userIds == null) return 'По сохранённому списку подписчиков';
+        final extra = config.userIds!.toSet()
+          ..remove(incident.reportedBy)
+          ..remove(incident.assignedTo);
+        if (extra.isEmpty) return participants;
+        if (extra.length == 1) return '$participants · ${getUsername(extra.first)}';
+        return '$participants · ещё ${extra.length}';
       }
       return 'Всем';
     }

@@ -267,22 +267,73 @@ class _EditorState extends State<_Editor> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final wide = MediaQuery.sizeOf(context).width >= 760;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final wide = screenWidth >= 760;
+    final narrowLarge = screenWidth < 460 && textScale > 1.15;
+    final stackCounter = screenWidth < 360 && textScale >= 1.55;
     final showLabels = wide && MediaQuery.textScalerOf(context).scale(16) <= 21;
     final accent = AppTheme.accent(context);
+    final counterNormalColor = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final counterErrorColor = isDark
+        ? const Color(0xFFFF8A80)
+        : const Color(0xFFB71C1C);
+    final hintColor = isDark
+        ? const Color(0xFFB8C2D1)
+        : const Color(0xFF4B5565);
+    final compactIconConstraints = narrowLarge
+        ? const BoxConstraints(minWidth: 40, minHeight: 44)
+        : null;
+    final compactIconPadding = narrowLarge ? EdgeInsets.zero : null;
+    final compactIconStyle = narrowLarge
+        ? IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap)
+        : null;
+
+    Widget buildCounter({TextAlign textAlign = TextAlign.center}) {
+      return ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _text,
+        builder: (context, value, _) {
+          final n = value.text.characters.length;
+          final max = widget.limit;
+          final exceeded = max != null && n > max;
+          return Text(
+            max == null ? '$n' : '$n / $max',
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: exceeded ? counterErrorColor : counterNormalColor,
+            ),
+            textAlign: textAlign,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+          );
+        },
+      );
+    }
+
     final body = Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
+        toolbarHeight: narrowLarge ? 60 : null,
+        leadingWidth: narrowLarge ? 44 : null,
         leading: const CloseButton(),
-        centerTitle: true,
+        centerTitle: !narrowLarge,
         title: Text(
           widget.title,
-          maxLines: 1,
+          maxLines: 2,
+          softWrap: true,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(
+          style: theme.textTheme.titleMedium?.copyWith(
             fontWeight: FontWeight.w600,
-            fontSize: 17,
+            fontSize: narrowLarge ? 15.5 : 17,
+            height: narrowLarge ? 1.18 : null,
             color: colors.onSurface,
           ),
         ),
@@ -291,15 +342,20 @@ class _EditorState extends State<_Editor> {
           TextButton(
             style: TextButton.styleFrom(
               foregroundColor: accent,
-              textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontSize: 16,
+              padding: EdgeInsets.symmetric(
+                horizontal: narrowLarge ? 8 : 12,
+                vertical: 8,
+              ),
+              minimumSize: const Size(0, 40),
+              textStyle: theme.textTheme.labelLarge?.copyWith(
+                fontSize: narrowLarge ? 15 : 16,
                 fontWeight: FontWeight.w600,
               ),
             ),
             onPressed: _conflict ? null : _apply,
             child: const Text('Готово'),
           ),
-          const SizedBox(width: 8),
+          SizedBox(width: narrowLarge ? 4 : 8),
         ],
       ),
       body: SafeArea(
@@ -357,81 +413,94 @@ class _EditorState extends State<_Editor> {
                           borderRadius: BorderRadius.circular(18),
                         ),
                         hintText: 'Введите текст ответа',
+                        hintStyle: TextStyle(color: hintColor),
                         contentPadding: EdgeInsets.all(wide ? 24 : 16),
                       ),
                     ),
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: narrowLarge ? 4 : 10,
                     vertical: 4,
                   ),
-                  child: Row(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      ...[true, false].map(
-                        (undo) => ValueListenableBuilder(
-                          valueListenable: _undo,
-                          builder: (context, state, _) => IconButton(
-                            tooltip: undo
-                                ? 'Отменить правку'
-                                : 'Повторить правку',
-                            onPressed: undo
-                                ? (state.canUndo ? _undo.undo : null)
-                                : (state.canRedo ? _undo.redo : null),
-                            icon: Icon(
-                              undo ? Icons.undo_rounded : Icons.redo_rounded,
-                            ),
+                      if (stackCounter)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
+                          child: Align(
+                            alignment: Alignment.center,
+                            child: buildCounter(),
                           ),
                         ),
-                      ),
-                      Expanded(
-                        child: ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _text,
-                          builder: (context, value, _) {
-                            final n = value.text.characters.length;
-                            final max = widget.limit;
-                            return Text(
-                              max == null ? '$n' : '$n / $max',
-                              style: TextStyle(
-                                color: max != null && n > max
-                                    ? colors.error
-                                    : colors.onSurfaceVariant,
+                      Row(
+                        children: [
+                          ...[true, false].map(
+                            (undo) => ValueListenableBuilder(
+                              valueListenable: _undo,
+                              builder: (context, state, _) => IconButton(
+                                tooltip: undo
+                                    ? 'Отменить правку'
+                                    : 'Повторить правку',
+                                style: compactIconStyle,
+                                constraints: compactIconConstraints,
+                                padding: compactIconPadding,
+                                onPressed: undo
+                                    ? (state.canUndo ? _undo.undo : null)
+                                    : (state.canRedo ? _undo.redo : null),
+                                icon: Icon(
+                                  undo ? Icons.undo_rounded : Icons.redo_rounded,
+                                ),
                               ),
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            );
-                          },
-                        ),
+                            ),
+                          ),
+                          Expanded(
+                            child: stackCounter
+                                ? const SizedBox.shrink()
+                                : Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 2,
+                                    ),
+                                    child: buildCounter(),
+                                  ),
+                          ),
+                          if (showLabels) ...[
+                            TextButton.icon(
+                              onPressed: _selectAll,
+                              icon: const Icon(Icons.select_all_rounded, size: 19),
+                              label: const Text('Выделить всё'),
+                            ),
+                            TextButton.icon(
+                              key: const Key('incident_text_expanded_copy'),
+                              icon: const Icon(Icons.copy_all_rounded, size: 19),
+                              label: const Text('Копировать всё'),
+                              onPressed: () =>
+                                  _copyText(context, _text.text, inEditor: true),
+                            ),
+                          ] else ...[
+                            IconButton(
+                              tooltip: 'Выделить всё',
+                              style: compactIconStyle,
+                              constraints: compactIconConstraints,
+                              padding: compactIconPadding,
+                              icon: const Icon(Icons.select_all_rounded),
+                              onPressed: _selectAll,
+                            ),
+                            IconButton(
+                              key: const Key('incident_text_expanded_copy'),
+                              tooltip: 'Копировать всё',
+                              style: compactIconStyle,
+                              constraints: compactIconConstraints,
+                              padding: compactIconPadding,
+                              icon: const Icon(Icons.copy_all_rounded),
+                              onPressed: () =>
+                                  _copyText(context, _text.text, inEditor: true),
+                            ),
+                          ],
+                        ],
                       ),
-                      if (showLabels) ...[
-                        TextButton.icon(
-                          onPressed: _selectAll,
-                          icon: const Icon(Icons.select_all_rounded, size: 19),
-                          label: const Text('Выделить всё'),
-                        ),
-                        TextButton.icon(
-                          key: const Key('incident_text_expanded_copy'),
-                          icon: const Icon(Icons.copy_all_rounded, size: 19),
-                          label: const Text('Копировать всё'),
-                          onPressed: () =>
-                              _copyText(context, _text.text, inEditor: true),
-                        ),
-                      ] else ...[
-                        IconButton(
-                          tooltip: 'Выделить всё',
-                          icon: const Icon(Icons.select_all_rounded),
-                          onPressed: _selectAll,
-                        ),
-                        IconButton(
-                          key: const Key('incident_text_expanded_copy'),
-                          tooltip: 'Копировать всё',
-                          icon: const Icon(Icons.copy_all_rounded),
-                          onPressed: () =>
-                              _copyText(context, _text.text, inEditor: true),
-                        ),
-                      ],
                     ],
                   ),
                 ),

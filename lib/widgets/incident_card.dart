@@ -230,7 +230,14 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final cs = theme.colorScheme;
+    final secondaryInk = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final gisTeal = isDark ? AppTheme.systemTeal : const Color(0xFF0E7490);
+    final narrow = MediaQuery.sizeOf(context).width < 380;
     final accent = _resolvedAccentColor(context);
     final rawLocation = widget.boilerHouseDetail ?? widget.location;
     final cleanLoc = _cleanLocation(rawLocation);
@@ -242,6 +249,11 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
             widget.title.endsWith(suffix) && widget.title.length > suffix.length
         ? widget.title.substring(0, widget.title.length - suffix.length)
         : widget.title;
+
+    final hasAppealDetails = appeal != null &&
+        (number.isNotEmpty ||
+            (appeal.gisTopic?.isNotEmpty ?? false) ||
+            appeal.gisAnswerNotRequired);
 
     final Widget cardWidget = Container(
       margin: widget.margin ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -270,21 +282,62 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                 ),
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
+                    padding: EdgeInsets.fromLTRB(
+                      narrow ? 12 : 14,
+                      narrow ? 12 : 13,
+                      narrow ? 12 : 14,
+                      narrow ? 12 : 13,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // ── Верхняя строка: статус + номер + индикаторы + дата + меню ──
+                        // ── Верхняя строка: статус + ГИС ЖКХ + номер + индикаторы + меню ──
                         Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Expanded(
                               child: Wrap(
-                                spacing: 6,
+                                spacing: narrow ? 5 : 6,
                                 runSpacing: 5,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  _buildStatusBadge(context),
+                                  _buildStatusBadge(context, compact: narrow),
+                                  if (appeal != null)
+                                    Container(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: narrow ? 7 : 10,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: gisTeal.withAlpha(isDark ? 36 : 20),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: gisTeal.withAlpha(isDark ? 70 : 65),
+                                          width: 0.75,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.account_balance_rounded,
+                                            size: 13,
+                                            color: gisTeal,
+                                          ),
+                                          SizedBox(width: narrow ? 4 : 5),
+                                          Text(
+                                            'ГИС ЖКХ',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: gisTeal,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   if (widget.incidentId > 0)
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -298,7 +351,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w700,
                                           fontFeatures: const [FontFeature.tabularFigures()],
-                                          color: cs.onSurface.withAlpha(155),
+                                          color: secondaryInk,
                                         ),
                                       ),
                                     ),
@@ -320,34 +373,36 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                               ),
                             ),
                             if (widget.trailingMenu != null) ...[
-                              const SizedBox(width: 6),
+                              SizedBox(width: narrow ? 4 : 6),
                               widget.trailingMenu!,
                             ],
                           ],
                         ),
 
-                        if (appeal != null) ...[
+                        if (hasAppealDetails) ...[
                           const SizedBox(height: 6),
                           Wrap(
                             spacing: 8,
                             runSpacing: 4,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              const IosStatusPill(
-                                label: 'ГИС ЖКХ',
-                                color: AppTheme.systemTeal,
-                                icon: Icons.account_balance_rounded,
-                              ),
-                              if (appeal.gisTopic case final topic? when topic.isNotEmpty)
-                                AppealTopic(topic),
-                              if (appeal.gisAnswerNotRequired)
-                                const Text('Ответ не требуется', style: TextStyle(fontSize: 13)),
                               if (number.isNotEmpty)
                                 Text(
                                   '№ $number',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w600,
+                                    color: cs.onSurface,
+                                  ),
+                                ),
+                              if (appeal.gisTopic case final topic? when topic.isNotEmpty)
+                                AppealTopic(topic),
+                              if (appeal.gisAnswerNotRequired)
+                                Text(
+                                  'Ответ не требуется',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: secondaryInk,
                                   ),
                                 ),
                             ],
@@ -361,16 +416,16 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                             children: [
                               Icon(
                                 Icons.schedule_rounded,
-                                size: 13,
-                                color: cs.onSurface.withAlpha(120),
+                                size: 13.5,
+                                color: secondaryInk,
                               ),
                               const SizedBox(width: 5),
                               Expanded(
                                 child: Text(
                                   widget.timestamp,
                                   style: TextStyle(
-                                    color: cs.onSurface.withAlpha(135),
-                                    fontSize: 12,
+                                    color: secondaryInk,
+                                    fontSize: 12.5,
                                     fontWeight: FontWeight.w500,
                                   ),
                                   maxLines: appeal == null ? 1 : null,
@@ -393,8 +448,9 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                             height: 1.25,
                             color: cs.onSurface,
                           ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                          maxLines: appeal == null ? 2 : null,
+                          overflow: appeal == null ? TextOverflow.ellipsis : TextOverflow.clip,
+                          softWrap: true,
                         ),
 
                         if (appeal != null && appeal.needsGisReply) ...[
@@ -407,7 +463,14 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.person_outline_rounded, size: 15, color: cs.onSurfaceVariant),
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1.5),
+                                child: Icon(
+                                  Icons.person_outline_rounded,
+                                  size: 15,
+                                  color: secondaryInk,
+                                ),
+                              ),
                               const SizedBox(width: 5),
                               Expanded(
                                 child: Wrap(
@@ -417,7 +480,10 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                   children: [
                                     Text(
                                       'Заявитель',
-                                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: secondaryInk,
+                                      ),
                                     ),
                                     Text(
                                       applicant,
@@ -446,7 +512,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                 child: Icon(
                                   Icons.location_on_outlined,
                                   size: 14.5,
-                                  color: cs.onSurface.withAlpha(135),
+                                  color: secondaryInk,
                                 ),
                               ),
                               const SizedBox(width: 5),
@@ -455,9 +521,9 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                   cleanLoc,
                                   softWrap: true,
                                   style: TextStyle(
-                                    color: cs.onSurface.withAlpha(170),
-                                    fontSize: 12.6,
-                                    height: 1.24,
+                                    color: secondaryInk,
+                                    fontSize: 13,
+                                    height: 1.28,
                                   ),
                                 ),
                               ),
@@ -474,7 +540,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                 child: Icon(
                                   Icons.home_outlined,
                                   size: 14,
-                                  color: cs.onSurface.withAlpha(125),
+                                  color: secondaryInk,
                                 ),
                               ),
                               const SizedBox(width: 5),
@@ -483,9 +549,9 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                   widget.affectedHousesText!,
                                   softWrap: true,
                                   style: TextStyle(
-                                    color: appeal == null ? cs.onSurface.withAlpha(145) : cs.onSurfaceVariant,
-                                    fontSize: appeal == null ? 12.2 : 13,
-                                    height: 1.24,
+                                    color: secondaryInk,
+                                    fontSize: appeal == null ? 12.5 : 13,
+                                    height: 1.28,
                                   ),
                                 ),
                               ),
@@ -693,6 +759,10 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
 
     // 5. Футер с ответственным (без английского «Assigned»!)
     if (_shows('assignee')) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final secondaryInk = isDark
+          ? const Color(0xFFCBD5E1)
+          : const Color(0xFF3E4554);
       final hasAssignee = widget.assigneeName != null &&
           widget.assigneeName!.trim().isNotEmpty &&
           widget.assigneeName != 'Не назначен';
@@ -713,8 +783,8 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                 child: Text(
                   hasAssignee ? widget.assigneeName! : 'Не назначен',
                   style: TextStyle(
-                    color: hasAssignee ? cs.onSurface : cs.onSurface.withAlpha(135),
-                    fontSize: 13,
+                    color: hasAssignee ? cs.onSurface : secondaryInk,
+                    fontSize: 13.5,
                     fontWeight: hasAssignee ? FontWeight.w600 : FontWeight.w500,
                   ),
                   maxLines: 1,
@@ -725,8 +795,8 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
               Text(
                 'Ответственный',
                 style: TextStyle(
-                  color: cs.onSurface.withAlpha(105),
-                  fontSize: 11.5,
+                  color: secondaryInk,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -755,11 +825,49 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     return AppTheme.green(context);
   }
 
-  Widget _buildStatusBadge(BuildContext context) {
-    return IosStatusPill(
-      label: widget.statusText,
-      color: _resolvedAccentColor(context),
-      showDot: true,
+  Widget _buildStatusBadge(BuildContext context, {bool compact = false}) {
+    final color = _resolvedAccentColor(context);
+    if (!compact) {
+      return IosStatusPill(
+        label: widget.statusText,
+        color: color,
+        showDot: true,
+      );
+    }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withAlpha(isDark ? 36 : 24),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: color.withAlpha(isDark ? 70 : 50),
+          width: 0.7,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              widget.statusText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -984,7 +1092,12 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
   }
 
   Widget _buildDescriptionSection(BuildContext context, AppealBrief brief) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final secondaryInk = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
@@ -1000,7 +1113,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
             child: Icon(
               Icons.notes_rounded,
               size: 16,
-              color: onSurface.withAlpha(130),
+              color: secondaryInk,
             ),
           ),
           const SizedBox(width: 8),
@@ -1011,8 +1124,11 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                 if (brief.label case final label?) ...[
                   Text(
                     label,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    style: TextStyle(
+                      color: secondaryInk,
+                      fontSize: 13,
+                      height: 1.3,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                   if (brief.summary.isNotEmpty) const SizedBox(height: 4),
@@ -1020,7 +1136,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                 if (brief.summary.isNotEmpty || brief.label == null)
                   Text(
                     brief.label == null ? brief.note : brief.summary,
-                    style: TextStyle(color: onSurface.withAlpha(215), fontSize: 13.5, height: 1.38),
+                    style: TextStyle(color: onSurface.withAlpha(225), fontSize: 13.5, height: 1.38),
                     maxLines: brief.label == null ? 3 : null,
                     overflow: brief.label == null ? TextOverflow.ellipsis : null,
                   ),
@@ -1028,7 +1144,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                   const SizedBox(height: 4),
                   Text(
                     'Заметка · ${brief.note}',
-                    style: TextStyle(color: onSurface.withAlpha(175), fontSize: 12.5),
+                    style: TextStyle(color: secondaryInk, fontSize: 12.5),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),

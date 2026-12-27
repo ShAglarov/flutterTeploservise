@@ -7,6 +7,51 @@ import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/incident_header_card.dart';
 
 void main() {
+  testWidgets('Пустой выбор оставляет участников, явный выбор их не дублирует', (
+    tester,
+  ) async {
+    Future<void> check(NotificationConfig config, String expected) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            usersMapProvider.overrideWithValue(const AsyncData({})),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: IncidentHeaderCard(
+                  incident: IncidentResponse(
+                    id: 27,
+                    title: 'Проверка уведомлений',
+                    status: IncidentStatus.open,
+                    reportedBy: 1,
+                    assignedTo: 2,
+                    notificationConfig: config,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(expected), findsOneWidget);
+    }
+
+    await check(
+      NotificationConfig(type: AudienceType.userBased, userIds: const []),
+      'Создатель и ответственный',
+    );
+    await check(
+      NotificationConfig(type: AudienceType.roleBased, roleIds: const []),
+      'Создатель и ответственный',
+    );
+    await check(
+      NotificationConfig(type: AudienceType.userBased, userIds: const [1, 2, 3]),
+      'Создатель и ответственный · ID 3',
+    );
+  });
+
   for (final size in [
     const Size(320, 568),
     const Size(390, 844),
