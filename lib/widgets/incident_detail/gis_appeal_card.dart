@@ -720,14 +720,22 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   for (int i = 0; i < metadataRows.length; i++) ...[
-                    metadataRows[i],
+                    metadataRows[i].widget,
                     if (i < metadataRows.length - 1)
                       Divider(
                         height: 0.75,
                         thickness: 0.75,
                         color: AppTheme.glassBorder(context),
-                        indent: 42,
-                        endIndent: 14,
+                        indent:
+                            (metadataRows[i].highlighted ||
+                                metadataRows[i + 1].highlighted)
+                            ? 0
+                            : 14,
+                        endIndent:
+                            (metadataRows[i].highlighted ||
+                                metadataRows[i + 1].highlighted)
+                            ? 0
+                            : 14,
                       ),
                   ],
                 ],
@@ -795,17 +803,100 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     );
   }
 
-  Widget _metadataRow({
+  ({Widget widget, bool highlighted}) _metadataRow({
     required IconData icon,
     Color? iconColor,
     required String label,
     required String value,
+    Color? highlightColor,
+    Color? highlightValueColor,
   }) {
-    return LayoutBuilder(
+    final widget = LayoutBuilder(
       builder: (context, constraints) {
+        final theme = Theme.of(context);
+        final isDark = theme.brightness == Brightness.dark;
+        final colors = theme.colorScheme;
         final scale = MediaQuery.textScalerOf(context).scale(14.5) / 14.5;
+        final wide = constraints.maxWidth >= 550 * scale;
+
+        if (highlightColor != null) {
+          final bg = highlightColor.withAlpha(isDark ? 26 : 16);
+          final valueColor = highlightValueColor ?? colors.onSurface;
+          return Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: bg,
+              border: Border(
+                left: BorderSide(color: highlightColor, width: 3),
+              ),
+            ),
+            padding: wide
+                ? const EdgeInsets.fromLTRB(13, 12, 16, 12)
+                : const EdgeInsets.fromLTRB(9, 10, 12, 10),
+            child: wide
+                ? Row(
+                    children: [
+                      Icon(icon, size: 18, color: highlightColor),
+                      const SizedBox(width: 10),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          color: highlightColor,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          value,
+                          textAlign: TextAlign.right,
+                          style: TextStyle(
+                            color: valueColor,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(icon, size: 16, color: highlightColor),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: highlightColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        value,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: valueColor,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+          );
+        }
+
         // Для длинных подписей оставляем целиком и календарную дату.
-        if (constraints.maxWidth >= 550 * scale) {
+        if (wide) {
           return IosDetailRow(
             icon: icon,
             iconColor: iconColor,
@@ -814,7 +905,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           );
         }
         // На телефоне длинная подпись может вытеснить даже дату целиком.
-        final colors = Theme.of(context).colorScheme;
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Column(
@@ -822,12 +912,19 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             children: [
               Row(
                 children: [
-                  Icon(icon, size: 16, color: iconColor ?? colors.onSurfaceVariant),
+                  Icon(
+                    icon,
+                    size: 16,
+                    color: iconColor ?? colors.onSurfaceVariant,
+                  ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       label,
-                      style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colors.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ],
@@ -835,17 +932,24 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
               const SizedBox(height: 4),
               Text(
                 value,
-                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ],
           ),
         );
       },
     );
+    return (widget: widget, highlighted: highlightColor != null);
   }
 
-  List<Widget> _buildMetadataRows(IncidentResponse inc) {
-    final rows = <Widget>[];
+  List<({Widget widget, bool highlighted})> _buildMetadataRows(
+    IncidentResponse inc,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final rows = <({Widget widget, bool highlighted})>[];
     if (inc.gisAppealNumber != null && inc.gisAppealNumber!.isNotEmpty) {
       rows.add(
         _metadataRow(
@@ -866,12 +970,21 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       ),
     );
     if (deadline != null) {
+      final overdue = inc.isOverdue;
+      final deadlineAccent = overdue
+          ? (isDark ? const Color(0xFFFF8E85) : AppTheme.red(context))
+          : (isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0055B3));
+      final deadlineValue = overdue
+          ? (isDark ? const Color(0xFFFFD5D1) : const Color(0xFFB42318))
+          : (isDark ? const Color(0xFFE0F2FE) : const Color(0xFF00408A));
       rows.add(
         _metadataRow(
           icon: Icons.alarm_rounded,
-          iconColor: inc.isOverdue ? AppTheme.red(context) : AppTheme.accent(context),
-          label: inc.isOverdue ? 'Ответ просрочен' : 'Срок ответа · 10 дней',
+          iconColor: deadlineAccent,
+          label: overdue ? 'Ответ просрочен' : 'Срок ответа · 10 дней',
           value: gisAppealTime(deadline),
+          highlightColor: deadlineAccent,
+          highlightValueColor: deadlineValue,
         ),
       );
     }
@@ -945,7 +1058,12 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   }
 
   Widget _buildAppealTextBlock(BuildContext context, String text) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final headingColor = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
     return Container(
       key: widget.originalTextKey,
       width: double.infinity,
@@ -967,24 +1085,42 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 child: Text(
                   'ТЕКСТ ОБРАЩЕНИЯ',
                   style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.5,
-                    color: onSurface.withAlpha(135),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.55,
+                    color: headingColor,
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
-              IosCircleIconButton(
-                icon: Icons.copy_rounded,
+              const SizedBox(width: 8),
+              IconButton(
                 tooltip: 'Копировать текст обращения',
-                size: 30,
-                iconSize: 15,
                 onPressed: () => _copyText(text, 'Текст обращения'),
+                icon: Icon(Icons.copy_rounded, size: 17, color: onSurface),
+                style: IconButton.styleFrom(
+                  backgroundColor: onSurface.withAlpha(isDark ? 24 : 14),
+                  side: BorderSide(
+                    color: onSurface.withAlpha(isDark ? 56 : 36),
+                    width: 0.9,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  fixedSize: const Size.square(34),
+                  minimumSize: const Size.square(34),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
+          Divider(
+            height: 0.75,
+            thickness: 0.75,
+            color: AppTheme.glassBorder(context),
+          ),
+          const SizedBox(height: 8),
           SelectableText(
             text,
             style: TextStyle(fontSize: 13.5, height: 1.45, color: onSurface),
