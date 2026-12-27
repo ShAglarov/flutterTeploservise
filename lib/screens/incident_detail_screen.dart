@@ -73,6 +73,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   final GlobalKey _gisTextKey = GlobalKey();
   bool _chatEntered = false;
   bool _isWideLayout = false;
+  bool _emptyHousesExpanded = false;
+  bool _noBoilerExpanded = false;
 
   void _openGisAppeal({bool original = false}) {
     final target = (original ? _gisTextKey.currentContext : null) ??
@@ -141,6 +143,15 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
         _closeDeletedIncident();
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant IncidentDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.incidentId != widget.incidentId) {
+      _emptyHousesExpanded = false;
+      _noBoilerExpanded = false;
+    }
   }
 
   @override
@@ -495,50 +506,374 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     );
   }
 
+  Widget _buildNoBoilerHouseCard(
+    BuildContext context, {
+    required bool manualUnset,
+  }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = AppTheme.accent(context);
+    final onSurface = theme.colorScheme.onSurface;
+    final secondaryInk = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF474E5D);
+    final expanded = _noBoilerExpanded;
+
+    final title = manualUnset
+        ? 'Котельная не указана вручную'
+        : 'Без котельной (УК / общедомовой)';
+    final explanation = manualUnset
+        ? 'Привязка к источнику выполняется по адресу дома или заявка относится к УК'
+        : 'Инцидент не связан с котельной и теплосетью';
+
+    void toggle() {
+      setState(() => _noBoilerExpanded = !_noBoilerExpanded);
+    }
+
+    Widget buildToggleIndicator({required bool wide}) {
+      final bg = isDark
+          ? Colors.white.withAlpha(14)
+          : Colors.black.withAlpha(8);
+      final border = isDark
+          ? Colors.white.withAlpha(52)
+          : Colors.black.withAlpha(34);
+      final icon = expanded
+          ? Icons.keyboard_arrow_up_rounded
+          : Icons.keyboard_arrow_down_rounded;
+      if (wide) {
+        return Container(
+          constraints: const BoxConstraints(minHeight: 34),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border, width: 0.85),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                expanded ? 'Свернуть' : 'Развернуть',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.15,
+                  color: onSurface,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(icon, size: 18, color: onSurface),
+            ],
+          ),
+        );
+      }
+      return Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: border, width: 0.85),
+        ),
+        alignment: Alignment.center,
+        child: Icon(icon, size: 22, color: onSurface),
+      );
+    }
+
+    return IosGlassCard(
+      padding: expanded
+          ? const EdgeInsets.all(16)
+          : const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 420;
+              return Semantics(
+                button: true,
+                expanded: expanded,
+                hint: expanded ? 'Свернуть пояснение' : 'Развернуть пояснение',
+                child: Tooltip(
+                  message: expanded ? 'Свернуть' : 'Развернуть',
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: toggle,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            IosSquircleIcon(
+                              icon: Icons.apartment_rounded,
+                              color: accent,
+                              size: 32,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                title,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.25,
+                                  color: onSurface,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            buildToggleIndicator(wide: wide),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+          if (expanded) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppTheme.subtleFill(context),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: AppTheme.glassBorder(context),
+                  width: AppTheme.cardBorderWidth,
+                ),
+              ),
+              child: Text(
+                explanation,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.38,
+                  color: secondaryInk,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildAddAffectedHousesCard(
     BuildContext context,
     IncidentResponse incident,
   ) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
     final actionBlue = IncidentDarkActions.actionBlue(context);
-    final cs = Theme.of(context).colorScheme;
+    final onSurface = theme.colorScheme.onSurface;
+    final secondaryInk = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF474E5D);
+    final expanded = _emptyHousesExpanded;
+
+    void toggleEmpty() {
+      setState(() => _emptyHousesExpanded = !_emptyHousesExpanded);
+    }
+
+    Widget buildToggleIndicator({required bool wide}) {
+      final bg = isDark
+          ? Colors.white.withAlpha(14)
+          : Colors.black.withAlpha(8);
+      final border = isDark
+          ? Colors.white.withAlpha(52)
+          : Colors.black.withAlpha(34);
+      final icon = expanded
+          ? Icons.keyboard_arrow_up_rounded
+          : Icons.keyboard_arrow_down_rounded;
+      if (wide) {
+        return Container(
+          constraints: const BoxConstraints(minHeight: 34),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border, width: 0.85),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                expanded ? 'Свернуть' : 'Развернуть',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.15,
+                  color: onSurface,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(icon, size: 18, color: onSurface),
+            ],
+          ),
+        );
+      }
+      return Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: border, width: 0.85),
+        ),
+        alignment: Alignment.center,
+        child: Icon(icon, size: 22, color: onSurface),
+      );
+    }
+
+    final hintText = incident.boilerHouseId != null
+        ? 'Нажмите, чтобы указать дома по котельной'
+        : 'Нажмите, чтобы указать затронутые дома';
+
     return IosGlassCard(
-      onTap: () => _openEdit(incident),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: Row(
+      padding: expanded
+          ? const EdgeInsets.all(16)
+          : const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IosSquircleIcon(
-            icon: Icons.apartment_rounded,
-            color: accent,
-            size: 30,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 420;
+              return Semantics(
+                button: true,
+                expanded: expanded,
+                hint: expanded ? 'Свернуть раздел' : 'Развернуть раздел',
+                child: Tooltip(
+                  message: expanded ? 'Свернуть' : 'Развернуть',
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: toggleEmpty,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          crossAxisAlignment: expanded
+                              ? CrossAxisAlignment.center
+                              : CrossAxisAlignment.start,
+                          children: [
+                            IosSquircleIcon(
+                              icon: Icons.apartment_rounded,
+                              color: accent,
+                              size: 32,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Затронутые дома',
+                                    style: theme.textTheme.titleMedium
+                                        ?.copyWith(
+                                          fontWeight: FontWeight.w700,
+                                          height: 1.25,
+                                        ),
+                                  ),
+                                  if (!expanded) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Не указаны',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        height: 1.3,
+                                        color: secondaryInk,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            buildToggleIndicator(wide: wide),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Затронутые дома',
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurface,
+          if (expanded) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              decoration: BoxDecoration(
+                color: AppTheme.subtleFill(context),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: AppTheme.glassBorder(context),
+                  width: AppTheme.cardBorderWidth,
+                ),
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: Column(
+                    children: [
+                      Text(
+                        hintText,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.35,
+                          color: secondaryInk,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      FilledButton.tonalIcon(
+                        onPressed: () => _openEdit(incident),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: isDark
+                              ? IncidentDarkActions.darkBlue.withAlpha(34)
+                              : accent.withAlpha(26),
+                          foregroundColor: actionBlue,
+                          elevation: 0,
+                          minimumSize: const Size(0, 40),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          textStyle: theme.textTheme.labelLarge?.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ).copyWith(
+                          side: isDark
+                              ? WidgetStatePropertyAll(
+                                  BorderSide(
+                                    color: IncidentDarkActions.darkBlue
+                                        .withAlpha(115),
+                                    width: 0.9,
+                                  ),
+                                )
+                              : null,
+                        ),
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('Указать дома'),
+                      ),
+                    ],
                   ),
                 ),
-                Text(
-                  incident.boilerHouseId != null
-                      ? 'Нажмите, чтобы указать дома по котельной'
-                      : 'Нажмите, чтобы указать затронутые дома',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Icon(Icons.add_circle_outline_rounded, size: 20, color: actionBlue),
+          ],
         ],
       ),
     );
@@ -1088,56 +1423,10 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                             ),
                           )
                         else
-                          IosGlassCard(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            child: Row(
-                              children: [
-                                IosSquircleIcon(
-                                  icon: Icons.apartment_rounded,
-                                  color: AppTheme.accent(context),
-                                  size: 32,
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        (incident.isGisAppeal ||
-                                                hasAffectedHouses)
-                                            ? 'Котельная не указана вручную'
-                                            : 'Без котельной (УК / общедомовой)',
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .onSurface,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        (incident.isGisAppeal ||
-                                                hasAffectedHouses)
-                                            ? 'Привязка к источнику выполняется по адресу дома или заявка относится к УК'
-                                            : 'Инцидент не связан с котельной и теплосетью',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .onSurface
-                                              .withAlpha(150),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
+                          _buildNoBoilerHouseCard(
+                            context,
+                            manualUnset:
+                                incident.isGisAppeal || hasAffectedHouses,
                           ),
                       ],
                       if (hasRso &&
