@@ -1946,7 +1946,9 @@ class _WhatsappBroadcastScreenState
   }
 
   Widget _buildSessionBanner({required bool canCreate}) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final st = _session;
 
     Color accent = AppTheme.orange(context);
@@ -1990,13 +1992,25 @@ class _WhatsappBroadcastScreenState
       }
     }
 
+    final secondaryText = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final proxyWarningColor = isDark
+        ? const Color(0xFFFDBA74)
+        : const Color(0xFF9A4700);
+    final proxyConfiguredColor = isDark
+        ? const Color(0xFF34D399)
+        : const Color(0xFF0E6B60);
+    final connectBg = const Color(0xFF0F766E);
+
     final stackAction = MediaQuery.sizeOf(context).width < 520;
-    final action = st?.isReady == true
+    final isReady = st?.isReady == true;
+    final action = isReady
         ? OutlinedButton(
             onPressed: _disconnectWhatsapp,
             style: OutlinedButton.styleFrom(
               visualDensity: VisualDensity.compact,
-              foregroundColor: cs.onSurface.withAlpha(190),
+              foregroundColor: cs.onSurface.withAlpha(210),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
@@ -2009,21 +2023,135 @@ class _WhatsappBroadcastScreenState
             icon: const Icon(Icons.qr_code_2_rounded, size: 17),
             label: Text(st?.hasQr == true ? 'Показать QR' : 'Подключить'),
             style: FilledButton.styleFrom(
-              backgroundColor: _kWaDarkGreen,
+              backgroundColor: connectBg,
               foregroundColor: Colors.white,
-              visualDensity: VisualDensity.compact,
+              minimumSize: Size(0, stackAction ? 42 : 40),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 10,
+              ),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
+              textStyle: theme.textTheme.labelLarge?.copyWith(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           );
+
+    final proxyWidget = st?.proxy != null
+        ? InkWell(
+            onTap: canCreate ? _openProxySettingsSheet : null,
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1.5),
+                    child: Icon(
+                      Icons.vpn_lock_rounded,
+                      size: 13.5,
+                      color: st!.proxy!.configured
+                          ? proxyConfiguredColor
+                          : proxyWarningColor,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      st.proxy!.configured
+                          ? 'Прокси: ${st.proxy!.summary} (${(st.proxy!.scheme ?? 'http').toUpperCase()}) · Изменить'
+                          : 'Прокси не задан · Настроить',
+                      maxLines: 2,
+                      softWrap: true,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontSize: 12,
+                        height: 1.3,
+                        fontWeight: FontWeight.w600,
+                        color: st.proxy!.configured
+                            ? proxyConfiguredColor
+                            : proxyWarningColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        : null;
+
+    if (stackAction) {
+      return IosGlassCard(
+        key: const Key('wa_session_card'),
+        tintColor: accent,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                IosSquircleIcon(icon: icon, color: accent, size: 34),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                      height: 1.2,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              subtitle,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 12,
+                height: 1.32,
+                color: secondaryText,
+              ),
+            ),
+            if (canCreate && st != null && st.isReady)
+              WhatsappSubscriptionLink(
+                session: st,
+                refresh: () async {
+                  await _loadSessionStatus(silent: true);
+                  return mounted ? _session : null;
+                },
+              ),
+            if (proxyWidget != null) ...[
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: proxyWidget,
+              ),
+            ],
+            if (canCreate) ...[
+              const SizedBox(height: 8),
+              if (isReady)
+                Align(alignment: Alignment.centerLeft, child: action)
+              else
+                action,
+            ],
+          ],
+        ),
+      );
+    }
+
     return IosGlassCard(
       key: const Key('wa_session_card'),
       tintColor: accent,
-      padding: EdgeInsets.symmetric(
-        horizontal: 14,
-        vertical: stackAction ? 8 : 11,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Row(
         children: [
           IosSquircleIcon(icon: icon, color: accent, size: 38),
@@ -2034,19 +2162,21 @@ class _WhatsappBroadcastScreenState
               children: [
                 Text(
                   title,
-                  style: const TextStyle(
+                  style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                     fontSize: 14,
+                    color: cs.onSurface,
                   ),
                 ),
-                const SizedBox(height: 1),
+                const SizedBox(height: 2),
                 Text(
                   subtitle,
-                  maxLines: stackAction ? null : 2,
-                  overflow: stackAction ? TextOverflow.clip : TextOverflow.ellipsis,
-                  style: TextStyle(
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
                     fontSize: 12,
-                    color: cs.onSurface.withAlpha(170),
+                    height: 1.3,
+                    color: secondaryText,
                   ),
                 ),
                 if (canCreate && st != null && st.isReady)
@@ -2057,50 +2187,15 @@ class _WhatsappBroadcastScreenState
                       return mounted ? _session : null;
                     },
                   ),
-                if (st?.proxy != null) ...[
-                  const SizedBox(height: 4),
-                  InkWell(
-                    onTap: canCreate ? _openProxySettingsSheet : null,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.vpn_lock_rounded,
-                          size: 12.5,
-                          color: st!.proxy!.configured
-                              ? _kWaDarkGreen
-                              : AppTheme.orange(context),
-                        ),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            st.proxy!.configured
-                                ? 'Прокси: ${st.proxy!.summary} (${(st.proxy!.scheme ?? 'http').toUpperCase()}) · Изменить'
-                                : 'Прокси не задан · Настроить',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: st.proxy!.configured
-                                  ? _kWaDarkGreen
-                                  : AppTheme.orange(context),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-                if (canCreate && stackAction) ...[
-                  const SizedBox(height: 6),
-                  action,
+                if (proxyWidget != null) ...[
+                  const SizedBox(height: 3),
+                  proxyWidget,
                 ],
               ],
             ),
           ),
-          if (canCreate && !stackAction) ...[
-            const SizedBox(width: 8),
+          if (canCreate) ...[
+            const SizedBox(width: 10),
             action,
           ],
         ],
@@ -6391,10 +6486,25 @@ class _WhatsappBroadcastScreenState
   }
 
   Widget _buildMonthlyAccountCard(WhatsappMonthlyAccountRow row) {
-    final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final successClr = _waSuccessColor(context);
     final infoClr = _waInfoColor(context);
+    final secondaryText = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final actionBlue = isDark ? infoClr : const Color(0xFF005FCC);
+    final warningClr = isDark
+        ? AppTheme.orange(context)
+        : const Color(0xFFB25900);
+    final dangerClr = isDark
+        ? AppTheme.red(context)
+        : const Color(0xFFC62828);
+    final optedInClr = isDark ? _kWaGreen : const Color(0xFF146C2E);
+    final dividerColor = isDark
+        ? Colors.white.withAlpha(24)
+        : Colors.black.withAlpha(20);
     final expanded = _expandedMonthlyAccounts.contains(row.accountId);
     final (statusLbl, statusClr) = switch (row.monthStatus) {
       'sent' => (
@@ -6413,13 +6523,18 @@ class _WhatsappBroadcastScreenState
                           : 'В очереди'))),
           infoClr
         ),
-      'failed' => ('Ошибка', AppTheme.red(context)),
-      'skipped' => ('Пропущено', Colors.grey),
-      'unsubscribed' => ('Отписался', AppTheme.red(context)),
-      _ => ('Не отправляли', AppTheme.orange(context)),
+      'failed' => ('Ошибка', dangerClr),
+      'skipped' => ('Пропущено', secondaryText),
+      'unsubscribed' => ('Отписался', dangerClr),
+      _ => ('Не отправляли', warningClr),
     };
 
     final whenStr = _formatShortDateTime(row.lastSentAt ?? row.lastEventAt);
+    final lastSummary = [
+      if (whenStr.isNotEmpty) whenStr,
+      if (row.lastCampaignTitle != null && row.lastCampaignTitle!.isNotEmpty)
+        '«${row.lastCampaignTitle}»',
+    ].join(' · ');
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -6448,219 +6563,451 @@ class _WhatsappBroadcastScreenState
                     }
                   })
               : null,
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(width: 3.5, color: statusClr.withAlpha(200)),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final compactCard = box.maxWidth < 460;
+              final historyToggle = row.deliveries.isNotEmpty
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Row(
+                        if (row.deliveries.length > 1)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: Text(
+                              'История (${row.deliveries.length})',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: actionBlue,
+                              ),
+                            ),
+                          ),
+                        Icon(
+                          expanded
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 18,
+                          color: secondaryText,
+                        ),
+                      ],
+                    )
+                  : null;
+
+              return IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(width: 3.5, color: statusClr.withAlpha(200)),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: Text(
-                                row.fio?.isNotEmpty == true
-                                    ? row.fio!
-                                    : 'Без ФИО',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 14,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            IosStatusPill(label: statusLbl, color: statusClr),
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          [
-                            if (row.accountNumber != null &&
-                                row.accountNumber!.isNotEmpty)
-                              'Л/С ${row.accountNumber}',
-                            if (row.address != null && row.address!.isNotEmpty)
-                              row.address!,
-                            if (row.phoneDisplay != null &&
-                                row.phoneDisplay!.isNotEmpty)
-                              row.phoneDisplay!,
-                          ].join(' · '),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: cs.onSurface.withAlpha(155),
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        const SizedBox(height: 6),
-                        if (row.monthStatus == 'not_sent')
-                          Text(
-                            'В этом месяце рассылки этому абоненту не отправлялись',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.orange(context),
-                            ),
-                          )
-                        else ...[
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.schedule_rounded,
-                                size: 13.5,
-                                color: statusClr,
-                              ),
-                              const SizedBox(width: 5),
-                              Expanded(
-                                child: Text(
-                                  [
-                                    if (whenStr.isNotEmpty) whenStr,
-                                    if (row.lastCampaignTitle != null &&
-                                        row.lastCampaignTitle!.isNotEmpty)
-                                      '«${row.lastCampaignTitle}»',
-                                  ].join(' · '),
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: cs.onSurface.withAlpha(205),
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              if (row.deliveries.length > 1)
-                                Padding(
-                                  padding: const EdgeInsets.only(right: 4),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
                                   child: Text(
-                                    'История (${row.deliveries.length})',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: infoClr,
+                                    row.fio?.isNotEmpty == true
+                                        ? row.fio!
+                                        : 'Без ФИО',
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                      height: 1.25,
+                                      color: cs.onSurface,
                                     ),
+                                    maxLines: 3,
+                                    softWrap: true,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                              if (row.deliveries.isNotEmpty)
-                                Icon(
-                                  expanded
-                                      ? Icons.expand_less_rounded
-                                      : Icons.expand_more_rounded,
-                                  size: 18,
-                                  color: cs.onSurface.withAlpha(145),
+                                const SizedBox(width: 8),
+                                IosStatusPill(
+                                  label: statusLbl,
+                                  color: statusClr,
                                 ),
-                            ],
-                          ),
-                          if (row.lastError != null &&
-                              row.lastError!.isNotEmpty &&
-                              row.monthStatus != 'sent') ...[
+                              ],
+                            ),
                             const SizedBox(height: 4),
                             Text(
-                              row.lastError!,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: AppTheme.red(context),
+                              [
+                                if (row.accountNumber != null &&
+                                    row.accountNumber!.isNotEmpty)
+                                  'Л/С ${row.accountNumber}',
+                                if (row.address != null &&
+                                    row.address!.isNotEmpty)
+                                  row.address!,
+                                if (row.phoneDisplay != null &&
+                                    row.phoneDisplay!.isNotEmpty)
+                                  row.phoneDisplay!,
+                              ].join(' · '),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontSize: 12,
+                                height: 1.3,
+                                color: secondaryText,
                               ),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
-                          ],
-                        ],
-                        if (expanded && row.deliveries.isNotEmpty) ...[
-                          const Divider(height: 14),
-                          ...row.deliveries.map((d) {
-                            final dWhen =
-                                _formatShortDateTime(d.sentAt ?? d.eventAt);
-                            final (dLbl, dClr) = switch (d.status) {
-                              'sent' => ('Отправлено', successClr),
-                              'greeting_sent' => ('Приветствие', infoClr),
-                              'opted_in' => ('Подтвердил', _kWaGreen),
-                              'wrong_address_reply' => (
-                                  'Извинение (не собств.)',
-                                  AppTheme.orange(context)
+                            const SizedBox(height: 6),
+                            if (row.monthStatus == 'not_sent')
+                              Text(
+                                'В этом месяце рассылки этому абоненту не отправлялись',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: warningClr,
                                 ),
-                              'tenant_reply' => (
-                                  'Запрос номера собств.',
-                                  AppTheme.orange(context)
-                                ),
-                              'failed' => ('Ошибка', AppTheme.red(context)),
-                              'unsubscribed' => (
-                                  'Отписался',
-                                  AppTheme.red(context)
-                                ),
-                              'skipped' || 'cancelled' => (
-                                  'Пропущено',
-                                  Colors.grey
-                                ),
-                              _ => ('В очереди', AppTheme.orange(context)),
-                            };
-                            return InkWell(
-                              onTap: () => showModalBottomSheet(
-                                context: context,
-                                isScrollControlled: true,
-                                backgroundColor: Colors.transparent,
-                                builder: (_) => _WhatsappCampaignDetailSheet(
-                                  ref: ref,
-                                  campaignId: d.campaignId,
-                                  initialTitle: d.campaignTitle,
-                                ),
-                              ),
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 4),
-                                child: Row(
+                              )
+                            else ...[
+                              if (compactCard && historyToggle != null)
+                                Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                   children: [
-                                    IosStatusPill(label: dLbl, color: dClr),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            '${d.campaignTitle}${dWhen.isNotEmpty ? ' · $dWhen' : ''}',
-                                            style: const TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                            maxLines: 1,
+                                    Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 1.5,
+                                          ),
+                                          child: Icon(
+                                            Icons.schedule_rounded,
+                                            size: 13.5,
+                                            color: statusClr,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Expanded(
+                                          child: Text(
+                                            lastSummary,
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  fontSize: 12,
+                                                  height: 1.3,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: cs.onSurface,
+                                                ),
+                                            maxLines: 2,
+                                            softWrap: true,
                                             overflow: TextOverflow.ellipsis,
                                           ),
-                                          if (d.errorMessage != null &&
-                                              d.errorMessage!.isNotEmpty)
-                                            Text(
-                                              d.errorMessage!,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                color: AppTheme.red(context),
-                                              ),
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                        ],
-                                      ),
+                                        ),
+                                      ],
                                     ),
-                                    Icon(
-                                      Icons.open_in_new_rounded,
-                                      size: 14,
-                                      color: cs.onSurface.withAlpha(130),
+                                    const SizedBox(height: 5),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: historyToggle,
                                     ),
                                   ],
+                                )
+                              else
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.schedule_rounded,
+                                      size: 13.5,
+                                      color: statusClr,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Expanded(
+                                      child: Text(
+                                        lastSummary,
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: cs.onSurface,
+                                            ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    if (historyToggle != null) ...[
+                                      const SizedBox(width: 12),
+                                      historyToggle,
+                                    ],
+                                  ],
+                                ),
+                              if (row.lastError != null &&
+                                  row.lastError!.isNotEmpty &&
+                                  row.monthStatus != 'sent') ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  row.lastError!,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: dangerClr,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ],
+                            if (expanded && row.deliveries.isNotEmpty) ...[
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
+                                child: Divider(
+                                  height: 1,
+                                  thickness: 0.75,
+                                  color: dividerColor,
                                 ),
                               ),
-                            );
-                          }),
-                        ],
-                      ],
+                              for (var i = 0; i < row.deliveries.length; i++)
+                                Builder(
+                                  builder: (context) {
+                                    final d = row.deliveries[i];
+                                    final dWhen = _formatShortDateTime(
+                                      d.sentAt ?? d.eventAt,
+                                    );
+                                    final (dLbl, dClr) = switch (d.status) {
+                                      'sent' => ('Отправлено', successClr),
+                                      'greeting_sent' => (
+                                        'Приветствие',
+                                        infoClr,
+                                      ),
+                                      'opted_in' => ('Подтвердил', optedInClr),
+                                      'wrong_address_reply' => (
+                                        'Извинение (не собств.)',
+                                        warningClr,
+                                      ),
+                                      'tenant_reply' => (
+                                        'Запрос номера собств.',
+                                        warningClr,
+                                      ),
+                                      'failed' => ('Ошибка', dangerClr),
+                                      'unsubscribed' => (
+                                        'Отписался',
+                                        dangerClr,
+                                      ),
+                                      'skipped' || 'cancelled' => (
+                                        'Пропущено',
+                                        secondaryText,
+                                      ),
+                                      _ => ('В очереди', warningClr),
+                                    };
+                                    final openIcon = Icon(
+                                      Icons.open_in_new_rounded,
+                                      size: 16,
+                                      color: actionBlue,
+                                      semanticLabel: 'Открыть кампанию',
+                                    );
+                                    return Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (i > 0)
+                                          Divider(
+                                            height: 1,
+                                            thickness: 0.6,
+                                            color: dividerColor,
+                                          ),
+                                        InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          onTap: () => showModalBottomSheet(
+                                            context: context,
+                                            isScrollControlled: true,
+                                            backgroundColor: Colors.transparent,
+                                            builder: (_) =>
+                                                _WhatsappCampaignDetailSheet(
+                                                  ref: ref,
+                                                  campaignId: d.campaignId,
+                                                  initialTitle: d.campaignTitle,
+                                                ),
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 7,
+                                            ),
+                                            child: compactCard
+                                                ? Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Row(
+                                                        children: [
+                                                          IosStatusPill(
+                                                            label: dLbl,
+                                                            color: dClr,
+                                                          ),
+                                                          if (dWhen
+                                                              .isNotEmpty) ...[
+                                                            const SizedBox(
+                                                              width: 8,
+                                                            ),
+                                                            Expanded(
+                                                              child: Text(
+                                                                dWhen,
+                                                                style: theme
+                                                                    .textTheme
+                                                                    .bodySmall
+                                                                    ?.copyWith(
+                                                                      fontSize:
+                                                                          12,
+                                                                      fontWeight:
+                                                                          FontWeight
+                                                                              .w600,
+                                                                      fontFeatures: const [
+                                                                        FontFeature.tabularFigures(),
+                                                                      ],
+                                                                      color:
+                                                                          secondaryText,
+                                                                    ),
+                                                                maxLines: 1,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
+                                                              ),
+                                                            ),
+                                                          ] else
+                                                            const Spacer(),
+                                                          const SizedBox(
+                                                            width: 6,
+                                                          ),
+                                                          openIcon,
+                                                        ],
+                                                      ),
+                                                      const SizedBox(height: 5),
+                                                      Text(
+                                                        d.campaignTitle,
+                                                        softWrap: true,
+                                                        style: theme
+                                                            .textTheme
+                                                            .bodySmall
+                                                            ?.copyWith(
+                                                              fontSize: 12.5,
+                                                              height: 1.32,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w600,
+                                                              color:
+                                                                  cs.onSurface,
+                                                            ),
+                                                      ),
+                                                      if (d.errorMessage !=
+                                                              null &&
+                                                          d.errorMessage!
+                                                              .isNotEmpty) ...[
+                                                        const SizedBox(
+                                                          height: 3,
+                                                        ),
+                                                        Text(
+                                                          d.errorMessage!,
+                                                          style: TextStyle(
+                                                            fontSize: 11.5,
+                                                            color: dangerClr,
+                                                          ),
+                                                          maxLines: 2,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  )
+                                                : Row(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .center,
+                                                    children: [
+                                                      IosStatusPill(
+                                                        label: dLbl,
+                                                        color: dClr,
+                                                      ),
+                                                      const SizedBox(width: 8),
+                                                      Expanded(
+                                                        child: Column(
+                                                          crossAxisAlignment:
+                                                              CrossAxisAlignment
+                                                                  .start,
+                                                          children: [
+                                                            Text(
+                                                              d.campaignTitle,
+                                                              softWrap: true,
+                                                              style: theme
+                                                                  .textTheme
+                                                                  .bodySmall
+                                                                  ?.copyWith(
+                                                                    fontSize:
+                                                                        12,
+                                                                    height:
+                                                                        1.3,
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .w600,
+                                                                    color: cs
+                                                                        .onSurface,
+                                                                  ),
+                                                            ),
+                                                            if (d.errorMessage !=
+                                                                    null &&
+                                                                d.errorMessage!
+                                                                    .isNotEmpty)
+                                                              Text(
+                                                                d.errorMessage!,
+                                                                style:
+                                                                    TextStyle(
+                                                                      fontSize:
+                                                                          11.5,
+                                                                      color:
+                                                                          dangerClr,
+                                                                    ),
+                                                                maxLines: 2,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
+                                                              ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                      if (dWhen.isNotEmpty) ...[
+                                                        const SizedBox(
+                                                          width: 8,
+                                                        ),
+                                                        Text(
+                                                          dWhen,
+                                                          style: theme
+                                                              .textTheme
+                                                              .bodySmall
+                                                              ?.copyWith(
+                                                                fontSize: 12,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                                fontFeatures: const [
+                                                                  FontFeature.tabularFigures(),
+                                                                ],
+                                                                color:
+                                                                    secondaryText,
+                                                              ),
+                                                        ),
+                                                      ],
+                                                      const SizedBox(width: 8),
+                                                      openIcon,
+                                                    ],
+                                                  ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
         ),
       ),
@@ -8927,332 +9274,672 @@ class _WhatsappCampaignDetailSheetState
     }
   }
 
+  String _keepNumberSignTogether(String text) =>
+      text.replaceAllMapped(RegExp(r'№\s+'), (_) => '№\u00A0');
+
+  (String, Color) _recipientStatusPresentation(
+    BuildContext context,
+    String status,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return switch (status) {
+      'sent' => (
+          'Отправлено',
+          isDark ? const Color(0xFF34D399) : const Color(0xFF0E6F63),
+        ),
+      'greeting_sent' => (
+          'Ждёт ответ',
+          isDark ? const Color(0xFF60A5FA) : const Color(0xFF005FCC),
+        ),
+      'opted_in' => (
+          'Подтвердил',
+          isDark ? const Color(0xFF4ADE80) : const Color(0xFF157347),
+        ),
+      'wrong_address_reply' => (
+          'Извинение (не собств.)',
+          isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700),
+        ),
+      'tenant_reply' => (
+          'Запрос номера собств.',
+          isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700),
+        ),
+      'sending' => (
+          'Отправляется...',
+          isDark ? const Color(0xFF60A5FA) : const Color(0xFF005FCC),
+        ),
+      'unsubscribed' => (
+          'Отписался',
+          isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700),
+        ),
+      'failed' => (
+          'Ошибка',
+          isDark ? const Color(0xFFFF8A80) : const Color(0xFFB71C1C),
+        ),
+      'cancelled' => (
+          'Отменено',
+          isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4B5565),
+        ),
+      'skipped' => (
+          'Пропущено',
+          isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4B5565),
+        ),
+      _ => (
+          'В очереди',
+          isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700),
+        ),
+    };
+  }
+
+  Widget _buildRecipientPhone(
+    String phone,
+    TextStyle phoneStyle,
+    Color iconColor,
+  ) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.phone_outlined, size: 13.5, color: iconColor),
+        const SizedBox(width: 4),
+        Flexible(child: Text(phone, style: phoneStyle)),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final detail = _detail;
     final camp = detail?.campaign;
+
+    final secondaryTextColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+    final errorTextColor =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB71C1C);
+    final errorBgColor =
+        isDark ? const Color(0xFF361D22) : const Color(0xFFFEF2F2);
+    final errorBorderColor =
+        isDark ? const Color(0xFFFF8A80).withAlpha(90) : const Color(0xFFFCA5A5);
+
+    final baseTitleStyle =
+        (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
+      fontWeight: FontWeight.w700,
+      height: 1.24,
+      color: cs.onSurface,
+    );
+    final chipBaseStyle =
+        (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+    );
+    final selectedChipBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final selectedChipFg =
+        isDark ? const Color(0xFFE0F2FE) : const Color(0xFF0B3D91);
+    final selectedChipBorder = isDark
+        ? const Color(0xFF60A5FA).withAlpha(160)
+        : const Color(0xFF3B82F6).withAlpha(150);
+    final unselectedChipBg =
+        isDark ? const Color(0xFF1C2331) : cs.surface;
+    final unselectedChipFg =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final unselectedChipBorder =
+        cs.outline.withAlpha(isDark ? 120 : 105);
+
+    final recipientTitleStyle =
+        (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+      fontWeight: FontWeight.w700,
+      fontSize: 13.5,
+      height: 1.28,
+      color: cs.onSurface,
+    );
+    final recipientPhoneStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontWeight: FontWeight.w600,
+      fontSize: 12.5,
+      height: 1.28,
+      color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937),
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final recipientMetaStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12.5,
+      height: 1.32,
+      color: secondaryTextColor,
+    );
+    final recipientErrorStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w500,
+      height: 1.32,
+      color: errorTextColor,
+    );
+    final headerBtnStyle = IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+    );
 
     return DraggableScrollableSheet(
       initialChildSize: 0.82,
       maxChildSize: 0.95,
       minChildSize: 0.5,
       expand: false,
-      builder: (ctx, scrollCtrl) => Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 12, 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        camp?.title ?? widget.initialTitle,
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: _load,
-                      icon: const Icon(Icons.refresh_rounded),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              if (camp != null) ...[
-                if (camp.isPaused &&
-                    camp.pauseReason != null &&
-                    camp.pauseReason!.isNotEmpty)
+      builder: (ctx, scrollCtrl) => LayoutBuilder(
+        builder: (layoutCtx, constraints) {
+          final sheetWidth = constraints.maxWidth;
+          final isCompact = sheetWidth < 460;
+          final titleStyle = baseTitleStyle.copyWith(
+            fontSize: isCompact ? 15.5 : 17,
+          );
+          final maxPillWidth =
+              ((sheetWidth - 56) * 0.48).clamp(96.0, 220.0);
+
+          return Container(
+            decoration: BoxDecoration(
+              color: theme.scaffoldBackgroundColor,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(26)),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: AppTheme.red(context).withAlpha(20),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: AppTheme.red(context).withAlpha(90),
-                        ),
-                      ),
-                      child: Text(
-                        camp.pauseReason!,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AppTheme.red(context),
-                        ),
-                      ),
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      isCompact ? 10 : 12,
+                      8,
+                      6,
                     ),
-                  ),
-                if (camp.isActive || camp.isPaused)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (camp.isActive)
-                          OutlinedButton.icon(
-                            onPressed: _acting
-                                ? null
-                                : () => _runAction(
-                                      () => widget.ref
-                                          .read(whatsappBroadcastServiceProvider)
-                                          .pauseCampaign(camp.id),
-                                    ),
-                            icon: const Icon(Icons.pause_rounded, size: 17),
-                            label: const Text('Пауза'),
-                          ),
-                        if (camp.isPaused)
-                          FilledButton.tonalIcon(
-                            onPressed: _acting
-                                ? null
-                                : () => _runAction(
-                                      () => widget.ref
-                                          .read(whatsappBroadcastServiceProvider)
-                                          .resumeCampaign(camp.id),
-                                    ),
-                            icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                            label: const Text('Продолжить'),
-                          ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          onPressed: _acting
-                              ? null
-                              : () => _runAction(
-                                    () => widget.ref
-                                        .read(whatsappBroadcastServiceProvider)
-                                        .cancelCampaign(camp.id),
-                                  ),
-                          icon: const Icon(Icons.stop_circle_outlined, size: 17),
-                          label: const Text('Остановить'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppTheme.red(context),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: IosSegmentedControl<String>(
-                  segments: {
-                    'recipients':
-                        'Получатели${detail != null ? ' (${detail.recipientsTotal})' : ''}',
-                    'events':
-                        'События${detail != null ? ' (${detail.events.length})' : ''}',
-                  },
-                  selected: _detailTab,
-                  onChanged: (v) => setState(() => _detailTab = v),
-                ),
-              ),
-              if (_detailTab == 'recipients') ...[
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final (code, lbl) in const [
-                          (null, 'Все'),
-                          ('queued', 'В очереди'),
-                          ('greeting_sent', 'Ждут ответ'),
-                          ('opted_in', 'Подтвердили'),
-                          ('sent', 'Отправлено'),
-                          ('unsubscribed', 'Отписались'),
-                          ('failed', 'Ошибки'),
-                          ('skipped', 'Пропущено'),
-                        ])
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ChoiceChip(
-                              label: Text(
-                                lbl,
-                                style: const TextStyle(fontSize: 12),
+                        Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(top: isCompact ? 5 : 6),
+                            child: Text(
+                              _keepNumberSignTogether(
+                                camp?.title ?? widget.initialTitle,
                               ),
-                              selected: _statusFilter == code,
-                              onSelected: (_) {
-                                setState(() => _statusFilter = code);
-                                _load();
-                              },
+                              style: titleStyle,
                             ),
                           ),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          onPressed: _load,
+                          tooltip: 'Обновить',
+                          style: headerBtnStyle,
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 40,
+                          ),
+                          icon: const Icon(Icons.refresh_rounded),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          tooltip: 'Закрыть',
+                          style: headerBtnStyle,
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 40,
+                          ),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
                       ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 8),
-              ],
-              Expanded(
-                child: _loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _detailTab == 'events'
-                        ? (detail == null || detail.events.isEmpty)
-                            ? const Center(child: Text('Событий пока нет'))
-                            : ListView.separated(
-                                controller: scrollCtrl,
-                                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                                itemCount: detail.events.length,
-                                separatorBuilder: (_, _) =>
-                                    const SizedBox(height: 8),
-                                itemBuilder: (_, idx) {
-                                  final ev = detail.events[idx];
-                                  final evColor = switch (ev.eventType) {
-                                    'circuit_breaker' ||
-                                    'send_error' ||
-                                    'stuck_sending_failed' =>
-                                      AppTheme.red(context),
-                                    'incoming_stop' || 'paused' =>
-                                      AppTheme.orange(context),
-                                    'incoming_opt_in' ||
-                                    'main_sent' ||
-                                    'completed' =>
-                                      _kWaDarkGreen,
-                                    _ => AppTheme.accent(context),
-                                  };
-                                  return IosGlassCard(
-                                    padding: const EdgeInsets.all(11),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            IosStatusPill(
-                                              label: ev.eventType,
-                                              color: evColor,
-                                            ),
-                                            const Spacer(),
-                                            if (ev.createdAt != null)
-                                              Text(
-                                                () {
-                                                  final dt = DateTime.tryParse(
-                                                    ev.createdAt!,
-                                                  )?.toLocal();
-                                                  if (dt == null) {
-                                                    return ev.createdAt!;
-                                                  }
-                                                  String two(int n) =>
-                                                      n.toString().padLeft(2, '0');
-                                                  return '${two(dt.day)}.${two(dt.month)} ${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
-                                                }(),
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  color: cs.onSurface
-                                                      .withAlpha(135),
-                                                ),
-                                              ),
-                                          ],
+                  if (camp != null) ...[
+                    if (camp.isPaused &&
+                        camp.pauseReason != null &&
+                        camp.pauseReason!.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.red(context).withAlpha(20),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: AppTheme.red(context).withAlpha(90),
+                            ),
+                          ),
+                          child: Text(
+                            camp.pauseReason!,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.red(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (camp.isActive || camp.isPaused)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: Row(
+                          children: [
+                            if (camp.isActive)
+                              OutlinedButton.icon(
+                                onPressed: _acting
+                                    ? null
+                                    : () => _runAction(
+                                          () => widget.ref
+                                              .read(
+                                                whatsappBroadcastServiceProvider,
+                                              )
+                                              .pauseCampaign(camp.id),
                                         ),
-                                        const SizedBox(height: 6),
-                                        Text(
-                                          ev.message,
-                                          style: const TextStyle(fontSize: 12.5),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              )
-                        : (detail == null || detail.recipients.isEmpty)
-                            ? const Center(child: Text('Записей нет'))
-                            : ListView.separated(
-                                controller: scrollCtrl,
-                                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                                itemCount: detail.recipients.length,
-                                separatorBuilder: (_, _) =>
-                                    const SizedBox(height: 8),
-                                itemBuilder: (_, idx) {
-                                  final r = detail.recipients[idx];
-                                  final (lbl, clr) = switch (r.status) {
-                                    'sent' => ('Отправлено', _kWaDarkGreen),
-                                    'greeting_sent' => (
-                                        'Ждёт ответ',
-                                        AppTheme.accent(context)
-                                      ),
-                                    'opted_in' => ('Подтвердил', _kWaGreen),
-                                    'wrong_address_reply' => (
-                                        'Извинение (не собств.)',
-                                        AppTheme.orange(context)
-                                      ),
-                                    'tenant_reply' => (
-                                        'Запрос номера собств.',
-                                        AppTheme.orange(context)
-                                      ),
-                                    'sending' => (
-                                        'Отправляется...',
-                                        AppTheme.accent(context)
-                                      ),
-                                    'unsubscribed' => (
-                                        'Отписался',
-                                        AppTheme.orange(context)
-                                      ),
-                                    'failed' => ('Ошибка', AppTheme.red(context)),
-                                    'cancelled' => ('Отменено', Colors.grey),
-                                    'skipped' => ('Пропущено', Colors.grey),
-                                    _ => ('В очереди', AppTheme.orange(context)),
-                                  };
-                                  return IosGlassCard(
-                                    padding: const EdgeInsets.all(12),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                '${r.fio ?? 'Абонент'} · ${r.phoneDisplay ?? r.phone}',
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.w700,
-                                                  fontSize: 13.5,
-                                                ),
-                                              ),
-                                            ),
-                                            IosStatusPill(label: lbl, color: clr),
-                                          ],
-                                        ),
-                                        if (r.address != null &&
-                                            r.address!.isNotEmpty)
-                                          Text(
-                                            'Л/С ${r.accountNumber ?? '—'} · ${r.address}',
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color: cs.onSurface.withAlpha(155),
-                                            ),
-                                          ),
-                                        if (r.errorMessage != null &&
-                                            r.errorMessage!.isNotEmpty) ...[
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            r.errorMessage!,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color: AppTheme.red(context),
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  );
-                                },
+                                icon:
+                                    const Icon(Icons.pause_rounded, size: 17),
+                                label: const Text('Пауза'),
                               ),
+                            if (camp.isPaused)
+                              FilledButton.tonalIcon(
+                                onPressed: _acting
+                                    ? null
+                                    : () => _runAction(
+                                          () => widget.ref
+                                              .read(
+                                                whatsappBroadcastServiceProvider,
+                                              )
+                                              .resumeCampaign(camp.id),
+                                        ),
+                                icon: const Icon(
+                                  Icons.play_arrow_rounded,
+                                  size: 17,
+                                ),
+                                label: const Text('Продолжить'),
+                              ),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: _acting
+                                  ? null
+                                  : () => _runAction(
+                                        () => widget.ref
+                                            .read(
+                                              whatsappBroadcastServiceProvider,
+                                            )
+                                            .cancelCampaign(camp.id),
+                                      ),
+                              icon: const Icon(
+                                Icons.stop_circle_outlined,
+                                size: 17,
+                              ),
+                              label: const Text('Остановить'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppTheme.red(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: IosSegmentedControl<String>(
+                      segments: {
+                        'recipients':
+                            'Получатели${detail != null ? ' (${detail.recipientsTotal})' : ''}',
+                        'events':
+                            'События${detail != null ? ' (${detail.events.length})' : ''}',
+                      },
+                      selected: _detailTab,
+                      unselectedTextColor: secondaryTextColor,
+                      onChanged: (v) => setState(() => _detailTab = v),
+                    ),
+                  ),
+                  Expanded(
+                    child: _detailTab == 'events'
+                        ? (_loading
+                            ? const Center(child: CircularProgressIndicator())
+                            : (detail == null || detail.events.isEmpty)
+                                ? const Center(child: Text('Событий пока нет'))
+                                : ListView.separated(
+                                    controller: scrollCtrl,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      4,
+                                      16,
+                                      24,
+                                    ),
+                                    itemCount: detail.events.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(height: 8),
+                                    itemBuilder: (_, idx) {
+                                      final ev = detail.events[idx];
+                                      final evColor = switch (ev.eventType) {
+                                        'circuit_breaker' ||
+                                        'send_error' ||
+                                        'stuck_sending_failed' =>
+                                          AppTheme.red(context),
+                                        'incoming_stop' || 'paused' =>
+                                          AppTheme.orange(context),
+                                        'incoming_opt_in' ||
+                                        'main_sent' ||
+                                        'completed' =>
+                                          _kWaDarkGreen,
+                                        _ => AppTheme.accent(context),
+                                      };
+                                      return IosGlassCard(
+                                        padding: const EdgeInsets.all(11),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                IosStatusPill(
+                                                  label: ev.eventType,
+                                                  color: evColor,
+                                                ),
+                                                const Spacer(),
+                                                if (ev.createdAt != null)
+                                                  Text(
+                                                    () {
+                                                      final dt =
+                                                          DateTime.tryParse(
+                                                        ev.createdAt!,
+                                                      )?.toLocal();
+                                                      if (dt == null) {
+                                                        return ev.createdAt!;
+                                                      }
+                                                      String two(int n) => n
+                                                          .toString()
+                                                          .padLeft(2, '0');
+                                                      return '${two(dt.day)}.${two(dt.month)} ${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+                                                    }(),
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color: cs.onSurface
+                                                          .withAlpha(135),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              ev.message,
+                                              style: const TextStyle(
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ))
+                        : Scrollbar(
+                            controller: scrollCtrl,
+                            child: CustomScrollView(
+                              controller: scrollCtrl,
+                              slivers: [
+                                SliverPadding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    0,
+                                    16,
+                                    8,
+                                  ),
+                                  sliver: SliverToBoxAdapter(
+                                    child: Wrap(
+                                      spacing: 6,
+                                      runSpacing: 5,
+                                      children: [
+                                        for (final (code, lbl) in const [
+                                          (null, 'Все'),
+                                          ('queued', 'В очереди'),
+                                          ('greeting_sent', 'Ждут ответ'),
+                                          ('opted_in', 'Подтвердили'),
+                                          ('sent', 'Отправлено'),
+                                          ('unsubscribed', 'Отписались'),
+                                          ('failed', 'Ошибки'),
+                                          ('skipped', 'Пропущено'),
+                                        ])
+                                          ChoiceChip(
+                                            label: Text(
+                                              lbl,
+                                              style: chipBaseStyle.copyWith(
+                                                color: _statusFilter == code
+                                                    ? selectedChipFg
+                                                    : unselectedChipFg,
+                                                fontWeight:
+                                                    _statusFilter == code
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w500,
+                                              ),
+                                            ),
+                                            selected: _statusFilter == code,
+                                            selectedColor: selectedChipBg,
+                                            backgroundColor: unselectedChipBg,
+                                            checkmarkColor: selectedChipFg,
+                                            visualDensity:
+                                                const VisualDensity(
+                                              horizontal: -2,
+                                              vertical: -2,
+                                            ),
+                                            materialTapTargetSize:
+                                                MaterialTapTargetSize
+                                                    .shrinkWrap,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 3,
+                                            ),
+                                            labelPadding:
+                                                const EdgeInsets.symmetric(
+                                              horizontal: 4,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(18),
+                                            ),
+                                            side: BorderSide(
+                                              color: _statusFilter == code
+                                                  ? selectedChipBorder
+                                                  : unselectedChipBorder,
+                                            ),
+                                            onSelected: (_) {
+                                              setState(
+                                                () => _statusFilter = code,
+                                              );
+                                              _load();
+                                            },
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                if (_loading)
+                                  const SliverFillRemaining(
+                                    hasScrollBody: false,
+                                    child: Center(
+                                      child: CircularProgressIndicator(),
+                                    ),
+                                  )
+                                else if (detail == null ||
+                                    detail.recipients.isEmpty)
+                                  const SliverFillRemaining(
+                                    hasScrollBody: false,
+                                    child: Center(child: Text('Записей нет')),
+                                  )
+                                else
+                                  SliverPadding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      0,
+                                      16,
+                                      24,
+                                    ),
+                                    sliver: SliverList.separated(
+                                      itemCount: detail.recipients.length,
+                                      separatorBuilder: (_, _) =>
+                                          const SizedBox(height: 8),
+                                      itemBuilder: (_, idx) {
+                                        final r = detail.recipients[idx];
+                                        final (lbl, clr) =
+                                            _recipientStatusPresentation(
+                                          context,
+                                          r.status,
+                                        );
+                                        final fioText =
+                                            _keepNumberSignTogether(
+                                          r.fio ?? 'Абонент',
+                                        );
+                                        final rawPhone =
+                                            (r.phoneDisplay ?? r.phone).trim();
+                                        return IosGlassCard(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Expanded(
+                                                    child: isCompact
+                                                        ? Text(
+                                                            fioText,
+                                                            style:
+                                                                recipientTitleStyle,
+                                                          )
+                                                        : Wrap(
+                                                            spacing: 12,
+                                                            runSpacing: 4,
+                                                            crossAxisAlignment:
+                                                                WrapCrossAlignment
+                                                                    .center,
+                                                            children: [
+                                                              Text(
+                                                                fioText,
+                                                                style:
+                                                                    recipientTitleStyle,
+                                                              ),
+                                                              if (rawPhone
+                                                                  .isNotEmpty)
+                                                                _buildRecipientPhone(
+                                                                  rawPhone,
+                                                                  recipientPhoneStyle,
+                                                                  secondaryTextColor,
+                                                                ),
+                                                            ],
+                                                          ),
+                                                  ),
+                                                  SizedBox(
+                                                    width: isCompact ? 10 : 12,
+                                                  ),
+                                                  ConstrainedBox(
+                                                    constraints: BoxConstraints(
+                                                      maxWidth: maxPillWidth,
+                                                    ),
+                                                    child: IosStatusPill(
+                                                      label: lbl,
+                                                      color: clr,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              if (isCompact &&
+                                                  rawPhone.isNotEmpty) ...[
+                                                const SizedBox(height: 4),
+                                                _buildRecipientPhone(
+                                                  rawPhone,
+                                                  recipientPhoneStyle,
+                                                  secondaryTextColor,
+                                                ),
+                                              ],
+                                              if (r.address != null &&
+                                                  r.address!.isNotEmpty) ...[
+                                                const SizedBox(height: 4),
+                                                Wrap(
+                                                  spacing: 12,
+                                                  runSpacing: 2,
+                                                  children: [
+                                                    Text(
+                                                      'Л/С ${r.accountNumber ?? '—'}',
+                                                      style: recipientMetaStyle
+                                                          .copyWith(
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    Text(
+                                                      _keepNumberSignTogether(
+                                                        r.address!,
+                                                      ),
+                                                      style: recipientMetaStyle,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
+                                              if (r.errorMessage != null &&
+                                                  r.errorMessage!
+                                                      .isNotEmpty) ...[
+                                                const SizedBox(height: 6),
+                                                Container(
+                                                  width: double.infinity,
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 9,
+                                                    vertical: 6,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: errorBgColor,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      8,
+                                                    ),
+                                                    border: Border.all(
+                                                      color: errorBorderColor,
+                                                      width: 0.7,
+                                                    ),
+                                                  ),
+                                                  child: Row(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Padding(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .only(top: 1.5),
+                                                        child: Icon(
+                                                          Icons
+                                                              .error_outline_rounded,
+                                                          size: 14,
+                                                          color: errorTextColor,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 6),
+                                                      Expanded(
+                                                        child: Text(
+                                                          r.errorMessage!,
+                                                          style:
+                                                              recipientErrorStyle,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
