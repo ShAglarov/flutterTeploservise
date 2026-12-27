@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'dart:developer' as dev;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/offline_identity.dart';
 import '../repositories/sync_repository.dart';
 import '../models/api_models.dart';
 import '../models/incident_models.dart';
@@ -1760,10 +1761,10 @@ class DataSyncService {
         _fireRefreshIfNotBatch();
 
         if (actionType == 'create' && !comment.isSystemMessage) {
-          final myId = _ref.read(currentUserIdProvider);
-          final isFromResident = comment.residentId != null;
-          final isFromOtherStaff = comment.userId != null && (myId == null || comment.userId != myId);
-          if (isFromResident || isFromOtherStaff) {
+          // При восстановлении сессии WS может опередить загрузку /users/me.
+          final myId = _ref.read(offlineIdentityProvider).user ?? _ref.read(currentUserIdProvider);
+          final isFromOtherStaff = myId != null && comment.userId != null && comment.userId != myId;
+          if (isFromOtherStaff || comment.residentId != null || comment.isWhatsappComment) {
             _ref.read(unreadCountsProvider.notifier).handleIncomingComment(comment.incidentId);
           }
         }
