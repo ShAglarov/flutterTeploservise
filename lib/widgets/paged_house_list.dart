@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../management_registry/map_registry.dart';
 import '../models/location_models.dart';
 import '../services/location_service.dart';
 import '../utils/realtime_screen_mixin.dart';
+import 'map_house_rows.dart';
 
 /// Used in place of building every house in a large boiler/organisation.
 /// The loading row only mounts when the user reaches the end of a page.
@@ -15,6 +17,8 @@ class PagedHouseList extends ConsumerStatefulWidget {
   final HouseBuildingKind? houseKind;
   final bool assignedOnly;
   final Widget Function(BuildContext, SavedLocationResponse) itemBuilder;
+  final RegistryMapSnapshot? registry;
+  final bool Function(int id)? hasIncident;
 
   const PagedHouseList({
     super.key,
@@ -23,6 +27,8 @@ class PagedHouseList extends ConsumerStatefulWidget {
     required this.itemBuilder,
     this.houseKind,
     this.assignedOnly = false,
+    this.registry,
+    this.hasIncident,
   });
 
   @override
@@ -119,11 +125,18 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   @override
   Widget build(BuildContext context) {
     ref.listen(locationServiceProvider, (_, _) => setState(_reset));
+    // Keep every raw row for skip, afterId and repeated-page checks.
+    final visible = MapHouseRows(_houses, widget.registry);
     return SliverList.builder(
-      itemCount: _houses.length + (_hasMore || _houses.isEmpty ? 1 : 0),
+      itemCount: visible.length + (_hasMore || _houses.isEmpty ? 1 : 0),
       itemBuilder: (context, index) {
-        if (index < _houses.length) {
-          return widget.itemBuilder(context, _houses[index]);
+        if (index < visible.length) {
+          return visible.buildItem(
+            context,
+            index,
+            widget.itemBuilder,
+            hasIncident: widget.hasIncident,
+          );
         }
         if (_error) {
           return Center(

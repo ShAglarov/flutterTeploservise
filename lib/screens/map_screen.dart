@@ -34,6 +34,7 @@ import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../models/location_directory.dart';
+import '../widgets/map_house_rows.dart';
 import '../widgets/paged_house_list.dart';
 import '../widgets/address_directory_controls.dart';
 import '../widgets/address_directory_row.dart';
@@ -4787,7 +4788,8 @@ class MapScreenState extends ConsumerState<MapScreen>
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
     final bhLabel = formatMapBoilerRoofLabel(bh);
-    final label = 'Дома: ${bhLabel.isNotEmpty ? bhLabel : boilerHouseDisplayTitle(bh)} (${housesCount ?? '…'})';
+    final title = ref.watch(mapHasGisPairsProvider) ? 'Карточки домов' : 'Дома';
+    final label = '$title: ${bhLabel.isNotEmpty ? bhLabel : boilerHouseDisplayTitle(bh)} (${housesCount ?? '…'})';
 
     final pill = IosMapLiquidGlass(
       key: const ValueKey('map_boiler_houses_filter_banner'),
@@ -6763,7 +6765,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       final mapFilter = ref.watch(mapFilterProvider);
       final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
       final management = ref.watch(registryPointFilterProvider);
-      final snapshot = management.active ? ref.watch(registryMapProvider) : null;
+      final snapshot = ref.watch(registryMapProvider);
       final paged = rawData.directory != null && !management.active;
       _ensureIncidentIndexes(rawData);
       final incidentsByHouse = _activeIncidentsByHouseCache;
@@ -6832,6 +6834,8 @@ class MapScreenState extends ConsumerState<MapScreen>
             boilerHouseId: hasRso ? _selectedBoilerHouse?.id : null,
             houseKind: kind,
             query: query,
+            registry: snapshot,
+            hasIncident: incidentsByHouse.containsKey,
             itemBuilder: (context, loc) => Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: _buildLocationItem(
@@ -6941,21 +6945,24 @@ class MapScreenState extends ConsumerState<MapScreen>
         return slivers;
       }
 
+      final visible = MapHouseRows(displayedLocations, snapshot);
       slivers.add(
         _buildAdaptiveSliverGrid(
-          itemCount: displayedLocations.length,
+          itemCount: visible.length,
           columns: columns,
           hPad: hPad,
-          itemBuilder: (context, index) {
-            final loc = displayedLocations[index];
-            return _buildLocationItem(
+          itemBuilder: (context, index) => visible.buildItem(
+            context,
+            index,
+            (context, loc) => _buildLocationItem(
               context,
               loc,
               incidentsByHouse[loc.id] ?? const <IncidentResponse>[],
               isWide: isWide,
               query: query,
-            );
-          },
+            ),
+            hasIncident: incidentsByHouse.containsKey,
+          ),
         ),
       );
       return slivers;
@@ -7251,7 +7258,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                         ),
                       ),
                     IosStatusPill(
-                      label: 'Домов: $houseCount',
+                      label: _houseCountLabel(houseCount),
                       color: AppTheme.accent(context),
                       icon: Icons.home_rounded,
                     ),
@@ -7884,6 +7891,11 @@ class MapScreenState extends ConsumerState<MapScreen>
         (!_onlyHousesWithIncidents || data.locationIdsWithIncidents.contains(loc.id))).length;
   }
 
+  String _houseCountLabel(int? count) {
+    final unit = ref.watch(mapHasGisPairsProvider) ? 'Карточек' : 'Домов';
+    return '$unit: ${count ?? '…'}';
+  }
+
   Widget _buildFilterHeader(
     MapDataState data, {
     required double hPad,
@@ -7912,7 +7924,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         IosStatusPill(
-          label: 'Домов: ${houseCount ?? '…'}',
+          label: _houseCountLabel(houseCount),
           color: AppTheme.accent(context),
           icon: Icons.home_rounded,
         ),
