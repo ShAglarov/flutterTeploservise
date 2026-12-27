@@ -81,12 +81,7 @@ void main() {
       final messenger = t.binding.defaultBinaryMessenger;
       const paths = MethodChannel('plugins.flutter.io/path_provider');
       const share = MethodChannel('dev.fluttercommunity.plus/share');
-      final result = Completer<Map>();
       messenger.setMockMethodCallHandler(paths, (c) async => dir.path);
-      messenger.setMockMethodCallHandler(share, (c) async {
-        result.complete(c.arguments as Map);
-        return 'done';
-      });
       addTearDown(() {
         messenger.setMockMethodCallHandler(paths, null);
         messenger.setMockMethodCallHandler(share, null);
@@ -98,18 +93,20 @@ void main() {
       expect(find.text(download), findsOneWidget);
       await t.ensureVisible(find.text(download));
       await t.pumpAndSettle();
-      await t.tap(find.text(download));
-      // Flush real file I/O between frames without invoking a system share UI.
-      for (int i = 0; i < 100 && !result.isCompleted; i++) {
-        await t.pump(const Duration(milliseconds: 16));
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 3)),
-        );
-      }
+      // Запись XLSX и ответ канала «Поделиться» ждём в одной реальной очереди.
+      // Виртуальные кадры не завершают файловый ввод-вывод.
+      final file = await t.runAsync(() async {
+        final result = Completer<Map>();
+        messenger.setMockMethodCallHandler(share, (c) async {
+          result.complete(c.arguments as Map);
+          return 'done';
+        });
+        await t.tap(find.text(download));
+        return result.future.timeout(const Duration(seconds: 10));
+      });
+      expect(file, isNotNull);
       await t.pumpAndSettle();
-      expect(result.isCompleted, isTrue);
-      final file = await result.future;
-      expect(file['mimeTypes'], [RegistryService.xlsxType]);
+      expect(file!['mimeTypes'], [RegistryService.xlsxType]);
       final saved = File((file['paths'] as List).single as String);
       expect(saved.uri.pathSegments.last, 'registry_oms.xlsx');
       expect(saved.readAsBytesSync(), bytes);
