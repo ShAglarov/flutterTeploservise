@@ -28,7 +28,7 @@ class RegistryPointFilter {
 
   bool accepts(int id, RegistryMapSnapshot? map) {
     if (!active) return true;
-    final row = map?.byLocation[id];
+    final row = map?.displayAssignment(id);
     return row != null &&
         (company == null || company == row['company_id']) &&
         (basis == null || basis == row['basis']) &&
@@ -126,9 +126,11 @@ class _FilterDialogState extends ConsumerState<_FilterDialog> {
       discrepancies: discrepancies,
       gisUnconfirmed: gisUnconfirmed,
     );
-    final count = map.byLocation.keys
-        .where((id) => next.accepts(id, map))
-        .length;
+    final count = map.byLocation.keys.where((id) {
+      if (!next.accepts(id, map)) return false;
+      final primary = map.mergedHouses[id]?.primaryId;
+      return primary == null || primary == id || !next.accepts(primary, map);
+    }).length;
     return AlertDialog(
       scrollable: true,
       title: const Text('Управление домами'),

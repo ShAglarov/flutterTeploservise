@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../models/location_directory.dart';
 import '../../models/location_models.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/gis_dictionaries.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
 import '../property_note.dart';
@@ -10,6 +12,7 @@ import '../../utils/gis_registry.dart';
 /// Карточка «Информация о доме» в стиле iOS 27.2.1 Liquid Glass.
 class HouseInfoCard extends StatelessWidget {
   final SavedLocationResponse location;
+  final int? commissioningYear;
   final VoidCallback? onEdit;
   final bool showThermalServices;
   final Widget? management;
@@ -17,6 +20,7 @@ class HouseInfoCard extends StatelessWidget {
   const HouseInfoCard({
     super.key,
     required this.location,
+    this.commissioningYear,
     this.onEdit,
     this.showThermalServices = true,
     this.management,
@@ -166,6 +170,13 @@ class HouseInfoCard extends StatelessWidget {
           label: 'Ввод в эксплуатацию',
           value: _formatIsoDate(commissioning),
         ),
+      if (commissioningYear != null && !commissioning.startsWith('$commissioningYear-'))
+        _HouseMetric(
+          icon: Icons.event_available_rounded,
+          iconColor: green,
+          label: 'Год ввода по ГИС ЖКХ',
+          value: commissioningYear.toString(),
+        ),
       if (stoveLabel != null)
         _HouseMetric(
           icon: Icons.local_fire_department_rounded,
@@ -196,10 +207,18 @@ class HouseInfoCard extends StatelessWidget {
         ),
     ];
 
+    final hasPoint = hasHouseCoordinates(location.latitude, location.longitude);
     final coordsDisplay =
         '${location.latitude.toStringAsFixed(6)}, ${location.longitude.toStringAsFixed(6)}';
     final coordsCopy =
         '${location.latitude.toStringAsFixed(7)}, ${location.longitude.toStringAsFixed(7)}';
+    final zone = location.gisTimezone?.trim();
+    final zoneName = gisTimezones.where((item) => item.id == zone).firstOrNull?.city;
+    final gisFields = [
+      (Icons.tag_rounded, 'ОКТМО', location.gisOktmo?.trim()),
+      (Icons.schedule_rounded, 'Часовой пояс', zoneName ?? zone),
+      (Icons.description_outlined, 'Статус обработки в ГИС ЖКХ', location.gisStatus?.trim()),
+    ];
 
     return BaseCard(
       padding: EdgeInsets.zero,
@@ -532,11 +551,12 @@ class HouseInfoCard extends StatelessWidget {
                         icon: Icons.navigation_rounded,
                         iconColor: red,
                         label: 'Координаты',
-                        value: coordsDisplay,
-                        isFilled: true,
-                        monospace: true,
-                        onTap: () =>
-                            _copy(context, coordsCopy, 'Скопировано'),
+                        value: hasPoint ? coordsDisplay : 'Не указаны',
+                        isFilled: hasPoint,
+                        monospace: hasPoint,
+                        onTap: hasPoint
+                            ? () => _copy(context, coordsCopy, 'Скопировано')
+                            : null,
                       ),
                       if (hasCadastral) ...[
                         Divider(
@@ -596,6 +616,24 @@ class HouseInfoCard extends StatelessWidget {
                             ? () => _copy(context, fiasAO, 'Скопировано')
                             : null,
                       ),
+                      for (final (icon, label, value) in gisFields)
+                        if (value != null && value.isNotEmpty) ...[
+                          Divider(
+                            height: 0.75,
+                            thickness: 0.75,
+                            indent: 38,
+                            endIndent: 12,
+                            color: glassBorder,
+                          ),
+                          _TechCopyRow(
+                            icon: icon,
+                            iconColor: accent,
+                            label: label,
+                            value: value,
+                            isFilled: true,
+                            onTap: () => _copy(context, value, 'Скопировано'),
+                          ),
+                        ],
                     ],
                   ),
                 ),

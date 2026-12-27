@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,7 +7,10 @@ import 'package:latlong2/latlong.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/heating_network_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/management_registry/map_registry.dart';
+import 'package:teploservice_flutter/models/location_directory.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/network_editor_controller.dart';
@@ -14,6 +18,31 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/utils/heating_network_geometry.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_detail_sheet.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
+import 'package:teploservice_flutter/widgets/merged_map_house.dart';
+
+class _HouseDirectory extends Fake implements LocationService {
+  _HouseDirectory(this.rows);
+  final List<SavedLocationResponse> rows;
+
+  @override
+  Future<List<SavedLocationResponse>> mapHousePage({
+    CancelToken? cancelToken,
+    HouseBuildingKind? houseKind,
+    required int? boilerHouseId,
+    bool assignedOnly = false,
+    required String query,
+    required int skip,
+    required int afterId,
+    required int limit,
+  }) async => rows.where((row) => row.boilerHouseId == boilerHouseId).toList();
+
+  @override
+  Future<Map<HouseBuildingKind, int>> houseKindCounts({
+    int? boilerHouseId,
+    bool assignedOnly = false,
+    bool unassignedOnly = false,
+  }) async => {HouseBuildingKind.mkd: rows.length};
+}
 
 class _StubMapData extends MapData {
   final MapDataState _fixedState;
@@ -171,6 +200,90 @@ void main() {
     connectedLocationIds: const {101},
     isLoading: false,
   );
+
+  for (final scenario in ['локальный список', 'страницы', 'только вторая запись']) {
+    final paged = scenario != 'локальный список';
+    final secondaryOnly = scenario == 'только вторая запись';
+    testWidgets('Котельная показывает одну строку и открывает исходную основную запись · $scenario', (t) async {
+      final houses = [
+        for (final row in sampleLocations)
+          SavedLocationResponse.fromJson({
+            ...row.toJson(),
+            'gis_house_kind': 'MKD',
+            'gis_unique_number': 'gis-${row.id}',
+          }),
+      ];
+      final main = houses.last, other = houses.first;
+      final data = sampleMapData.copyWith(
+        locations: paged ? const [] : houses,
+        directory: paged ? const LocationDirectory(6000, {12: 2}) : null,
+      );
+      final registry = RegistryMapSnapshot({
+        'revision': 0,
+        'date': '2026-12-27',
+        'items': [
+          for (final house in houses)
+            {
+              'location_id': house.id,
+              'gis': {'address': house.name},
+              'local_house_merge': {
+                'local_only': true,
+                'primary_id': main.id,
+                'other_id': other.id,
+                'primary_address': main.name,
+                'other_address': other.name,
+                'primary_number': main.gisUniqueNumber,
+                'other_number': other.gisUniqueNumber,
+                'values': {'residents_count': 180},
+              },
+            },
+        ],
+      });
+      SavedLocationResponse? opened;
+      await t.pumpWidget(ProviderScope(
+        overrides: [
+          registryMapProvider.overrideWithValue(registry),
+          locationServiceProvider.overrideWithValue(_HouseDirectory(secondaryOnly ? [other] : houses)),
+          if (secondaryOnly) mergedPrimaryProvider(main.id).overrideWith((_) async => main),
+          mapDataProvider.overrideWith(() => _StubMapData(data)),
+          boilerPhotosProvider(12).overrideWith((ref) => Stream.value(const <PhotoInfo>[])),
+          permissionStateProvider.overrideWith(() => _StubPermissionNotifier({})),
+        ],
+        child: MaterialApp(
+          home: _TwoStepTestHarness(
+            boilerHouse: sampleBoiler,
+            data: data,
+            onToggleFilter: () {},
+            onEditBoiler: (_) {},
+            onOpenNetworkEditor: (_) {},
+            onOpenHouse: (loc) => opened = loc,
+          ),
+        ),
+      ));
+      await t.tap(find.byKey(const ValueKey('test_bh_marker')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('boiler_house_mini_card_surface')));
+      await t.pumpAndSettle();
+      await t.scrollUntilVisible(
+        find.textContaining('Обслуживаемые дома'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text(main.name));
+      await t.pumpAndSettle();
+      expect(find.text(other.name), findsNothing);
+      expect(find.textContaining('ГИС № gis-101'), findsNothing);
+      expect(find.textContaining('ГИС № gis-102 • Жильцов: 180 • В графе сети'), findsOneWidget);
+      expect(find.text(paged ? 'Обслуживаемые дома' : 'Обслуживаемые дома (1)'), findsOneWidget);
+      expect(BoilerHouseMetrics.fromMapData(sampleBoiler, data).housesCount, 2);
+      await t.tap(find.text(main.name));
+      await t.pumpAndSettle();
+      expect(opened, same(main));
+      expect(opened!.residentsCount, 140);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   group('Двухшаговый UX котельной на карте', () {
     test('BoilerHouseMetrics: офлайн-метрики домов, инцидентов и теплосети', () {

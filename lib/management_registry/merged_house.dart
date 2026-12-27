@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show mapEquals;
 
+import '../models/location_directory.dart';
 import '../models/location_models.dart';
 import 'registry_service.dart';
 
@@ -32,8 +33,8 @@ class MergedHouse {
               card.gisUniqueNumber == otherNumber &&
               card.name == otherAddress));
 
-  // Deliberately excludes all relationship IDs, location identifiers, counts
-  // of accounts, metadata, geodata and management-company fields.
+  // A selected FIAS or cadastre is a display value only. Never override the
+  // row ID, GIS number, UUID, relationships, accounting or arbitrary metadata.
   static const _characteristics = {
     'floors',
     'rooms',
@@ -58,16 +59,52 @@ class MergedHouse {
     'gis_municipal_property',
     'gis_hostel_type',
     'gis_status',
+    'fias_house_guid',
+    'fias_ao_guid',
+    'cadastral_number',
+    'gis_oktmo',
+    'gis_timezone',
   };
+
+  /// Older decisions have no coordinate field. An explicit blank uses the
+  /// map's no-point sentinel. Never combine axes from different sources.
+  late final coordinates = _readCoordinates();
+
+  ({double latitude, double longitude})? _readCoordinates() {
+    if (!values.containsKey('coordinates')) return null;
+    final raw = values['coordinates'];
+    const blank = (latitude: 0.0, longitude: 0.0);
+    if (raw == null) return blank;
+    if (raw is! String || raw.length > 80) return null;
+    final parts = raw.split(',');
+    if (parts.length != 2) return null;
+    final lat = double.tryParse(parts.first.trim());
+    final lon = double.tryParse(parts.last.trim());
+    if (lat == null ||
+        lon == null ||
+        !lat.isFinite ||
+        !lon.isFinite ||
+        lat.abs() > 90 ||
+        lon.abs() > 180) {
+      return null;
+    }
+    if (!hasHouseCoordinates(lat, lon)) return blank;
+    return (latitude: lat, longitude: lon);
+  }
 
   /// A view for summaries and the details panel only, never for writes.
   SavedLocationResponse display(SavedLocationResponse primary) {
     if (primary.id != primaryId || !accepts(primary)) return primary;
     final json = primary.toJson();
     for (final entry in values.entries) {
-      if (_characteristics.contains(entry.key) && entry.value != null) {
+      // A present null is a deliberate choice to leave this field empty.
+      if (_characteristics.contains(entry.key)) {
         json[entry.key] = entry.value;
       }
+    }
+    if (coordinates case final point?) {
+      json['latitude'] = point.latitude;
+      json['longitude'] = point.longitude;
     }
     json['photos'] = primary.photos?.map((row) => row.toJson()).toList();
     json['accounts'] = primary.accounts?.map((row) => row.toJson()).toList();

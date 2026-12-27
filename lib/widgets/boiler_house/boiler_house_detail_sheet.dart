@@ -5,6 +5,10 @@
 /// список обслуживаемых домов и инцидентов, а также RBAC-защищённые действия.
 library;
 
+import '../../management_registry/map_registry.dart';
+import '../../management_registry/merged_house.dart';
+import '../map_house_rows.dart';
+import '../merged_map_house.dart';
 import '../paged_house_list.dart';
 import '../house_kind_filter.dart';
 import '../offline_photo_image.dart';
@@ -291,20 +295,43 @@ class _BoilerHouseDetailSheetState
         )
         .toList();
 
-    final byKind = _houseKind == null
+    final paged = mapData.directory != null;
+    final byKind = paged
+        ? const <SavedLocationResponse>[]
+        : _houseKind == null
         ? metrics.linkedHouses
         : metrics.linkedHouses.where((h) => resolveHouseBuildingKind(h) == _houseKind).toList();
-    final filteredHouses = _houseQuery.trim().isEmpty
+    final filteredHouses = paged || _houseQuery.trim().isEmpty
         ? byKind
         : AddressSearchQuery(_houseQuery).houses(byKind);
-    final displayedHouses = _showAllHouses
-        ? filteredHouses
-        : filteredHouses.take(10).toList();
 
-    Widget houseTile(SavedLocationResponse loc) {
-      final locColorStatus = mapData.colorStatusForLocation(loc.id);
+    // Collapse before the ten-row preview. Counts used by network, billing
+    // and incident calculations always refer to the unmodified source IDs.
+    final registry = ref.watch(registryMapProvider);
+    final visible = MapHouseRows(filteredHouses, registry);
+    final limit = _showAllHouses || visible.length <= 10 ? visible.length : 10;
+    final paired = {
+      if (!paged && registry != null && registry.mergedHouses.isNotEmpty)
+        for (final house in metrics.linkedHouses)
+          if (registry.mergeFor(house) != null) house.id: house,
+    };
+    final mergedCount = paired.values.where((house) {
+      final pair = registry!.mergedHouses[house.id]!;
+      return house.id == pair.otherId && paired.containsKey(pair.primaryId);
+    }).length;
+    // The paged directory counts source cards, including unloaded rows.
+    final countCards = paged && registry?.mergedHouses.isNotEmpty == true;
+    final addressCount = metrics.housesCount - mergedCount;
+
+    Widget houseTile(SavedLocationResponse loc, {MergedHouse? merge}) {
+      final peerId = merge?.otherId;
+      final shown = merge?.display(loc) ?? loc;
+      final status = mapData.colorStatusForLocation(loc.id);
+      final other = peerId == null ? 'normal' : mapData.colorStatusForLocation(peerId);
+      final locColorStatus = other == 'full' || status == 'normal' ? other : status;
       final locHasInc = locColorStatus != 'normal';
-      final inGraph = mapData.connectedLocationIds.contains(loc.id);
+      final inGraph = mapData.connectedLocationIds.contains(loc.id) ||
+          (peerId != null && mapData.connectedLocationIds.contains(peerId));
       return ListTile(
         dense: true,
         leading: Icon(
@@ -328,9 +355,9 @@ class _BoilerHouseDetailSheetState
         ),
         subtitle: Text(
           [
-            houseRegistryLabel(loc),
-            if (loc.residentsCount != null && loc.residentsCount! > 0)
-              'Жильцов: ${loc.residentsCount}',
+            houseRegistryLabel(shown),
+            if (shown.residentsCount != null && shown.residentsCount! > 0)
+              'Жильцов: ${shown.residentsCount}',
             if (inGraph) 'В графе сети',
             if (loc.isOffBalance == true) 'Вне баланса',
           ].join(' • '),
@@ -344,6 +371,27 @@ class _BoilerHouseDetailSheetState
           Navigator.of(context).pop();
           widget.onOpenHouse(loc);
         },
+      );
+    }
+
+    Widget houseRow(BuildContext context, SavedLocationResponse loc) {
+      final pair = registry?.mergeFor(loc);
+      if (pair == null) return houseTile(loc);
+      if (!paged) {
+        final primary = paired[pair.primaryId];
+        if (primary == null || !paired.containsKey(pair.otherId)) {
+          return houseTile(loc);
+        }
+        return houseTile(primary, merge: pair);
+      }
+      if (loc.id == pair.primaryId) return houseTile(loc, merge: pair);
+      return MergedPrimaryRow(
+        key: ValueKey((pair.primaryId, pair.otherId)),
+        merge: pair,
+        builder: (_, primary) =>
+            primary.id == pair.primaryId && primary.boilerHouseId == bh.id
+            ? houseTile(primary, merge: pair)
+            : houseTile(loc),
       );
     }
 
@@ -460,7 +508,7 @@ class _BoilerHouseDetailSheetState
                           child: _KpiBox(
                             icon: Icons.home_work_outlined,
                             color: AppTheme.accent(context),
-                            label: 'Домов',
+                            label: countCards || mergedCount > 0 ? 'Карточек' : 'Домов',
                             value: '${metrics.housesCount}',
                           ),
                         ),
@@ -1072,7 +1120,7 @@ class _BoilerHouseDetailSheetState
                           _CardHeaderRow(
                             icon: Icons.apartment_rounded,
                             color: AppTheme.systemIndigo,
-                            title: 'Обслуживаемые дома (${metrics.housesCount})',
+                            title: countCards ? 'Обслуживаемые дома' : 'Обслуживаемые дома ($addressCount)',
                           ),
                           Divider(height: 1, color: AppTheme.glassBorder(context)),
                           if (metrics.housesCount > 6)
@@ -1111,12 +1159,14 @@ class _BoilerHouseDetailSheetState
                                     boilerHouseId: bh.id,
                                     houseKind: _houseKind,
                                     query: _houseQuery.trim(),
-                                    itemBuilder: (_, loc) => houseTile(loc),
+                                    registry: registry,
+                                    hasIncident: mapData.locationIdsWithIncidents.contains,
+                                    itemBuilder: houseRow,
                                   ),
                                 ],
                               ),
                             )
-                          else if (displayedHouses.isEmpty)
+                          else if (visible.length == 0)
                             Padding(
                               padding: const EdgeInsets.all(14),
                               child: Text(
@@ -1129,14 +1179,18 @@ class _BoilerHouseDetailSheetState
                               ),
                             )
                           else ...[
-                            ...displayedHouses.map(houseTile),
-                            if (filteredHouses.length > 10 && !_showAllHouses)
+                            for (var index = 0; index < limit; index++)
+                              visible.buildItem(
+                                context, index, houseRow,
+                                hasIncident: mapData.locationIdsWithIncidents.contains,
+                              ),
+                            if (visible.length > limit)
                               Padding(
                                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
                                 child: TextButton(
                                   onPressed: () => setState(() => _showAllHouses = true),
                                   child: Text(
-                                    'Показать все дома (${filteredHouses.length})',
+                                    'Показать все дома (${visible.length})',
                                   ),
                                 ),
                               ),

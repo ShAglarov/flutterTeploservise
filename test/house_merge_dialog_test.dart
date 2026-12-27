@@ -119,6 +119,231 @@ void main() {
     await tap(t, find.text('Открыть'));
   }
 
+  Finder summary(String field, String text) => find.descendant(
+    of: find.byKey(ValueKey('merge-summary-$field')),
+    matching: find.text(text),
+  );
+
+  testWidgets(
+    '320 px · коды и положение можно выбрать отдельно от адреса и проверить до записи',
+    (t) async {
+      const fias1 = 'aab7ec14-df22-40bb-a5ed-738377cdddc1';
+      const fias2 = 'aab7ec14-df22-40bb-a5ed-738377cdddc2';
+      const ao = '11098ae4-fb70-43db-a252-b92d33335fb0';
+      const title = 'ООО «Стандарт Сервис»';
+      final cards = _data['cards'] as List;
+      await open(
+        t,
+        small: true,
+        data: {
+          ..._data,
+          'cards': [
+            {
+              ...cards.first as Map,
+              'company_name': title,
+              'basis': 'license_registry',
+              'number': '№ 05-242',
+            },
+            cards.last,
+          ],
+          'fields': [
+            ..._data['fields'] as List,
+            {
+              'key': 'fias_house_guid',
+              'label': 'ФИАС дома',
+              'values': [fias1, fias2],
+            },
+            {
+              'key': 'fias_ao_guid',
+              'label': 'ФИАС адресного объекта',
+              'values': [null, ao],
+            },
+            {
+              'key': 'coordinates',
+              'label': 'Координаты',
+              'values': ['42.111, 47.222', '42.111, 47.223'],
+            },
+            {
+              'key': 'cadastral_number',
+              'label': 'Кадастровый номер',
+              'values': ['05:40:123:789', null],
+            },
+            {
+              'key': 'gis_oktmo',
+              'label': 'ОКТМО',
+              'values': ['82701000', null],
+            },
+            {
+              'key': 'gis_timezone',
+              'label': 'Часовой пояс',
+              'values': [null, 'UTC+03:00'],
+            },
+            {
+              'key': 'gis_status',
+              'label': 'Статус ГИС',
+              'values': ['Размещён', null],
+            },
+          ],
+        },
+      );
+      expect(find.text(fias1), findsOneWidget);
+      expect(find.text(fias2), findsOneWidget);
+      expect(find.text('Оставить пустым'), findsNWidgets(5));
+      expect(summary('fias_ao_guid', ao), findsOneWidget);
+      expect(summary('gis_oktmo', '82701000'), findsOneWidget);
+      await choose(t, 'primary', 2);
+      await tap(t, find.byKey(const ValueKey('merge-next')));
+      expect(
+        find.byKey(const ValueKey('merge-total_area-1')).hitTestable(),
+        findsOneWidget,
+      );
+      await choose(t, 'total_area', 1);
+      await choose(t, 'floors', 2);
+      await choose(t, 'fias_house_guid', 2);
+      await choose(t, 'gis_status', 2);
+      expect(enabled(t), isFalse);
+      await choose(t, 'coordinates', 1);
+      expect(enabled(t), isTrue);
+      await tap(t, find.text('Проверить итог'));
+      expect(
+        find.text('Что будет в карточке дома').hitTestable(),
+        findsOneWidget,
+      );
+      expect(summary('primary', _street), findsOneWidget);
+      expect(summary('primary', 'ГИС № OBa03354'), findsOneWidget);
+      expect(
+        find.text(
+          'Управление по записи ГИС № Xyx06488\n$title · Лицензия № 05-242',
+        ),
+        findsOneWidget,
+      );
+      expect(summary('gis_status', 'Нет данных'), findsOneWidget);
+      expect(summary('coordinates', '42.111, 47.222'), findsOneWidget);
+      expect(summary('fias_house_guid', fias2), findsOneWidget);
+      expect(summary('total_area', '3\u00a0377,7'), findsOneWidget);
+      await tap(t, find.byKey(const ValueKey('merge-summary-fias_house_guid')));
+      expect(
+        find.byKey(const ValueKey('merge-fias_house_guid-1')).hitTestable(),
+        findsOneWidget,
+      );
+      await choose(t, 'fias_house_guid', 1);
+      expect(summary('fias_house_guid', fias1), findsOneWidget);
+      expect(api.requests, hasLength(1));
+      await tap(t, find.text('Объединить'));
+      expect(api.requests.last.data['primary_id'], 2);
+      expect(api.requests.last.data['choices'], {
+        'total_area': 1,
+        'floors': 2,
+        'fias_house_guid': 1,
+        'fias_ao_guid': 2,
+        'coordinates': 1,
+        'cadastral_number': 1,
+        'gis_oktmo': 1,
+        'gis_timezone': 2,
+        'gis_status': 2,
+      });
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Сохранённое пустое поле не подменяем заполненным даже при 0 и Нет во второй записи',
+    (t) async {
+      await open(
+        t,
+        data: {
+          ..._data,
+          'merged': {
+            ..._saved,
+            'choices': {'floors': 1, 'provides_heating': 2},
+            'values': {'floors': null, 'provides_heating': false},
+          },
+          'fields': [
+            {
+              'key': 'floors',
+              'label': 'Этажность',
+              'values': [null, 0],
+            },
+            {
+              'key': 'provides_heating',
+              'label': 'Отопление',
+              'values': [null, false],
+            },
+          ],
+        },
+      );
+      expect(summary('floors', 'Нет данных'), findsOneWidget);
+      expect(summary('provides_heating', 'Нет'), findsOneWidget);
+      expect(enabled(t), isFalse);
+      await choose(t, 'floors', 2);
+      expect(summary('floors', '0'), findsOneWidget);
+      await tap(t, find.text('Сохранить изменения'));
+      expect(api.requests.last.data['choices'], {
+        'floors': 2,
+        'provides_heating': 2,
+      });
+    },
+  );
+
+  testWidgets(
+    'Изменение ранее выбранного пустого значения после импорта требует нового решения',
+    (t) async {
+      await open(
+        t,
+        data: {
+          ..._data,
+          'merged': {
+            ..._saved,
+            'choices': {'floors': 1},
+            'values': {'floors': null},
+            'needs_review': true,
+          },
+          'fields': [
+            {
+              'key': 'floors',
+              'label': 'Этажность',
+              'values': [4, null],
+            },
+          ],
+        },
+      );
+      expect(find.text('Ранее выбрано · Нет данных'), findsOneWidget);
+      await choose(t, 'primary', 1);
+      expect(enabled(t), isFalse);
+      await choose(t, 'floors', 2);
+      expect(enabled(t), isTrue);
+      await tap(t, find.text('Сохранить изменения'));
+      expect(api.requests.last.data['choices'], {'floors': 2});
+    },
+  );
+
+  testWidgets(
+    'При выборе пустых координат видно, что дом останется без точки на карте',
+    (t) async {
+      await open(
+        t,
+        small: true,
+        data: {
+          ..._data,
+          'fields': [
+            {
+              'key': 'coordinates',
+              'label': 'Координаты',
+              'values': [null, '42.111, 47.222'],
+            },
+          ],
+        },
+      );
+      await choose(t, 'primary', 1);
+      expect(summary('coordinates', '42.111, 47.222'), findsOneWidget);
+      await choose(t, 'coordinates', 1);
+      expect(summary('coordinates', 'Без точки на карте'), findsOneWidget);
+      await tap(t, find.text('Объединить'));
+      expect(api.requests.last.data['choices'], {'coordinates': 1});
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('320 px · основной адрес и каждое различие выбирают отдельно', (
     t,
   ) async {

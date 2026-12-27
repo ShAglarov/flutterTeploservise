@@ -253,9 +253,10 @@ void main() {
     },
   );
 
-  for (final merged in [true, false]) {
+  for (final mode in ['regional', 'local', 'suggestion']) {
+    final merged = mode != 'suggestion';
     testWidgets(
-      'На карте Махачкалы один результат и поиск по каждому номеру ГИС, объединение $merged',
+      'На карте Махачкалы один результат и поиск по каждому номеру ГИС, режим $mode',
       (t) async {
         t.view.devicePixelRatio = 1;
         t.view.physicalSize = const Size(1280, 900);
@@ -274,14 +275,32 @@ void main() {
           ],
           locations: [_card(100), _card(101)],
         );
+        final snapshot = merged ? _merged() : _registry();
+        if (mode == 'local') {
+          for (final item in snapshot.byLocation.values) {
+            final gis = item['gis'] as Map<String, dynamic>;
+            item['local_house_merge'] = {
+              ...gis.remove('house_merge') as Map<String, dynamic>,
+              'local_only': true,
+            };
+            gis.remove('same_house_confirmed');
+            if (item['location_id'] == 101) {
+              item.remove('id');
+              item['match'] = gis['link_status'] = 'unmatched';
+              gis.remove('house_id');
+              gis['gis_number'] = _card(101).gisUniqueNumber;
+            } else {
+              item['company_name'] = 'ООО Стандарт Сервис';
+              item['company_id'] = 7;
+            }
+          }
+        }
         await t.pumpWidget(
           ProviderScope(
             overrides: [
               isOfflineProvider.overrideWithValue(true),
               appUpdateVersionProvider.overrideWithValue(null),
-              registryMapProvider.overrideWithValue(
-                merged ? _merged() : _registry(),
-              ),
+              registryMapProvider.overrideWithValue(snapshot),
               permissionStateProvider.overrideWith(() => _Rights(true)),
               mapDataProvider.overrideWithBuild((_, _) => state),
               allIncidentsProvider.overrideWith(
@@ -341,6 +360,10 @@ void main() {
           );
           await t.pumpAndSettle();
           expect(visible(), [merged ? 101 : card.id]);
+          if (mode == 'local') {
+            expect(find.textContaining('ООО Стандарт Сервис'), findsOneWidget);
+            expect(snapshot.byLocation[101]!['id'], isNull);
+          }
           expect(find.text(_possible), findsNothing);
         }
         expect(t.takeException(), isNull);

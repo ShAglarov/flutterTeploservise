@@ -656,17 +656,23 @@ Future<bool> showAddressDetails(
   RegistryMapSnapshot? registry,
 }) async {
   final kind = resolveHouseBuildingKind(house);
+  final assignment = registry?.displayAssignment(house.id, card: house);
+  final merge = registry?.mergeFor(house);
   final fields = <String, String>{
     'Адрес': house.name,
+    if (merge != null)
+      'Объединённый дом': 'Основная запись ГИС № ${merge.primaryNumber}, вторая запись № ${merge.otherNumber}. Чтобы изменить сведения, откройте исходные записи.',
     'Номер ГИС ЖКХ': ?_value(house.gisUniqueNumber),
     'Кадастровый номер': ?_value(house.cadastralNumber),
     'ФИАС / ГАР': ?_value(house.fiasHouseGuid),
     'Управляющая компания': ?_value(registryCompanyLabel(house, registry)),
-    'По реестру': ?_value(registry?.byLocation[house.id]?['note']),
+    if (registry?.assignmentSource(house) case final String source)
+      'Связь с реестром': 'По записи ГИС № $source',
+    'По реестру': ?_value(assignment?['note']),
     if (registry?.discrepancyLabel(house.id) case final String label)
-      label: registry!.byLocation[house.id]!['gis']['reason'] ?? label,
+      label: assignment?['gis']?['reason'] ?? label,
     if (registry?.gisRecordLabel(house.id) case final String label)
-      label: registry!.byLocation[house.id]!['gis']['other_record_note'],
+      label: assignment?['gis']?['other_record_note'] ?? label,
     if (house.additionalData?['notes'] case final String notes)
       'Примечание': ?_value(notes),
   };
@@ -770,8 +776,8 @@ Future<bool> showAddressDetails(
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: () => Navigator.pop(context, true),
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    label: const Text('Изменить'),
+                    icon: Icon(merge == null ? Icons.edit_outlined : Icons.unfold_more_rounded, size: 18),
+                    label: Text(merge == null ? 'Изменить' : 'Показать исходные записи ГИС'),
                   ),
                 ],
               ),

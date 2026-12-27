@@ -369,7 +369,8 @@ class RegistryService {
   Future<RegistryData> saveGisPlacement(int locationId, RegistryData body) =>
       _readerCommand('/locations/$locationId/gis-placement', body);
 
-  Future<RegistryData> houseDuplicates() => get('/house-duplicates');
+  Future<RegistryData> houseDuplicates() =>
+      get('/house-duplicates', query: const {'all_fields': true});
 
   Future<RegistryData> classifyHouseDuplicate(
     int locationId,
@@ -386,7 +387,7 @@ class RegistryService {
       : '/house-duplicates/$locationId/$peerId';
 
   Future<RegistryData> houseMergePreview(int locationId, {int? peerId}) =>
-      get(_mergeRoute(locationId, peerId));
+      get(_mergeRoute(locationId, peerId), query: const {'all_fields': true});
 
   // Only send source IDs. The server checks the current tenant, both source
   // records and the preview token before resolving the selected values.

@@ -14,25 +14,38 @@ String _day(Object? value) =>
     (value ?? '').toString().split('T').first.split('-').reversed.join('.');
 
 class HouseManagement extends ConsumerWidget {
-  const HouseManagement(this.location, {super.key});
+  const HouseManagement(this.location, {super.key, this.sourceOnly = false});
   final SavedLocationResponse location;
+  final bool sourceOnly;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = Theme.of(context).colorScheme;
     final permissions = ref.watch(permissionStateProvider);
     final allowed = readsRegistryMap(permissions);
-    final snapshot = allowed ? ref.watch(registryMapProvider) : null;
-    final item = snapshot?.byLocation[location.id];
+    final map = allowed ? ref.watch(registryMapProvider) : null;
+    final snapshot = sourceOnly ? map?.sources : map;
+    final original = snapshot?.byLocation[location.id];
+    final source = snapshot?.assignmentSource(location);
+    final item = source == null
+        ? original
+        : snapshot?.displayAssignment(location.id, card: location);
     final gis = item?['gis'] as RegistryData?;
     final offline = allowed && ref.watch(isOfflineProvider);
     final eligible =
         location.id > 0 && !{'ZHD', 'BLOCK'}.contains(location.gisHouseKind);
-    final canLink =
+    final canEditLocal =
         allowed &&
         eligible &&
         !offline &&
         permissions.hasPermission(PermissionKey.savedLocationUpdate);
+    // A linked neighbour is evidence for display, never a write target.
+    final canLink = source == null && canEditLocal;
+    final canEditGis =
+        canEditLocal &&
+        snapshot != null &&
+        !snapshot.cached &&
+        location.gisHouseKind == 'MKD';
     final grant = allowed && !offline
         ? ref.watch(registryAccessProvider)
         : null;
@@ -41,6 +54,7 @@ class HouseManagement extends ConsumerWidget {
         : null;
     final hid = item?['id'] as int?;
     final canAssign =
+        source == null &&
         eligible &&
         snapshot != null &&
         !snapshot.cached &&
@@ -195,6 +209,14 @@ class HouseManagement extends ConsumerWidget {
                   ),
               ],
             ),
+            if (source != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'С реестром связана вторая запись ГИС № $source. Сверка ниже относится к ней.',
+                  style: text.bodyMedium,
+                ),
+              ),
             if (fromGis && !association && !matched && !conflict)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -236,16 +258,31 @@ class HouseManagement extends ConsumerWidget {
                           : 'Нет исходных сведений ГИС ЖКХ.',
                     },
                 onMap: true,
-                editLocationId:
-                    canLink &&
-                        snapshot != null &&
-                        !snapshot.cached &&
-                        location.gisHouseKind == 'MKD'
+                editLocationId: canEditGis && source == null
                     ? location.id
                     : null,
                 gisNameInHeader: fromGis || archivedName.isNotEmpty,
               ),
             ],
+            if (source != null && original?['gis'] is RegistryData)
+              ExpansionTile(
+                dense: true,
+                shape: const Border(),
+                collapsedShape: const Border(),
+                tilePadding: EdgeInsets.zero,
+                title: Text(
+                  'Основная запись ГИС № ${location.gisUniqueNumber}',
+                  style: text.labelLarge,
+                ),
+                children: [
+                  RegistryGisCard(
+                    gis: original!['gis'] as RegistryData,
+                    onMap: true,
+                    editLocationId: canEditGis ? location.id : null,
+                    showReport: false,
+                  ),
+                ],
+              ),
             if (note.isNotEmpty && !simple && !association && !unconfirmed)
               Padding(
                 padding: const EdgeInsets.only(top: 6),

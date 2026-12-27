@@ -39,31 +39,7 @@ class MapHouseRows {
     if (cards.length < 2 || snapshot == null) {
       return;
     }
-    // Only the explicit, persisted decision collapses the address into a
-    // normal row. Keep the highest ranked position even across page breaks.
-    // The original list remains the source of the next pagination cursor.
-    if (snapshot.mergedHouses.isNotEmpty) {
-      final members = {
-        for (final card in cards)
-          if (snapshot.mergeFor(card) != null) card.id: card,
-      };
-      final seen = <int>{};
-      _rows = [];
-      for (final card in cards) {
-        final pair = snapshot.mergeFor(card);
-        final main = members[pair?.primaryId];
-        final other = members[pair?.otherId];
-        if (pair == null ||
-            main == null ||
-            other == null ||
-            main.boilerHouseId != other.boilerHouseId) {
-          _rows.add(card);
-        } else if (seen.add(main.id)) {
-          _rows.add(main);
-        }
-      }
-      cards = _rows;
-    }
+    cards = _rows = snapshot.directoryRows(cards);
     if (snapshot.cached || snapshot.revision == 0) return;
     Map<int, SavedLocationResponse>? visible;
     final pairs = <int, _Pair>{};

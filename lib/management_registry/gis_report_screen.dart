@@ -376,6 +376,8 @@ bool _matches(RegistryData row, List<String> terms) {
       row['expected_ogrn'],
       row['gis_company_name'],
       row['gis_number'],
+      ...?row['merge_numbers'] as List?,
+      ...?row['merge_addresses'] as List?,
       row['possible_gis_number'],
       row['possible_gis_name'],
       row['possible_gis_ogrn'],
@@ -2053,6 +2055,14 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(height: 6),
+          if (row['merge_numbers'] case final List numbers) ...[
+            Text(
+              'Один дом · ГИС № ${numbers.join(' и № ')}\n'
+              'Сверка и уточнения по записи № ${row['merge_source_number']}',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 6),
+          ],
           if (hasPlacement) ...[
             _placementStatus(context, row),
             const SizedBox(height: 6),

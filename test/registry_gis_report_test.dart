@@ -138,6 +138,32 @@ Future<void> tap(WidgetTester t, Finder finder) async {
 }
 
 void main() {
+  testWidgets(
+    'Объединённый дом можно найти по обоим номерам без второй строки',
+    (t) async {
+      final row = {
+        ...house(29, bases[2], 'mismatch'),
+        'address': 'Красноярская, 29',
+        'merge_numbers': ['Mpp03319', 'oPE03155'],
+        'merge_addresses': ['Красноярская, 29', 'мкр Оазис, Красноярская, 29'],
+        'merge_source_number': 'oPE03155',
+        'merge_primary_id': 30,
+      };
+      for (final query in ['Mpp03319', 'oPE03155', 'Оазис']) {
+        final view = GisReportSelection([row], query: query);
+        expect(view.shown, 1);
+        expect(view.rows.single['location_id'], 29);
+      }
+      await launch(t, [row], update: true);
+      await tap(t, find.byKey(const Key('gis-group-id-1')));
+      expect(
+        find.textContaining('Сверка и уточнения по записи № oPE03155'),
+        findsOneWidget,
+      );
+      expect(find.text('Красноярская, 29'), findsOneWidget);
+    },
+  );
+
   const possible = <String, dynamic>{
     'address': 'Красноярская, 37, мкр. Оазис',
     'gis_number': 'Xyx06488',

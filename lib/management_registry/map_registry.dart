@@ -60,22 +60,93 @@ class RegistryMapSnapshot {
   RegistryMapSnapshot(RegistryData data, {this.cached = false})
     : day = data['date'] as String,
       revision = data['revision'] as int,
+      _isSource = false,
       byLocation = {
         for (final item in (data['items'] as List).cast<RegistryData>())
           item['location_id'] as int: item,
       };
+  RegistryMapSnapshot._sources(RegistryMapSnapshot map)
+    : day = map.day,
+      revision = map.revision,
+      cached = map.cached,
+      _isSource = true,
+      byLocation = map.byLocation;
   final String day;
   final int revision;
   final bool cached;
+  final bool _isSource;
   final Map<int, RegistryData> byLocation;
-  late final mergedHouses = MergedHouse.index(
-    byLocation,
-    regional: revision > 0,
-  );
+
+  /// Unmodified per-card information in the source picker and editors. Reuse
+  /// this snapshot's data without copying any rows or reconstructing a link.
+  late final RegistryMapSnapshot sources = _isSource
+      ? this
+      : RegistryMapSnapshot._sources(this);
+  late final mergedHouses = _isSource
+      ? const <int, MergedHouse>{}
+      : MergedHouse.index(byLocation, regional: revision > 0);
 
   MergedHouse? mergeFor(SavedLocationResponse card) {
     final pair = mergedHouses[card.id];
     return pair != null && pair.accepts(card) ? pair : null;
+  }
+
+  /// Collapse only confirmed merges on the already fetched pages, at the
+  /// position of the first matching row. A lone secondary remains available
+  /// so MergedPrimaryRow can resolve it. Cursors still count the raw cards.
+  List<SavedLocationResponse> directoryRows(List<SavedLocationResponse> cards) {
+    if (cards.length < 2 || mergedHouses.isEmpty) return cards;
+    final members = {
+      for (final card in cards)
+        if (mergeFor(card) != null) card.id: card,
+    };
+    if (members.length < 2) return cards;
+    final seen = <int>{};
+    final rows = <SavedLocationResponse>[];
+    for (final card in cards) {
+      final pair = mergeFor(card);
+      final main = members[pair?.primaryId];
+      final other = members[pair?.otherId];
+      if (pair == null ||
+          main == null ||
+          other == null ||
+          main.boilerHouseId != other.boilerHouseId) {
+        rows.add(card);
+      } else if (seen.add(main.id)) {
+        rows.add(main);
+      }
+    }
+    return rows;
+  }
+
+  /// Regional assignment for display only. Return the actual source row,
+  /// including its own location_id. A local merge never creates a link.
+  RegistryData? displayAssignment(int id, {SavedLocationResponse? card}) {
+    final own = byLocation[id];
+    if (revision == 0 || own == null || own['id'] != null || _isSource) {
+      return own;
+    }
+    final pair = mergedHouses[id];
+    if (pair == null ||
+        !pair.localOnly ||
+        !const {'unmatched', 'ambiguous', 'conflict'}.contains(own['match']) ||
+        own['gis']?['house_id'] != null ||
+        own['gis']?['location_id'] != id ||
+        own['gis']?['link_status'] != own['match'] ||
+        (card != null && (card.id != id || !pair.accepts(card)))) {
+      return own;
+    }
+    final other =
+        byLocation[id == pair.primaryId ? pair.otherId : pair.primaryId];
+    if (other == null ||
+        other['id'] is! int ||
+        !const {'manual', 'matched'}.contains(other['match']) ||
+        other['gis']?['location_id'] != other['location_id'] ||
+        other['gis']?['house_id'] != other['id'] ||
+        other['gis']?['link_status'] != other['match']) {
+      return own;
+    }
+    return other;
   }
 
   late final confirmedPairIds = <int>{
@@ -93,23 +164,31 @@ class RegistryMapSnapshot {
   String? company(SavedLocationResponse loc) =>
       revision == 0 || const {"BLOCK", "ZHD"}.contains(loc.gisHouseKind)
       ? loc.managementCompanyName
-      : byLocation[loc.id]?['company_name'] as String?;
+      : displayAssignment(loc.id, card: loc)?['company_name'] as String?;
+
+  String? assignmentSource(SavedLocationResponse card) {
+    final pair = mergeFor(card);
+    if (pair == null || !pair.localOnly) return null;
+    final source = displayAssignment(card.id, card: card)?['location_id'];
+    if (source == null || source == card.id) return null;
+    return source == pair.primaryId ? pair.primaryNumber : pair.otherNumber;
+  }
 
   // This is the tenant's observation, never a regional assignment.
   String? gisCompanyFallback(SavedLocationResponse loc) {
     if (const {'BLOCK', 'ZHD'}.contains(loc.gisHouseKind)) return null;
     if (revision > 0 && (company(loc)?.trim().isNotEmpty ?? false)) return null;
-    final gis = byLocation[loc.id]?['gis'];
+    final gis = displayAssignment(loc.id, card: loc)?['gis'];
     if (gis == null || gis['gis_source'] == 'invalid') return null;
     final name = (gis['gis_company_name'] as String?)?.trim();
     return name == null || name.isEmpty ? null : name;
   }
 
   String? gisRecordLabel(int id) =>
-      registryGisRecordLabel(byLocation[id]?['gis']);
+      registryGisRecordLabel(displayAssignment(id)?['gis']);
 
   String? discrepancyLabel(int id) {
-    final gis = byLocation[id]?['gis'];
+    final gis = displayAssignment(id)?['gis'];
     if (gis?['gis_source'] == 'manual' && gis?['manual_action'] == 'missing') {
       return gisIssueLabels['missing'];
     }
@@ -121,7 +200,8 @@ class RegistryMapSnapshot {
 
   bool discrepancy(int id) => discrepancyLabel(id) != null;
 
-  bool gisUnconfirmed(int id) => registryGisUnconfirmed(byLocation[id]?['gis']);
+  bool gisUnconfirmed(int id) =>
+      registryGisUnconfirmed(displayAssignment(id)?['gis']);
 }
 
 String? registryCompanyLabel(
@@ -131,9 +211,12 @@ String? registryCompanyLabel(
   final gis = snapshot?.gisCompanyFallback(house);
   String? name;
   if (gis != null) {
-    final manual =
-        snapshot!.byLocation[house.id]?['gis']?['gis_source'] == 'manual';
-    if (snapshot.gisUnconfirmed(house.id)) {
+    final observation = snapshot!.displayAssignment(
+      house.id,
+      card: house,
+    )?['gis'];
+    final manual = observation?['gis_source'] == 'manual';
+    if (registryGisUnconfirmed(observation)) {
       final source = manual ? 'по ручной проверке ГИС' : 'по ГИС ЖКХ';
       name = '$gis · $source, в реестре нет действующего основания';
     } else {

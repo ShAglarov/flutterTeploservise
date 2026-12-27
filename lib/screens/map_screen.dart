@@ -599,6 +599,13 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   late final RegistryMapTarget _registryMap;
 
+  LatLng? _houseFocus(SavedLocationResponse loc) {
+    final chosen = ref.read(registryMapProvider)?.mergeFor(loc)?.coordinates;
+    final lat = chosen?.latitude ?? loc.latitude;
+    final lon = chosen?.longitude ?? loc.longitude;
+    return hasHouseCoordinates(lat, lon) ? LatLng(lat, lon) : null;
+  }
+
   bool _openRegistryHouse(SavedLocationResponse loc) {
     if (!mounted || ref.read(networkEditorProvider).isActive) return false;
     final route = ModalRoute.of(context);
@@ -608,9 +615,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !route.isCurrent || session != TenantService.sessionGeneration) return;
       if (_isMenuOpen) _closeMenu();
-      if (hasHouseCoordinates(loc.latitude, loc.longitude)) {
-        _animateCameraTo(LatLng(loc.latitude, loc.longitude), 16.5);
-      }
+      if (_houseFocus(loc) case final point?) _animateCameraTo(point, 16.5);
       _showHouseDetailSheet(loc);
     });
     return true;
@@ -808,7 +813,8 @@ class MapScreenState extends ConsumerState<MapScreen>
   /// Долгое удержание на доме в таблице — свернуть шторку, плавно
   /// приблизить карту к пину и подсветить карточку на карте.
   void _flyToLocationFromTable(SavedLocationResponse loc) {
-    if (!hasHouseCoordinates(loc.latitude, loc.longitude)) {
+    final target = _houseFocus(loc);
+    if (target == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('У дома «${loc.name}» не заданы координаты'),
@@ -819,7 +825,6 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
     HapticFeedback.mediumImpact();
     _collapseSheet();
-    final target = LatLng(loc.latitude, loc.longitude);
     setState(() {
       _tappedItem = loc;
       _tappedPosition = target;
@@ -1015,6 +1020,8 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _onLocationMarkerTap(SavedLocationResponse loc) {
+    final source = originalMapHouse(ref.read(mapDataProvider), loc);
+    if (source == null) return;
     _collapseSheet();
     setState(() {
       _selectedSegmentUuid = null;
@@ -1024,7 +1031,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       _hoveredHouseId = null;
       _selectedSchematicHit = null;
       _selectedTemporaryRepairIncident = null;
-      _tappedItem = loc;
+      _tappedItem = source;
       _tappedPosition = LatLng(loc.latitude, loc.longitude);
     });
     // Не двигаем карту при нажатии — только показываем popup
@@ -2138,6 +2145,13 @@ class MapScreenState extends ConsumerState<MapScreen>
   void _startRealRouteFromSchematic(SchematicConnectionHit hit) {
     final mode = _defaultAimMode();
     final data = ref.read(mapDataProvider);
+    final source = originalMapHouse(data, hit.location);
+    if (source == null || !hasHouseCoordinates(source.latitude, source.longitude)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Проверьте координаты в исходной карточке дома перед построением трассы.'),
+      ));
+      return;
+    }
     setState(() {
       _isMenuOpen = false;
       _tappedItem = null;
@@ -2156,13 +2170,13 @@ class MapScreenState extends ConsumerState<MapScreen>
     ref.read(networkEditorProvider.notifier).startFromBoilerHouse(
           hit.boilerHouse,
           exitPoint: ring == null ? null : projectPointOntoPolyline(
-            LatLng(hit.location.latitude, hit.location.longitude), [...ring, ring.first]).point,
+            LatLng(source.latitude, source.longitude), [...ring, ring.first]).point,
           existingNodes: data.networkNodes,
           initialAimMode: mode,
         );
     final mid = LatLng(
-      (hit.boilerHouse.latitude + hit.location.latitude) / 2,
-      (hit.boilerHouse.longitude + hit.location.longitude) / 2,
+      (hit.boilerHouse.latitude + source.latitude) / 2,
+      (hit.boilerHouse.longitude + source.longitude) / 2,
     );
     if (_currentMapZoom < 15.5) {
       _animateCameraTo(mid, 16.0);
@@ -3401,13 +3415,15 @@ class MapScreenState extends ConsumerState<MapScreen>
       mapVisualData = mapVisualData.copyWith(locations: mapVisualData.locations
           .where((h) => managementFilter.accepts(h.id, registryMap)).toList());
     }
+    // Merge before filtering: the primary can lack its own point, or the
+    // operator may have deliberately chosen to leave both coordinates blank.
+    if (!editorState.isActive) {
+      mapVisualData = mergedMapMarkers(mapVisualData, registryMap);
+    }
     // A house in an incident can be in the list without a real map point.
     if (mapVisualData.locations.any((h) => !hasHouseCoordinates(h.latitude, h.longitude))) {
       mapVisualData = mapVisualData.copyWith(locations: mapVisualData.locations
           .where((h) => hasHouseCoordinates(h.latitude, h.longitude)).toList());
-    }
-    if (!editorState.isActive) {
-      mapVisualData = mergedMapMarkers(mapVisualData, registryMap);
     }
     _visibleMapData = mapVisualData;
 
@@ -7539,9 +7555,7 @@ class MapScreenState extends ConsumerState<MapScreen>
         : null;
 
     void openHouse() {
-      if (hasHouseCoordinates(loc.latitude, loc.longitude)) {
-        _animateCameraTo(LatLng(loc.latitude, loc.longitude), 16.5);
-      }
+      if (_houseFocus(loc) case final point?) _animateCameraTo(point, 16.5);
       _showHouseDetailSheet(loc);
     }
 

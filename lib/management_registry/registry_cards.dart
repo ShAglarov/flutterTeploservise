@@ -850,8 +850,9 @@ class RegistryGisCard extends ConsumerWidget {
                   reason != gis['other_record_note'])
                 Text(reason),
               if (possible) RegistryPossibleGisMatch(gis),
-              if (RegistryGisCandidate.available(gis) ||
-                  gis['same_house_confirmed'] == true)
+              if (gis['house_merge'] == null &&
+                  (RegistryGisCandidate.available(gis) ||
+                      gis['same_house_confirmed'] == true))
                 RegistryGisCandidate(gis),
               if (values.isNotEmpty) ...[
                 const SizedBox(height: 8),

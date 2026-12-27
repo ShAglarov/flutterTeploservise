@@ -55,13 +55,15 @@ String? managementForIncidentsPdf(
       snapshot == null) {
     return null;
   }
-  final assignment = snapshot.byLocation[location.id];
+  final assignment = snapshot.displayAssignment(location.id, card: location);
   final note = (assignment?['note'] as String?)?.trim();
   final value = note == null || note.isEmpty ? snapshot.company(location) : note;
   if (value == null || value.isEmpty) return null;
-  if (!snapshot.cached) return value;
+  final source = snapshot.assignmentSource(location);
+  final label = source == null ? value : '$value (по записи ГИС № $source)';
+  if (!snapshot.cached) return label;
   final day = snapshot.day.split('-').reversed.join('.');
-  return '$value (Сохранённые данные на $day)';
+  return '$label (Сохранённые данные на $day)';
 }
 
 class _HouseIncidentsPdfSheet extends ConsumerStatefulWidget {

@@ -20,6 +20,7 @@ import '../widgets/house_form_dialog.dart';
 import '../providers/house_directory_providers.dart';
 import '../widgets/address_directory_controls.dart';
 import '../widgets/address_directory_row.dart';
+import '../widgets/merged_map_house.dart';
 import '../widgets/ios_ui.dart';
 import 'off_balance_screen.dart';
 import 'package:latlong2/latlong.dart';
@@ -67,6 +68,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
 
   // Множественный выбор для пакетного удаления.
   bool _selectionMode = false;
+  bool _showSources = false;
   bool _deletingSelected = false;
   final Set<int> _selectedIds = {};
 
@@ -276,6 +278,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       _houseKind = kind;
       _locations = [];
       _selectionMode = false;
+      _showSources = false;
       _selectedIds.clear();
       _isLoading = true;
       _isLoadingMore = false;
@@ -798,8 +801,13 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final map = ref.watch(registryMapProvider);
+    // Keep selection, edits, deletes and the server cursor on actual source
+    // IDs. Never send a derived card or a hidden companion to a bulk action.
+    final registry = _selectionMode || _showSources ? map?.sources : map;
+    final rows = registry?.directoryRows(_locations) ?? _locations;
     final total = _total();
-    final known = total != null && total >= _locations.length;
+    final partial = _hasMore && (total == null || total < _locations.length || registry?.mergedHouses.isNotEmpty == true);
     final canUpdate = ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationUpdate);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     ref.listen(currentOrganizationFunctionProvider, (_, _) => _loadLocations(silent: true));
@@ -891,12 +899,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                     constraints,
                     theme,
                     canUpdate,
-                    count: known
-                        ? total
-                        : _locations.isEmpty
-                        ? null
-                        : _locations.length,
-                    partial: !known,
+                    registry: registry,
+                    rows: rows,
+                    count: _hasMore && !partial ? total : rows.isEmpty ? null : rows.length,
+                    partial: partial,
                   ),
                 ),
               ),
@@ -911,6 +917,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     BoxConstraints constraints,
     ThemeData theme,
     bool canUpdate, {
+    required RegistryMapSnapshot? registry,
+    required List<SavedLocationResponse> rows,
     required int? count,
     required bool partial,
   }) {
@@ -926,7 +934,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       ),
     );
     final isCompactList =
-        !_isLoading && _locations.isNotEmpty && !_hasMore && _locations.length <= 20;
+        !_isLoading && rows.isNotEmpty && !_hasMore && rows.length <= 20;
     return Theme(
       data: readableTheme,
       child: Padding(
@@ -959,6 +967,15 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
               onSort: _sortBy,
               onReset: _resetFilters,
             ),
+            if (_showSources && !_selectionMode)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  label: const Text('От исходных записей к объединённым домам'),
+                  onPressed: () => setState(() => _showSources = false),
+                ),
+              ),
             Expanded(
               child: Align(
                 alignment: Alignment.topCenter,
@@ -988,6 +1005,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                           child: _buildBody(
                             columns,
                             canUpdate,
+                            registry: registry,
+                            rows: rows,
                             shrinkWrap: isCompactList,
                           ),
                         ),
@@ -1006,9 +1025,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   Widget _buildBody(
     AddressColumns columns,
     bool canUpdate, {
+    required RegistryMapSnapshot? registry,
+    required List<SavedLocationResponse> rows,
     required bool shrinkWrap,
   }) {
-    final registry = ref.watch(registryMapProvider);
     if (_isLoading) {
       return const Align(alignment: Alignment.topCenter, child: LinearProgressIndicator(minHeight: 2));
     }
@@ -1022,10 +1042,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         shrinkWrap: shrinkWrap,
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        itemCount: _locations.length + (_hasMore ? 1 : 0),
+        itemCount: rows.length + (_hasMore ? 1 : 0),
         padding: EdgeInsets.only(bottom: shrinkWrap ? 0 : 12),
         itemBuilder: (context, index) {
-          if (index >= _locations.length) {
+          if (index >= rows.length) {
             if (_error != null) {
               return Center(
                 child: TextButton.icon(
@@ -1040,26 +1060,49 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
               child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
             );
           }
-          final loc = _locations[index];
+          final loc = rows[index];
+          final pair = registry?.mergeFor(loc);
+          void showSources() => setState(() => _showSources = true);
+          Widget row(BuildContext context, SavedLocationResponse primary) {
+            final valid = primary.boilerHouseId == loc.boilerHouseId;
+            final merge = valid ? pair : null;
+            final shown = merge?.display(primary) ?? loc;
+            final snapshot = valid ? registry : registry?.sources;
+            return AddressDirectoryRow(
+              registry: snapshot,
+              house: shown,
+              columns: columns,
+              query: _searchQuery,
+              selected: _selectedIds.contains(loc.id),
+              selecting: _selectionMode,
+              onSelect: merge == null ? () => _toggleSelection(loc.id) : showSources,
+              onOpen: () async {
+                _focus.unfocus();
+                final edit = await showAddressDetails(context, shown, registry: snapshot);
+                if (!mounted || !edit) return;
+                if (merge == null) {
+                  await _openEditDialog(loc);
+                } else {
+                  showSources();
+                }
+              },
+              menu: merge == null
+                  ? _houseMenu(loc, canUpdate)
+                  : IconButton(
+                      icon: const Icon(Icons.unfold_more_rounded),
+                      tooltip: 'Показать исходные записи ГИС',
+                      onPressed: showSources,
+                    ),
+            );
+          }
           return Column(
             key: ValueKey(loc.id),
             children: [
-              AddressDirectoryRow(
-                registry: registry,
-                house: loc,
-                columns: columns,
-                query: _searchQuery,
-                selected: _selectedIds.contains(loc.id),
-                selecting: _selectionMode,
-                onSelect: () => _toggleSelection(loc.id),
-                onOpen: () async {
-                  _focus.unfocus();
-                  final edit = await showAddressDetails(context, loc, registry: registry);
-                  if (mounted && edit) await _openEditDialog(loc);
-                },
-                menu: _houseMenu(loc, canUpdate),
-              ),
-              if (index < _locations.length - 1 || _hasMore)
+              if (pair != null && pair.primaryId != loc.id)
+                MergedPrimaryRow(merge: pair, builder: row)
+              else
+                row(context, loc),
+              if (index < rows.length - 1 || _hasMore)
                 Divider(
                   height: 1,
                   thickness: .5,

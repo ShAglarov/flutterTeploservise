@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../management_registry/map_registry.dart';
 import '../management_registry/merged_house.dart';
 import '../models/incident_models.dart';
+import '../models/location_directory.dart';
 import '../models/location_models.dart';
 import '../providers/map_providers.dart';
 import '../services/location_service.dart';
+import '../utils/heating_network_geometry.dart';
 
 /// The directory can return only the secondary GIS number. Look up the
 /// actual primary instead of attaching its ID to the other record's data.
@@ -66,22 +69,82 @@ List<IncidentResponse> combinedIncidents(
   }.values.toList();
 }
 
+/// A marker can have different coordinates. Never seed the editor with it.
+SavedLocationResponse? originalMapHouse(
+  MapDataState map,
+  SavedLocationResponse marker,
+) {
+  for (final house in map.locations) {
+    if (house.id == marker.id &&
+        house.name == marker.name &&
+        house.gisUniqueNumber == marker.gisUniqueNumber &&
+        house.boilerHouseId == marker.boilerHouseId) {
+      return house;
+    }
+  }
+  return null;
+}
+
+SavedLocationResponse _atPoint(
+  SavedLocationResponse source,
+  double lat,
+  double lon,
+) {
+  final json = source.toJson();
+  json['latitude'] = lat;
+  json['longitude'] = lon;
+  json['photos'] = source.photos?.map((row) => row.toJson()).toList();
+  json['accounts'] = source.accounts?.map((row) => row.toJson()).toList();
+  // A distant manual footprint would pull the marker back to the old point
+  // when zooming in. Keep it intact on the source and in the network editor.
+  final ring = cachedBuildingPolygon(source.additionalData);
+  if (ring != null && minDistanceToGeoRingM(LatLng(lat, lon), ring) > 20) {
+    json['additional_data'] = {...?source.additionalData}
+      ..remove(kBoilerBuildingPolygonKey);
+  }
+  return SavedLocationResponse.fromJson(json);
+}
+
 /// Only the visual layer is collapsed. Network editing, sync, individual GIS
 /// documents and accounts still refer to the unmodified original IDs.
 MapDataState mergedMapMarkers(MapDataState map, RegistryMapSnapshot? snapshot) {
   if (snapshot == null || snapshot.mergedHouses.isEmpty) return map;
   final cards = {
     for (final house in map.locations)
-      if (snapshot.mergeFor(house) != null) house.id: house,
+      if (snapshot.mergedHouses.containsKey(house.id)) house.id: house,
   };
   final omit = <int>{};
+  final moved = <int, SavedLocationResponse>{};
   final statuses = {...map.locationColorStatuses};
   final incidents = {...map.locationIdsWithIncidents};
   for (final main in cards.values) {
-    final pair = snapshot.mergedHouses[main.id]!;
-    if (main.id != pair.primaryId) continue;
+    final pair = snapshot.mergeFor(main);
+    if (pair == null) continue;
+    // A paged map can have a single member. Position only cards that actually
+    // exist on this map. A stale peer must never affect its neighbour.
+    final primary = cards[pair.primaryId];
     final other = cards[pair.otherId];
-    if (other == null || other.boilerHouseId != main.boilerHouseId) continue;
+    if (primary != null &&
+        other != null &&
+        (main.id != primary.id ||
+            !pair.accepts(other) ||
+            other.boilerHouseId != primary.boilerHouseId)) {
+      continue;
+    }
+    if (pair.coordinates case final point?) {
+      if (!hasHouseCoordinates(point.latitude, point.longitude)) {
+        omit.add(main.id);
+      } else if (point.latitude != main.latitude ||
+          point.longitude != main.longitude) {
+        moved[main.id] = _atPoint(main, point.latitude, point.longitude);
+      }
+    } else if (!hasHouseCoordinates(main.latitude, main.longitude) &&
+        other != null &&
+        hasHouseCoordinates(other.latitude, other.longitude)) {
+      // Older decisions did not contain a coordinate selection.
+      continue;
+    }
+    if (primary == null || other == null) continue;
     omit.add(other.id);
     if (incidents.contains(other.id)) incidents.add(main.id);
     if (statuses[other.id] == 'full' ||
@@ -89,9 +152,12 @@ MapDataState mergedMapMarkers(MapDataState map, RegistryMapSnapshot? snapshot) {
       statuses[main.id] = statuses[other.id]!;
     }
   }
-  if (omit.isEmpty) return map;
+  if (omit.isEmpty && moved.isEmpty) return map;
   return map.copyWith(
-    locations: map.locations.where((h) => !omit.contains(h.id)).toList(),
+    locations: [
+      for (final h in map.locations)
+        if (!omit.contains(h.id)) moved[h.id] ?? h,
+    ],
     locationColorStatuses: statuses,
     locationIdsWithIncidents: incidents,
   );

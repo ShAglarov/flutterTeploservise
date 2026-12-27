@@ -396,7 +396,11 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
 
   Widget _management(SavedLocationResponse loc, MergedHouse? pair, bool canMerge) {
     if (widget.sourceOnly) {
-      return Text('Исходная запись ГИС № ${loc.gisUniqueNumber}. Здесь показаны её собственные данные.');
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Исходная запись ГИС № ${loc.gisUniqueNumber}. Здесь показаны её собственные данные.'),
+        const SizedBox(height: 8),
+        HouseManagement(loc, sourceOnly: true),
+      ]);
     }
     if (pair == null && !canMerge) return HouseManagement(loc);
     final colors = Theme.of(context).colorScheme;
@@ -409,12 +413,8 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                 color: pair.needsReview ? AppTheme.orange(context) : colors.primary)),
         if (pair.localOnly) ...[
           const SizedBox(height: 4),
-          const Text('Объединено на карте вашей организации. Сведения об управлении ниже относятся к основной записи.'),
-          if (ref.watch(registryMapProvider)?.byLocation[pair.otherId]?['company_name'] case String company)
-            Text('По второй записи ГИС № ${pair.otherNumber} в реестре указана УК · $company'),
+          const Text('Объединение действует только в вашей организации.'),
         ],
-        if (pair.values['gis_commissioning_year'] case int year)
-          Text('Год ввода в эксплуатацию по ГИС ЖКХ — $year'),
         const SizedBox(height: 4),
         Text('Лицевые счета и документы открываются по основной записи № ${pair.primaryNumber}. Данные каждой записи доступны отдельно.',
             style: Theme.of(context).textTheme.bodySmall),
@@ -471,8 +471,9 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
       });
     }
     final loc = liveLoc ?? initialLocation;
-    final registry = ref.watch(registryMapProvider);
-    final pair = widget.sourceOnly ? null : registry?.mergeFor(loc);
+    final map = ref.watch(registryMapProvider);
+    final registry = widget.sourceOnly ? map?.sources : map;
+    final pair = registry?.mergeFor(loc);
     final shown = pair?.display(loc) ?? loc;
     final ids = {loc.id, if (pair != null) ...[pair.primaryId, pair.otherId]};
 
@@ -548,6 +549,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
         final infoCard = HouseInfoCard(
           management: _management(loc, pair, canMerge),
           location: shown,
+          commissioningYear: pair?.values['gis_commissioning_year'] as int?,
           showThermalServices: hasRso,
           onEdit: () {
             Navigator.pop(sheetCtx);

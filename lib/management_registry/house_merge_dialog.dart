@@ -36,12 +36,42 @@ Future<bool> showHouseMergeDialog(
       identical(scope.read(registryServiceProvider), service);
 }
 
-typedef _Source = ({int id, String address, String number, String? cadastre});
+typedef _Source = ({
+  int id,
+  String address,
+  String number,
+  String? cadastre,
+  String company,
+  String? basis,
+  String document,
+});
+
+String _management(_Source source) {
+  final label = switch (source.basis) {
+    'license_registry' => 'Лицензия',
+    'competition' => 'Конкурс · протокол',
+    'temporary_order' => 'Временное управление · постановление',
+    'association' => 'Решение собственников · протокол',
+    _ => null,
+  };
+  return [
+    if (source.company.isNotEmpty) source.company,
+    if (label != null)
+      [label, if (source.document.isNotEmpty) '№ ${source.document}'].join(' '),
+  ].join(' · ');
+}
+
 typedef _Field = ({String key, String label, List values});
+int? _singleValueIndex(_Field field) {
+  final [first, second] = field.values;
+  if ((first == null) == (second == null)) return null;
+  return first == null ? 1 : 0;
+}
+
 typedef _Change = ({
   String key,
   String label,
-  Object previous,
+  Object? previous,
   Object? current,
 });
 
@@ -57,6 +87,12 @@ class _Preview {
             address: card['name'] as String,
             number: card['gis_number'] as String,
             cadastre: card['cadastre'] as String?,
+            company: (card['company_name'] as String? ?? '').trim(),
+            basis: card['basis'] as String?,
+            document: (card['number']?.toString() ?? '').replaceFirst(
+              RegExp(r'^№\s*'),
+              '',
+            ),
           ),
       ],
       fields = [
@@ -72,7 +108,7 @@ class _Preview {
           (
             key: f['key'] as String,
             label: f['label'] as String,
-            previous: f['previous'] as Object,
+            previous: f['previous'],
             current: f['current'] as Object?,
           ),
       ],
@@ -110,7 +146,9 @@ class _Preview {
       final index = sources.indexWhere(
         (s) => s.id == merged!['choices']?[f.key],
       );
-      if (index < 0 || merged!['values']?[f.key] != f.values[index]) {
+      if (index < 0 ||
+          merged!['values']?.containsKey(f.key) != true ||
+          merged!['values']?[f.key] != f.values[index]) {
         review = true;
       } else {
         previous[f.key] = sources[index].id;
@@ -132,9 +170,14 @@ final _decimal = NumberFormat.decimalPattern('ru_RU')
   ..maximumFractionDigits = 12;
 
 String _display(Object? value, String key) {
+  if (value == null) {
+    return key == 'coordinates' ? 'Без точки на карте' : 'Нет данных';
+  }
   if (value is bool) return value ? 'Да' : 'Нет';
-  if (value is num && !key.contains('year')) return _decimal.format(value);
-  final text = value?.toString() ?? '';
+  if (value is num && !key.contains('year') && !key.startsWith('gis_')) {
+    return _decimal.format(value);
+  }
+  final text = value.toString();
   if (key == 'stove_type') {
     return const {
           'gas': 'Газовые',
@@ -170,6 +213,21 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
   String? error;
   int? primary;
   final choices = <String, int>{};
+  final _targets = <String, GlobalKey>{};
+  GlobalKey _target(String key) => _targets.putIfAbsent(key, () => GlobalKey());
+
+  void _jump(String key) {
+    final ctx = _target(key).currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.02,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
+    );
+  }
+
   bool saving = false;
   bool acceptChanges = false;
   bool confirmSameHouse = false;
@@ -208,9 +266,17 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
       setState(() {
         preview = next;
         // A re-import can change the value even if its source ID is unchanged.
-        if (!next.review) {
-          primary = next.merged?['primary_id'];
-          choices.addAll(next.previous);
+        if (!next.review) primary = next.merged?['primary_id'];
+        for (final field in next.fields) {
+          final single = _singleValueIndex(field);
+          final saved = next.previous[field.key];
+          if (saved != null && (!next.review || single != null)) {
+            // An explicit choice of the empty source is a real choice, too.
+            choices[field.key] = saved;
+          } else if (single != null &&
+              next.merged?['choices']?[field.key] == null) {
+            choices[field.key] = next.sources[single].id;
+          }
         }
       });
     } catch (e) {
@@ -311,6 +377,12 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
     final colors = theme.colorScheme;
     Widget option(int index) {
       final source = p.sources[index];
+      final value = field?.values[index];
+      final label = field == null
+          ? source.address
+          : value == null && field.key != 'coordinates'
+          ? 'Оставить пустым'
+          : _display(value, field.key);
       final selected =
           (field == null ? primary : choices[field.key]) == source.id;
       final radius = BorderRadius.circular(14);
@@ -357,9 +429,7 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          field == null
-                              ? source.address
-                              : _display(field.values[index], field.key),
+                          label,
                           style: theme.textTheme.bodyLarge?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),
@@ -371,6 +441,16 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
                             color: colors.onSurfaceVariant,
                           ),
                         ),
+                        if (field == null && _management(source).isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Text(
+                              _management(source),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                         if (field == null &&
                             source.cadastre?.isNotEmpty == true)
                           Text(
@@ -408,28 +488,135 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
     );
   }
 
+  Widget _summary(_Preview p) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final card = p.sources.where((s) => s.id == primary).firstOrNull;
+    final manager = card == null || _management(card).isNotEmpty
+        ? card
+        : p.sources.where((s) => _management(s).isNotEmpty).firstOrNull;
+    Widget row(String key, String title, String value, _Source source) =>
+        InkWell(
+          key: ValueKey('merge-summary-$key'),
+          onTap: saving ? null : () => _jump(key),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      Text(
+                        value,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'ГИС № ${source.number}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(Icons.edit_outlined, size: 18, color: colors.primary),
+              ],
+            ),
+          ),
+        );
+    return Container(
+      key: _target('summary'),
+      margin: const EdgeInsets.only(top: 18),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: .06),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.primary.withValues(alpha: .24)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Что будет в карточке дома', style: theme.textTheme.titleMedium),
+          if (card == null)
+            const Text(
+              'Выберите основную запись, чтобы увидеть адрес и управление.',
+            )
+          else ...[
+            row('primary', 'Адрес и лицевые счета', card.address, card),
+            if (manager != null)
+              Text(
+                'Управление по записи ГИС № ${manager.number}\n${_management(manager)}',
+              )
+            else
+              const Text('В этих записях нет подтверждённого управления.'),
+          ],
+          for (final field in p.fields)
+            if (choices[field.key] case final int id) ...[
+              const Divider(height: 1),
+              row(
+                field.key,
+                field.label,
+                _display(
+                  field.values[p.sources.indexWhere((s) => s.id == id)],
+                  field.key,
+                ),
+                p.sources.firstWhere((s) => s.id == id),
+              ),
+            ],
+          if (p.fields.length != choices.length)
+            Text(
+              'Осталось выбрать значений · ${p.fields.length - choices.length}',
+            ),
+          const SizedBox(height: 8),
+          Text(
+            'Обе исходные записи сохранятся. Лицевые счета, документы и привязки к реестру останутся у своих записей.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _content(_Preview p) {
     final theme = Theme.of(context);
     final old = p.merged;
-    Widget heading(String text) => Padding(
-      padding: const EdgeInsets.only(top: 18, bottom: 8),
+    Widget heading(String text, {String? target}) => Padding(
+      key: target == null ? null : _target(target),
+      padding: const EdgeInsets.only(top: 16, bottom: 8),
       child: Text(text, style: theme.textTheme.titleSmall),
     );
     Widget prior(String text) => Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Text('Ранее выбрано · $text', style: theme.textTheme.bodySmall),
     );
+    final hasOptional = p.fields.any(
+      (field) => _singleValueIndex(field) != null,
+    );
+    final warning = p.warning;
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            p.review
-                ? 'Данные изменились. Сверьте обе записи и выберите адрес и значения заново.'
-                : old == null
-                ? 'Выберите адрес и данные для одной карточки дома на карте вашей организации.'
-                : 'На карте вашей организации одна карточка. Можно изменить выбор или вернуть две карточки.',
-          ),
+          if (!p.undoOnly)
+            Text(
+              p.review
+                  ? 'Данные изменились. Сверьте обе записи и снова выберите основную.'
+                  : old == null
+                  ? 'В вашей организации будет одна карточка дома. Вы можете взять данные из обеих записей ГИС ЖКХ.'
+                  : 'В вашей организации одна карточка. Можно изменить выбор или вернуть две карточки.',
+            ),
           if (old != null)
             Align(
               alignment: Alignment.centerLeft,
@@ -439,74 +626,69 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
                 label: const Text('Отменить объединение'),
               ),
             ),
-          if (widget.peerId != null) ...[
-            const SizedBox(height: 8),
-            const Text(
-              'Объединение действует только на вашей карте. Привязки к реестру и сведения об УК останутся у исходных записей.',
-            ),
-            if (p.warning.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  p.warning,
-                  style: TextStyle(
-                    color: theme.colorScheme.error,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+          if (warning.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(12),
               ),
-          ],
-          heading('Основной адрес'),
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: Text('Отсюда возьмём адрес и положение дома на карте.'),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    color: theme.colorScheme.onErrorContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      warning,
+                      style: TextStyle(
+                        color: theme.colorScheme.onErrorContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          heading(
+            p.undoOnly ? 'Исходные записи' : 'Основная запись ГИС ЖКХ',
+            target: 'primary',
           ),
+          if (!p.undoOnly)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Она определяет адрес, номер ГИС и список лицевых счетов. Если управление подтверждено только в другой записи, покажем его и укажем источник.',
+              ),
+            ),
           if (p.review && old?['primary_address'] != null)
             prior(old!['primary_address']),
           _options(p),
-          if (widget.peerId != null && !p.undoOnly) ...[
-            if (p.warning.isNotEmpty)
-              CheckboxListTile(
-                key: const ValueKey('merge-confirm-cadastre'),
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: const Text(
-                  'Я сверил документы и проверил разные кадастровые номера',
-                ),
-                value: confirmCadastre,
-                onChanged: saving
-                    ? null
-                    : (v) => setState(() => confirmCadastre = v == true),
-              ),
-            CheckboxListTile(
-              key: const ValueKey('merge-confirm-same'),
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: const Text('Подтверждаю, что это один и тот же дом'),
-              value: confirmSameHouse,
-              onChanged: saving
-                  ? null
-                  : (v) => setState(() => confirmSameHouse = v == true),
-            ),
-          ],
-          if (p.fields.isNotEmpty) ...[
+          if (p.fields.isNotEmpty && !p.undoOnly) ...[
             const Divider(height: 26),
+            Text('Какие данные оставить', style: theme.textTheme.titleMedium),
             Text(
-              'Какие значения показывать',
-              style: theme.textTheme.titleMedium,
+              'Для каждого поля выберите запись с верными данными.'
+              '${hasOptional ? ' Если заполнена одна запись, можно взять её значение или оставить поле пустым.' : ''}',
             ),
             for (final field in p.fields) ...[
-              heading(field.label),
-              if (p.review &&
-                  old?['choices']?[field.key] != null &&
-                  old?['values']?[field.key] != null)
-                prior(_display(old!['values'][field.key], field.key)),
+              heading(field.label, target: field.key),
+              if (p.review && old?['choices']?[field.key] != null)
+                prior(_display(old!['values']?[field.key], field.key)),
               _options(p, field),
             ],
           ],
           if (p.changes.isNotEmpty) ...[
             const Divider(height: 26),
-            Text('Проверьте изменения', style: theme.textTheme.titleMedium),
+            Text(
+              'Проверьте изменения',
+              key: _target('changes'),
+              style: theme.textTheme.titleMedium,
+            ),
             const SizedBox(height: 8),
             const Text(
               'В новых данных ГИС ЖКХ прежнего значения больше нет. '
@@ -540,12 +722,33 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
               ),
             ),
           ],
-          const SizedBox(height: 16),
-          Text(
-            'Пустые поля дополним из второй записи. Обе исходные карточки сохранятся. '
-            'Лицевые счета и документы останутся у своих записей.',
-            style: theme.textTheme.bodySmall,
-          ),
+          if (!p.undoOnly) _summary(p),
+          if (widget.peerId != null && !p.undoOnly) ...[
+            const SizedBox(height: 8),
+            if (p.warning.isNotEmpty)
+              CheckboxListTile(
+                key: const ValueKey('merge-confirm-cadastre'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text(
+                  'Я сверил документы и проверил разные кадастровые номера',
+                ),
+                value: confirmCadastre,
+                onChanged: saving
+                    ? null
+                    : (v) => setState(() => confirmCadastre = v == true),
+              ),
+            CheckboxListTile(
+              key: const ValueKey('merge-confirm-same'),
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('Подтверждаю, что это один и тот же дом'),
+              value: confirmSameHouse,
+              onChanged: saving
+                  ? null
+                  : (v) => setState(() => confirmSameHouse = v == true),
+            ),
+          ],
         ],
       ),
     );
@@ -561,13 +764,27 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
     final message = allowed
         ? error
         : 'Проверьте подключение, организацию и свои права.';
-    final remaining = p == null ? 0 : p.fields.length - choices.length;
-    final confirmNeeded =
-        p != null &&
-        (p.changes.isNotEmpty && !acceptChanges ||
-            widget.peerId != null &&
-                (!confirmSameHouse ||
-                    p.warning.isNotEmpty && !confirmCadastre));
+
+    final missing = p?.fields
+        .where((f) => !choices.containsKey(f.key))
+        .firstOrNull;
+    final (destination, prompt) = switch (p) {
+      null => ('', ''),
+      _ when primary == null => ('primary', 'Выберите основную запись'),
+      _ when missing != null => (
+        missing.key,
+        'Выбрано ${choices.length} из ${p.fields.length} · К следующему',
+      ),
+      _ when p.changes.isNotEmpty && !acceptChanges => (
+        'changes',
+        'Проверьте изменения',
+      ),
+      _
+          when widget.peerId != null &&
+              (!confirmSameHouse || p.warning.isNotEmpty && !confirmCadastre) =>
+        ('summary', 'Проверить итог и подтвердить'),
+      _ => ('summary', 'Проверить итог'),
+    };
     return PopScope(
       canPop: !saving,
       child: Dialog(
@@ -599,20 +816,18 @@ class _MergeDialogState extends ConsumerState<_MergeDialog> {
                 ),
                 if (p != null) ...[
                   Flexible(child: _content(p)),
-                  const Divider(height: 20),
-                  if (!p.undoOnly &&
-                      (primary == null || remaining > 0 || confirmNeeded))
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(
-                        primary == null
-                            ? 'Выберите основной адрес'
-                            : remaining > 0
-                            ? 'Выбрано значений · ${choices.length} из ${p.fields.length}'
-                            : 'Подтвердите изменения выше',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodySmall,
+                  const Divider(height: 16),
+                  if (!p.undoOnly)
+                    TextButton.icon(
+                      key: const ValueKey('merge-next'),
+                      icon: Icon(
+                        destination == 'summary'
+                            ? Icons.fact_check_outlined
+                            : Icons.arrow_downward_rounded,
+                        size: 18,
                       ),
+                      label: Text(prompt, textAlign: TextAlign.center),
+                      onPressed: saving ? null : () => _jump(destination),
                     ),
                   if (!p.undoOnly)
                     FilledButton(
