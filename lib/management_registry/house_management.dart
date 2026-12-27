@@ -63,8 +63,11 @@ class HouseManagement extends ConsumerWidget {
             gis?['link_status'] == 'conflict' ||
             RegistryGisCandidate.available(gis));
     final name = gisName ?? company;
+    final manualGis = gis?['gis_source'] == 'manual';
     final title = fromGis
-        ? 'По выгрузке ГИС ЖКХ'
+        ? manualGis
+              ? 'ГИС ЖКХ · уточнено вручную'
+              : 'По выгрузке ГИС ЖКХ'
         : switch (item?['basis']) {
             'license_registry' => 'Реестр лицензий',
             'competition' => 'Конкурс',
@@ -205,6 +208,13 @@ class HouseManagement extends ConsumerWidget {
                           : 'Нет исходных сведений ГИС ЖКХ.',
                     },
                 onMap: true,
+                editLocationId:
+                    canLink &&
+                        snapshot != null &&
+                        !snapshot.cached &&
+                        location.gisHouseKind == 'MKD'
+                    ? location.id
+                    : null,
                 gisNameInHeader: fromGis,
               ),
             ],

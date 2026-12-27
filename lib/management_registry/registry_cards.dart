@@ -643,11 +643,13 @@ class RegistryGisCard extends ConsumerWidget {
     this.onMap = false,
     this.gisNameInHeader = false,
     this.showReport = true,
+    this.editLocationId,
     super.key,
   });
 
   final RegistryData gis;
   final String? assignedCompany;
+  final int? editLocationId;
   final bool onMap, gisNameInHeader, showReport;
 
   // An expired period does not invalidate the address match.
@@ -673,7 +675,23 @@ class RegistryGisCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = Theme.of(context).colorScheme;
-    final status = gis['status'];
+    final manual = gis['gis_source'] == 'manual';
+    final lid = editLocationId ?? (onMap ? null : gis['location_id'] as int?);
+    final canReview =
+        lid != null &&
+        lid > 0 &&
+        !ref.watch(isOfflineProvider) &&
+        ref.watch(
+          permissionStateProvider.select(
+            (p) =>
+                p.hasPermission(PermissionKey.savedLocationRead) &&
+                p.hasPermission(PermissionKey.managementCompanyRead) &&
+                p.hasPermission(PermissionKey.savedLocationUpdate),
+          ),
+        );
+    final status = manual && gis['manual_action'] == 'missing'
+        ? 'missing'
+        : gis['status'];
     final association = gis['gis_only_association'] == true;
     final matched = addressOnly(gis);
     final unconfirmed = registryGisUnconfirmed(gis);
@@ -711,6 +729,7 @@ class RegistryGisCard extends ConsumerWidget {
       'legacy_snapshot',
     }.contains(gis['gis_source']);
     final source = switch (gis['gis_source']) {
+      'manual' => 'Уточнено вручную в вашей организации',
       'export' => 'Выгрузка вашей организации · Объекты жилищного фонда',
       _ when legacy => 'Архивная выгрузка вашей организации',
       _ => 'Выгрузка вашей организации',
@@ -726,7 +745,7 @@ class RegistryGisCard extends ConsumerWidget {
     final values = <String, String>{
       if (!onMap && !possible && gis['location_id'] != null)
         'На моей карте': _text(gis['address']),
-      if (!onMap) 'УО по документам': expected,
+      if (!onMap || status == 'mismatch') 'УО по документам': expected,
       'ИНН по документам': _text(gis['expected_inn']),
       if (!gisNameInHeader && !possible && actual.isNotEmpty)
         'УО в ГИС ЖКХ': actual,
@@ -783,6 +802,8 @@ class RegistryGisCard extends ConsumerWidget {
                         'match' => 'Размещен в ГИС ЖКХ',
                         _ when matched => addressLabel(gis),
                         _ when conflict => 'Нужно проверить привязку',
+                        _ when manual && association =>
+                          'УК по данным ручной проверки',
                         _ when association =>
                           gisNameInHeader
                               ? 'Дом указан в выгрузке ГИС ЖКХ'
@@ -847,7 +868,9 @@ class RegistryGisCard extends ConsumerWidget {
                   source,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-                if (date.isNotEmpty)
+                if (manual && date.isNotEmpty)
+                  Text('Проверено $date')
+                else if (date.isNotEmpty)
                   Text(
                     onMap
                         ? 'Выгрузка на $date'
@@ -857,6 +880,38 @@ class RegistryGisCard extends ConsumerWidget {
                   const Text('Дата выгрузки не указана'),
                 if (imported.isNotEmpty) Text('Загружено $imported'),
               ],
+              if (gis['manual_updated_export'] == true)
+                const Text(
+                  'Поступила новая выгрузка. Проверьте, актуально ли уточнение.',
+                ),
+              if (canReview)
+                TextButton.icon(
+                  key: Key('gis-manual-card-$lid'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: foreground,
+                    padding: EdgeInsets.zero,
+                    alignment: Alignment.centerLeft,
+                  ),
+                  onPressed: () async {
+                    if (await showGisManualDialog(context, lid) &&
+                        context.mounted) {
+                      reloadRegistryMap(ref);
+                      ref.invalidate(registryGisReportProvider);
+                      ref.invalidate(registryPageProvider);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Сведения сохранены. Обновляем сверку с ГИС ЖКХ.',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.fact_check_outlined, size: 18),
+                  label: Text(
+                    manual ? 'Изменить уточнение' : 'Уточнить УК в ГИС',
+                  ),
+                ),
               // The report itself opens both kinds of house cards. Do not
               // push another copy of that report onto the same stack.
               if (showReport &&

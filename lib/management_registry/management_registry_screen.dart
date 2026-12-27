@@ -18,6 +18,7 @@ import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
+import 'gis_manual_dialog.dart';
 import 'gis_report_screen.dart';
 import 'house_duplicates_screen.dart';
 import 'map_link_dialog.dart' show confirmPossibleRegistryLink;

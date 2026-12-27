@@ -211,6 +211,7 @@ class RegistryService {
         kIsWeb &&
             (route == '/changes' ||
                 route == '/gis-report' ||
+                route.endsWith('/gis-manual') ||
                 route == '/houses' ||
                 route.startsWith('/houses/') ||
                 route == '/organizations' ||
@@ -309,7 +310,7 @@ class RegistryService {
     final response = await _dio.post<RegistryData>(
       '$root$route',
       data: body,
-      options: _options(write: true),
+      options: _options(route: route, write: true),
       cancelToken: _scope,
     );
     if (_scope.isCancelled) throw StateError('Сеанс изменён');
@@ -360,6 +361,9 @@ class RegistryService {
     }
     return Uint8List.fromList(bytes);
   }
+
+  Future<RegistryData> saveGisManual(int locationId, RegistryData body) =>
+      _readerCommand('/locations/$locationId/gis-manual', body);
 
   Future<RegistryData> houseDuplicates() => get('/house-duplicates');
 

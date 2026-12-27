@@ -87,8 +87,14 @@ class RegistryMapSnapshot {
     return name == null || name.isEmpty ? null : name;
   }
 
-  String? discrepancyLabel(int id) =>
-      gisIssueLabels[byLocation[id]?['gis']?['status']];
+  String? discrepancyLabel(int id) {
+    final gis = byLocation[id]?['gis'];
+    if (gis?['gis_source'] == 'manual' && gis?['manual_action'] == 'missing') {
+      return gisIssueLabels['missing'];
+    }
+    return gisIssueLabels[gis?['status']];
+  }
+
   bool discrepancy(int id) => discrepancyLabel(id) != null;
 
   bool gisUnconfirmed(int id) => registryGisUnconfirmed(byLocation[id]?['gis']);
@@ -99,13 +105,23 @@ String? registryCompanyLabel(
   RegistryMapSnapshot? snapshot,
 ) {
   final gis = snapshot?.gisCompanyFallback(house);
-  final name = gis != null
-      ? snapshot!.gisUnconfirmed(house.id)
-            ? '$gis · по ГИС ЖКХ, в реестре нет действующего основания'
-            : '$gis · по выгрузке ГИС ЖКХ'
-      : snapshot == null
-      ? house.managementCompanyName
-      : snapshot.company(house);
+  String? name;
+  if (gis != null) {
+    final manual =
+        snapshot!.byLocation[house.id]?['gis']?['gis_source'] == 'manual';
+    if (snapshot.gisUnconfirmed(house.id)) {
+      final source = manual ? 'по ручной проверке ГИС' : 'по ГИС ЖКХ';
+      name = '$gis · $source, в реестре нет действующего основания';
+    } else {
+      name = manual
+          ? '$gis · по ручной проверке ГИС ЖКХ'
+          : '$gis · по выгрузке ГИС ЖКХ';
+    }
+  } else {
+    name = snapshot == null
+        ? house.managementCompanyName
+        : snapshot.company(house);
+  }
   if (name == null ||
       name.trim().isEmpty ||
       const {'BLOCK', 'ZHD'}.contains(house.gisHouseKind)) {
