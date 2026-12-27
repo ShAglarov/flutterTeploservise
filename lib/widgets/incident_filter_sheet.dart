@@ -369,10 +369,90 @@ class _TopicFilter extends ConsumerWidget {
     final selectedKey = incidentTopicKey(selected);
     if (selectedKey.isNotEmpty) topics[selectedKey] = selected;
     final keys = topics.keys.toList()..sort();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final onSurface = theme.colorScheme.onSurface;
+    final secondaryInk = isDark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
     final labelInk = isDark
         ? const Color(0xFF93C5FD)
         : const Color(0xFF0055B3);
+    final menuHeight = (MediaQuery.sizeOf(context).height * 0.55).clamp(
+      220.0,
+      360.0,
+    );
+
+    Widget selectedItem({
+      required bool active,
+      required String label,
+      required bool bold,
+    }) {
+      if (!active) return const SizedBox.shrink();
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 24),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: bold ? FontWeight.w600 : FontWeight.w500,
+                height: 1.28,
+                color: onSurface,
+              ),
+              softWrap: true,
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget menuItemContent({
+      required String label,
+      required bool selected,
+      bool showDivider = false,
+    }) => Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      decoration: showDivider
+          ? BoxDecoration(
+              border: Border(
+                top: BorderSide(
+                  color: AppTheme.glassBorder(context),
+                  width: 0.75,
+                ),
+              ),
+            )
+          : null,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                height: 1.3,
+                color: selected ? labelInk : onSurface,
+              ),
+              softWrap: true,
+            ),
+          ),
+          const SizedBox(width: 10),
+          SizedBox(
+            width: 20,
+            child: selected
+                ? Icon(Icons.check_rounded, size: 19, color: labelInk)
+                : null,
+          ),
+        ],
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.only(top: 16),
       child: InputDecorator(
@@ -392,18 +472,46 @@ class _TopicFilter extends ConsumerWidget {
             key: const Key('incident_topic_filter'),
             value: selectedKey,
             isExpanded: true,
-            isDense: true,
-            menuMaxHeight: 360,
+            isDense: false,
+            itemHeight: null,
+            icon: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              color: secondaryInk,
+            ),
+            menuMaxHeight: menuHeight,
             borderRadius: BorderRadius.circular(14),
-            items: [
-              const DropdownMenuItem(value: '', child: Text('Все темы')),
+            selectedItemBuilder: (_) => [
+              selectedItem(
+                active: selectedKey.isEmpty,
+                label: 'Все темы',
+                bold: false,
+              ),
               for (final key in keys)
+                selectedItem(
+                  active: selectedKey == key,
+                  label: topics[key]!,
+                  bold: true,
+                ),
+            ],
+            items: [
+              DropdownMenuItem(
+                value: '',
+                child: menuItemContent(
+                  label: 'Все темы',
+                  selected: selectedKey.isEmpty,
+                ),
+              ),
+              for (int i = 0; i < keys.length; i++)
                 DropdownMenuItem(
-                  value: key,
-                  child: Text(
-                    topics[key]!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  value: keys[i],
+                  child: menuItemContent(
+                    label: topics[keys[i]]!,
+                    selected: selectedKey == keys[i],
+                    showDivider:
+                        selectedKey != keys[i] &&
+                        (i == 0
+                            ? selectedKey.isNotEmpty
+                            : selectedKey != keys[i - 1]),
                   ),
                 ),
             ],
