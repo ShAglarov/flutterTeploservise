@@ -201,8 +201,10 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
 
     final screenWidth = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final isWideScreen = screenWidth >= 880;
     final isNarrowAppBar = screenWidth < 380;
+    final canPop = ModalRoute.of(context)?.canPop ?? false;
     final actionGap = isNarrowAppBar ? 4.0 : 6.0;
     final shortWindow = MediaQuery.sizeOf(context).height < 440;
     final createBySearch = canCreate && !isWideScreen && !shortWindow;
@@ -218,7 +220,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     );
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: isNarrowAppBar ? 4 : null,
+        centerTitle: isNarrowAppBar ? false : null,
+        titleSpacing: isNarrowAppBar ? (canPop ? 4 : 12) : null,
         title: (scopeSubtitle != null && screenWidth >= 460)
             ? Column(
                 mainAxisSize: MainAxisSize.min,
@@ -363,38 +366,64 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           final width = constraints.maxWidth;
           final hPad = AppTheme.pageHorizontalPadding(width);
           final isDesktopRow = width >= 960;
+          final isDark = Theme.of(context).brightness == Brightness.dark;
+          final largeText = textScale > 1.15;
+          final narrowLarge = width < 460 && largeText;
+          final twoRowSegments = width < 520 && largeText;
+          final moveCreateToSummary = createBySearch && narrowLarge;
+          final hintColor = isDark
+              ? const Color(0xFFA8A8B3)
+              : const Color(0xFF5A5A64);
+          final unselectedSegColor = isDark
+              ? const Color(0xFFD1D1D6)
+              : const Color(0xFF484852);
 
           final activeLabel = allRaw.isNotEmpty
               ? (scheduledCount > 0
                   ? 'Активные $activeCount (+$scheduledCount план)'
                   : 'Активные $activeCount')
               : 'Активные';
+          final completedLabel = allRaw.isNotEmpty
+              ? (twoRowSegments
+                  ? 'Завершённые $completedCount'
+                  : 'Заверш. $completedCount')
+              : 'Завершённые';
           final segments = <IncidentQuickFilter, String>{
             IncidentQuickFilter.active: activeLabel,
             IncidentQuickFilter.assignedToMe: myCount > 0 ? 'Мои $myCount' : 'Мои',
-            IncidentQuickFilter.completed: allRaw.isNotEmpty ? 'Заверш. $completedCount' : 'Заверш.',
+            IncidentQuickFilter.completed: completedLabel,
             IncidentQuickFilter.all: allRaw.isNotEmpty ? 'Все ${allRaw.length}' : 'Все',
           };
 
-          final searchWidget = IosSearchBar(
-            controller: _searchController,
-            hintText: width < 460
-                ? 'ФИО, адрес, № ГИС'
-                : 'ФИО, адрес, помещение, тема или № ГИС',
-            height: isDesktopRow ? 42 : 40,
-            onChanged: (value) {
-              setState(() {});
-              ref.read(incidentFilterProvider.notifier).updateSearchQuery(value);
-            },
-            onClear: () {
-              setState(() {});
-              ref.read(incidentFilterProvider.notifier).updateSearchQuery('');
-            },
-          );
+          final searchHint = width < 460
+              ? 'ФИО, адрес, № ГИС'
+              : 'ФИО, адрес, помещение, тема или № ГИС';
+          final searchWidget = largeText
+              ? _buildLargeSearchBar(
+                  context,
+                  hintText: searchHint,
+                  hintColor: hintColor,
+                )
+              : IosSearchBar(
+                  controller: _searchController,
+                  hintText: searchHint,
+                  hintColor: hintColor,
+                  height: isDesktopRow ? 42 : 40,
+                  onChanged: (value) {
+                    setState(() {});
+                    ref.read(incidentFilterProvider.notifier).updateSearchQuery(value);
+                  },
+                  onClear: () {
+                    setState(() {});
+                    ref.read(incidentFilterProvider.notifier).updateSearchQuery('');
+                  },
+                );
 
           final segmentWidget = IosSegmentedControl<IncidentQuickFilter>(
             segments: segments,
             selected: filterState.quickFilter,
+            columns: twoRowSegments ? 2 : null,
+            unselectedTextColor: unselectedSegColor,
             onChanged: (v) => ref.read(incidentFilterProvider.notifier).setQuickFilter(v),
           );
 
@@ -414,7 +443,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                       )
                     : Column(
                         children: [
-                          if (createBySearch)
+                          if (createBySearch && !moveCreateToSummary)
                             Row(
                               children: [
                                 Expanded(child: searchWidget),
@@ -446,6 +475,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 activeFiltersCount: activeFiltersCount,
                 myDoneCount: myDoneCount,
                 showMobileGisBar: !isWideScreen && (canImportGis || canExportGis),
+                stackMobileGisBar: !isWideScreen && narrowLarge && (canImportGis || canExportGis),
+                showCreateInSummary: moveCreateToSummary,
                 canImportGis: canImportGis,
                 canExportGis: canExportGis,
               ),
@@ -480,6 +511,218 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     );
   }
 
+  Widget _buildLargeSearchBar(
+    BuildContext context, {
+    required String hintText,
+    required Color hintColor,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final hasText = _searchController.text.isNotEmpty;
+
+    return Container(
+      constraints: const BoxConstraints(minHeight: 44),
+      decoration: BoxDecoration(
+        color: isDark ? Theme.of(context).colorScheme.surface : Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.8,
+        ),
+        boxShadow: AppTheme.cardShadow(context),
+      ),
+      child: TextField(
+        controller: _searchController,
+        onChanged: (value) {
+          setState(() {});
+          ref.read(incidentFilterProvider.notifier).updateSearchQuery(value);
+        },
+        textInputAction: TextInputAction.search,
+        textAlignVertical: TextAlignVertical.center,
+        style: TextStyle(color: onSurface, fontSize: 14),
+        decoration: InputDecoration(
+          filled: false,
+          hintText: hintText,
+          hintMaxLines: 2,
+          hintStyle: TextStyle(color: hintColor, fontSize: 14, height: 1.2),
+          prefixIcon: Icon(
+            Icons.search_rounded,
+            color: hintColor,
+            size: 19,
+          ),
+          prefixIconConstraints: const BoxConstraints(minWidth: 38, minHeight: 42),
+          suffixIcon: hasText
+              ? IconButton(
+                  tooltip: 'Очистить',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 38, minHeight: 42),
+                  icon: Icon(
+                    Icons.cancel_rounded,
+                    color: hintColor,
+                    size: 18,
+                  ),
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() {});
+                    ref.read(incidentFilterProvider.notifier).updateSearchQuery('');
+                  },
+                )
+              : null,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          contentPadding: const EdgeInsets.fromLTRB(0, 10, 12, 10),
+          isDense: true,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileLargeGisBar(
+    BuildContext context, {
+    required bool canImport,
+    required bool canExport,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    final accent = AppTheme.accent(context);
+    final green = isDark ? AppTheme.green(context) : const Color(0xFF146C2E);
+    final enabled = !_isGisExporting;
+
+    Widget actionTile({
+      required Key key,
+      required String tooltip,
+      required IconData icon,
+      required Color iconColor,
+      required String label,
+      required VoidCallback onTap,
+      bool loading = false,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: key,
+            onTap: enabled ? onTap : null,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 40),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (loading)
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: iconColor,
+                        ),
+                      )
+                    else
+                      Icon(
+                        icon,
+                        size: 15,
+                        color: enabled ? iconColor : cs.onSurface.withAlpha(90),
+                      ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.15,
+                          color: enabled
+                              ? cs.onSurface.withAlpha(235)
+                              : cs.onSurface.withAlpha(105),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final importTile = canImport
+        ? actionTile(
+            key: const ValueKey('incidents_gis_import_btn'),
+            tooltip: 'Загрузить обращения из ГИС ЖКХ (.xlsx / .zip)',
+            icon: Icons.upload_file_rounded,
+            iconColor: accent,
+            label: 'Загрузить',
+            onTap: _importGisAppeals,
+          )
+        : null;
+    final exportTile = canExport
+        ? actionTile(
+            key: const ValueKey('incidents_gis_export_btn'),
+            tooltip: 'Выгрузить ответы на обращения в ГИС ЖКХ',
+            icon: Icons.download_rounded,
+            iconColor: green,
+            label: 'Выгрузить',
+            loading: _isGisExporting,
+            onTap: _exportGisAppeals,
+          )
+        : null;
+
+    final stackVertically = canImport &&
+        canExport &&
+        MediaQuery.textScalerOf(context).scale(1.0) >= 1.75 &&
+        MediaQuery.sizeOf(context).width < 380;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withAlpha(16)
+            : Colors.black.withAlpha(9),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: AppTheme.glassBorder(context),
+          width: 0.75,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: stackVertically
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                importTile!,
+                Divider(
+                  height: 1,
+                  thickness: 0.75,
+                  color: cs.onSurface.withAlpha(isDark ? 34 : 24),
+                ),
+                exportTile!,
+              ],
+            )
+          : IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (importTile != null) Expanded(child: importTile),
+                  if (importTile != null && exportTile != null)
+                    Container(
+                      width: 0.75,
+                      color: cs.onSurface.withAlpha(isDark ? 34 : 24),
+                    ),
+                  if (exportTile != null) Expanded(child: exportTile),
+                ],
+              ),
+            ),
+    );
+  }
+
   Widget _buildSummaryAndFiltersBar(
     BuildContext context, {
     required double hPad,
@@ -488,6 +731,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     required int activeFiltersCount,
     int myDoneCount = 0,
     required bool showMobileGisBar,
+    bool stackMobileGisBar = false,
+    bool showCreateInSummary = false,
     required bool canImportGis,
     required bool canExportGis,
   }) {
@@ -660,6 +905,11 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         ),
     ];
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final counterColor = isDark
+        ? const Color(0xFFD1D1D6)
+        : const Color(0xFF484852);
+
     return Padding(
       padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 8),
       child: Column(
@@ -667,17 +917,34 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         children: [
           Row(
             children: [
-              Text(
-                'Показано: ${viewModels.length}',
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: cs.onSurfaceVariant,
+              Flexible(
+                fit: showMobileGisBar && !stackMobileGisBar
+                    ? FlexFit.loose
+                    : FlexFit.tight,
+                child: Text(
+                  'Показано: ${viewModels.length}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: counterColor,
+                  ),
                 ),
               ),
-              if (showMobileGisBar) ...[
+              if (showCreateInSummary) ...[
+                const SizedBox(width: 8),
+                SizedBox.square(
+                  dimension: 40,
+                  child: IconButton.filled(
+                    tooltip: 'Создать инцидент',
+                    onPressed: _createIncident,
+                    icon: const Icon(Icons.add_rounded),
+                  ),
+                ),
+              ],
+              if (showMobileGisBar && !stackMobileGisBar) ...[
                 const SizedBox(width: 8),
                 Expanded(
                   child: Align(
@@ -699,6 +966,14 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               ],
             ],
           ),
+          if (stackMobileGisBar) ...[
+            const SizedBox(height: 8),
+            _buildMobileLargeGisBar(
+              context,
+              canImport: canImportGis,
+              canExport: canExportGis,
+            ),
+          ],
           if (chips.isNotEmpty) ...[
             const SizedBox(height: 6),
             Wrap(

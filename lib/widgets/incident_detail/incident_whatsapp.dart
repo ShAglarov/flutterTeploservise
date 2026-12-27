@@ -813,40 +813,9 @@ class _PickerState extends ConsumerState<_Picker> {
           style: Theme.of(context).textTheme.titleMedium,
         ),
         const SizedBox(height: 12),
-        if (widget.source == _Source.phone) ...[
-          const Text(
-            'Можно подключить мастера или другого человека, даже если его нет в списке жильцов.',
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _phone,
-            inputFormatters: const [_IncidentPhoneFormatter()],
-            keyboardType: TextInputType.phone,
-            textInputAction: TextInputAction.next,
-            decoration: InputDecoration(
-              labelText: 'Телефон WhatsApp',
-              hintText: '+7 (988) 000-00-00',
-              errorText: _phoneError,
-            ),
-            onChanged: (value) {
-              final error = _IncidentPhoneFormatter.inputError(value);
-              if (_phoneError != error) setState(() => _phoneError = error);
-            },
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _name,
-            maxLength: 255,
-            decoration: const InputDecoration(
-              labelText: 'Имя / роль (необязательно)',
-              hintText: 'Мастер по лифтам',
-            ),
-          ),
-          FilledButton(
-            onPressed: widget.busy ? null : _manual,
-            child: const Text('Добавить номер'),
-          ),
-        ] else ...[
+        if (widget.source == _Source.phone)
+          _phoneForm(context)
+        else ...[
           TextField(
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search_rounded),
@@ -863,15 +832,13 @@ class _PickerState extends ConsumerState<_Picker> {
             _results(
               ref.watch(residents),
               () => ref.invalidate(residents),
-              (r) => _item(
+              (r) => _residentItem(
                 r.name,
                 [
-                  [
-                    if (r.address.isNotEmpty) r.address,
-                    if (r.apartment.isNotEmpty) 'кв. ${r.apartment}',
-                  ].join(', '),
-                  formatRuPhoneDisplay(r.phone),
-                ].where((s) => s.isNotEmpty).join('\n'),
+                  if (r.address.isNotEmpty) r.address,
+                  if (r.apartment.isNotEmpty) 'кв. ${r.apartment}',
+                ].join(', '),
+                formatRuPhoneDisplay(r.phone),
                 _attached(r.phone) ||
                     widget.participants.any((p) => p.residentId == r.id),
                 {'resident_id': r.id},
@@ -943,6 +910,123 @@ class _PickerState extends ConsumerState<_Picker> {
     );
   }
 
+  Widget _phoneForm(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = colors.brightness == Brightness.dark;
+    final labelInk = Color.lerp(
+      colors.onSurface,
+      colors.onSurfaceVariant,
+      0.08,
+    )!;
+    final subInk = Color.lerp(colors.onSurface, colors.onSurfaceVariant, 0.45)!;
+    final hintInk = isDark
+        ? const Color(0xFF8E96AC)
+        : const Color(0xFF636368);
+    final labelStyle = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      height: 1.25,
+      color: labelInk,
+    );
+    final hintStyle =
+        (theme.inputDecorationTheme.hintStyle ?? const TextStyle()).copyWith(
+          color: hintInk,
+          fontWeight: FontWeight.w400,
+        );
+    final fieldPadding = const EdgeInsets.symmetric(
+      horizontal: 14,
+      vertical: 10,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          decoration: BoxDecoration(
+            color: colors.primary.withAlpha(isDark ? 20 : 12),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: colors.primary.withAlpha(isDark ? 68 : 48),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.info_outline_rounded,
+                  size: 17,
+                  color: isDark ? const Color(0xFF5AC8FA) : colors.primary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 440),
+                  child: Text(
+                    'Можно подключить мастера или другого человека, даже если его нет в списке жильцов.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 13.5,
+                      color: colors.onSurface,
+                      height: 1.32,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text('Телефон WhatsApp', style: labelStyle),
+        const SizedBox(height: 4),
+        TextField(
+          controller: _phone,
+          inputFormatters: const [_IncidentPhoneFormatter()],
+          keyboardType: TextInputType.phone,
+          textInputAction: TextInputAction.next,
+          decoration: InputDecoration(
+            hintText: '+7 (988) 000-00-00',
+            hintStyle: hintStyle,
+            contentPadding: fieldPadding,
+            isDense: true,
+            errorText: _phoneError,
+            errorMaxLines: 3,
+          ),
+          onChanged: (value) {
+            final error = _IncidentPhoneFormatter.inputError(value);
+            if (_phoneError != error) setState(() => _phoneError = error);
+          },
+        ),
+        const SizedBox(height: 10),
+        Text('Имя / роль (необязательно)', style: labelStyle),
+        const SizedBox(height: 4),
+        TextField(
+          controller: _name,
+          maxLength: 255,
+          decoration: InputDecoration(
+            hintText: 'Мастер по лифтам',
+            hintStyle: hintStyle,
+            contentPadding: fieldPadding,
+            isDense: true,
+            counterStyle: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: subInk,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        FilledButton(
+          onPressed: widget.busy ? null : _manual,
+          child: const Text('Добавить номер'),
+        ),
+      ],
+    );
+  }
+
   Widget _results<T>(
     AsyncValue<List<T>> items,
     VoidCallback retry,
@@ -964,6 +1048,219 @@ class _PickerState extends ConsumerState<_Picker> {
             ),
           ),
   );
+
+  Widget _residentItem(
+    String title,
+    String address,
+    String phone,
+    bool linked,
+    Map<String, Object> data,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final isDark = colors.brightness == Brightness.dark;
+    final accent = isDark ? const Color(0xFF5AC8FA) : colors.primary;
+    final activeGreen = isDark
+        ? const Color(0xFF5CE07F)
+        : const Color(0xFF15803D);
+    final addrInk = Color.lerp(colors.onSurface, colors.onSurfaceVariant, 0.14)!;
+    final subInk = Color.lerp(colors.onSurface, colors.onSurfaceVariant, 0.2)!;
+    final disabled = linked || widget.busy || _syncing;
+    final titleInk = linked
+        ? Color.lerp(colors.onSurface, colors.onSurfaceVariant, 0.2)!
+        : colors.onSurface;
+    final cardBg = linked
+        ? activeGreen.withAlpha(isDark ? 16 : 10)
+        : colors.onSurface.withAlpha(isDark ? 12 : 5);
+    final cardBorder = linked
+        ? activeGreen.withAlpha(isDark ? 72 : 56)
+        : (isDark ? Colors.white.withAlpha(38) : Colors.black.withAlpha(24));
+    final phoneBg = colors.onSurface.withAlpha(isDark ? 18 : 10);
+    final phoneBorder = colors.onSurface.withAlpha(isDark ? 34 : 22);
+    final fullSubtitle = [
+      if (address.isNotEmpty) address,
+      if (phone.isNotEmpty) phone,
+    ].join('\n');
+
+    final hasDetails = address.isNotEmpty || phone.isNotEmpty || linked;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: cardBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          contentPadding: const EdgeInsets.fromLTRB(12, 6, 10, 6),
+          horizontalTitleGap: 10,
+          title: Text(
+            title,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              height: 1.28,
+              color: titleInk,
+            ),
+          ),
+          subtitle: hasDetails
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (address.isNotEmpty)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(
+                                Icons.home_outlined,
+                                size: 15,
+                                color: subInk,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                address,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.32,
+                                  color: addrInk,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      if (phone.isNotEmpty || linked)
+                        Padding(
+                          padding: EdgeInsets.only(
+                            top: address.isNotEmpty ? 6 : 0,
+                          ),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 5,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (phone.isNotEmpty)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: phoneBg,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: phoneBorder,
+                                      width: 0.75,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.phone_outlined,
+                                        size: 14,
+                                        color: subInk,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          phone,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w500,
+                                            height: 1.25,
+                                            color: colors.onSurface,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              if (linked)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: activeGreen.withAlpha(
+                                      isDark ? 34 : 22,
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: activeGreen.withAlpha(
+                                        isDark ? 88 : 74,
+                                      ),
+                                      width: 0.8,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.check_rounded,
+                                        size: 14,
+                                        color: activeGreen,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          'Уже прикреплён',
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            height: 1.25,
+                                            color: activeGreen,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                )
+              : null,
+          trailing: linked
+              ? null
+              : Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: colors.primary.withAlpha(isDark ? 38 : 22),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: colors.primary.withAlpha(isDark ? 92 : 70),
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 20,
+                    color: disabled ? colors.onSurface.withAlpha(90) : accent,
+                  ),
+                ),
+          enabled: !disabled,
+          onTap: () => widget.select(
+            [title, if (fullSubtitle.isNotEmpty) fullSubtitle].join('\n'),
+            data,
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _groupsRefreshButton(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
