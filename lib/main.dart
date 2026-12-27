@@ -220,6 +220,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     );
     logDebug('🌐 [Main] Server reachable again — catching up (gen=$gen)');
     try {
+      if (AppPlatform.isMobile) ref.read(mobilePushServiceProvider).start();
       await _resumeQueues(gate, gen);
       if (!mounted || !gate.isGenerationCurrent(gen)) return;
       final realtime = ref.read(realtimeServiceProvider);
@@ -228,7 +229,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       }
       await ref.read(syncServiceProvider).incrementalSync();
       if (!mounted || !gate.isGenerationCurrent(gen)) return;
-      if (AppPlatform.isMobile) ref.read(mobilePushServiceProvider).start();
       // Полный reconcile основных коллекций в Drift, чтобы подтянуть правки других пользователей.
       await Future.wait([
         () async {
@@ -427,6 +427,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           : DateTime.now().difference(pausedAt);
       final realtime = ref.read(realtimeServiceProvider);
       final offlineNow = ref.read(isOfflineProvider);
+      // После изменения разрешений в Настройках запрашиваем актуальный токен.
+      if (AppPlatform.isIOS && pausedAt != null && !offlineNow &&
+          ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
+        ref.read(mobilePushServiceProvider).start();
+      }
 
       // На macOS/Web простое переключение фокуса окна (без сна, < 5s) при живом
       // WS и онлайне не должно рвать сокет, дёргать /auth/refresh и мигать баннером,
@@ -550,6 +555,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
     Future.microtask(() async {
       if (!currentSession()) return;
+
+      // Регистрация устройства не зависит от успешного подключения WebSocket.
+      if (AppPlatform.isMobile && !initialOffline && gate.isGenerationCurrent(initGen)) {
+        ref.read(mobilePushServiceProvider).start();
+      }
 
       // 0. Force fresh re-read from local DB
       ref.invalidate(allIncidentsProvider);
@@ -787,7 +797,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       _warmOfflineCache();
       _cleanupOrphanedOfflinePhotos();
 
-      if (AppPlatform.isMobile) ref.read(mobilePushServiceProvider).start();
       // 5. Register WNS channel for Windows push notifications
       if (AppPlatform.isWindows) {
         final wnsPushService = ref.read(wnsPushServiceProvider);

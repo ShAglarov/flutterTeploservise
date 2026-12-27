@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../utils/app_logger.dart';
@@ -15,8 +16,7 @@ final mobilePushServiceProvider = Provider<MobilePushService>((ref) {
   final service = MobilePushService(
     ref.watch(dioProvider),
     ref.watch(deviceIdServiceProvider).getDeviceId,
-    _notificationTokens,
-    ios: AppPlatform.isIOS,
+    AppPlatform.isIOS ? apnsTokens : _androidTokens,
   );
   ref.onDispose(service.cancel);
   return service;
@@ -27,15 +27,25 @@ const _options = FirebaseOptions(
   appId: String.fromEnvironment('FIREBASE_APP_ID'),
   messagingSenderId: String.fromEnvironment('FIREBASE_MESSAGING_SENDER_ID'),
   projectId: String.fromEnvironment('FIREBASE_PROJECT_ID'),
-  iosBundleId: String.fromEnvironment(
-    'IOS_BUNDLE_ID',
-    defaultValue: 'com.example.teploserviceFlutter',
-  ),
 );
 
-/// Сборки без настроек Firebase работают через WebSocket, без запроса прав.
-Stream<String> _notificationTokens() async* {
-  if (!AppPlatform.isMobile ||
+// Уведомления для iPhone отправляются напрямую через APNs. Тему берём
+// из установленного приложения, включая сборки без конфигурации Firebase.
+typedef MobilePushToken = ({String token, String? topic});
+
+Stream<MobilePushToken> apnsTokens() =>
+    const EventChannel('pulse/apns').receiveBroadcastStream().map((event) {
+      if (event case {
+        'token': String token,
+        'topic': String topic,
+      } when token.isNotEmpty && topic.isNotEmpty) {
+        return (token: token, topic: topic);
+      }
+      throw const FormatException('Некорректный ответ APNs');
+    });
+
+Stream<MobilePushToken> _androidTokens() async* {
+  if (!AppPlatform.isAndroid ||
       _options.appId.isEmpty ||
       _options.apiKey.isEmpty ||
       _options.messagingSenderId.isEmpty ||
@@ -51,60 +61,39 @@ Stream<String> _notificationTokens() async* {
       settings.authorizationStatus != AuthorizationStatus.provisional) {
     return;
   }
-  if (AppPlatform.isIOS) {
-    // APNs выдаёт адрес доставки асинхронно, после запроса разрешений.
-    for (var attempt = 0; attempt < 20; attempt++) {
-      final token = await messaging.getAPNSToken();
-      if (token != null && token.isNotEmpty) {
-        yield token;
-        break;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    await for (final _ in messaging.onTokenRefresh) {
-      final token = await messaging.getAPNSToken();
-      if (token != null && token.isNotEmpty) yield token;
-    }
-  } else {
-    final token = await messaging.getToken();
-    if (token != null && token.isNotEmpty) yield token;
-    yield* messaging.onTokenRefresh;
-  }
+  final token = await messaging.getToken();
+  if (token != null && token.isNotEmpty) yield (token: token, topic: null);
+  yield* messaging.onTokenRefresh.map((value) => (token: value, topic: null));
 }
 
 /// Отдельная подписка на сеанс. После выхода запоздалое обновление токена
 /// не должно повторно активировать устройство.
 class MobilePushService {
-  MobilePushService(
-    this._dio,
-    this._deviceId,
-    this._tokens, {
-    required this.ios,
-  });
+  MobilePushService(this._dio, this._deviceId, this._tokens);
 
   final Dio _dio;
   final Future<String> Function() _deviceId;
-  final Stream<String> Function() _tokens;
-  final bool ios;
+  final Stream<MobilePushToken> Function() _tokens;
   StreamSubscription<void>? _subscription;
   CancelToken? _request;
 
   void start() {
     cancel();
     final request = _request = CancelToken();
-    String? registered;
+    MobilePushToken? registered;
     _subscription = _tokens()
-        .asyncMap<void>((token) async {
-          if (token == registered || token.isEmpty || request.isCancelled) {
+        .asyncMap<void>((endpoint) async {
+          final (:token, :topic) = endpoint;
+          if (endpoint == registered || token.isEmpty || request.isCancelled) {
             return;
           }
           final id = await _deviceId();
           final data = {
             'device_id': id,
-            'device_type': ios ? 'ios' : 'android',
-            if (ios) ...{
+            'device_type': topic != null ? 'ios' : 'android',
+            if (topic != null) ...{
               'apns_token': token,
-              'apns_topic': _options.iosBundleId,
+              'apns_topic': topic,
               'apns_is_sandbox': const bool.fromEnvironment(
                 'APNS_SANDBOX',
                 defaultValue: kDebugMode,
@@ -119,7 +108,7 @@ class MobilePushService {
                 cancelToken: request,
                 data: data,
               );
-              registered = token;
+              registered = endpoint;
               return;
             } on DioException catch (error) {
               final status = error.response?.statusCode;

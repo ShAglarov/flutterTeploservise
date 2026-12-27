@@ -1,10 +1,79 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/services/mobile_push_service.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'APNs без Firebase получает тему из iOS и повторно подключается после смены сеанса',
+    () async {
+      const channel = MethodChannel('pulse/apns');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final methods = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        methods.add(call.method);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final dio = Dio();
+      addTearDown(dio.close);
+      final records = <RequestOptions>[];
+      var posted = Completer<void>();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            records.add(options);
+            handler.resolve(Response(requestOptions: options, statusCode: 201));
+            if (!posted.isCompleted) posted.complete();
+          },
+        ),
+      );
+      final service = MobilePushService(dio, () async => 'iphone', apnsTokens);
+      addTearDown(service.cancel);
+      Future<void> token(String value, String topic) async {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeSuccessEnvelope({'token': value, 'topic': topic}),
+          (_) {},
+        );
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      service.start();
+      await token('', 'org.test.pulse');
+      await token('abc', '');
+      expect(records, isEmpty);
+      await token('abc', 'org.test.pulse');
+      await token('abc', 'org.test.pulse');
+      await posted.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
+      expect(records, hasLength(1));
+      expect(records.single.data, {
+        'device_id': 'iphone',
+        'device_type': 'ios',
+        'apns_token': 'abc',
+        'apns_topic': 'org.test.pulse',
+        'apns_is_sandbox': const bool.fromEnvironment(
+          'APNS_SANDBOX',
+          defaultValue: kDebugMode,
+        ),
+      });
+      service.cancel();
+      posted = Completer<void>();
+      service.start();
+      await token('xyz', 'org.test.pulse');
+      await posted.future.timeout(const Duration(seconds: 2));
+      expect(records, hasLength(2));
+      expect(records.last.data['apns_token'], 'xyz');
+      expect(methods, ['listen', 'cancel', 'listen']);
+    },
+  );
+
   for (final ios in [false, true]) {
     test(
       'Регистрация, ротация и выход из учётной записи на ${ios ? "iOS" : "Android"}',
@@ -27,8 +96,9 @@ void main() {
         final service = MobilePushService(
           dio,
           () async => 'device1',
-          () => tokens.stream,
-          ios: ios,
+          () => tokens.stream.map(
+            (t) => (token: t, topic: ios ? 'org.test.pulse' : null),
+          ),
         );
         service.start();
         tokens
@@ -74,8 +144,7 @@ void main() {
       final service = MobilePushService(
         dio,
         () => id.future,
-        () => Stream.value('one'),
-        ios: false,
+        () => Stream.value((token: 'one', topic: null)),
       );
       service.start();
       await Future<void>.delayed(Duration.zero);
@@ -113,8 +182,10 @@ void main() {
       final service = MobilePushService(
         dio,
         () async => 'device1',
-        () => Stream.fromIterable(['one', 'one']),
-        ios: false,
+        () => Stream.fromIterable([
+          'one',
+          'one',
+        ]).map((t) => (token: t, topic: null)),
       );
       service.start();
       await done.future.timeout(const Duration(seconds: 2));
