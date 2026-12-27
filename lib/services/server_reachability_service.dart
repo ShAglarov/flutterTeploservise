@@ -6,6 +6,55 @@ import '../utils/app_logger.dart';
 import '../utils/constants.dart';
 import 'realtime_service.dart';
 
+/// Проверка по запросу пользователя после изменения маршрута VPN.
+/// Не использует токены, старый сокет или состояние фонового мониторинга.
+Future<bool> probeVpnServer(
+  String baseUrl, {
+  Duration timeout = const Duration(seconds: 7),
+}) async {
+  final uri = Uri.tryParse(baseUrl.trim());
+  if (uri == null ||
+      !const {'https', 'http'}.contains(uri.scheme) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      timeout <= Duration.zero) {
+    return false;
+  }
+
+  final dio = Dio(BaseOptions(
+    connectTimeout: timeout,
+    receiveTimeout: timeout,
+    sendTimeout: timeout,
+    followRedirects: false,
+    validateStatus: (_) => true,
+  ));
+  try {
+    final url = uri.toString().replaceFirst(RegExp(r'/+$'), '');
+    // Один общий срок, включая резервный запрос к старому серверу.
+    return await _pingOnce(dio, url).timeout(timeout);
+  } catch (_) {
+    return false;
+  } finally {
+    dio.close(force: true);
+  }
+}
+
+Future<bool> _pingOnce(Dio dio, String baseUrl) async {
+  final pingResp = await dio.get('$baseUrl/health/ping');
+  final pingStatus = pingResp.statusCode ?? 599;
+  // Public Wi-Fi may return a sign-in page with HTTP 200.
+  if (pingStatus == 200) return pingResp.data is Map && pingResp.data['ok'] == true;
+  if (pingStatus != 404) return false;
+
+  // Fallback для старого бэкенда без /api/v1/health/ping
+  final root = baseUrl.split('/api/v1').first;
+  final healthResp = await dio.get('$root/health');
+  final status = healthResp.statusCode ?? 599;
+  return status == 200 && healthResp.data is Map && healthResp.data['status'] == 'ok';
+}
+
 /// Реальное состояние связи приложения с сервером (Resilient Online-First).
 enum ConnectionStatus {
   /// Стабильная связь с сервером подтверждена.
@@ -408,20 +457,6 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   void _resetProbeDio() {
     _probeDio?.close(force: true);
     _probeDio = null;
-  }
-
-  Future<bool> _pingOnce(Dio dio, String baseUrl) async {
-    final pingResp = await dio.get('$baseUrl/health/ping');
-    final pingStatus = pingResp.statusCode ?? 599;
-    // Public Wi-Fi may return a sign-in page with HTTP 200.
-    if (pingStatus == 200) return pingResp.data is Map && pingResp.data['ok'] == true;
-    if (pingStatus != 404) return false;
-
-    // Fallback для старого бэкенда без /api/v1/health/ping
-    final root = baseUrl.split('/api/v1').first;
-    final healthResp = await dio.get('$root/health');
-    final status = healthResp.statusCode ?? 599;
-    return status == 200 && healthResp.data is Map && healthResp.data['status'] == 'ok';
   }
 
   /// Лёгкий `GET /api/v1/health/ping` (таймаут 6 сек).

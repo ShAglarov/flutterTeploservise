@@ -57,6 +57,7 @@ import 'incident_ai_settings_screen.dart';
 import 'action_log_list_screen.dart';
 import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
+import 'vpn_help_screen.dart';
 import 'payment_documents_screen.dart';
 import 'off_balance_screen.dart';
 import 'data_import_screen.dart';
@@ -1926,6 +1927,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   'дамп', 'dump', 'локальная бд', 'локальные данные', 'sqlite', 'json', 'экспорт', 'архив', 'vacuum',
                 ],
                 onTap: () => _handleLocalDatabaseDump(hostContext),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Подключение',
+            entries: [
+              SettingsEntry(
+                id: 'vpn_help',
+                title: 'Настроить исключение VPN',
+                subtitle: 'Прямой доступ к Pulse и сайту при включённом VPN',
+                icon: Icons.vpn_lock_outlined,
+                iconColor: AppTheme.systemIndigo,
+                keywords: const [
+                  'vpn', 'впн', 'happ', 'хапп', 'исключения', 'маршрут',
+                  'подключение', 'проверка связи', 'вайфай', 'wi-fi',
+                ],
+                page: const VpnHelpScreen(),
               ),
             ],
           ),

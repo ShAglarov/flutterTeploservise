@@ -13,6 +13,7 @@ import '../widgets/native_update_panel.dart';
 import 'legal_info_screen.dart';
 import 'server_list_screen.dart';
 import 'add_server_screen.dart';
+import 'vpn_help_screen.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -377,6 +378,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
 
                         // ── Login button ──
                         _buildLoginButton(authState, isDark, accentCyan),
+                        TextButton.icon(
+                          key: const ValueKey('login_vpn_help'),
+                          onPressed: () {
+                            FocusScope.of(context).unfocus();
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute<void>(
+                                builder: (_) => const VpnHelpScreen(),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.vpn_lock_outlined, size: 18),
+                          label: const Text('Настроить исключение VPN',
+                              textAlign: TextAlign.center),
+                          style: TextButton.styleFrom(foregroundColor: linkAccent),
+                        ),
                         if (kIsWeb) ...[
                           const SizedBox(height: 12),
                           LoginInstallerButtons(

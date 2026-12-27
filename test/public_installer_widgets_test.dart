@@ -94,6 +94,20 @@ Future<void> _openSupport(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('Справка VPN открывается до входа для выбранного сервера', (tester) async {
+    await _openLogin(tester, _versions);
+    final entry = find.byKey(const Key('login_vpn_help'));
+    await tester.ensureVisible(entry);
+    await tester.pump();
+    await tester.tap(entry);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Исключение VPN'), findsOneWidget);
+    expect(find.text('example.invalid'), findsOneWidget);
+    expect(find.byKey(const Key('vpn_copy')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'Вход и поддержка показывают и открывают версию выбранного файла',
     (tester) async {

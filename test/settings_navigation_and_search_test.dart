@@ -15,6 +15,7 @@ import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart
 import 'package:teploservice_flutter/screens/settings/settings_catalog.dart';
 import 'package:teploservice_flutter/screens/settings/settings_ios_widgets.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
+import 'package:teploservice_flutter/services/server_manager.dart';
 import 'package:teploservice_flutter/services/installer_downloads.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -191,6 +192,7 @@ void main() {
     }) {
       return ProviderScope(
         overrides: [
+          serverStateProvider.overrideWith((_) => Stream.value(const ServerManagerState())),
           currentUserProvider.overrideWith((_) async => _makeTestUser()),
           permissionStateProvider.overrideWith(
             () => _FixedPermissionNotifier(perms ?? _allPermsSnapshot()),
@@ -215,6 +217,24 @@ void main() {
         ),
       );
     }
+
+    testWidgets('Поиск VPN доступен сотруднику без административных прав', (tester) async {
+      await tester.pumpWidget(buildSettingsApp(
+        perms: const PermissionSnapshot(isLoaded: true),
+      ));
+      await tester.pumpAndSettle();
+      final entry = find.text('Настроить исключение VPN', findRichText: true);
+      for (final query in ['впн', 'Happ', 'vpn']) {
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pumpAndSettle();
+        expect(entry, findsOneWidget, reason: query);
+      }
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.text('Исключение VPN'), findsOneWidget);
+      expect(find.byKey(const ValueKey('vpn_copy')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
 
     if (!kIsWeb) {
       testWidgets(
