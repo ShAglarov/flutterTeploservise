@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +20,7 @@ class _Houses extends Fake implements LocationService {
 
   @override
   Future<List<SavedLocationResponse>> mapHousePage({
+    CancelToken? cancelToken,
     required int? boilerHouseId,
     bool assignedOnly = false,
     required String query,

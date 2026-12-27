@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show CancelToken;
 // Поиск домов внутри котельной.
 //
 // Раньше список домов выбранной котельной строился без учёта запроса:
@@ -68,6 +69,7 @@ class _DirectoryPages extends Fake implements LocationService {
   final scopes = <int?>[];
   final types = <HouseBuildingKind?>[];
   int mkdCount = 2;
+  bool failCounts = false;
 
   @override
   Future<Map<HouseBuildingKind, int>> houseKindCounts({
@@ -83,13 +85,15 @@ class _DirectoryPages extends Fake implements LocationService {
   }
 
   @override
-  Future<LocationDirectory?> directoryCounts({String? query, HouseBuildingKind? houseKind}) async {
+  Future<LocationDirectory?> directoryCounts({String? query, HouseBuildingKind? houseKind, CancelToken? cancelToken}) async {
     counts.add(query);
+    if (failCounts) throw StateError('failed');
     return const LocationDirectory(1, {2573: 1});
   }
 
   @override
   Future<List<SavedLocationResponse>> mapHousePage({
+    CancelToken? cancelToken,
     HouseBuildingKind? houseKind,
     required int? boilerHouseId,
     bool assignedOnly = false,
@@ -388,17 +392,7 @@ void main() {
       expect(state.locations, hasLength(3));
     });
 
-    testWidgets('Внутри котельной поиск загружает только страницу домов', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final service = _DirectoryPages();
-      final state = MapDataState(
-        boilerHouses: [buildTestMapState().boilerHouses.last],
-        directory: const LocationDirectory(92715, {2573: 92715}),
-      );
+    Future<void> startMap(WidgetTester tester, _DirectoryPages service, MapDataState state) async {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
@@ -433,6 +427,55 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+    }
+
+    testWidgets('Если база недоступна, есть действие вместо пустого списка', (tester) async {
+      await startMap(tester, _DirectoryPages(), MapDataState(
+        localStoreUnavailable: true, error: 'sensitive internal error',
+      ));
+      expect(find.text('Данные на устройстве пока недоступны'), findsOneWidget);
+      expect(find.text('Повторить загрузку объектов'), findsOneWidget);
+      expect(find.textContaining('sensitive'), findsNothing);
+      expect(find.text('Ничего не найдено'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Сбой запроса по адресу не выглядит как отсутствие дома', (tester) async {
+      final service = _DirectoryPages()..failCounts = true;
+      await startMap(tester, service, MapDataState(
+        boilerHouses: [buildTestMapState().boilerHouses.last],
+        directory: const LocationDirectory(92715, {2573: 92715}),
+      ));
+      await tester.enterText(find.byType(TextField).first, 'Красноярская 37');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.text('Не удалось завершить поиск'), findsOneWidget);
+      expect(find.text('Ничего не найдено'), findsNothing);
+      service.failCounts = false;
+      await tester.tap(find.text('Повторить поиск'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(service.counts, ['красноярская 37', 'красноярская 37']);
+      expect(find.text('Не удалось завершить поиск'), findsNothing);
+      expect(find.text('Домов: 92715'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Внутри котельной поиск загружает только страницу домов', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final service = _DirectoryPages();
+      final state = MapDataState(
+        boilerHouses: [buildTestMapState().boilerHouses.last],
+        directory: const LocationDirectory(92715, {2573: 92715}),
+      );
+      await startMap(tester, service, state);
       await tester.tap(find.text('Домов: 92715'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).first, 'ФИАС');

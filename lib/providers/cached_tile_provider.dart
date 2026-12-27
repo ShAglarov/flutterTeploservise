@@ -47,6 +47,51 @@ class OfflineTileProvider extends TileProvider {
       );
 }
 
+/// The map can request dozens of tiles at once. Retry isolated gateway
+/// failures after cache fallback, without replaying the entire viewport.
+class _RetryTile extends Interceptor {
+  _RetryTile(this.dio);
+
+  final Dio dio;
+  static const _retried = 'tile_retry';
+  int _pending = 0;
+
+  @override
+  Future<void> onError(DioException err, ErrorInterceptorHandler handler) async {
+    final request = err.requestOptions;
+    // flutter_map_cache passes a cancel token for on-screen tiles. Background
+    // prefetch has no token and must stop on failure instead of retrying.
+    final cancel = request.cancelToken;
+    if (request.method != 'GET' ||
+        request.responseType != ResponseType.bytes ||
+        cancel == null ||
+        err.response?.statusCode != 502 ||
+        err.response?.headers['retry-after'] != null ||
+        request.extra[_retried] == true ||
+        _pending >= 4) {
+      return handler.next(err);
+    }
+
+    _pending++;
+    try {
+      // Stagger different tile URLs, retaining the original cancellation token.
+      final delay = Duration(milliseconds: 300 + request.uri.hashCode % 300);
+      await Future.any([Future<void>.delayed(delay), cancel.whenCancel]);
+      if (cancel.isCancelled) return handler.next(cancel.cancelError!);
+      final response = await dio.fetch<List<int>>(
+        request.copyWith(extra: {...request.extra, _retried: true}),
+      );
+      handler.resolve(response);
+    } on DioException catch (error) {
+      handler.next(error);
+    } catch (_) {
+      handler.next(err);
+    } finally {
+      _pending--;
+    }
+  }
+}
+
 /// Singleton that provides a cached [TileProvider] for flutter_map.
 ///
 /// Tiles are stored on disk using Hive. HTTP cache headers from the tile
@@ -73,16 +118,23 @@ class CachedTileProviderManager {
   CacheStore? _store;
   late final TileProvider offlineTileProvider = OfflineTileProvider(() => _store);
 
-  CachedTileProvider _onlineProvider() => CachedTileProvider(
-        store: _store!,
-        dio: Dio(BaseOptions(
-          connectTimeout: const Duration(seconds: 5),
-          receiveTimeout: const Duration(seconds: 8),
-        )),
-        maxStale: const Duration(days: 365),
-        hitCacheOnErrorCodes: _hitCacheOnErrorCodes,
-        hitCacheOnNetworkFailure: true,
-      );
+  /// Always keep the cancellable tile client separate from authenticated API
+  /// requests. When Hive is unavailable, skip cache reads and writes entirely.
+  static CachedTileProvider onlineProvider(CacheStore? store) {
+    final provider = CachedTileProvider(
+      store: store ?? MemCacheStore(),
+      cachePolicy: store == null ? CachePolicy.noCache : CachePolicy.forceCache,
+      dio: Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 5),
+        receiveTimeout: const Duration(seconds: 8),
+      )),
+      maxStale: const Duration(days: 365),
+      hitCacheOnErrorCodes: _hitCacheOnErrorCodes,
+      hitCacheOnNetworkFailure: true,
+    );
+    provider.dio.interceptors.add(_RetryTile(provider.dio));
+    return provider;
+  }
 
   bool _initialized = false;
   String? _cachePath;
@@ -105,7 +157,7 @@ class CachedTileProviderManager {
         _cachePath,
         hiveBoxName: 'map_tiles',
       );
-      _cachedProvider = _onlineProvider();
+      _cachedProvider = onlineProvider(_store);
       _initialized = true;
     } catch (e) {
       // Hive box corrupted at init — удаляем и пересоздаём
@@ -127,12 +179,12 @@ class CachedTileProviderManager {
         _cachePath,
         hiveBoxName: 'map_tiles',
       );
-      _cachedProvider = _onlineProvider();
+      _cachedProvider = onlineProvider(_store);
       _initialized = true;
       logDebug('✅ [TileCache] Cache recreated successfully');
     } catch (e) {
       logDebug('❌ [TileCache] Failed to recreate cache: $e');
-      // Fallback — используем NetworkTileProvider без кэша
+      // Continue with the same retry and cancellation policy without Hive.
       _initialized = false;
     }
   }
@@ -143,7 +195,7 @@ class CachedTileProviderManager {
   /// перезагружает все тайлы при каждом rebuild виджета.
   TileProvider get tileProvider {
     if (!_initialized || _cachedProvider == null) {
-      _fallbackProvider ??= NetworkTileProvider();
+      _fallbackProvider ??= onlineProvider(null);
       return _fallbackProvider!;
     }
     return _cachedProvider!;

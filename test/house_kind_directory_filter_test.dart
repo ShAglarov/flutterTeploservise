@@ -113,6 +113,7 @@ class _Locations extends Fake implements LocationService {
 
   @override
   Future<List<SavedLocationResponse>> mapHousePage({
+    CancelToken? cancelToken,
     required int? boilerHouseId,
     bool assignedOnly = false,
     required String query,

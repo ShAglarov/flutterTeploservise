@@ -1,5 +1,6 @@
 import '../management_registry/map_registry.dart';
 import 'dart:async';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../database/offline_identity.dart';
@@ -53,6 +54,7 @@ class MapDataState {
   /// ID узлов (ТК), на которых есть активный не-запланированный инцидент.
   final Set<int> emergencyNodeIds;
   final bool isLoading;
+  final bool localStoreUnavailable;
   final String? error;
 
   MapDataState({
@@ -71,6 +73,7 @@ class MapDataState {
     this.emergencySegmentColorStatuses = const {},
     this.emergencyNodeIds = const {},
     this.isLoading = false,
+    this.localStoreUnavailable = false,
     this.error,
   });
 
@@ -90,6 +93,7 @@ class MapDataState {
     Map<int, String>? emergencySegmentColorStatuses,
     Set<int>? emergencyNodeIds,
     bool? isLoading,
+    bool? localStoreUnavailable,
     Object? error = _sentinel,
   }) {
     return MapDataState(
@@ -108,6 +112,7 @@ class MapDataState {
       emergencySegmentColorStatuses: emergencySegmentColorStatuses ?? this.emergencySegmentColorStatuses,
       emergencyNodeIds: emergencyNodeIds ?? this.emergencyNodeIds,
       isLoading: isLoading ?? this.isLoading,
+      localStoreUnavailable: localStoreUnavailable ?? this.localStoreUnavailable,
       error: error == _sentinel ? this.error : (error as String?),
     );
   }
@@ -153,6 +158,11 @@ const Object _sentinel = Object();
 @Riverpod(keepAlive: true)
 class MapData extends _$MapData {
   bool _disposed = false;
+  bool _prepared = false;
+  static const _storageLimit = Duration(seconds: 8);
+  static const _fetchLimit = Duration(seconds: 12);
+  static const _storageError = 'Не удалось прочитать данные карты на устройстве. Повторите загрузку.';
+  static const _fetchError = 'Не все данные карты загрузились. Повторите загрузку.';
   Timer? _retryTimer;
   // КРИТИЧНО: НЕ `final`! В Riverpod 3 при rebuild/invalidate (напр. смена организации)
   // `ref.onDispose` вызывается на том же экземпляре `MapData`, после чего снова
@@ -172,26 +182,30 @@ class MapData extends _$MapData {
     // принадлежат Ref конкретной сборки, даже при быстром входе A → B → A.
     final owner = ref;
     final identity = ref.watch(offlineIdentityProvider);
+    _prepared = false;
     _fetching = null;
     _fetchRetryCount = 0;
     final syncRepo = ref.watch(syncRepositoryProvider);
     final isRsoOnly = ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.isRsoOnly));
     
+    void localReadFailed(Object e) {
+      if (!owner.mounted) return;
+      logDebug('⚠️ [MapData] Local read failed: ${e.runtimeType}');
+      state = state.copyWith(error: _storageError, localStoreUnavailable: true, isLoading: false);
+    }
+
     // 1. Subscribe to local DB streams for reactive updates
     final bhSub = syncRepo.watchAllBoilerHouses().listen((bhs) {
       if (!owner.mounted) return;
       _applyBatchUpdate((s) => _withRecomputedHighlights(
         s.copyWith(boilerHouses: bhs, isLoading: s.isLoading && _fetching != null && bhs.isEmpty),
       ));
-    }, onError: (e) {
-      if (!owner.mounted) return;
-      state = state.copyWith(error: e.toString(), isLoading: false);
-    });
+    }, onError: localReadFailed);
     
     final directorySub = syncRepo.watchMapDirectory().listen((directory) {
       if (!owner.mounted) return;
       _applyBatchUpdate((s) => s.copyWith(directory: directory));
-    });
+    }, onError: localReadFailed);
     final locSub = syncRepo.watchAllLocations(forMap: true).listen((locs) {
       // До поиска и отбора по графу, чтобы ни один слой карты не включал
       // снятые дома, в том числе из кэша до миграции.
@@ -200,10 +214,7 @@ class MapData extends _$MapData {
       _applyBatchUpdate((s) => _withRecomputedHighlights(
         s.copyWith(locations: activeLocs, isLoading: s.isLoading && _fetching != null && activeLocs.isEmpty),
       ));
-    }, onError: (e) {
-      if (!owner.mounted) return;
-      state = state.copyWith(error: e.toString(), isLoading: false);
-    });
+    }, onError: localReadFailed);
 
     // 2. Subscribe to incidents stream for reactive pin coloring
     final incSub = syncRepo.watchAllIncidents().listen((incidents) {
@@ -211,10 +222,7 @@ class MapData extends _$MapData {
       _applyBatchUpdate((s) => _withRecomputedHighlights(
         s.copyWith(incidents: incidents, isLoading: s.isLoading && _fetching != null),
       ));
-    }, onError: (e) {
-      if (!owner.mounted) return;
-      state = state.copyWith(error: e.toString(), isLoading: false);
-    });
+    }, onError: localReadFailed);
 
     // 2.5. Подписка на граф тепловых сетей (в одном такте с домами и котельными)
     final netNodesSub = syncRepo.watchActiveNetworkNodes().listen((nodes) {
@@ -257,12 +265,20 @@ class MapData extends _$MapData {
 
     // При выходе ещё смонтированная карта может перестроиться на гостевой БД.
     // Защищённые запросы разрешены только после активации новой учётной записи.
-    if (identity.user != null) {
+    if (identity.user != null && !_isOfflineSafe()) {
       // Register before the first await (including SQLite preparation).
       // A failed request or a sign-out must also release queued changes.
       final finish = syncRepo.beginMapLoad();
       ref.onDispose(finish);
       unawaited(_fetchInitialData().whenComplete(finish));
+    } else {
+      // Offline/guest sessions have no remote completion to unblock the UI.
+      final timer = Timer(_storageLimit, () {
+        if (owner.mounted && state.isLoading) {
+          state = state.copyWith(error: _storageError, localStoreUnavailable: true, isLoading: false);
+        }
+      });
+      ref.onDispose(timer.cancel);
     }
 
     return MapDataState(isLoading: true);
@@ -326,34 +342,73 @@ class MapData extends _$MapData {
         });
   }
 
+  // Stop waiting for the UI, not the underlying write. A snapshot already in
+  // flight still belongs to its repository and keeps its version checks.
+  Future<void> _bounded(Ref owner, Future<void> work, Duration limit) async {
+    final stop = Completer<void>();
+    final timer = Timer(limit, () => stop.completeError(TimeoutException('Map load', limit)));
+    final detach = owner.onDispose(() {
+      if (!stop.isCompleted) stop.complete();
+    });
+    try {
+      await Future.any([work, stop.future]);
+    } finally {
+      timer.cancel();
+      detach();
+    }
+  }
+
   Future<void> _loadCollections(Ref owner, {required bool missingOnly}) async {
     _retryTimer?.cancel();
     try {
       final repo = owner.read(syncRepositoryProvider);
-      if (!missingOnly) await repo.deduplicateSavedLocations();
+      // A retry after a stalled first SQL query must not bypass preparation.
+      if (!_prepared) {
+        await _bounded(owner, Future.sync(repo.deduplicateSavedLocations), _storageLimit);
+        if (!owner.mounted) return;
+        _prepared = true;
+        if (state.localStoreUnavailable) {
+          state = state.copyWith(error: null, localStoreUnavailable: false);
+        }
+      }
       if (!owner.mounted || _isOfflineSafe()) return;
 
       final permissions = owner.read(permissionStateProvider);
       bool needed(String scope, String permission) =>
           (!missingOnly || !repo.hasInstalledSnapshot(scope)) &&
           (!permissions.isLoaded || permissions.hasPermission(permission));
+      Future<void> section(Future<void> Function() load) async {
+        try {
+          await _bounded(owner, Future.sync(load), _fetchLimit);
+        } catch (_) {
+          // Unblock the screen at the first failure. Keep the replay barrier
+          // until the other, independent snapshots have finished or timed out.
+          if (owner.mounted) state = state.copyWith(error: _fetchError, isLoading: false);
+          rethrow;
+        }
+      }
+
       await Future.wait<void>([
         if (needed('boiler_house', PermissionKey.boilerHouseRead))
-          owner.read(boilerHouseServiceProvider).getAllBoilerHouses().then<void>((_) {}),
+          section(() => owner.read(boilerHouseServiceProvider).getAllBoilerHouses()),
         if (needed('saved_location', PermissionKey.savedLocationRead))
-          owner.read(locationServiceProvider).refreshMapLocations().then<void>((_) {}),
+          section(() => owner.read(locationServiceProvider).refreshMapLocations()),
         if (needed('incident', PermissionKey.incidentRead))
-          owner.read(incidentServiceProvider).getAllIncidents().then<void>((_) {}),
+          section(() => owner.read(incidentServiceProvider).getAllIncidents()),
         if (needed('heating_network', PermissionKey.heatingNetworkRead))
-          owner.read(heatingNetworkServiceProvider).fetchFullNetwork().then<void>((_) {}),
+          section(() => owner.read(heatingNetworkServiceProvider).fetchFullNetwork()),
       ]);
       if (!owner.mounted) return;
       _fetchRetryCount = 0;
-      if (state.error != null) state = state.copyWith(error: null);
+      if (state.error != null) state = state.copyWith(error: null, localStoreUnavailable: false);
     } catch (e) {
       if (!owner.mounted) return;
-      logDebug('⚠️ [MapData] Initial data fetch failed: $e');
-      state = state.copyWith(error: e.toString(), isLoading: false);
+      logDebug('⚠️ [MapData] Initial data fetch failed: ${e.runtimeType}');
+      state = state.copyWith(
+        error: _prepared ? _fetchError : _storageError,
+        localStoreUnavailable: !_prepared,
+        isLoading: false,
+      );
       if (++_fetchRetryCount <= _maxFetchRetries) {
         _retryTimer = Timer(Duration(seconds: _fetchRetryCount * 5), () {
           if (owner.mounted) unawaited(_fetchInitialData(missingOnly: true));
@@ -499,8 +554,15 @@ final matchingHouseCountsProvider = FutureProvider.autoDispose
   watchHouseDirectoryChanges(ref);
   await Future<void>.delayed(const Duration(milliseconds: 300));
   if (!ref.mounted) return null;
-  return service.directoryCounts(query: search.query, houseKind: search.kind);
-});
+  final token = CancelToken();
+  ref.onDispose(() => token.cancel());
+  return service.directoryCounts(
+    query: search.query, houseKind: search.kind, cancelToken: token,
+  ).timeout(const Duration(seconds: 12), onTimeout: () {
+    token.cancel();
+    throw TimeoutException('Не удалось получить количество домов');
+  });
+}, retry: (_, _) => null);
 
 @Riverpod(keepAlive: true)
 MapDataState filteredMapData(Ref ref) {

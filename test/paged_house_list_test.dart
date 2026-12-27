@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,9 +9,12 @@ import 'package:teploservice_flutter/widgets/paged_house_list.dart';
 
 class _LocationPages extends Fake implements LocationService {
   final calls = <(int?, int, int, String)>[];
+  final blocked = <(CancelToken, Completer<List<SavedLocationResponse>>)>[];
+  bool blockNext = false;
 
   @override
   Future<List<SavedLocationResponse>> mapHousePage({
+    CancelToken? cancelToken,
     HouseBuildingKind? houseKind,
     required int? boilerHouseId,
     bool assignedOnly = false,
@@ -19,6 +24,12 @@ class _LocationPages extends Fake implements LocationService {
     required int limit,
   }) async {
     calls.add((boilerHouseId, skip, afterId, query));
+    if (blockNext) {
+      blockNext = false;
+      final result = Completer<List<SavedLocationResponse>>();
+      blocked.add((cancelToken!, result));
+      return result.future;
+    }
     return List.generate(query.isEmpty ? limit : 1, (i) {
       final id = query.isEmpty ? afterId + i + 1 : 92715;
       return SavedLocationResponse(
@@ -33,6 +44,67 @@ class _LocationPages extends Fake implements LocationService {
 }
 
 void main() {
+  for (final scenario in ['новый адрес', 'ручной повтор', 'тайм-аут']) {
+    testWidgets('Зависшая выдача домов — $scenario', (t) async {
+      final service = _LocationPages()..blockNext = true;
+      final query = ValueNotifier('Красноярская 37');
+      addTearDown(query.dispose);
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [locationServiceProvider.overrideWithValue(service)],
+          child: MaterialApp(
+            home: Scaffold(
+              body: ValueListenableBuilder<String>(
+                valueListenable: query,
+                builder: (_, q, _) => CustomScrollView(
+                  slivers: [
+                    PagedHouseList(
+                      boilerHouseId: 7,
+                      query: q,
+                      itemBuilder: (_, house) => Text(house.name),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump(const Duration(milliseconds: 310));
+      final (token, lateResponse) = service.blocked.single;
+      if (scenario == 'новый адрес') {
+        query.value = 'Абубакарова 10';
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 310));
+      } else {
+        await t.pump(const Duration(seconds: 6));
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(
+          find.text('Поиск занимает больше времени, чем обычно.'),
+          findsOneWidget,
+        );
+        if (scenario == 'тайм-аут') {
+          await t.pump(const Duration(seconds: 18));
+          expect(token.isCancelled, isTrue);
+          expect(
+            find.text('Не удалось получить список домов.'),
+            findsOneWidget,
+          );
+        }
+        await t.tap(find.text('Повторить загрузку домов'));
+      }
+      expect(token.isCancelled, isTrue);
+      await t.pumpAndSettle();
+      expect(service.calls.last, (7, 0, 0, query.value));
+      expect(service.calls, hasLength(2));
+      lateResponse.complete([]);
+      await t.pumpAndSettle();
+      expect(find.text('Дом 92715'), findsOneWidget);
+      expect(find.text('Дома не найдены'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('Прокрутка и поиск по странице домов не загружают все адреса', (
     t,
   ) async {

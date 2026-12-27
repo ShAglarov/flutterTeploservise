@@ -28,6 +28,8 @@ import '../providers/offline_edit_permission.dart';
 import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/house_directory_providers.dart';
 import '../providers/map_providers.dart';
+import '../utils/reload_map_stub.dart'
+    if (dart.library.js_interop) '../utils/reload_map_web.dart';
 import '../providers/network_editor_controller.dart';
 import '../providers/incident_providers.dart';
 import '../models/boiler_house_models.dart';
@@ -4489,21 +4491,6 @@ class MapScreenState extends ConsumerState<MapScreen>
               ),
             ),
 
-          if (mapData.isLoading)
-            const Center(child: CircularProgressIndicator())
-          else if (!offlineTiles &&
-              !editorState.isActive &&
-              !_isMenuOpen &&
-              rawMapData.error != null &&
-              rawMapData.locations.isEmpty &&
-              rawMapData.boilerHouses.isEmpty)
-            Center(
-              child: FilledButton.tonalIcon(
-                onPressed: () => ref.invalidate(mapDataProvider),
-                icon: const Icon(Icons.refresh_rounded),
-                label: const Text('Повторить загрузку объектов'),
-              ),
-            ),
         ],
       ),
     );
@@ -5030,6 +5017,11 @@ class MapScreenState extends ConsumerState<MapScreen>
   // Draggable Bottom Sheet (iOS 27.2.1 Liquid Glass, адаптивная сетка 1/2/3 кол.)
   // --------------------------------------------------------------------------
   Widget _buildDraggableSheet(MapDataState mapData, List<String> sections) {
+    final source = ref.watch(mapDataProvider);
+    final loadFailed = source.error != null &&
+        source.locations.isEmpty &&
+        source.boilerHouses.isEmpty &&
+        source.directory == null;
     return DraggableScrollableSheet(
       // При первой загрузке меняются слои карты над и под панелью.
       // Сохраняем её State, чтобы прежняя панель не отсоединила общий
@@ -5177,7 +5169,46 @@ class MapScreenState extends ConsumerState<MapScreen>
                     const SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.all(32),
-                        child: Center(child: CircularProgressIndicator()),
+                        child: Column(
+                          children: [
+                            CircularProgressIndicator(strokeWidth: 2),
+                            SizedBox(height: 12),
+                            Text('Загружаем объекты карты…'),
+                          ],
+                        ),
+                      ),
+                    )
+                  else if (loadFailed)
+                    SliverToBoxAdapter(
+                      child: _buildSheetEmptyState(
+                        icon: source.localStoreUnavailable
+                            ? Icons.storage_rounded
+                            : Icons.cloud_off_rounded,
+                        iconColor: AppTheme.orange(context),
+                        title: source.localStoreUnavailable
+                            ? 'Данные на устройстве пока недоступны'
+                            : 'Не удалось загрузить объекты карты',
+                        subtitle: source.localStoreUnavailable
+                            ? 'Повторите загрузку. Сохранённые данные останутся на месте.'
+                            : 'Проверьте подключение и повторите загрузку.',
+                        hPad: hPad,
+                        compact: true,
+                        ultraCompact: ultraCompactSheet,
+                        action: Wrap(
+                          alignment: WrapAlignment.center,
+                          children: [
+                            FilledButton.tonalIcon(
+                              onPressed: () => ref.invalidate(mapDataProvider),
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: const Text('Повторить загрузку объектов'),
+                            ),
+                            if (kIsWeb && source.localStoreUnavailable)
+                              TextButton(
+                                onPressed: reloadMapTab,
+                                child: const Text('Перезагрузить вкладку'),
+                              ),
+                          ],
+                        ),
                       ),
                     )
                   else
@@ -6973,6 +7004,30 @@ class MapScreenState extends ConsumerState<MapScreen>
     if (totalItems == 0) {
       final filter = ref.watch(mapFilterProvider);
       final query = ref.watch(mapSearchQueryProvider).trim();
+      if (query.isNotEmpty && data.directory != null && !filter.showOnlyIncidents) {
+        final counts = matchingHouseCountsProvider((query: query.toLowerCase(), kind: null));
+        final result = ref.watch(counts);
+        if (result.isLoading || result.hasError) {
+          return [
+            SliverToBoxAdapter(
+              child: _buildSheetEmptyState(
+                icon: result.isLoading ? Icons.search_rounded : Icons.cloud_off_rounded,
+                iconColor: AppTheme.accent(context),
+                title: result.isLoading ? 'Ищем дома…' : 'Не удалось завершить поиск',
+                subtitle: 'Можно изменить адрес или повторить поиск.',
+                hPad: hPad,
+                compact: true,
+                ultraCompact: ultraCompactEmpty,
+                action: TextButton.icon(
+                  onPressed: () => ref.invalidate(counts),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Повторить поиск'),
+                ),
+              ),
+            ),
+          ];
+        }
+      }
       final hasFilters = filter.showOnlyIncidents ||
           filter.selectedSection != null ||
           query.isNotEmpty;

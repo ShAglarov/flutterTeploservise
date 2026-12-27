@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -41,6 +42,9 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   final _houses = <SavedLocationResponse>[];
   final _ids = <int>{};
   Timer? _timer;
+  CancelToken? _active;
+  Timer? _slowTimer;
+  bool _slow = false;
   bool _hasMore = true;
   bool _loading = false;
   bool _error = false;
@@ -71,6 +75,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
 
   void _reset() {
     _timer?.cancel();
+    _cancelPage();
     _request++;
     _houses.clear();
     _ids.clear();
@@ -83,15 +88,29 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     );
   }
 
+  void _cancelPage() {
+    _active?.cancel();
+    _active = null;
+    _slowTimer?.cancel();
+    _slow = false;
+  }
+
   Future<void> _nextPage() async {
     if (!mounted || !_hasMore || _loading || _timer?.isActive == true) return;
     _loading = true;
     if (_error) setState(() => _error = false);
     final request = ++_request;
+    final token = _active = CancelToken();
+    // Let a slow first lookup of a company finish. A user can retry or
+    // change the search independently, including while Dio is backing off.
+    _slowTimer = Timer(const Duration(seconds: 6), () {
+      if (mounted && _request == request) setState(() => _slow = true);
+    });
     try {
       final rows = await ref
           .read(locationServiceProvider)
           .mapHousePage(
+            cancelToken: token,
             boilerHouseId: widget.boilerHouseId,
             assignedOnly: widget.assignedOnly,
             houseKind: widget.houseKind,
@@ -99,6 +118,13 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
             skip: _houses.length,
             afterId: _houses.isEmpty ? 0 : _houses.last.id,
             limit: _limit,
+          )
+          .timeout(
+            const Duration(seconds: 24),
+            onTimeout: () {
+              token.cancel();
+              throw TimeoutException('Поиск домов не завершился');
+            },
           );
       if (!mounted || _request != request) return;
       if (rows.any((h) => _ids.contains(h.id))) {
@@ -112,13 +138,19 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
     } catch (_) {
       if (mounted && _request == request) setState(() => _error = true);
     } finally {
-      if (_request == request) _loading = false;
+      if (_request == request) {
+        _slowTimer?.cancel();
+        _active = null;
+        _loading = false;
+        _slow = false;
+      }
     }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _cancelPage();
     super.dispose();
   }
 
@@ -138,13 +170,33 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
             hasIncident: widget.hasIncident,
           );
         }
-        if (_error) {
-          return Center(
-            child: TextButton.icon(
-              onPressed: _houses.isEmpty ? _nextPage : () => setState(_reset),
-              icon: const Icon(Icons.refresh),
-              label: const Text('Повторить загрузку домов'),
-            ),
+        if (_error || _slow) {
+          return Column(
+            children: [
+              Text(
+                _slow
+                    ? 'Поиск занимает больше времени, чем обычно.'
+                    : 'Не удалось получить список домов.',
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  if (_error && _houses.isNotEmpty) {
+                    // Offset queries can return a repeated page after the
+                    // directory changes. Restart from the first page then.
+                    setState(_reset);
+                    return;
+                  }
+                  if (_slow) {
+                    _cancelPage();
+                    _loading = false;
+                  }
+                  setState(() => _error = false);
+                  _nextPage();
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('Повторить загрузку домов'),
+              ),
+            ],
           );
         }
         if (_hasMore) {

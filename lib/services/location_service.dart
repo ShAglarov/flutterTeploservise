@@ -197,8 +197,13 @@ class LocationService {
     }
   }
 
-  Future<LocationDirectory?> directoryCounts({String? query, HouseBuildingKind? houseKind}) async =>
-      (await _directoryState(query: query, houseKind: houseKind)).directory;
+  Future<LocationDirectory?> directoryCounts({
+    String? query,
+    HouseBuildingKind? houseKind,
+    CancelToken? cancelToken,
+  }) async => (await _directoryState(
+    query: query, houseKind: houseKind, cancelToken: cancelToken,
+  )).directory;
 
   Future<({LocationDirectory? directory, _HouseVersion? version})> _directoryState({
     String? query,
@@ -206,6 +211,7 @@ class LocationService {
     bool requireServer = false,
     bool withVersion = false,
     bool totals = true,
+    CancelToken? cancelToken,
   }) async {
     final session = TenantService.sessionGeneration;
     const none = (directory: null, version: null);
@@ -216,7 +222,7 @@ class LocationService {
         if (withVersion) ...{'with_revision': true, 'with_delta': true},
         if (query != null && query.isNotEmpty) 'q': query,
         'gis_house_kind': ?houseKind?.filterCode,
-      }, options: requireServer ? Options(
+      }, cancelToken: cancelToken, options: requireServer ? Options(
         extra: const {offlineNoStoreExtraKey: true},
         headers: const {'Cache-Control': 'no-store, no-cache'},
       ) : null);
@@ -350,6 +356,7 @@ class LocationService {
   /// Bound each page independently, including address searches. The caller
   /// discards stale pages when the user changes organisation, boiler or query.
   Future<List<SavedLocationResponse>> mapHousePage({
+    CancelToken? cancelToken,
     required int? boilerHouseId,
     bool assignedOnly = false,
     HouseBuildingKind? houseKind,
@@ -359,7 +366,7 @@ class LocationService {
     required int limit,
   }) async {
     final session = TenantService.sessionGeneration;
-    final response = await _dio.get('/locations/', queryParameters: {
+    final response = await _dio.get('/locations/', cancelToken: cancelToken, queryParameters: {
       'boiler_house_id': ?boilerHouseId,
       if (assignedOnly) 'assigned_only': true,
       'gis_house_kind': ?houseKind?.filterCode,
