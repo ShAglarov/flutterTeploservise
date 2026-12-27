@@ -13,6 +13,18 @@ import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import 'registry_service.dart';
 
+// Only the server can distinguish a verified absence of an appointment
+// from an unresolved address, old data or a homeowners' association.
+const gisUnconfirmedStatus = 'gis_unconfirmed';
+const gisUnconfirmedLabel = 'В ГИС указана УК без действующего основания';
+const gisUnconfirmedReason =
+    'Дом указан за этой УК в выгрузке ГИС ЖКХ. В реестре нет действующего назначения по лицензии, конкурсу или постановлению о временном управлении.';
+
+bool registryGisUnconfirmed(RegistryData? gis) =>
+    gis != null &&
+    gis['status'] == gisUnconfirmedStatus &&
+    gis['gis_only_association'] != true;
+
 /// Read-only projection. Never part of a SavedLocation or an outbox payload.
 class RegistryMapSnapshot {
   RegistryMapSnapshot(RegistryData data, {this.cached = false})
@@ -47,6 +59,8 @@ class RegistryMapSnapshot {
     'missing',
     'mismatch',
   }.contains(byLocation[id]?['gis']?['status']);
+
+  bool gisUnconfirmed(int id) => registryGisUnconfirmed(byLocation[id]?['gis']);
 }
 
 String? registryCompanyLabel(
@@ -55,7 +69,9 @@ String? registryCompanyLabel(
 ) {
   final gis = snapshot?.gisCompanyFallback(house);
   final name = gis != null
-      ? '$gis · по выгрузке ГИС ЖКХ'
+      ? snapshot!.gisUnconfirmed(house.id)
+            ? '$gis · по ГИС ЖКХ, в реестре нет действующего основания'
+            : '$gis · по выгрузке ГИС ЖКХ'
       : snapshot == null
       ? house.managementCompanyName
       : snapshot.company(house);

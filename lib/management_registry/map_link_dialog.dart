@@ -11,6 +11,7 @@ import '../services/permission_service.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import 'management_registry_screen.dart';
+import 'map_navigation.dart';
 import 'registry_service.dart';
 
 bool _mayLink(PermissionSnapshot p) =>
@@ -19,6 +20,29 @@ bool _mayLink(PermissionSnapshot p) =>
     p.hasPermission(PermissionKey.managementCompanyRead);
 
 bool _mayCreate(RegistryAccess? access) => access?.canAssign == true;
+
+bool _assigned(RegistryData? item) =>
+    item?['status'] == 'confirmed' &&
+    (item?['company_name'] as String?)?.trim().isNotEmpty == true;
+
+String _linkError(Object e, {String? fallback}) {
+  final response = e is DioException ? e.response : null;
+  final status = response?.statusCode ?? 0;
+  final body = response?.data;
+  if (status >= 400 && status < 500 && body is Map) {
+    final detail = body['detail'];
+    for (final value in [
+      detail,
+      if (detail is Map) detail['message'],
+      if (detail is List && detail.isNotEmpty && detail.first is Map)
+        detail.first['msg'],
+      body['message'],
+    ]) {
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+  }
+  return fallback ?? humanizeError(e);
+}
 
 typedef _Linked = ({int? openDecision});
 
@@ -44,6 +68,7 @@ Future<bool> chooseRegistryLink(
       service,
       location.id,
       location.name,
+      location.gisUniqueNumber,
       houseId,
       assignAfterLink,
     ),
@@ -73,12 +98,14 @@ class _LinkDialog extends ConsumerStatefulWidget {
     this.service,
     this.locationId,
     this.name,
+    this.gisNumber,
     this.houseId,
     this.assignAfterLink,
   );
   final RegistryService service;
   final int locationId;
   final String name;
+  final String? gisNumber;
   final int? houseId;
   final bool assignAfterLink;
   @override
@@ -92,6 +119,7 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
   static const _gap = SizedBox(height: 12);
   static const _sources = {'gji': 'ГЖИ', 'admin': 'Администрация'};
   final search = TextEditingController();
+  final searchFocus = FocusNode();
   // Never seed public form fields from a tenant's location, even its name.
   final address = TextEditingController(),
       territory = TextEditingController(),
@@ -107,17 +135,24 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
   RegistryData? candidate;
   int? revision, grant, previousHouseId;
   bool get creating => stage == _Stage.create;
+  bool get _firstLink => stage == _Stage.link && previousHouseId == null;
   bool get unlinking => stage == _Stage.unlink;
+  bool get _sameHouse =>
+      stage == _Stage.link && _mayConfirmSameHouse(candidate);
+  bool _mayConfirmSameHouse(RegistryData? row) =>
+      row?['can_confirm_same_house'] == true &&
+      (row?['link_blocked_reason']?.toString().trim().isNotEmpty ?? false);
   String get title => switch (stage) {
     _Stage.search => 'Связь с реестром',
     _Stage.create => 'Добавить адрес в реестр',
-    _Stage.link => 'Проверить связь',
+    _Stage.link => _sameHouse ? 'Один дом в двух карточках' : 'Проверить связь',
     _Stage.unlink => 'Снять связь',
   };
 
   @override
   void dispose() {
     timer?.cancel();
+    searchFocus.dispose();
     scroll.dispose();
     for (final c in [search, address, territory, reason]) {
       c.dispose();
@@ -144,8 +179,14 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
       revision = version;
       error = message;
       created = justCreated;
-      openDecision = next == _Stage.link && widget.assignAfterLink;
-      reason.clear();
+      openDecision =
+          next == _Stage.link &&
+          widget.assignAfterLink &&
+          !_assigned(item) &&
+          !_sameHouse;
+      reason.text = _sameHouse
+          ? 'Подтверждаю, что обе карточки относятся к одному дому, несмотря на разные идентификаторы.'
+          : '';
       if (next == _Stage.search) {
         query = search.text.trim();
         offset = 0;
@@ -163,23 +204,65 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
 
   void _search(String value) {
     timer?.cancel();
-    setState(() {
-      similar = value.trim().isEmpty;
-    });
+    setState(() => error = null);
     timer = Timer(const Duration(milliseconds: 320), () {
       if (!mounted) return;
       setState(() {
         query = value.trim();
+        if (query.isNotEmpty) similar = false;
         error = null;
         offset = 0;
       });
     });
   }
 
+  void _selectMode(bool suggestions) {
+    timer?.cancel();
+    setState(() {
+      similar = suggestions;
+      search.clear();
+      query = '';
+      error = null;
+      offset = 0;
+    });
+    if (suggestions) {
+      searchFocus.unfocus();
+    } else {
+      searchFocus.requestFocus();
+    }
+  }
+
   bool _canDecide(RegistryAccess? access) =>
       stage == _Stage.link &&
       candidate != null &&
+      !_sameHouse &&
+      !_assigned(candidate) &&
       access?.canDecideFor(candidate!) == true;
+
+  String _blocked(RegistryData row) {
+    final reason = row['link_blocked_reason']?.toString().trim() ?? '';
+    if (reason.isNotEmpty) return reason;
+    if (row['linked_location_id'] is int &&
+        row['linked_location_id'] != widget.locationId) {
+      return 'Этот адрес уже связан с другой карточкой вашей организации.';
+    }
+    return '';
+  }
+
+  Future<void> _openLinked(RegistryData row) async {
+    if (!_sameScope()) return;
+    final id = row['linked_location_id'];
+    if (id is int && ref.read(registryMapTargetProvider).show != null) {
+      await openRegistryLocation(context, ref, id);
+    } else {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => ManagementRegistryScreen(houseId: row['id'] as int),
+        ),
+      );
+      if (mounted && _sameScope()) refreshRegistry(ref);
+    }
+  }
 
   bool _sameScope() =>
       widget.service == ref.read(registryServiceProvider) &&
@@ -257,11 +340,15 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
           },
         );
       } else {
+        if (!unlinking && _blocked(candidate!).isNotEmpty && !_sameHouse) {
+          return;
+        }
         await widget.service.linkLocation(
           locationId: widget.locationId,
           houseId: unlinking ? null : candidate!['id'] as int,
           reason: reason.text,
           revision: revision!,
+          confirmSameHouse: _sameHouse,
         );
         if (!mounted) return;
         Navigator.pop<_Linked>(context, (
@@ -277,12 +364,15 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
         refreshRegistry(ref);
         _move(
           _Stage.search,
-          message: status == 403
-              ? 'Нет доступа. Проверьте права и территорию.'
-              : 'Обновлены данные реестра. Повторите поиск, дом уже мог быть добавлен.',
+          message: _linkError(
+            e,
+            fallback: status == 403
+                ? 'Нет доступа. Проверьте права и территорию.'
+                : 'Обновлены данные реестра. Повторите поиск, дом уже мог быть добавлен.',
+          ),
         );
       } else {
-        setState(() => error = humanizeError(e));
+        setState(() => error = _linkError(e));
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -366,6 +456,11 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
                               'На вашей карте · ${widget.name}',
                               style: Theme.of(context).textTheme.bodyMedium,
                             ),
+                            if (widget.gisNumber?.trim().isNotEmpty == true)
+                              Text(
+                                'ГИС № ${widget.gisNumber}',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
                             _gap,
                           ],
                           if (stage == _Stage.search)
@@ -398,7 +493,10 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
       registryRequest('/houses', {
         'limit': _limit,
         'offset': offset,
-        if (similar && query.isEmpty) 'location_id': widget.locationId,
+        if (similar && query.isEmpty)
+          'location_id': widget.locationId
+        else
+          'link_from': widget.locationId,
         if (query.isNotEmpty) 'q': query,
       }),
     );
@@ -419,12 +517,14 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
         .firstOrNull;
     final current = linked?['id'] as int? ?? widget.houseId;
     final single = similar && total == 1 && rows.length == 1;
+    final blocked = rows.any((item) => _blocked(item).isNotEmpty);
     final actions = <Widget>[
       if (current != null) ...[
         _gap,
         if (linked == null) Text('Текущая связь · дом № $current в реестре'),
         if (widget.assignAfterLink &&
             linked != null &&
+            !_assigned(linked) &&
             access?.canDecideFor(linked) == true)
           FilledButton(
             onPressed: !ready
@@ -445,7 +545,7 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
           ),
         ),
       ],
-      if (_mayCreate(access))
+      if (_mayCreate(access) && !blocked)
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
@@ -463,50 +563,54 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
         ),
     ];
     return [
-      Text(
-        widget.assignAfterLink
-            ? 'Сначала найдите дом в реестре. Затем можно отдельно выбрать УК и основание управления, если есть допуск.'
-            : 'Здесь можно связать дом на вашей карте с его записью в реестре. УК назначают отдельно.',
+      const Text(
+        'Выберите тот же дом в реестре. Если управление уже подтверждено, организация и основание появятся на карте автоматически. Новое назначение не требуется.',
       ),
       _gap,
       IosSearchBar(
         controller: search,
-        hintText: 'Город, улица, номер дома',
+        focusNode: searchFocus,
+        hintText: 'Улица и номер дома',
         onChanged: _search,
-        onClear: () => _search(''),
       ),
-      if (search.text.trim().isEmpty)
-        Wrap(
-          spacing: 8,
-          children: [
-            for (final mode in const [true, false])
-              ChoiceChip(
-                label: Text(mode ? 'Похожие адреса' : 'Все дома'),
-                selected: similar == mode,
-                showCheckmark: false,
-                onSelected: (_) {
-                  timer?.cancel();
-                  setState(() {
-                    similar = mode;
-                    query = '';
-                    offset = 0;
-                  });
-                },
-              ),
-          ],
-        ),
+      Wrap(
+        spacing: 8,
+        children: [
+          for (final mode in const [true, false])
+            ChoiceChip(
+              label: Text(mode ? 'Похожие адреса' : 'Все дома'),
+              selected: (similar && search.text.trim().isEmpty) == mode,
+              showCheckmark: false,
+              onSelected: (_) => _selectMode(mode),
+            ),
+        ],
+      ),
       if (error != null) _warning(error!),
-      if (!single) ...actions,
       if (waiting)
         const LinearProgressIndicator()
       else if (data.hasError) ...[
-        _warning(humanizeError(data.error!)),
+        _warning(_linkError(data.error!)),
         OutlinedButton(
           onPressed: () => refreshRegistry(ref),
           child: const Text('Повторить'),
         ),
       ] else ...[
-        if (single)
+        if (rows.isEmpty) ...[
+          _gap,
+          Text(
+            similar ? 'Похожих адресов не найдено' : 'Дом не найден',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const Text(
+            'Поищите по названию улицы без города и микрорайона. Проверьте номер дома и корпус в результатах.',
+          ),
+          _gap,
+          OutlinedButton.icon(
+            onPressed: () => _selectMode(false),
+            icon: const Icon(Icons.search_rounded),
+            label: Text(similar ? 'Искать по всем домам' : 'Изменить поиск'),
+          ),
+        ] else if (single)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Text(
@@ -518,13 +622,7 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
           Row(
             children: [
               Expanded(
-                child: Text(
-                  total == 0
-                      ? similar
-                            ? 'Похожих адресов нет. Найдите дом по улице и номеру.'
-                            : 'Адресов не найдено'
-                      : '${offset + 1}–${offset + rows.length} из $total',
-                ),
+                child: Text('${offset + 1}–${offset + rows.length} из $total'),
               ),
               IconButton(
                 onPressed: offset == 0
@@ -542,33 +640,114 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
               ),
             ],
           ),
+        if (current != null) ...actions,
         for (final item in rows) ...[
           const Divider(height: 1),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(item['address']),
-            subtitle: Text(_summary(item, linked: item['id'] == current)),
-            trailing: Icon(
-              item['id'] == current
-                  ? Icons.check_rounded
-                  : Icons.chevron_right_rounded,
+          if (item['id'] != current && _blocked(item).isNotEmpty)
+            _blockedRow(item, version: ready ? version : null, current: current)
+          else
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(item['address']),
+              subtitle: Text(_summary(item, linked: item['id'] == current)),
+              trailing: Icon(
+                item['id'] == current
+                    ? Icons.check_rounded
+                    : Icons.chevron_right_rounded,
+              ),
+              onTap: !ready || item['id'] == current
+                  ? null
+                  : () => _move(
+                      _Stage.link,
+                      version: version,
+                      item: item,
+                      current: current,
+                    ),
             ),
-            onTap: !ready || item['id'] == current
-                ? null
-                : () => _move(
-                    _Stage.link,
-                    version: version,
-                    item: item,
-                    current: current,
-                  ),
-          ),
         ],
+        if (similar && rows.isNotEmpty)
+          TextButton.icon(
+            onPressed: () => _selectMode(false),
+            icon: const Icon(Icons.search_rounded),
+            label: const Text('Искать по всем домам'),
+          ),
+        if (current == null) ...actions,
       ],
-      if (single) ...actions,
     ];
   }
 
-  String _summary(RegistryData row, {bool linked = false}) => [
+  Widget _blockedRow(
+    RegistryData row, {
+    required int? version,
+    required int? current,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final linked = row['linked_location_id'] is int;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.tertiaryContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: DefaultTextStyle(
+        style: Theme.of(
+          context,
+        ).textTheme.bodyMedium!.copyWith(color: colors.onTertiaryContainer),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              row['address'],
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            Text(_summary(row)),
+            _gap,
+            Text(
+              _mayConfirmSameHouse(row)
+                  ? 'Нужно ваше подтверждение'
+                  : 'Привязка недоступна',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            Text(_blocked(row)),
+            if (row['linked_gis_number'] is String &&
+                !_blocked(row).contains(row['linked_gis_number']))
+              Text('Связанная карточка · ГИС № ${row['linked_gis_number']}'),
+            if (_mayConfirmSameHouse(row)) ...[
+              const Text(
+                'Если вы уверены, что это один дом, подтвердите связь вручную. Обе карточки сохранятся.',
+              ),
+              FilledButton.icon(
+                onPressed: version == null
+                    ? null
+                    : () => _move(
+                        _Stage.link,
+                        version: version,
+                        item: row,
+                        current: current,
+                      ),
+                icon: const Icon(Icons.link_rounded, size: 18),
+                label: const Text('Это один дом'),
+              ),
+            ],
+            OutlinedButton.icon(
+              onPressed: () => _openLinked(row),
+              icon: const Icon(Icons.open_in_new, size: 18),
+              label: Text(
+                linked ? 'Открыть привязанный дом' : 'Открыть дом в реестре',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _summary(
+    RegistryData row, {
+    bool linked = false,
+    bool addressOnly = false,
+  }) => [
     if (linked) 'Этот дом уже связан с вашей картой',
     if (row['territory'] is String &&
         !row['address'].toString().contains(row['territory'] as String))
@@ -576,20 +755,80 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
     row['match_reason'],
     if ((row['merged_count'] as int? ?? 0) > 0)
       'Варианты адреса объединены. История УК сохранена.',
-    if (row['status'] == 'conflict')
+    if (!addressOnly && row['status'] == 'conflict')
       'В реестре указаны разные УК. Нужна проверка.'
-    else if (row['company_name'] == null)
-      'Действующая УК в реестре не указана'
-    else
+    else if (!addressOnly && row['company_name'] == null)
+      'Действующая УК в реестре не указана. УК назначают отдельно.'
+    else if (!addressOnly)
       [
         row['company_name'],
         if (row['status'] == 'basis_review')
           'Основание требует проверки'
         else
           registryBasisLabels[row['basis']],
-        if (row['number'] != null) '№ ${row['number']}',
+        if (row['number'] != null || row['license_number'] != null)
+          _number(row['number'] ?? row['license_number']),
       ].whereType<String>().join(' · '),
   ].whereType<String>().where((s) => s.isNotEmpty).join('\n');
+
+  String _number(Object? raw) {
+    final value = raw?.toString().trim() ?? '';
+    return value.isEmpty || value.startsWith('№') ? value : '№ $value';
+  }
+
+  String _date(Object? value) {
+    final day = DateTime.tryParse(value?.toString() ?? '');
+    if (day == null) return '';
+    return '${day.day.toString().padLeft(2, '0')}.${day.month.toString().padLeft(2, '0')}.${day.year}';
+  }
+
+  Widget _outcome(RegistryData row) {
+    final colors = Theme.of(context).colorScheme;
+    final document = switch (row['basis']) {
+      'license_registry' => 'Лицензия',
+      'competition' => 'Конкурс · протокол',
+      'temporary_order' => 'Временное управление · постановление',
+      'association' => 'Решение собственников · протокол',
+      _ => 'Основание управления',
+    };
+    final number = _number(row['number'] ?? row['license_number']);
+    final date = _date(row['document_date']);
+    final start = _date(row['start']);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.secondaryContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: DefaultTextStyle(
+        style: Theme.of(
+          context,
+        ).textTheme.bodyMedium!.copyWith(color: colors.onSecondaryContainer),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('На карте после привязки'),
+            Text(
+              row['company_name'],
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+            ),
+            Text(
+              [
+                document,
+                if (number.isNotEmpty) number,
+                if (date.isNotEmpty) 'от $date',
+              ].join(' '),
+            ),
+            if (start.isNotEmpty) Text('Управляет с $start'),
+            const SizedBox(height: 6),
+            const Text(
+              'Организация и основание появятся автоматически. Новое назначение не требуется.',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _review(RegistryAccess? access) => Form(
     key: form,
@@ -641,27 +880,67 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
               'На вашей карте он больше не будет связан с этой карточкой.',
             )
           else ...[
-            _gap,
+            const Text('В общем реестре'),
             Text(
               candidate!['address'],
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text(_summary(candidate!)),
+            if (_summary(
+              candidate!,
+              addressOnly: _assigned(candidate),
+            ).isNotEmpty)
+              Text(_summary(candidate!, addressOnly: _assigned(candidate))),
             _gap,
+            if (_assigned(candidate)) ...[_outcome(candidate!), _gap],
             if (previousHouseId != null)
               Text('Заменит связь с домом № $previousHouseId.'),
-            const Text(
-              'Проверьте населённый пункт, улицу, номер и корпус. '
-              'Связь изменится только в вашей организации.',
-            ),
+            if (_sameHouse) ...[
+              Text(
+                _blocked(candidate!),
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'В общем реестре останется один дом. На вашей карте сохранятся обе карточки со своими характеристиками. Привязка действует только в вашей организации. Её можно отменить кнопкой «Снять связь».',
+              ),
+            ] else
+              const Text(
+                'Сверьте населённый пункт, микрорайон, улицу, номер и корпус. '
+                'Связь изменится только в вашей организации.',
+              ),
           ],
         ],
         _gap,
         _field(
           reason,
-          creating ? 'Обоснование публикации' : 'Причина изменения связи',
+          creating
+              ? 'Обоснование публикации'
+              : _sameHouse
+              ? 'Причина подтверждения'
+              : _firstLink
+              ? 'Что вы проверили'
+              : 'Причина изменения связи',
           1000,
+          helper: _firstLink && !_sameHouse
+              ? 'Например, сверены улица, номер и корпус.'
+              : null,
         ),
+        if (stage == _Stage.link && !_sameHouse)
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: reason,
+            builder: (_, value, _) => value.text.trim().isNotEmpty
+                ? const SizedBox.shrink()
+                : TextButton.icon(
+                    onPressed: () {
+                      reason.text =
+                          'Адреса сверены. Подтверждаю, что это один и тот же дом.';
+                      form.currentState?.validate();
+                      FocusScope.of(context).unfocus();
+                    },
+                    icon: const Icon(Icons.fact_check_outlined, size: 18),
+                    label: const Text('Подтверждаю, что это один дом'),
+                  ),
+          ),
         if (_canDecide(access))
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
@@ -669,7 +948,10 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
             title: const Text('Открыть решение об управлении после привязки'),
             onChanged: (v) => setState(() => openDecision = v == true),
           )
-        else if (widget.assignAfterLink && stage == _Stage.link)
+        else if (widget.assignAfterLink &&
+            stage == _Stage.link &&
+            !_sameHouse &&
+            !_assigned(candidate))
           _warning(
             'Для этого дома назначение УО недоступно. Можно подтвердить только связь на вашей карте.',
           ),
@@ -682,6 +964,8 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
                 ? 'Проверить адрес'
                 : unlinking
                 ? 'Подтвердить снятие'
+                : _sameHouse || _assigned(candidate)
+                ? 'Связать дом'
                 : 'Связать с домом',
           ),
         ),
@@ -694,6 +978,7 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
     String label,
     int limit, {
     int minimum = 1,
+    String? helper,
   }) => TextFormField(
     controller: c,
     maxLength: limit,
@@ -701,6 +986,8 @@ class _LinkDialogState extends ConsumerState<_LinkDialog> {
     minLines: 1,
     decoration: InputDecoration(
       labelText: label,
+      helperText: helper,
+      helperMaxLines: 2,
       border: const OutlineInputBorder(),
     ),
     validator: (v) => (v?.trim().length ?? 0) < minimum

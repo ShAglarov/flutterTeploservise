@@ -20,6 +20,8 @@ import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import 'gis_report_screen.dart';
 import 'map_navigation.dart';
+import 'map_registry.dart'
+    show gisUnconfirmedLabel, gisUnconfirmedReason, registryGisUnconfirmed;
 import 'registry_service.dart';
 
 part 'registry_common.dart';

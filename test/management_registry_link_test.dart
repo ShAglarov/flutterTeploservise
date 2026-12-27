@@ -45,22 +45,27 @@ void main() {
     List<String> roles = const [],
     List<String> areas = const [],
     bool small = false,
+    bool noSuggestions = false,
+    bool assignAfterLink = false,
   }) async {
     results = [];
     final api = fixture.fixture(roles: roles, areas: areas)
       ..on(
         'GET',
         '$_prefix/houses',
-        (_) => FakeReply(
-          200,
-          fixture.page(
-            result ??
-                {
-                  ...fixture.house,
-                  'location_ids': [if (current == fixture.house['id']) 5],
-                },
-          ),
-        ),
+        (request) =>
+            noSuggestions && request.queryParameters['location_id'] != null
+            ? const FakeReply(200, {'items': [], 'total': 0, 'revision': 8})
+            : FakeReply(
+                200,
+                fixture.page(
+                  result ??
+                      {
+                        ...fixture.house,
+                        'location_ids': [if (current == fixture.house['id']) 5],
+                      },
+                ),
+              ),
       )
       ..on('POST', _route, (_) => const FakeReply(200, {'location_id': 5}))
       ..on(
@@ -107,7 +112,13 @@ void main() {
               builder: (context, ref, _) => TextButton(
                 onPressed: () async {
                   results.add(
-                    await chooseRegistryLink(context, ref, location, current),
+                    await chooseRegistryLink(
+                      context,
+                      ref,
+                      location,
+                      current,
+                      assignAfterLink: assignAfterLink,
+                    ),
                   );
                 },
                 child: const Text('Выбор'),
@@ -134,6 +145,7 @@ void main() {
       expect(find.text('Похожие адреса'), findsOneWidget);
       expect(api.requests.last.queryParameters['location_id'], 5);
       await fixture.tap(t, 'Все дома');
+      expect(api.requests.last.queryParameters['link_from'], 5);
       expect(
         api.requests.last.queryParameters.containsKey('location_id'),
         isFalse,
@@ -145,18 +157,19 @@ void main() {
       await t.pump(const Duration(milliseconds: 500));
       await t.pumpAndSettle();
       expect(api.requests.last.queryParameters['q'], 'Лазурная');
+      expect(api.requests.last.queryParameters['link_from'], 5);
       expect(
         api.requests.last.queryParameters.containsKey('location_id'),
         isFalse,
       );
       await fixture.tap(t, fixture.house['address'] as String);
       expect(find.byType(CheckboxListTile), findsNothing);
-      await fixture.tap(t, 'Связать с домом');
+      await fixture.tap(t, 'Связать дом');
       expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
       await t.enterText(find.byType(TextFormField), _reason);
       t.view.resetViewInsets();
       await t.pumpAndSettle();
-      await fixture.tap(t, 'Связать с домом');
+      await fixture.tap(t, 'Связать дом');
       final write = api.requests.singleWhere((r) => r.method == 'POST');
       expect(write.uri.path, _route);
       expect(write.data, {'house_id': 11, 'revision': 8, 'reason': _reason});
@@ -211,6 +224,153 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+  testWidgets(
+    'Назначение уже есть. Подтверждение адреса не открывает новое решение',
+    (t) async {
+      final api = await open(
+        t,
+        roles: fixture.operator,
+        assignAfterLink: true,
+        small: true,
+      );
+      await fixture.tap(t, fixture.house['address'] as String);
+      expect(find.text('На карте после привязки'), findsOneWidget);
+      expect(find.text('Учебная УК'), findsOneWidget);
+      expect(find.text('Лицензия № Л-100 от 10.03.2026'), findsOneWidget);
+      expect(find.text('Управляет с 17.03.2026'), findsOneWidget);
+      expect(
+        find.textContaining('Новое назначение не требуется'),
+        findsOneWidget,
+      );
+      expect(find.byType(CheckboxListTile), findsNothing);
+      await fixture.tap(t, 'Подтверждаю, что это один дом');
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+      await fixture.tap(t, 'Связать дом');
+      final post = api.requests.singleWhere((r) => r.method == 'POST');
+      expect(post.uri.path, _route);
+      expect(post.data['reason'], contains('один и тот же дом'));
+      expect(results, [true]);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Из пустых подсказок в общий поиск. При разных ФИАС можно только открыть найденный дом',
+    (t) async {
+      const street = 'Красноярская';
+      const registryAddress = 'г. Махачкала, мкр. Оазис, ул. Красноярская, 37';
+      const reason =
+          'Разные коды ФИАС. К этому дому уже привязана другая карточка.';
+      final api = await open(
+        t,
+        roles: fixture.operator,
+        small: true,
+        noSuggestions: true,
+        result: {
+          ...fixture.house,
+          'address': registryAddress,
+          'location_ids': [6],
+          'linked_location_id': 6,
+          'linked_gis_number': 'Xyx06488',
+          'link_blocked_reason': reason,
+        },
+      );
+      expect(find.text('Похожих адресов не найдено'), findsOneWidget);
+      await fixture.tap(t, 'Искать по всем домам');
+      await t.enterText(find.byType(TextField), street);
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pumpAndSettle();
+      expect(api.requests.last.queryParameters['q'], street);
+      expect(api.requests.last.queryParameters['link_from'], 5);
+      expect(
+        api.requests.last.queryParameters.containsKey('location_id'),
+        isFalse,
+      );
+      expect(find.text(reason), findsOneWidget);
+      expect(find.textContaining('Xyx06488'), findsOneWidget);
+      expect(find.text('Добавить адрес в реестр'), findsNothing);
+      await fixture.tap(t, registryAddress);
+      expect(find.text('Проверить связь'), findsNothing);
+      expect(find.text('Связать дом'), findsNothing);
+      await fixture.tap(t, 'Открыть привязанный дом');
+      expect(api.calls, contains('GET $_prefix/houses/11'));
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'При разных кодах только явный выбор «Это один дом» отправляет подтверждение',
+    (t) async {
+      const reason =
+          'Коды ФИАС разные. Дом уже привязан к карточке ГИС № Xyx06488.';
+      final api = await open(
+        t,
+        small: true,
+        result: {
+          ...fixture.house,
+          'address': 'г. Махачкала, мкр. Оазис, ул. Красноярская, 37',
+          'location_ids': [6],
+          'linked_location_id': 6,
+          'linked_gis_number': 'Xyx06488',
+          'link_blocked_reason': reason,
+          'can_confirm_same_house': true,
+        },
+      );
+      expect(find.text('Привязка недоступна'), findsNothing);
+      await fixture.tap(t, 'Это один дом');
+      expect(find.text(reason), findsOneWidget);
+      expect(find.textContaining('сохранятся обе карточки'), findsOneWidget);
+      expect(find.textContaining('Снять связь'), findsOneWidget);
+      expect(find.text('Учебная УК'), findsOneWidget);
+      expect(
+        t.widget<TextFormField>(find.byType(TextFormField)).controller!.text,
+        contains('одному дому'),
+      );
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+      const edited =
+          'Подтверждаю один дом на ул. Красноярской, 37. В одном адресе пропущен микрорайон Оазис.';
+      await t.enterText(find.byType(TextFormField), edited);
+      await fixture.tap(t, 'Связать дом');
+      final post = api.requests.singleWhere((r) => r.method == 'POST');
+      expect(post.uri.path, _route);
+      expect(post.data, {
+        'revision': 8,
+        'house_id': 11,
+        'reason': edited,
+        'confirm_same_house': true,
+      });
+      expect(results, [true]);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Сервер отклонил ручное подтверждение. Видны причина и введённое пояснение',
+    (t) async {
+      final api = await open(
+        t,
+        result: {
+          ...fixture.house,
+          'location_ids': [6],
+          'linked_location_id': 6,
+          'link_blocked_reason': 'Коды ФИАС разные.',
+          'can_confirm_same_house': true,
+        },
+      );
+      const message = 'Проверьте номер дома и литеру.';
+      api.on('POST', _route, (_) => const FakeReply(422, {'detail': message}));
+      await fixture.tap(t, 'Это один дом');
+      await fixture.tap(t, 'Связать дом');
+      expect(find.text(message), findsOneWidget);
+      expect(
+        t.widget<TextFormField>(find.byType(TextFormField)).controller!.text,
+        contains('одному дому'),
+      );
+      expect(results, isEmpty);
+    },
+  );
+
   testWidgets('Снять связь можно без допуска к публикации', (t) async {
     final api = await open(t, current: 11);
     await fixture.tap(t, 'Снять связь');
@@ -320,12 +480,31 @@ void main() {
     expect(results, [false]);
     expect(api.calls.where((v) => v.startsWith('POST')), isEmpty);
   });
+  testWidgets('Подсказка при первой связи и причина отказа сервера', (t) async {
+    final api = await open(t);
+    const detail = 'Дом уже привязан вручную к другой карточке.';
+    api.on('POST', _route, (_) => const FakeReply(409, {'detail': detail}));
+    await fixture.tap(t, fixture.house['address'] as String);
+    expect(find.text('Что вы проверили'), findsOneWidget);
+    expect(
+      find.text('Например, сверены улица, номер и корпус.'),
+      findsOneWidget,
+    );
+    await fixture.tap(t, 'Связать дом');
+    expect(find.text('Заполните поле'), findsOneWidget);
+    expect(api.calls.where((v) => v.startsWith('POST')), isEmpty);
+    await t.enterText(find.byType(TextFormField), _reason);
+    await fixture.tap(t, 'Связать дом');
+    expect(find.text(detail), findsOneWidget);
+    expect(find.textContaining('Повторите поиск'), findsNothing);
+    expect(results, isEmpty);
+  });
   testWidgets('409 требует повторно выбрать адрес', (t) async {
     final api = await open(t);
     api.on('POST', _route, (_) => const FakeReply(409));
     await fixture.tap(t, fixture.house['address'] as String);
     await t.enterText(find.byType(TextFormField), _reason);
-    await fixture.tap(t, 'Связать с домом');
+    await fixture.tap(t, 'Связать дом');
     expect(find.textContaining('Повторите поиск'), findsOneWidget);
     expect(api.calls.where((v) => v.startsWith('POST')), hasLength(1));
     expect(results, isEmpty);

@@ -368,6 +368,7 @@ class RegistryService {
     required int? houseId,
     required int revision,
     required String reason,
+    bool confirmSameHouse = false,
   }) async {
     if (_scope.isCancelled) throw StateError('Сеанс изменён');
     await _dio.post<RegistryData>(
@@ -376,6 +377,7 @@ class RegistryService {
         'house_id': houseId,
         'revision': revision,
         'reason': reason.trim(),
+        if (confirmSameHouse && houseId != null) 'confirm_same_house': true,
       },
       options: _options(write: true),
       cancelToken: _scope,

@@ -138,6 +138,44 @@ Future<void> tap(WidgetTester t, Finder finder) async {
 }
 
 void main() {
+  testWidgets('Отчёт отличает сопоставленный адрес без назначения от конфликта', (
+    t,
+  ) async {
+    const reason = 'Коды ФИАС дома различаются.';
+    await launch(t, [
+      for (final id in [2, 3])
+        {
+          ...house(id, bases[2], 'unchecked'),
+          'house_id': id == 2 ? null : 103,
+          'company_id': null,
+          'company_name': null,
+          'basis': null,
+          'gis_company_name': 'УК Нур Плюс',
+          'link_status': id == 2 ? 'conflict' : 'manual',
+          'registry_status': id == 2 ? null : 'unknown',
+          'reason': id == 2
+              ? reason
+              : 'Адрес сопоставлен. В реестре нет действующего назначения на сегодня.',
+        },
+    ], update: true);
+    await tap(t, find.byKey(const Key('gis-filter-needs_assignment')));
+    expect(find.text('Адрес сопоставлен вручную'), findsOneWidget);
+    expect(
+      find.text('В реестре нет действующего назначения на сегодня.'),
+      findsOneWidget,
+    );
+    expect(find.text('История управления'), findsOneWidget);
+    expect(find.text('УК Нур Плюс'), findsWidgets);
+    expect(find.text('По документам'), findsNothing);
+    expect(find.textContaining('Сначала сопоставьте'), findsNothing);
+    await tap(t, find.byKey(const Key('gis-filter-needs_link')));
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text('Проверить привязку'), findsOneWidget);
+    expect(find.textContaining('Сначала сопоставьте'), findsNothing);
+    expect(find.text('По документам'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   test('Адрес, назначение УО и выгрузка ГИС проверяются независимо', () {
     final rows = [
       for (var i = 1; i <= 2114; i++)

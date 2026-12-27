@@ -16,12 +16,15 @@ class RegistryPointFilter {
     this.company,
     this.basis,
     this.discrepancies = false,
+    this.gisUnconfirmed = false,
   });
   final int? company;
   final String? basis;
   final bool discrepancies;
+  final bool gisUnconfirmed;
 
-  bool get active => company != null || basis != null || discrepancies;
+  bool get active =>
+      company != null || basis != null || discrepancies || gisUnconfirmed;
 
   bool accepts(int id, RegistryMapSnapshot? map) {
     if (!active) return true;
@@ -29,7 +32,8 @@ class RegistryPointFilter {
     return row != null &&
         (company == null || company == row['company_id']) &&
         (basis == null || basis == row['basis']) &&
-        (!discrepancies || map!.discrepancy(id));
+        (!discrepancies || map!.discrepancy(id)) &&
+        (!gisUnconfirmed || map!.gisUnconfirmed(id));
   }
 }
 
@@ -91,6 +95,7 @@ class _FilterDialogState extends ConsumerState<_FilterDialog> {
   late int? company = widget.initial.company;
   late String? basis = widget.initial.basis;
   late bool discrepancies = widget.initial.discrepancies;
+  late bool gisUnconfirmed = widget.initial.gisUnconfirmed;
 
   @override
   Widget build(BuildContext context) {
@@ -119,6 +124,7 @@ class _FilterDialogState extends ConsumerState<_FilterDialog> {
       company: company,
       basis: basis,
       discrepancies: discrepancies,
+      gisUnconfirmed: gisUnconfirmed,
     );
     final count = map.byLocation.keys
         .where((id) => next.accepts(id, map))
@@ -151,7 +157,9 @@ class _FilterDialogState extends ConsumerState<_FilterDialog> {
                     child: Text(option.value, overflow: TextOverflow.ellipsis),
                   ),
               ],
-              onChanged: (v) => setState(() => company = v == 0 ? null : v),
+              onChanged: gisUnconfirmed
+                  ? null
+                  : (v) => setState(() => company = v == 0 ? null : v),
             ),
             DropdownButton<String>(
               value: basis ?? '',
@@ -164,15 +172,35 @@ class _FilterDialogState extends ConsumerState<_FilterDialog> {
                     child: Text(option.value, overflow: TextOverflow.ellipsis),
                   ),
               ],
-              onChanged: (v) => setState(() => basis = v == '' ? null : v),
+              onChanged: gisUnconfirmed
+                  ? null
+                  : (v) => setState(() => basis = v == '' ? null : v),
             ),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               controlAffinity: ListTileControlAffinity.leading,
               value: discrepancies,
-              onChanged: (v) => setState(() => discrepancies = v ?? false),
+              onChanged: (v) => setState(() {
+                discrepancies = v ?? false;
+                if (discrepancies) gisUnconfirmed = false;
+              }),
               title: const Text('Не размещен в ГИС ЖКХ'),
             ),
+            if (gisUnconfirmed || map.byLocation.keys.any(map.gisUnconfirmed))
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: gisUnconfirmed,
+                onChanged: (v) => setState(() {
+                  gisUnconfirmed = v ?? false;
+                  if (gisUnconfirmed) {
+                    discrepancies = false;
+                    company = null;
+                    basis = null;
+                  }
+                }),
+                title: const Text(gisUnconfirmedLabel),
+              ),
             Text(
               next.active
                   ? 'Домов по данным вашей организации — $count'

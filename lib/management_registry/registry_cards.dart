@@ -407,6 +407,112 @@ class _RegistryRow extends StatelessWidget {
   }
 }
 
+/// A candidate with different identifiers must not look like the assignment
+/// of the current map card. Only offer navigation, never an implicit link.
+class RegistryGisCandidate extends ConsumerWidget {
+  const RegistryGisCandidate(this.gis, {super.key});
+  final RegistryData gis;
+  static bool available(RegistryData? gis) =>
+      gis?['candidate_house_id'] is int &&
+      gis?['gis_only_association'] != true &&
+      gis?['same_house_confirmed'] != true;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final location = gis['candidate_location_id'];
+    final name = _text(gis['candidate_company_name']);
+    final number = _text(gis['candidate_number']);
+    final document = switch (gis['candidate_basis']) {
+      'competition' => 'Конкурс · протокол',
+      'temporary_order' => 'Временное управление · постановление',
+      'association' => 'Решение собственников · протокол',
+      _ => 'Лицензия',
+    };
+    final gisNumber = _text(gis['candidate_gis_number']);
+    if (gis['same_house_confirmed'] == true) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Две карточки одного дома',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            Text(
+              'Связь подтверждена вручную в вашей организации. У каждой карточки свои характеристики.${gisNumber.isNotEmpty ? ' Вторая карточка · ГИС № $gisNumber.' : ''}',
+            ),
+            if (location is int &&
+                !ref.watch(isOfflineProvider) &&
+                ref.read(registryMapTargetProvider).show != null)
+              TextButton.icon(
+                onPressed: () => openRegistryLocation(context, ref, location),
+                icon: const Icon(Icons.map_outlined, size: 18),
+                label: const Text('Открыть вторую карточку'),
+              ),
+          ],
+        ),
+      );
+    }
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        border: Border.all(color: colors.outlineVariant),
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: DefaultTextStyle(
+        style: theme.textTheme.bodyMedium!.copyWith(color: colors.onSurface),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Похожий адрес в реестре',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            Text(_text(gis['candidate_address'])),
+            if (gisNumber.isNotEmpty) Text('ГИС № $gisNumber'),
+            if (name.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text('По этому адресу управляет $name'),
+              if (number.isNotEmpty)
+                Text(
+                  '$document ${number.startsWith('№') ? number : '№ $number'}',
+                ),
+            ],
+            const SizedBox(height: 6),
+            const Text('Для текущей карточки это назначение не подтверждено.'),
+            if (!ref.watch(isOfflineProvider)) ...[
+              TextButton.icon(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => ManagementRegistryScreen(
+                      houseId: gis['candidate_house_id'] as int,
+                    ),
+                  ),
+                ),
+                icon: const Icon(Icons.open_in_new, size: 18),
+                label: const Text('Открыть дом в реестре'),
+              ),
+              if (location is int &&
+                  ref.read(registryMapTargetProvider).show != null)
+                TextButton.icon(
+                  onPressed: () => openRegistryLocation(context, ref, location),
+                  icon: const Icon(Icons.map_outlined, size: 18),
+                  label: const Text('Открыть привязанный дом'),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// One comparison for a house on the tenant's map or in the shared register.
 /// The server decides whether the export covers the address. A missing link
 /// alone never means the house is absent from GIS.
@@ -424,24 +530,59 @@ class RegistryGisCard extends ConsumerWidget {
   final String? assignedCompany;
   final bool onMap, gisNameInHeader, showReport;
 
+  // An expired period does not invalidate the address match.
+  static bool addressOnly(RegistryData? gis) =>
+      gis != null &&
+      gis['gis_only_association'] != true &&
+      gis['status'] == 'unchecked' &&
+      gis['registry_status'] == 'unknown' &&
+      const {'matched', 'manual'}.contains(gis['link_status']);
+
+  static String addressLabel(RegistryData gis) => gis['link_status'] == 'manual'
+      ? 'Адрес сопоставлен вручную'
+      : 'Адрес сопоставлен';
+
+  static String assignmentReason(RegistryData gis) {
+    // Keep details about a future period, without repeating the address badge.
+    final reason = _text(
+      gis['reason'],
+    ).replaceFirst(RegExp(r'^Адрес сопоставлен\.\s*'), '');
+    return _text(reason, 'В реестре нет действующего назначения на сегодня.');
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colors = Theme.of(context).colorScheme;
     final status = gis['status'];
     final association = gis['gis_only_association'] == true;
+    final matched = addressOnly(gis);
+    final unconfirmed = registryGisUnconfirmed(gis);
+    final conflict =
+        !association &&
+        (gis['link_status'] == 'conflict' ||
+            RegistryGisCandidate.available(gis));
     final placed = status == 'match';
     final issue = const {'absent', 'missing', 'mismatch'}.contains(status);
-    final foreground = issue ? colors.onErrorContainer : colors.onSurface;
-    final reason = _text(gis['reason'], switch (status) {
-      _ when association =>
-        'Для ТСЖ, ТСН и кооперативов связь с реестром лицензий не требуется.',
-      'absent' => 'Дома нет в выгрузке ГИС ЖКХ по этой территории.',
-      'missing' =>
-        'Дом есть в выгрузке, но управляющая организация не указана.',
-      'mismatch' =>
-        'Управляющая организация в выгрузке отличается от указанной в документах.',
-      _ => 'Недостаточно данных для сверки.',
-    });
+    final foreground = issue
+        ? colors.onErrorContainer
+        : unconfirmed
+        ? colors.onTertiaryContainer
+        : colors.onSurface;
+    final reason = matched
+        ? assignmentReason(gis)
+        : _text(gis['reason'], switch (status) {
+            _ when unconfirmed => gisUnconfirmedReason,
+            _ when conflict =>
+              'Сверьте адрес и идентификаторы дома на карте и в реестре.',
+            _ when association =>
+              'Для ТСЖ, ТСН и кооперативов связь с реестром лицензий не требуется.',
+            'absent' => 'Дома нет в выгрузке ГИС ЖКХ по этой территории.',
+            'missing' =>
+              'Дом есть в выгрузке, но управляющая организация не указана.',
+            'mismatch' =>
+              'Управляющая организация в выгрузке отличается от указанной в документах.',
+            _ => 'Недостаточно данных для сверки.',
+          });
     final actual = _text(gis['gis_company_name']);
     final expected = _text(gis['company_name'], assignedCompany ?? '');
     final date = _date(gis['gis_date']);
@@ -480,7 +621,11 @@ class RegistryGisCard extends ConsumerWidget {
         width: double.infinity,
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: issue ? colors.errorContainer : colors.surfaceContainerHigh,
+          color: issue
+              ? colors.errorContainer
+              : unconfirmed
+              ? colors.tertiaryContainer
+              : colors.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(12),
         ),
         child: DefaultTextStyle(
@@ -493,7 +638,7 @@ class RegistryGisCard extends ConsumerWidget {
               Row(
                 children: [
                   Icon(
-                    issue
+                    issue || unconfirmed
                         ? Icons.warning_amber_rounded
                         : placed
                         ? Icons.check_circle_outline
@@ -506,7 +651,10 @@ class RegistryGisCard extends ConsumerWidget {
                     child: Text(
                       switch (status) {
                         _ when issue => 'не размещен в ГИС ЖКХ',
+                        _ when unconfirmed => gisUnconfirmedLabel,
                         'match' => 'Размещен в ГИС ЖКХ',
+                        _ when matched => addressLabel(gis),
+                        _ when conflict => 'Нужно проверить привязку',
                         _ when association =>
                           gisNameInHeader
                               ? 'Дом указан в выгрузке ГИС ЖКХ'
@@ -522,7 +670,14 @@ class RegistryGisCard extends ConsumerWidget {
                 ],
               ),
               const SizedBox(height: 4),
+              if (unconfirmed &&
+                  const {'manual', 'matched'}.contains(gis['link_status']))
+                Text(addressLabel(gis)),
               Text(placed ? 'УО совпадает с ГИС ЖКХ' : reason),
+              if (placed && _text(gis['reason']).isNotEmpty) Text(reason),
+              if (RegistryGisCandidate.available(gis) ||
+                  gis['same_house_confirmed'] == true)
+                RegistryGisCandidate(gis),
               if (values.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 for (final entry in values.entries)
@@ -669,6 +824,9 @@ class _DetailState extends ConsumerState<_Detail> {
         final association =
             data['status'] == 'unknown' &&
             comparisons.any((gis) => gis['gis_only_association'] == true);
+        final matched =
+            comparisons.any(RegistryGisCard.addressOnly) ||
+            comparisons.any(registryGisUnconfirmed);
         final allowed = present && _canDecide(widget.rights, data);
         if (widget.editInitially && !opened) {
           opened = true;
@@ -694,7 +852,7 @@ class _DetailState extends ConsumerState<_Detail> {
               style: _muted(context),
             ),
             _gap,
-            if (!association) _houseBadges(context, data),
+            if (!association && !matched) _houseBadges(context, data),
             if (!conflict && assigned != null)
               Tooltip(
                 message: 'Открыть карточку организации',
@@ -737,7 +895,7 @@ class _DetailState extends ConsumerState<_Detail> {
                 'Документы указывают одну УК и разные основания управления. Сравните записи в истории.',
                 warning: true,
               )
-            else if (data['status'] == 'unknown' && !association)
+            else if (data['status'] == 'unknown' && !association && !matched)
               _info(
                 context,
                 data['future'] == true

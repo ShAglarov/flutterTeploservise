@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/management_registry/gis_report_screen.dart';
 import 'package:teploservice_flutter/management_registry/house_management.dart';
 import 'package:teploservice_flutter/management_registry/map_registry.dart';
+import 'package:teploservice_flutter/management_registry/registry_map_filter.dart';
 import 'package:teploservice_flutter/management_registry/registry_service.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
@@ -35,6 +36,7 @@ Future<RegistryMapSnapshot> _card(
   RegistryData gis, {
   bool linked = true,
   bool assigned = true,
+  String? note,
   String basis = 'competition',
   bool offline = false,
 }) async {
@@ -48,6 +50,7 @@ Future<RegistryMapSnapshot> _card(
       {
         'location_id': house.id,
         if (linked) 'id': 11,
+        'note': ?note,
         if (assigned) ...{
           'company_id': 3,
           'company_name': _expected,
@@ -84,6 +87,211 @@ Future<RegistryMapSnapshot> _card(
 }
 
 void main() {
+  const observation = {
+    'gis_source': 'export',
+    'gis_company_name': _gis,
+    'status': 'gis_unconfirmed',
+    'registry_status': 'unknown',
+    'link_status': 'matched',
+    'reason':
+        'Запись в реестре лицензий завершена с 12.02.2026. Нет назначения по лицензии, конкурсу или временному управлению.',
+  };
+  testWidgets(
+    'На карте УК из ГИС после исключения видна отдельно от действующих назначений',
+    (t) async {
+      final snapshot = await _card(
+        t,
+        observation,
+        assigned: false,
+        note: 'Текущее управление не подтверждено.',
+      );
+      expect(find.text('По выгрузке ГИС ЖКХ'), findsOneWidget);
+      expect(find.text(_gis), findsOneWidget);
+      expect(
+        find.text('В ГИС указана УК без действующего основания'),
+        findsOneWidget,
+      );
+      expect(find.text(observation['reason']!), findsOneWidget);
+      expect(find.text('Адрес сопоставлен'), findsOneWidget);
+      expect(find.text('Текущее управление не подтверждено.'), findsNothing);
+      expect(find.text('Связать с домом'), findsNothing);
+      expect(find.text(_flag), findsNothing);
+      expect(snapshot.company(house), isNull);
+      expect(snapshot.discrepancy(house.id), isFalse);
+      expect(snapshot.gisUnconfirmed(house.id), isTrue);
+      expect(
+        registryCompanyLabel(house, snapshot),
+        contains('$_gis · по ГИС ЖКХ, в реестре нет действующего основания'),
+      );
+      expect(
+        const RegistryPointFilter(
+          gisUnconfirmed: true,
+        ).accepts(house.id, snapshot),
+        isTrue,
+      );
+      expect(
+        const RegistryPointFilter(
+          discrepancies: true,
+        ).accepts(house.id, snapshot),
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets(
+    'Карточка реестра показывает УК только как сведения ГИС после исключения',
+    (t) async {
+      final api = fixture.fixture()
+        ..on(
+          'GET',
+          '${fixture.prefix}/houses/11',
+          (_) => FakeReply(200, {
+            ...fixture.house,
+            'company_id': null,
+            'company_name': null,
+            'basis': null,
+            'status': 'unknown',
+            'in_registry': false,
+            'gis': [observation],
+          }),
+        );
+      await fixture.mount(t, api, width: 360, houseId: 11);
+      expect(find.text(gisUnconfirmedLabel), findsOneWidget);
+      expect(find.text(observation['reason']!), findsOneWidget);
+      expect(find.text('УО в ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('УО по документам'), findsNothing);
+      expect(find.text(_flag), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Сопоставленный дом без назначения сохраняет УО из ГИС', (
+    t,
+  ) async {
+    final snapshot = await _card(
+      t,
+      {
+        'status': 'unchecked',
+        'gis_source': 'export',
+        'gis_company_name': _gis,
+        'link_status': 'matched',
+        'registry_status': 'unknown',
+        'reason':
+            'Адрес сопоставлен. В реестре нет действующего назначения на сегодня.',
+      },
+      assigned: false,
+      note:
+          'Запись в реестре лицензий завершена с 01.01.2026. Текущее управление не подтверждено.',
+    );
+    expect(
+      find.text('Запись в реестре лицензий завершена с 01.01.2026.'),
+      findsOneWidget,
+    );
+    expect(find.text('По выгрузке ГИС ЖКХ'), findsOneWidget);
+    expect(find.text(_gis), findsOneWidget);
+    expect(find.text('Адрес сопоставлен'), findsOneWidget);
+    expect(
+      find.text('В реестре нет действующего назначения на сегодня.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('не подтверждено'), findsNothing);
+    expect(find.text('Связать с домом'), findsNothing);
+    expect(find.text(_flag), findsNothing);
+    expect(snapshot.discrepancy(house.id), isFalse);
+  });
+
+  testWidgets('Сопоставление сохраняет сведения о будущем назначении', (
+    t,
+  ) async {
+    const reason =
+        'На сегодня нет действующего назначения. В реестре есть будущий период';
+    await _card(t, {
+      'status': 'unchecked',
+      'link_status': 'manual',
+      'registry_status': 'unknown',
+      'reason': reason,
+    }, assigned: false);
+    expect(find.text('Адрес сопоставлен вручную'), findsOneWidget);
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text(_flag), findsNothing);
+  });
+
+  testWidgets(
+    'После ручного подтверждения двух карточек доступна отмена связи',
+    (t) async {
+      await _card(t, {
+        'status': 'unchecked',
+        'registry_status': 'confirmed',
+        'link_status': 'manual',
+        'same_house_confirmed': true,
+        'candidate_gis_number': 'Xyx06488',
+        'candidate_location_id': 77,
+      });
+      expect(find.text('Две карточки одного дома'), findsOneWidget);
+      expect(
+        find.textContaining('Вторая карточка · ГИС № Xyx06488'),
+        findsOneWidget,
+      );
+      expect(find.text('Проверить или снять связь'), findsOneWidget);
+      expect(find.text('Похожий адрес в реестре'), findsNothing);
+      expect(find.text(_expected), findsOneWidget);
+      expect(find.text(_flag), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'При совпадении УК другая карточка показывает источник сведений ГИС',
+    (t) async {
+      const reason =
+          'Две карточки одного дома. УК указана в записи ГИС № Xyx06488.';
+      await _card(t, {
+        'status': 'match',
+        'gis_company_name': _expected,
+        'registry_status': 'confirmed',
+        'link_status': 'matched',
+        'reason': reason,
+      });
+      expect(find.text(reason), findsOneWidget);
+      expect(find.text('Проверить или снять связь'), findsNothing);
+      expect(find.text(_flag), findsNothing);
+    },
+  );
+
+  testWidgets('При конфликте карта предлагает проверить привязку', (t) async {
+    const reason = 'Коды ФИАС дома различаются.';
+    await _card(
+      t,
+      {
+        'status': 'unchecked',
+        'gis_source': 'export',
+        'gis_company_name': _gis,
+        'link_status': 'conflict',
+        'reason': reason,
+        'candidate_house_id': 11,
+        'candidate_location_id': 77,
+        'candidate_company_name': _expected,
+        'candidate_address': 'мкр. Оазис, ул. Красноярская, 37',
+        'candidate_gis_number': 'Xyx06488',
+        'candidate_basis': 'license_registry',
+        'candidate_number': '05-777',
+      },
+      linked: false,
+      assigned: false,
+    );
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text(_gis), findsOneWidget);
+    expect(find.text('Проверить привязку'), findsOneWidget);
+    expect(find.text('Похожий адрес в реестре'), findsOneWidget);
+    expect(find.text('По этому адресу управляет $_expected'), findsOneWidget);
+    expect(find.text('Лицензия № 05-777'), findsOneWidget);
+    expect(find.text('Открыть дом в реестре'), findsOneWidget);
+    expect(find.text('ГИС № Xyx06488'), findsOneWidget);
+    expect(find.text('Назначить УО'), findsNothing);
+    expect(find.text('Связать с домом'), findsNothing);
+    expect(find.textContaining('Свяжите дом'), findsNothing);
+    expect(find.text(_flag), findsNothing);
+  });
+
   testWidgets('ТСН из ГИС не требует лицензии или обязательной привязки', (
     t,
   ) async {

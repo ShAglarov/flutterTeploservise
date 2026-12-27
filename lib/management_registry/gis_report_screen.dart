@@ -23,6 +23,7 @@ import 'registry_service.dart';
 
 const _basisLabels = registryBasisLabels;
 const _associations = 'ТСЖ, ТСН и кооперативы из ГИС';
+const _unconfirmedLabel = 'УК в ГИС без действующего основания';
 const _resultLabels = {
   'issues': 'Не размещены',
   'missing': 'Нет УО',
@@ -48,7 +49,7 @@ const _workLabels = {
 const _linkFilters = {
   'ambiguous': 'Несколько вариантов',
   'unmatched': 'Адрес не найден',
-  'conflict': 'Конфликт адресов',
+  'conflict': 'Спорная привязка',
   'changed': 'Адрес изменился',
   'unlinked': 'Связь снята',
 };
@@ -113,6 +114,7 @@ bool _gisAssociation(RegistryData row) => row['gis_only_association'] == true;
 
 String _status(RegistryData row) => switch (row['status']) {
   _ when _gisAssociation(row) => 'unchecked',
+  gisUnconfirmedStatus => gisUnconfirmedStatus,
   'absent' => 'absent',
   'missing' => 'missing',
   'mismatch' => 'mismatch',
@@ -132,6 +134,7 @@ bool _linked(RegistryData row) =>
 
 bool _confirmed(RegistryData row) =>
     !_gisAssociation(row) &&
+    !registryGisUnconfirmed(row) &&
     row['house_id'] is int &&
     (row.containsKey('registry_status')
         ? row['registry_status'] == 'confirmed'
@@ -142,7 +145,7 @@ String _linkLabel(RegistryData row) => switch (row['link_status']) {
   'manual' => 'Сопоставлен вручную',
   'ambiguous' => 'Несколько похожих адресов',
   'unmatched' when row['house_id'] == null => 'Адрес не найден в реестре',
-  'conflict' => 'Конфликт адресов',
+  'conflict' => 'Спорная привязка',
   'changed' => 'Адрес изменился',
   'unlinked' => 'Связь снята',
   _ when row['location_id'] == null => 'Нет связи с домом на карте',
@@ -151,6 +154,12 @@ String _linkLabel(RegistryData row) => switch (row['link_status']) {
 
 String _assignmentLabel(RegistryData row) => _gisAssociation(row)
     ? 'Управление по данным ГИС ЖКХ'
+    : registryGisUnconfirmed(row)
+    ? 'В реестре нет действующего назначения'
+    : RegistryGisCard.addressOnly(row)
+    ? RegistryGisCard.assignmentReason(row)
+    : row['link_status'] == 'conflict'
+    ? 'Нужно проверить привязку'
     : !_linked(row) && !_confirmed(row)
     ? 'Сначала сопоставьте дом'
     : switch (row['registry_status']) {
@@ -163,6 +172,7 @@ String _assignmentLabel(RegistryData row) => _gisAssociation(row)
       };
 
 String _reason(RegistryData row) => _text(row['reason'], switch (_status(row)) {
+  gisUnconfirmedStatus => gisUnconfirmedReason,
   _ when _gisAssociation(row) =>
     'Организация указана в ГИС ЖКХ. Назначения в общем реестре нет.',
   'absent' => 'Дом не найден в выгрузке ГИС ЖКХ вашей организации',
@@ -175,11 +185,11 @@ String _reason(RegistryData row) => _text(row['reason'], switch (_status(row)) {
 String _basis(RegistryData row) =>
     _basisLabels[row['basis']] ?? 'Основание не подтверждено';
 
-// Only unmatched map rows may be grouped by the GIS observation. A
+// Only map rows without a current appointment may use the GIS observation. A
 // discrepancy always belongs to the company appointed by the documents.
 bool _gisOnly(RegistryData row) =>
     !_confirmed(row) &&
-    _status(row) == 'unchecked' &&
+    const {'unchecked', gisUnconfirmedStatus}.contains(_status(row)) &&
     _text(row['gis_company_name']).isNotEmpty;
 
 class GisCompanyGroup {
@@ -195,12 +205,14 @@ class GisCompanyGroup {
   final List<RegistryData> visible = [];
   int total = 0, absent = 0, missing = 0, mismatch = 0, matched = 0;
   int get issues => absent + missing + mismatch;
-  int get unchecked => total - issues - matched;
+  int unconfirmed = 0;
+  int get unchecked => total - issues - matched - unconfirmed;
 
   void add(RegistryData row, bool show) {
     total++;
     if (_status(row) == 'absent') absent++;
     if (_status(row) == 'match') matched++;
+    if (registryGisUnconfirmed(row)) unconfirmed++;
     if (_status(row) == 'missing') missing++;
     if (_status(row) == 'mismatch') mismatch++;
     if (show) visible.add(row);
@@ -242,14 +254,15 @@ class GisReportSelection {
       final hasLink = _linked(row), hasDecision = _confirmed(row);
       final association = _gisAssociation(row);
       if (association) associations++;
-      final link = hasLink || association
+      final needsReview = !association && result != gisUnconfirmedStatus;
+      final link = hasLink || !needsReview
           ? null
           : _linkFilters.containsKey(row['link_status'])
           ? row['link_status'] as String
           : 'unmatched';
       if (link != null) linkCounts[link] = linkCounts[link]! + 1;
       if (hasLink) linked++;
-      if (hasLink && !hasDecision && !association) _needsAssignment++;
+      if (hasLink && !hasDecision && needsReview) _needsAssignment++;
       if (hasDecision) confirmed++;
       counts[result] = (counts[result] ?? 0) + 1;
       if (_issue(row)) counts['issues'] = counts['issues']! + 1;
@@ -271,8 +284,8 @@ class GisReportSelection {
             status == 'needs_assignment' &&
                 hasLink &&
                 !hasDecision &&
-                !association ||
-            status == 'unconfirmed' && !hasDecision && !association ||
+                needsReview ||
+            status == 'unconfirmed' && !hasDecision && needsReview ||
             status == 'issues' && _issue(row),
       );
     }
@@ -295,7 +308,8 @@ class GisReportSelection {
   int total = 0, shown = 0, linked = 0, confirmed = 0;
   int _needsAssignment = 0, associations = 0;
   Map<String, int> get workCounts => {
-    'unconfirmed': total - confirmed - associations,
+    'unconfirmed':
+        total - confirmed - associations - (counts[gisUnconfirmedStatus] ?? 0),
     'needs_link': linkCounts.values.fold(0, (a, b) => a + b),
     'needs_assignment': _needsAssignment,
   };
@@ -359,9 +373,13 @@ Uint8List registryGisCsv(
       _day(r['gis_imported_on']),
       _gisAssociation(r)
           ? 'По данным ГИС ЖКХ'
+          : registryGisUnconfirmed(r)
+          ? gisUnconfirmedLabel
           : _reasons[_status(r)] ?? _registryResults[_status(r)],
       _issue(r)
           ? _flag
+          : registryGisUnconfirmed(r)
+          ? 'УК указана в выгрузке ГИС ЖКХ'
           : _status(r) == 'match'
           ? 'размещен в ГИС ЖКХ'
           : '',
@@ -400,7 +418,7 @@ Color _color(BuildContext context, String result) {
   )!;
   return switch (result) {
     'match' => ink(AppTheme.green(context)),
-    'missing' => ink(AppTheme.orange(context)),
+    'missing' || gisUnconfirmedStatus => ink(AppTheme.orange(context)),
     'mismatch' => colors.tertiary,
     'issues' || 'absent' => colors.error,
     _ => colors.onSurfaceVariant,
@@ -408,6 +426,7 @@ Color _color(BuildContext context, String result) {
 }
 
 IconData _resultIcon(String result) => switch (result) {
+  gisUnconfirmedStatus => Icons.warning_amber_rounded,
   'absent' => Icons.location_off_outlined,
   'missing' => Icons.business_outlined,
   'mismatch' => Icons.compare_arrows_rounded,
@@ -529,13 +548,24 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
   int? _linking;
   late GisReportSelection _selection;
   late List<RegistryData> _items;
+  late List<RegistryData> _unconfirmedItems;
+  late int _unconfirmedCount;
   late List<String> _territories;
   late String _territory;
   bool _map = false;
   bool get _hasRegistry => widget.data['registry_items'] is List;
   bool get _registry => _hasRegistry && !_map;
+  bool get _showUnconfirmed => _statusFilter == gisUnconfirmedStatus;
 
   void _scope({bool reset = false}) {
+    // The registry scope lists active assignments only. These observations
+    // belong to the tenant's map, including when opened from the registry.
+    final mapRows = (widget.data['items'] as List? ?? const [])
+        .cast<RegistryData>();
+    final unconfirmed = mapRows.where(registryGisUnconfirmed);
+    _unconfirmedItems = unconfirmed
+        .where((r) => _territory.isEmpty || r['territory'] == _territory)
+        .toList();
     final rows = (widget.data[_registry ? 'registry_items' : 'items'] as List)
         .cast<RegistryData>();
     final hasCity =
@@ -543,6 +573,8 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
         _hasRegistry && rows.any((r) => _text(r['territory']).isNotEmpty);
     final cities = <String>{
       if (hasCity) ...[_territory, for (final r in rows) _text(r['territory'])],
+      if (_registry)
+        for (final r in unconfirmed) _text(r['territory']),
     }..remove('');
     _territories = cities.toList()..sort();
     _items = hasCity && _territory.isNotEmpty
@@ -567,7 +599,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     if (value == null || value == _territory) return;
     setState(() {
       _territory = value;
-      _scope(reset: true);
+      _scope(reset: !_showUnconfirmed);
     });
   }
 
@@ -610,7 +642,24 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
       basis: _basisFilter,
       status: _statusFilter,
     );
+    _unconfirmedCount = _search.text.trim().isEmpty
+        ? _unconfirmedItems.length
+        : GisReportSelection(_unconfirmedItems, query: _search.text).shown;
+    if (_showUnconfirmed) {
+      _expanded.addAll(_selection.groups.map((group) => group.id));
+    }
   }
+
+  void _toggleUnconfirmed() => setState(() {
+    final enabled = !_showUnconfirmed;
+    if (enabled) {
+      _map = true;
+      _basisFilter = 'all';
+    }
+    _statusFilter = enabled ? gisUnconfirmedStatus : 'all';
+    _expanded.clear();
+    _scope();
+  });
 
   void _filter({String? status, String? basis}) => setState(() {
     _basisFilter = basis ?? _basisFilter;
@@ -815,14 +864,19 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
         : range;
     final compact = MediaQuery.sizeOf(context).width < 620;
     final hideChecks = compact || _hasRegistry;
-    final showChecks = !_registry && (!hideChecks || _showChecks);
+    final showChecks =
+        !_showUnconfirmed && !_registry && (!hideChecks || _showChecks);
     final results = _hasRegistry ? _registryResults : _resultLabels;
     final selected =
         results[_statusFilter] ??
         _reasons[_statusFilter] ??
         _workLabels[_statusFilter] ??
         _linkFilters[_statusFilter] ??
-        (_statusFilter == 'gis_association' ? _associations : 'Все результаты');
+        (_showUnconfirmed
+            ? _unconfirmedLabel
+            : _statusFilter == 'gis_association'
+            ? _associations
+            : 'Все результаты');
     final allOpen = _selection.groups.every((g) => _expanded.contains(g.id));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -847,13 +901,14 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 4),
         ],
-        Text(
-          _registry
-              ? compact
-                    ? 'Сверяем действующие назначения с вашей выгрузкой ГИС ЖКХ.'
-                    : 'Сверяем дома по лицензиям, конкурсам и временному управлению, а также дома товариществ и кооперативов с вашей выгрузкой ГИС ЖКХ.'
-              : 'Для домов карты сверяем УК по документам с выгрузкой ГИС ЖКХ. Если назначения нет, показываем организацию из выгрузки.',
-        ),
+        if (!_showUnconfirmed)
+          Text(
+            _registry
+                ? compact
+                      ? 'Сверяем действующие назначения с вашей выгрузкой ГИС ЖКХ.'
+                      : 'Сверяем дома по лицензиям, конкурсам и временному управлению, а также дома товариществ и кооперативов с вашей выгрузкой ГИС ЖКХ.'
+                : 'Для домов карты сверяем УК по документам с выгрузкой ГИС ЖКХ. Если назначения нет, показываем организацию из выгрузки.',
+          ),
         const SizedBox(height: 2),
         Text(
           'Сверка на ${_day(widget.data['date'])} · Реестр № ${widget.data['revision']}\n$period',
@@ -863,6 +918,43 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
           ),
         ),
         const SizedBox(height: 12),
+        if (_hasRegistry || _unconfirmedCount > 0 || _showUnconfirmed) ...[
+          Semantics(
+            selected: _showUnconfirmed,
+            child: FilledButton.tonalIcon(
+              key: const Key('gis-filter-gis_unconfirmed'),
+              style: FilledButton.styleFrom(
+                backgroundColor: _showUnconfirmed
+                    ? theme.colorScheme.tertiary
+                    : theme.colorScheme.tertiaryContainer,
+                foregroundColor: _showUnconfirmed
+                    ? theme.colorScheme.onTertiary
+                    : theme.colorScheme.onTertiaryContainer,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+              ),
+              icon: Icon(
+                _showUnconfirmed
+                    ? Icons.check_circle
+                    : _unconfirmedCount == 0
+                    ? Icons.fact_check_outlined
+                    : Icons.warning_amber_rounded,
+              ),
+              label: Text('$_unconfirmedLabel · $_unconfirmedCount'),
+              onPressed: _toggleUnconfirmed,
+            ),
+          ),
+          if (_showUnconfirmed)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Список по УК из выгрузки вашей организации. В реестре нет действующего назначения по лицензии, конкурсу или постановлению о временном управлении. Сверьте даты и документы.',
+              ),
+            ),
+          const SizedBox(height: 10),
+        ],
         IosGlassCard(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -877,7 +969,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      'Проверено ${_selection.checked} из ${_selection.total} МКД',
+                      _showUnconfirmed
+                          ? 'Домов ${_selection.shown} · УК ${_selection.groups.length}'
+                          : 'Проверено ${_selection.checked} из ${_selection.total} МКД',
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -891,34 +985,36 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(height: 8),
-              LayoutBuilder(
-                builder: (context, box) {
-                  final scaled =
-                      MediaQuery.textScalerOf(context).scale(13) / 13;
-                  final cols = _hasRegistry && box.maxWidth > 335 * scaled
-                      ? 3
-                      : box.maxWidth > 735 * scaled
-                      ? results.length
-                      : box.maxWidth < 210 * scaled
-                      ? 1
-                      : 2;
-                  final width = (box.maxWidth - 8 * (cols - 1)) / cols;
-                  return Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final item in results.entries)
-                        SizedBox(
-                          width: item.key == 'issues' && cols == 2
-                              ? box.maxWidth
-                              : width,
-                          child: _metric(context, item.key, item.value),
-                        ),
-                    ],
-                  );
-                },
-              ),
-              if (_hasRegistry &&
+              if (!_showUnconfirmed)
+                LayoutBuilder(
+                  builder: (context, box) {
+                    final scaled =
+                        MediaQuery.textScalerOf(context).scale(13) / 13;
+                    final cols = _hasRegistry && box.maxWidth > 335 * scaled
+                        ? 3
+                        : box.maxWidth > 735 * scaled
+                        ? results.length
+                        : box.maxWidth < 210 * scaled
+                        ? 1
+                        : 2;
+                    final width = (box.maxWidth - 8 * (cols - 1)) / cols;
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final item in results.entries)
+                          SizedBox(
+                            width: item.key == 'issues' && cols == 2
+                                ? box.maxWidth
+                                : width,
+                            child: _metric(context, item.key, item.value),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              if (!_showUnconfirmed &&
+                  _hasRegistry &&
                   (_selection.counts['issues']! > 0 ||
                       _reasons.containsKey(_statusFilter))) ...[
                 const SizedBox(height: 12),
@@ -946,18 +1042,20 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                 ),
               ],
               const SizedBox(height: 10),
-              Text(
-                _registry
-                    ? 'Отсутствие дома проверяем только по полной выгрузке МКД города. Отметьте её при импорте объектов жилищного фонда.'
-                    : _statusFilter == 'unchecked'
-                    ? 'Сверка невозможна без адреса, подтверждённой УО или данных ГИС. Откройте дом, чтобы узнать причину.'
-                    : '«Не размещены» — в выгрузке нет дома, нет УК или её данные расходятся с документами. На портале сведения могли измениться.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.4,
+              if (!_showUnconfirmed)
+                Text(
+                  _registry
+                      ? 'Отсутствие дома проверяем только по полной выгрузке МКД города. Отметьте её при импорте объектов жилищного фонда.'
+                      : _statusFilter == 'unchecked'
+                      ? 'Сверка невозможна без адреса, подтверждённой УО или данных ГИС. Откройте дом, чтобы узнать причину.'
+                      : '«Не размещены» — в выгрузке нет дома, нет УК или её данные расходятся с документами. На портале сведения могли измениться.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    height: 1.4,
+                  ),
                 ),
-              ),
-              if (!_registry &&
+              if (!_showUnconfirmed &&
+                  !_registry &&
                   (_selection.associations > 0 ||
                       _statusFilter == 'gis_association')) ...[
                 const SizedBox(height: 10),
@@ -990,6 +1088,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                     hintText: 'Адрес, УК или ИНН',
                     onChanged: (_) => _filter(),
                   );
+                  if (_showUnconfirmed) return search;
                   final basis = DropdownButtonFormField<String>(
                     key: ValueKey('gis-basis-$_basisFilter'),
                     initialValue: _basisFilter,
@@ -1029,6 +1128,7 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
               ),
               if (!_registry) const SizedBox(height: 14),
               if (hideChecks &&
+                  !_showUnconfirmed &&
                   !_registry &&
                   (!_hasRegistry ||
                       _selection.workCounts['unconfirmed']! > 0 ||
@@ -1124,7 +1224,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  _registry
+                  _showUnconfirmed
+                      ? 'УК по выгрузке ГИС ЖКХ · ${_selection.groups.length}'
+                      : _registry
                       ? 'УК по документам · ${_selection.groups.length}'
                       : 'Дома по управляющим организациям',
                   style: theme.textTheme.titleMedium?.copyWith(
@@ -1368,7 +1470,14 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
   }
 
   String _nextStep(RegistryData row) => switch (_status(row)) {
-    _ when _gisAssociation(row) => '',
+    _ when RegistryGisCandidate.available(row) => '',
+    gisUnconfirmedStatus =>
+      'Сверьте дату выгрузки ГИС ЖКХ и историю управления домом.',
+    _ when _gisAssociation(row) || RegistryGisCard.addressOnly(row) => '',
+    _ when row['link_status'] == 'conflict' =>
+      widget.canLink
+          ? 'Сверьте полный номер дома и идентификаторы перед изменением связи.'
+          : 'Попросите редактора карты проверить связь с домом в реестре.',
     'absent' =>
       'Проверьте адрес на портале и уточните у УК, разместила ли она дом.',
     'missing' => 'Проверьте на портале, появилась ли УО из документа.',
@@ -1391,6 +1500,12 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
     final status = _status(row);
     final tone = _color(context, status);
     final nextStep = _nextStep(row);
+    final addressOnly = RegistryGisCard.addressOnly(row);
+    final unconfirmed = registryGisUnconfirmed(row);
+    final conflict =
+        !_gisAssociation(row) &&
+        (row['link_status'] == 'conflict' ||
+            RegistryGisCandidate.available(row));
     final date = _day(row['gis_date']);
     final uploaded = _day(row['gis_imported_on']);
     final number = _text(row['number']);
@@ -1471,6 +1586,12 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                         child: Text(
                           _gisAssociation(row)
                               ? 'По данным ГИС ЖКХ'
+                              : unconfirmed
+                              ? gisUnconfirmedLabel
+                              : addressOnly
+                              ? RegistryGisCard.addressLabel(row)
+                              : conflict
+                              ? 'Нужно проверить привязку'
                               : _hasRegistry
                               ? _reasons[status] ??
                                     (status == 'match'
@@ -1495,21 +1616,36 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
             ],
           ),
           const SizedBox(height: 6),
-          if (_issue(row) ||
+          if (addressOnly)
+            Text(
+              RegistryGisCard.assignmentReason(row),
+              style: theme.textTheme.bodyMedium,
+            )
+          else if (unconfirmed ||
+              _issue(row) ||
               _gisAssociation(row) ||
               _text(row['reason']).isNotEmpty)
             Text(_reason(row), style: theme.textTheme.bodyMedium),
-          Text(
-            [
-              _linkLabel(row),
-              if (_linked(row) || _confirmed(row)) _assignmentLabel(row),
-            ].join(' · '),
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+          if (RegistryGisCandidate.available(row) ||
+              row['same_house_confirmed'] == true)
+            RegistryGisCandidate(row),
+          if (unconfirmed && _linked(row))
+            Text(
+              RegistryGisCard.addressLabel(row),
+              style: theme.textTheme.bodySmall,
+            )
+          else if (!addressOnly && !conflict && !unconfirmed)
+            Text(
+              [
+                _linkLabel(row),
+                if (_linked(row) || _confirmed(row)) _assignmentLabel(row),
+              ].join(' · '),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
-          ),
           const Divider(height: 22),
-          if (_gisOnly(row))
+          if (_gisOnly(row) || addressOnly || conflict || unconfirmed)
             actual
           else
             LayoutBuilder(
@@ -1553,7 +1689,9 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                   label: Text(
                     _linking == row['location_id']
                         ? 'Открываем…'
-                        : _linked(row)
+                        : row['same_house_confirmed'] == true
+                        ? 'Проверить или снять связь'
+                        : _linked(row) || conflict
                         ? 'Проверить привязку'
                         : 'Сопоставить дом',
                   ),
@@ -1566,6 +1704,8 @@ class _ReportState extends ConsumerState<_Report> with WidgetsBindingObserver {
                   label: Text(
                     _registry
                         ? 'Карточка дома в реестре'
+                        : addressOnly || unconfirmed
+                        ? 'История управления'
                         : _confirmed(row)
                         ? 'Основание и история'
                         : 'Проверить управление',

@@ -10,6 +10,20 @@ import 'offline/fake_adapter.dart';
 import 'registry_gis_report_test.dart' as gis;
 
 const _city = 'Махачкала';
+const _unconfirmed = <String, dynamic>{
+  'address': 'Ул. Абубакарова, 10',
+  'location_id': 421,
+  'house_id': 63,
+  'gis_company_name': 'УК Нур Плюс',
+  'gis_ogrn': '1220500005197',
+  'gis_source': 'export',
+  'territory': _city,
+  'status': 'gis_unconfirmed',
+  'link_status': 'manual',
+  'registry_status': 'unknown',
+  'reason':
+      'Запись в реестре лицензий завершена с 22.05.2026. Действующего назначения нет.',
+};
 
 RegistryData _house(
   int id,
@@ -57,6 +71,7 @@ Future<FakeAdapter> _open(
   WidgetTester t, {
   bool city = false,
   bool association = false,
+  bool unconfirmed = false,
 }) async {
   final api = app.fixture()
     ..on(
@@ -74,7 +89,21 @@ Future<FakeAdapter> _open(
         'date': '2026-12-26',
         'revision': 8,
         'registry_items': _rows,
-        'items': [_house(13, 'match'), if (association) _association],
+        'items': [
+          _house(13, 'match'),
+          if (association) _association,
+          if (unconfirmed) ...[
+            _unconfirmed,
+            {
+              ..._unconfirmed,
+              'territory': 'Дербент',
+              'location_id': 422,
+              'house_id': 64,
+              'address': 'Ул. Береговая, 12',
+              'gis_company_name': 'УК Берег',
+            },
+          ],
+        ],
       }),
     );
   await app.mount(t, api, exportRegistry: true, exportData: true);
@@ -87,6 +116,80 @@ Future<FakeAdapter> _open(
 }
 
 void main() {
+  test(
+    'УК из ГИС без назначения не попадает в другие результаты и задания',
+    () {
+      final rows = [_unconfirmed, _association, ..._rows];
+      final selection = GisReportSelection(rows, status: 'gis_unconfirmed');
+      expect(selection.shown, 1);
+      expect(selection.counts['gis_unconfirmed'], 1);
+      expect(selection.rows.single, _unconfirmed);
+      expect(selection.groups.single.byGis, isTrue);
+      expect(selection.groups.single.name, 'УК Нур Плюс');
+      expect(selection.groups.single.unchecked, 0);
+      for (final other in [
+        'issues',
+        'match',
+        'unchecked',
+        'unconfirmed',
+        'needs_link',
+        'needs_assignment',
+        'gis_association',
+      ]) {
+        expect(
+          GisReportSelection(rows, status: other).rows,
+          isNot(contains(_unconfirmed)),
+          reason: other,
+        );
+      }
+      expect(
+        GisReportSelection([_unconfirmed]).workCounts.values,
+        everyElement(0),
+      );
+      final csv = utf8.decode(
+        registryGisCsv((date: '2026-12-27', revision: 8, rows: selection.rows)),
+      );
+      expect(csv, contains('В ГИС указана УК без действующего основания'));
+      expect(csv, contains('УК Нур Плюс'));
+      expect(csv, contains('22.05.2026'));
+      expect(csv, isNot(contains('не размещен')));
+    },
+  );
+
+  testWidgets(
+    'Из реестра открывается отбор УК без основания по городу с переходом между городами',
+    (t) async {
+      await _open(t, city: true, association: true, unconfirmed: true);
+      t.view.physicalSize = const Size(320, 680);
+      await t.pumpAndSettle();
+      expect(
+        find.text('УК в ГИС без действующего основания · 1'),
+        findsOneWidget,
+      );
+      await gis.tap(t, find.byKey(const Key('gis-filter-gis_unconfirmed')));
+      await gis.tap(t, find.byKey(const Key('gis-location-421')));
+      expect(find.text('УК Нур Плюс'), findsWidgets);
+      expect(
+        find.text('В ГИС указана УК без действующего основания'),
+        findsOneWidget,
+      );
+      expect(find.text(_unconfirmed['reason']), findsOneWidget);
+      expect(find.text('По документам'), findsNothing);
+      expect(find.text('не размещен в ГИС ЖКХ'), findsNothing);
+      expect(find.text('ТСН «Пример»'), findsNothing);
+      await t.scrollUntilVisible(
+        find.byKey(const Key('gis-territory-$_city')),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await gis.tap(t, find.byKey(const Key('gis-territory-$_city')));
+      await gis.tap(t, find.text('Дербент').last);
+      await gis.tap(t, find.byKey(const Key('gis-location-422')));
+      expect(find.text('УК Берег'), findsWidgets);
+      expect(find.text('УК Нур Плюс'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
   test(
     'Один дом в одной группе по назначенной УК и основанию, даже без карточки на карте',
     () {
