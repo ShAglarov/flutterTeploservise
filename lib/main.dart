@@ -13,6 +13,9 @@ import 'utils/constants.dart';
 import 'screens/map_screen.dart';
 import 'widgets/operator_shortcuts.dart';
 import 'screens/login_screen.dart';
+import 'screens/boiler_digital_twin_screen.dart';
+import 'screens/residents_management_screen.dart';
+import 'widgets/boiler_house/digital_twin/twin_shell_sections.dart';
 import 'screens/incident_chat_screen.dart';
 import 'screens/incident_detail_screen.dart';
 import 'services/incident_push_navigation.dart';
@@ -27,7 +30,7 @@ import 'services/background_process_gate.dart';
 import 'services/realtime_service.dart';
 import 'services/data_sync_service.dart';
 import 'services/sync_service.dart';
-import 'services/wns_push_service.dart';
+import 'services/windows_notification_service.dart';
 import 'services/mobile_push_service.dart';
 import 'services/work_location_service.dart';
 import 'screens/work_location_settings.dart' show myWorkLocationProvider;
@@ -137,6 +140,7 @@ class MyApp extends ConsumerStatefulWidget {
 class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   final _mapKey = GlobalKey<MapScreenState>();
   StreamSubscription<Map<String, dynamic>>? _pushOpens;
+  WindowsNotificationService? _windowsNotifications;
   Route<void>? _pushRoute;
   int _tapSequence = 0;
   OfflineIdentity? _syncIdentity;
@@ -386,6 +390,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     _syncIdentity = null;
     unawaited(_pushOpens?.cancel());
     _pushOpens = null;
+    _windowsNotifications?.stop();
+    _windowsNotifications = null;
     final oldRoute = _pushRoute;
     _pushRoute = null;
     if (oldRoute != null) {
@@ -556,6 +562,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
   }
 
+  Future<PermissionSnapshot> _pushPermissions(bool Function() current) async {
+    await ref.read(permissionStateProvider.notifier).ensureLoaded();
+    return current() ? ref.read(permissionStateProvider) : const PermissionSnapshot();
+  }
+
   Future<void> _openPush(
     Map<String, dynamic> payload,
     OfflineIdentity identity,
@@ -565,14 +576,12 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     final sequence = ++_tapSequence;
     bool current() => sequence == _tapSequence && currentSession();
     try {
-      final target = await incidentPushTarget(
+      final target = await pushTarget(
         payload,
+        desktop: AppPlatform.isWindows,
         session: (user: identity.user!, organization: identity.org, generation: _sessionEpoch),
         current: current,
-        permissions: () async {
-          await ref.read(permissionStateProvider.notifier).ensureLoaded();
-          return current() ? ref.read(permissionStateProvider) : const PermissionSnapshot();
-        },
+        permissions: () => _pushPermissions(current),
       );
       if (target == null || !current()) return;
       if (_mapKey.currentContext == null) await WidgetsBinding.instance.endOfFrame;
@@ -584,9 +593,16 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       if (previous?.isCurrent == true && previous?.settings.arguments == target) return;
       final route = MaterialPageRoute<void>(
         settings: RouteSettings(arguments: target),
-        builder: (_) => target.chat
-            ? IncidentChatScreen(incidentId: target.incidentId)
-            : IncidentDetailScreen(incidentId: target.incidentId),
+        builder: (_) => switch (target.destination) {
+          PushDestination.chat => IncidentChatScreen(incidentId: target.id),
+          PushDestination.incident => IncidentDetailScreen(incidentId: target.id),
+          PushDestination.residentRequests =>
+            const ResidentsManagementScreen(initialStatusFilter: 'PENDING'),
+          PushDestination.boilerJournal => BoilerDigitalTwinScreen(
+            boilerHouseId: target.id,
+            initialSection: TwinSection.journal,
+          ),
+        },
       );
       _pushRoute = route;
       final closed = navigator.push(route);
@@ -638,6 +654,19 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       ref.invalidate(allIncidentsProvider);
 
       final realtimeService = ref.read(realtimeServiceProvider);
+      if (AppPlatform.isWindows && identity.user != null) {
+        final windows = ref.read(windowsNotificationServiceProvider);
+        _windowsNotifications = windows;
+        windows.start(
+          session: (user: identity.user!, organization: identity.org, generation: epoch),
+          profile: identity.folder,
+          current: currentSession,
+          gate: gate,
+          messages: realtimeService.onDesktopNotification,
+          permissions: () => _pushPermissions(currentSession),
+          onOpen: (data) => unawaited(_openPush(data, identity, currentSession)),
+        );
+      }
       final dataSyncService = ref.read(dataSyncServiceProvider);
       ref.read(syncServiceProvider);
 
@@ -888,12 +917,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       // 4.5 OFFLINE: предзагрузка для работы без сети и уборка файлов.
       _warmOfflineCache();
       _cleanupOrphanedOfflinePhotos();
-
-      // 5. Register WNS channel for Windows push notifications
-      if (AppPlatform.isWindows) {
-        final wnsPushService = ref.read(wnsPushServiceProvider);
-        await wnsPushService.registerIfWindows();
-      }
     });
   }
 

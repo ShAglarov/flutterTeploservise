@@ -28,6 +28,56 @@ void main() {
     permissions: () async => snapshot,
   );
 
+  test(
+    'Только Windows открывает журнал котельной и заявки по адресным событиям с актуальными правами',
+    () async {
+      const payload = {
+        'organization_id': 17,
+        'recipient_ids': [8],
+        'type': 'boiler_telemetry_alert',
+        'boiler_house_id': 19,
+      };
+      const grant = PermissionSnapshot(
+        isLoaded: true,
+        permissions: {'boiler_house.read': true, 'resident.read': true},
+      );
+      Future<PushTarget?> open(
+        Map<String, dynamic> data, {
+        bool desktop = true,
+        PermissionSnapshot permissions = grant,
+      }) => pushTarget(
+        data,
+        desktop: desktop,
+        session: identity,
+        current: () => true,
+        permissions: () async => permissions,
+      );
+      expect(await open(payload), (
+        destination: PushDestination.boilerJournal,
+        id: 19,
+      ));
+      expect(await open(payload, desktop: false), isNull);
+      expect(await open(payload, permissions: rights), isNull);
+      expect(await open({...payload, 'action_user_id': 8}), isNull);
+      expect(await open({...payload, 'organization_id': 18}), isNull);
+      expect(await open({...payload, 'recipient_ids': null}), isNull);
+      final request = {
+        ...payload,
+        'type': 'resident_registration_request',
+        'resident_id': 75,
+      };
+      expect(await open(request), (
+        destination: PushDestination.residentRequests,
+        id: 75,
+      ));
+      expect(await open(request, permissions: rights), isNull);
+      expect(await open(event, desktop: false, permissions: rights), (
+        destination: PushDestination.chat,
+        id: 55,
+      ));
+    },
+  );
+
   test('APNs открывает чат, FCM с числами в строках — тот же чат', () async {
     const target = (incidentId: 55, chat: true);
     expect(await tap(event), target);

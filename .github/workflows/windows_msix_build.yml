@@ -56,13 +56,22 @@ jobs:
           test/address_search_query_test.dart test/offline/address_search_test.dart
           test/directory_search_ui_test.dart test/realtime/map_no_http_storm_test.dart
 
+      - name: Check Windows notifications and navigation
+        run: >-
+          flutter test --no-pub --reporter expanded
+          test/windows_notification_service_test.dart test/windows_notification_settings_panel_test.dart
+          test/windows_notification_loopback_test.dart test/incident_push_navigation_test.dart
+
       - name: Build Windows Release
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
         run: flutter build windows --release
 
-      - name: Create MSIX package
-        run: dart run msix:create --install-certificate false --build-windows false
+      - name: Test Windows push packaging
+        run: python -B tool/test_windows_msix.py
+
+      - name: Build and verify MSIX with Windows push notifications
+        run: python -B tool/windows_msix.py
 
       - name: Upload MSIX Artifact
         uses: actions/upload-artifact@v4

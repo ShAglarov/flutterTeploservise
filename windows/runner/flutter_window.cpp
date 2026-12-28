@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "desktop_notifications.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "wns_channel_plugin.h"
 
@@ -26,7 +27,10 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  RegisterWnsChannelPlugin(flutter_controller_->engine());
+  notifications_ = std::make_unique<DesktopNotifications>(
+      GetHandle(), flutter_controller_->engine());
+  wns_ = std::make_unique<WnsChannelPlugin>(
+      GetHandle(), flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() { this->Show(); });
@@ -40,6 +44,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  wns_.reset();
+  notifications_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -51,6 +57,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (wns_ && wns_->HandleMessage(message)) return 0;
+  if (notifications_ && notifications_->HandleMessage(message, wparam, lparam)) {
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

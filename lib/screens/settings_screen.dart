@@ -51,6 +51,7 @@ import '../widgets/web_update_panel.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/organization_function_selector.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
+import '../widgets/windows_notification_settings_panel.dart';
 import 'accountant_help_screen.dart';
 import 'accounts_list_screen.dart';
 import 'accounts_mass_screen.dart';
@@ -2018,6 +2019,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 iconColor: const Color(0xFFFF3B30),
                 keywords: const ['push', 'пуш', 'айфон', 'ios', 'apns', 'токен'],
                 customBuilder: (_) => const IosPushSettingsPanel(),
+              ),
+            ]),
+          ],
+        ),
+
+      if (AppPlatform.isWindows)
+        SettingsCategory(
+          id: 'windows_notifications',
+          title: 'Уведомления Windows',
+          shortSummary: 'Проверка уведомлений и сворачивание в трей',
+          introDescription: 'Проверьте фоновую доставку уведомлений об инцидентах, чатах, заявках жильцов и авариях котельных.',
+          icon: Icons.notifications_rounded,
+          color: const Color(0xFFFF3B30),
+          groupIndex: 2,
+          subgroups: [
+            SettingsSubgroup(entries: [
+              SettingsEntry(
+                id: 'windows_notification_settings',
+                title: 'Уведомления Windows',
+                subtitle: 'Проверить уведомления и настроить сворачивание в трей',
+                icon: Icons.notifications_rounded,
+                iconColor: const Color(0xFFFF3B30),
+                keywords: const ['push', 'пуш', 'виндовс', 'windows', 'трей', 'не беспокоить'],
+                customBuilder: (_) => const WindowsNotificationSettingsPanel(),
               ),
             ]),
           ],

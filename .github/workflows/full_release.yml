@@ -204,9 +204,9 @@ jobs:
             }
           }
 
-      - name: Create MSIX package
+      - name: Build and verify MSIX with Windows push notifications
         if: matrix.platform == 'windows'
-        run: dart run msix:create --install-certificate false --build-windows false
+        run: python -B tool/windows_msix.py
 
       - name: Stage Android installer
         if: matrix.platform == 'android'

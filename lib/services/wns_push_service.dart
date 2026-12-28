@@ -8,6 +8,8 @@ import 'device_id_service.dart';
 import 'tenant_service.dart';
 import '../utils/app_logger.dart';
 
+enum WindowsDelivery { live, wns }
+
 final wnsPushServiceProvider = Provider<WnsPushService>((ref) {
   final dio = ref.watch(dioProvider);
   final deviceIdService = ref.watch(deviceIdServiceProvider);
@@ -38,49 +40,64 @@ class WnsPushService {
     return TenantService.belongsToCurrentOrg(payload['organization_id']);
   }
 
-  /// Call this once after user login on Windows.
-  /// On non-Windows platforms this is a no-op.
-  Future<void> registerIfWindows() async {
-    if (!AppPlatform.isWindows) return;
-
+  /// Регистрация нужна и без канала WNS. Тогда сервер отправляет
+  /// адресные уведомления только через подключённый WebSocket.
+  Future<WindowsDelivery?> registerIfWindows({
+    required CancelToken request,
+  }) async {
+    if (!AppPlatform.isWindows || request.isCancelled) return null;
     final generation = TenantService.sessionGeneration;
+    bool current() =>
+        !request.isCancelled && generation == TenantService.sessionGeneration;
+    final deviceId = await _deviceIdService.getDeviceId();
+    if (!current()) return null;
+    String? uri;
     try {
-      logDebug('🪟 [WnsPush] Requesting WNS channel URI...');
-      final String? channelUri =
-          await _channel.invokeMethod<String>('getWnsChannelUri');
+      uri = await _channel
+          .invokeMethod<String>('getWnsChannelUri')
+          .timeout(const Duration(seconds: 15));
+    } catch (error) {
+      logDebug('Канал WNS недоступен (${error.runtimeType})');
+    }
+    if (!current()) return null;
+    final response = await _dio.post<dynamic>(
+      '/push/register',
+      cancelToken: request,
+      options: Options(
+        extra: const {httpOnlyExtraKey: true},
+        sendTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 10),
+      ),
+      data: {
+        'device_id': deviceId,
+        'platform': 'windows',
+        'desktop_notifications': true,
+        if (uri != null && uri.isNotEmpty) 'wns_channel_uri': uri,
+        'device_name': AppPlatform.localHostname,
+      },
+    );
+    if (!current() ||
+        response.data is! Map ||
+        response.data['success'] != true) {
+      return null;
+    }
+    return uri != null &&
+            uri.isNotEmpty &&
+            response.data['wns_registered'] == true
+        ? WindowsDelivery.wns
+        : WindowsDelivery.live;
+  }
 
-      if (channelUri == null || channelUri.isEmpty) {
-        logDebug('⚠️ [WnsPush] Channel URI is empty, skipping registration');
-        return;
-      }
-
-      logDebug('✅ [WnsPush] Got channel URI (${channelUri.length} chars)');
-
-      final deviceId = await _deviceIdService.getDeviceId();
-
-      if (generation != TenantService.sessionGeneration) return;
-      final response = await _dio.post<dynamic>(
-        '/push/register',
-        options: Options(extra: const {httpOnlyExtraKey: true}),
-        data: {
-          'device_id': deviceId,
-          'platform': 'windows',
-          'wns_channel_uri': channelUri,
-          'device_name': AppPlatform.localHostname,
-        },
-      );
-
-      if (response.data case {'success': true}) {
-        logDebug('✅ [WnsPush] Channel URI registered with backend');
-      } else {
-        logDebug('⚠️ [WnsPush] Сервер не подтвердил регистрацию');
-      }
-    } on PlatformException catch (e) {
-      logDebug('❌ [WnsPush] Platform error: ${e.code} - ${e.message}');
-    } on DioException catch (e) {
-      logDebug('❌ [WnsPush] API error: ${e.response?.statusCode} - ${e.message}');
-    } catch (e) {
-      logDebug('❌ [WnsPush] Unexpected error: $e');
+  /// Не вызываем при завершении процесса. Канал должен продолжать
+  /// работать после закрытия приложения до выхода из учётной записи.
+  static Future<void> unregisterIfWindows() async {
+    if (!AppPlatform.isWindows) return;
+    try {
+      await _channel
+          .invokeMethod<bool>('unregisterWns')
+          .timeout(const Duration(seconds: 15));
+    } catch (error) {
+      logDebug('Отзыв канала Windows недоступен (${error.runtimeType})');
     }
   }
 }

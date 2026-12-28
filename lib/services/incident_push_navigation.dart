@@ -32,3 +32,58 @@ Future<IncidentPushTarget?> incidentPushTarget(
   }
   return (incidentId: id, chat: chat);
 }
+
+enum PushDestination { incident, chat, residentRequests, boilerJournal }
+
+typedef PushTarget = ({PushDestination destination, int id});
+
+/// У настольного клиента есть ещё два вида адресных уведомлений.
+/// Проверяем одинаковые права перед показом баннера и по нажатию.
+Future<PushTarget?> pushTarget(
+  Map<String, dynamic> payload, {
+  required bool desktop,
+  required MobilePushSession session,
+  required bool Function() current,
+  required Future<PermissionSnapshot> Function() permissions,
+}) async {
+  final type = payload['type'];
+  final registration = type == 'resident_registration_request';
+  final telemetry =
+      type == 'boiler_telemetry_alert' || type == 'boiler_telemetry_escalation';
+  if (!desktop || (!registration && !telemetry)) {
+    final incident = await incidentPushTarget(
+      payload,
+      session: session,
+      current: current,
+      permissions: permissions,
+    );
+    if (incident == null) return null;
+    return (
+      destination: incident.chat
+          ? PushDestination.chat
+          : PushDestination.incident,
+      id: incident.incidentId,
+    );
+  }
+  final id = payload[registration ? 'resident_id' : 'boiler_house_id'];
+  if (!current() ||
+      session.organization == null ||
+      payload['organization_id'] != session.organization ||
+      payload['recipient_ids'] == null ||
+      !acceptsForegroundPush(payload, session) ||
+      id is! int ||
+      id <= 0) {
+    return null;
+  }
+  final rights = await permissions();
+  if (!current() || !rights.isLoaded) return null;
+  if (registration && rights.hasPermission(PermissionKey.residentRead)) {
+    return (destination: PushDestination.residentRequests, id: id);
+  }
+  if (telemetry &&
+      (rights.hasPermission(PermissionKey.equipmentRead) ||
+          rights.hasPermission(PermissionKey.boilerHouseRead))) {
+    return (destination: PushDestination.boilerJournal, id: id);
+  }
+  return null;
+}

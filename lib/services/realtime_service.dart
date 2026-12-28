@@ -99,6 +99,9 @@ class RealtimeService {
   final _chatReadController = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get onChatRead => _chatReadController.stream;
 
+  final _desktopNotifications = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get onDesktopNotification => _desktopNotifications.stream;
+
   final _locationPolicy = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get onLocationPolicyChanged => _locationPolicy.stream;
 
@@ -480,7 +483,7 @@ class RealtimeService {
 
       _subscription = _channel?.stream.listen(
         (data) {
-          if (generation == _connectionGeneration) _handleMessage(data);
+          if (generation == _connectionGeneration) _handleMessage(data, socketId);
         },
         onError: (error) {
           if (generation != _connectionGeneration) return;
@@ -585,11 +588,19 @@ class RealtimeService {
     }
   }
 
-  void _handleMessage(dynamic data) {
+  void _handleMessage(dynamic data, String socketId) {
     try {
       final decoded = jsonDecode(data as String);
       
       if (decoded is Map<String, dynamic>) {
+        // Адресное событие не входит в историю синхронизации v3.
+        if (decoded['type'] == 'desktop_notification') {
+          if (decoded['msg_id'] case final String id) _enqueueAck(id);
+          if (AppPlatform.isWindows && decoded['target_device_id'] == socketId) {
+            _emit(_desktopNotifications, decoded);
+          }
+          return;
+        }
         if (decoded['type'] == 'work_location_request') {
           unawaited(handleWorkLocationRequest(decoded));
           return;
@@ -914,6 +925,7 @@ class RealtimeService {
     _forceLogoutController.close();
     _permissionUpdateController.close();
     _chatReadController.close();
+    _desktopNotifications.close();
     _locationPolicy.close();
     _boilerTelemetryController.close();
     _boilerTelemetryAlertController.close();

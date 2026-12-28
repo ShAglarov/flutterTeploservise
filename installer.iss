@@ -15,8 +15,8 @@ SetupMutex=PulseUpdate_3AF9328A
 Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Pulse"; Filename: "{app}\Pulse.exe"; IconFilename: "{app}\data\flutter_assets\assets\icon\app_icon.png"
-Name: "{autodesktop}\Pulse"; Filename: "{app}\Pulse.exe"; Tasks: desktopicon
+Name: "{group}\Pulse"; Filename: "{app}\Pulse.exe"; AppUserModelID: "ShAglarov.Pulse.Desktop"
+Name: "{autodesktop}\Pulse"; Filename: "{app}\Pulse.exe"; AppUserModelID: "ShAglarov.Pulse.Desktop"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop icon"; GroupDescription: "Additional icons:"; Flags: unchecked

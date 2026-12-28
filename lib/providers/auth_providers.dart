@@ -7,6 +7,8 @@ import 'connectivity_provider.dart';
 import '../models/organization_models.dart';
 import '../services/auth_service.dart';
 import '../services/mobile_push_service.dart';
+import '../services/wns_push_service.dart';
+import '../services/windows_notification_service.dart';
 import '../services/work_location_service.dart';
 import '../utils/platform_info.dart';
 import '../services/background_process_gate.dart';
@@ -164,6 +166,14 @@ class Auth extends _$Auth {
     return AuthState(status: AuthStatus.initial, isLoading: true);
   }
 
+  Future<void> _unregisterPush() async {
+    if (AppPlatform.isWindows) ref.read(windowsNotificationServiceProvider).stop();
+    await Future.wait([
+      ref.read(mobilePushServiceProvider).unregister(),
+      if (AppPlatform.isWindows) WnsPushService.unregisterIfWindows(),
+    ]);
+  }
+
   /// Переключение сервера не удаляет офлайн-очереди и сохранённые профили.
   Future<void> resetForServerSwitch() => _changeSession(() async {
     // Пока адрес и авторизация ещё принадлежат старому серверу.
@@ -172,7 +182,7 @@ class Auth extends _$Auth {
       if (AppPlatform.isMobile) {
         await ref.read(workLocationServiceProvider).disconnect(remote: true);
       }
-      await ref.read(mobilePushServiceProvider).unregister();
+      await _unregisterPush();
     }
     await Future.wait([
       _resetSession('server_switch'),
@@ -195,6 +205,7 @@ class Auth extends _$Auth {
       logDebug('⚠️ [Auth] WebSocket disconnect failed during session reset');
     }
     await Future.wait([
+      if (revoke && AppPlatform.isWindows) WnsPushService.unregisterIfWindows(),
       if (revoke) ref.read(offlineAuthVaultProvider).removeActiveEntry(),
       TenantService.clear(),
       UserCacheService.clear(),
@@ -530,7 +541,7 @@ class Auth extends _$Auth {
       if (AppPlatform.isMobile) {
         await ref.read(workLocationServiceProvider).disconnect(remote: true);
       }
-      await ref.read(mobilePushServiceProvider).unregister();
+      await _unregisterPush();
     }
     try {
       ref.read(realtimeServiceProvider).disconnect();
