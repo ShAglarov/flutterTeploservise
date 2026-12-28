@@ -197,6 +197,36 @@ final _deliveryPage = StreamProvider.autoDispose.family<_Summaries, _Page>((
   return stream.stream;
 }, retry: (_, _) => null);
 
+/// При отправке WhatsApp отвечает позднее, чем сам чат. Оставляем место
+/// до первого ответа только для исходящих сообщений при включённой связи.
+bool expectsWhatsappDelivery(
+  WidgetRef ref,
+  int incidentId,
+  IncidentComment comment,
+) {
+  if (incidentId <= 0 ||
+      comment.isFailedLocal ||
+      (comment.clientMessageId ?? '').isEmpty) {
+    return false;
+  }
+  final org = ref.watch(currentOrganizationProvider);
+  if (org == null ||
+      !canReadIncidentWhatsapp(ref.watch(permissionStateProvider)) ||
+      ref.watch(isOfflineProvider)) {
+    return false;
+  }
+  final scope = (
+    incident: incidentId,
+    org: org,
+    session: ref.watch(tenantSessionProvider),
+  );
+  final settings = ref.watch(incidentWhatsappProvider(scope)).value;
+  return settings != null &&
+      settings.enabled &&
+      !settings.closed &&
+      settings.activeCount > 0;
+}
+
 /// Соседние сообщения и оба представления чата делят один запрос на страницу.
 WhatsappDeliverySummary? watchWhatsappDelivery(
   WidgetRef ref,

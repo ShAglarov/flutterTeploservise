@@ -140,6 +140,7 @@ class IncidentChat extends _$IncidentChat {
     };
 
     final merged = List<IncidentComment>.from(serverComments);
+    final sending = <IncidentComment>[];
     for (final item in pendingOutbox) {
       if (deliveredClientIds.contains(item.idempotencyKey)) {
         // Сервер уже доставил (HTTP/WS) и записал в Drift — без дублей и мигания.
@@ -153,7 +154,12 @@ class IncidentChat extends _$IncidentChat {
       final userId = (payload['user_id'] as int?) ??
           (item.userId > 0 ? item.userId : null);
 
-      merged.add(
+      // Новые реплики идут в порядке отправки из activeChatItems. Если часы
+      // телефона отстают, подтверждение первой не должно сдвигать вторую
+      // перед ней. Старые ошибки и отложенные повторы остаются в истории.
+      final firstAttempt = (item.status == OutboxStatus.pending || item.status == OutboxStatus.syncing) &&
+          item.retryCount == 0 && item.lastErrorRu == null && item.nextRetryAt == null;
+      (firstAttempt ? sending : merged).add(
         IncidentComment(
           id: -item.id,
           incidentId: incidentId,
@@ -173,17 +179,20 @@ class IncidentChat extends _$IncidentChat {
       );
     }
 
-    merged.sort((a, b) {
-      final da = DateTime.tryParse(a.createdAt) ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final db = DateTime.tryParse(b.createdAt) ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final time = da.compareTo(db);
-      if (time != 0) return time;
-      // Drift хранит время с точностью до секунды. Не меняем порядок
-      // соседних сообщений при добавлении/удалении пузыря из очереди.
-      if (a.id > 0 && b.id > 0) return a.id.compareTo(b.id);
-      if (a.id > 0 || b.id > 0) return a.id > 0 ? -1 : 1;
-      return b.id.compareTo(a.id);
-    });
+    if (merged.length > serverComments.length) {
+      merged.sort((a, b) {
+        final da = DateTime.tryParse(a.createdAt) ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final db = DateTime.tryParse(b.createdAt) ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final time = da.compareTo(db);
+        if (time != 0) return time;
+        // Drift хранит время с точностью до секунды. Не меняем порядок
+        // соседних сообщений при добавлении/удалении пузыря из очереди.
+        if (a.id > 0 && b.id > 0) return a.id.compareTo(b.id);
+        if (a.id > 0 || b.id > 0) return a.id > 0 ? -1 : 1;
+        return b.id.compareTo(a.id);
+      });
+    }
+    merged.addAll(sending);
     return merged;
   }
 

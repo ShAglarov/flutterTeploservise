@@ -2343,6 +2343,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('wa_group_log_btn_10')));
       await tester.pumpAndSettle();
+      // Журнал открывается на последнем сообщении. Сводка и первые
+      // обращения находятся в начале того же списка.
+      final history = find.descendant(
+        of: find.byType(WhatsappGroupActivitySheet),
+        matching: find.byType(ListView),
+      );
+      expect(find.text('Сообщение 106').hitTestable(), findsOneWidget);
+      tester.widget<ListView>(history).controller!.jumpTo(0);
+      await tester.pumpAndSettle();
       expect(find.descendant(
         of: find.byType(WhatsappGroupActivitySheet),
         matching: find.text('Ожидают обработки: 2'),

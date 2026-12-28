@@ -511,10 +511,14 @@ class OutboxSyncService {
     if (sync == null || resp.data is! Map) {
       throw const FormatException('Нет подтверждения отправки сообщения');
     }
-    final real = IncidentComment.fromJson(Map<String, dynamic>.from(resp.data as Map));
+    // Если ответ не вернул ключ, сохраняем отправленный, чтобы чтение
+    // очереди до подтверждения и истории после него не показало дубль.
+    final response = Map<String, dynamic>.from(resp.data as Map);
+    response['client_message_id'] ??= clientMsgId;
+    final real = IncidentComment.fromJson(response);
     if (real.id <= 0 ||
         real.incidentId != (item.docId ?? payload['incident_id']) ||
-        (real.clientMessageId != null && real.clientMessageId != clientMsgId)) {
+        real.clientMessageId != clientMsgId) {
       throw const FormatException('Получено подтверждение другого сообщения');
     }
 

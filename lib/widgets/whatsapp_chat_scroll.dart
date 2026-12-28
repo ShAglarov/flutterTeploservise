@@ -1,34 +1,36 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
-class WhatsappChatScrollController extends ScrollController {
-  void showLatestMessage() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!hasClients || position.extentAfter < 1) return;
-      if (position.extentAfter > position.viewportDimension) {
-        _jumpToEnd();
-      } else {
-        animateTo(
-          position.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
+/// Результат отправки и ошибки загрузки не меняют высоту ленты.
+class WhatsappChatNotice extends StatelessWidget {
+  const WhatsappChatNotice({
+    super.key,
+    required this.message,
+    required this.color,
+  });
 
-  // Высоты ещё не построенных строк оценочные. После раскладки последних
-  // сообщений уточняем конец, пока пользователь сам не сдвинул ленту.
-  void _jumpToEnd({int corrections = 3}) {
-    final target = position.maxScrollExtent;
-    jumpTo(target);
-    if (corrections == 0) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (hasClients &&
-          (offset - target).abs() < 1 &&
-          !position.isScrollingNotifier.value &&
-          position.extentAfter >= 1) {
-        _jumpToEnd(corrections: corrections - 1);
-      }
-    });
+  final String? message;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = message;
+    return SizedBox(
+      height: MediaQuery.textScalerOf(context).scale(12) * 1.4,
+      child: text == null
+          ? null
+          : Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Tooltip(
+                message: text,
+                triggerMode: TooltipTriggerMode.tap,
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, height: 1.3, color: color),
+                ),
+              ),
+            ),
+    );
   }
 }

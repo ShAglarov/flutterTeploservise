@@ -521,6 +521,84 @@ void main() {
       expect(merged.map((c) => c.id), [...comments.map((c) => c.id), -row.id]);
     });
 
+    test('Две отправки подряд сохраняют порядок при отстающих часах телефона', () async {
+      final time = DateTime.utc(2026, 12, 28, 12);
+      Future<OfflineOutboxDb> queue(String text, int seconds) => outboxRepo.enqueue(
+        organizationId: 10, userId: 7, docId: 88,
+        operationType: OutboxOperationType.incidentChatMessage,
+        title: 'Чат', endpoint: '/incidents/88/comments/',
+        payload: {'incident_id': 88, 'text': text},
+        clientCreatedAt: time.add(Duration(seconds: seconds)),
+      );
+      IncidentComment sent(int id, String text, int seconds, [OfflineOutboxDb? local]) =>
+          IncidentComment(
+            id: id, incidentId: 88, text: text, userId: 7,
+            createdAt: time.add(Duration(seconds: seconds)).toIso8601String(),
+            clientMessageId: local?.idempotencyKey,
+          );
+      final failed = await queue('Ошибка', -30);
+      await outboxRepo.markFailedNeedsReview(failed.id, retryCount: 1, lastErrorRu: 'Ошибка');
+      final delayed = await queue('Повтор', -20);
+      await outboxRepo.markPendingRetry(delayed.id, retryCount: 1, lastErrorRu: 'Нет сети');
+      final first = await queue('А', 0);
+      final second = await queue('Б', 0);
+      await outboxRepo.markSyncing(first.id);
+      final pending = await outboxRepo.activeChatItems(
+        organizationId: 10, userId: 7, incidentId: 88,
+      ).get();
+      final comments = [sent(1, 'Начало', -60), sent(2, 'До отправки', 1)];
+      void check() {
+        final rows = IncidentChat.mergeServerAndOutboxComments(
+          incidentId: 88, serverComments: comments, pendingOutbox: pending,
+        );
+        expect(rows.map((c) => c.text), ['Начало', 'Ошибка', 'Повтор', 'До отправки', 'А', 'Б']);
+      }
+      check();
+      comments.add(sent(3, 'А', 2, first));
+      check();
+      comments.add(sent(4, 'Б', 3, second));
+      check();
+    });
+
+    test('Подтверждение без client_message_id сохраняет ключ, чужой ключ отклоняется', () async {
+      final adapter = FakeAdapter();
+      final sender = OutboxSyncService(
+        repository: outboxRepo, dio: fakeDio(adapter), syncRepository: syncRepo,
+        actorScope: () => const OutboxActorScope(organizationId: 10, userId: 7),
+        isServerUnreachable: () => false,
+      );
+      addTearDown(sender.dispose);
+      for (var id = 1; id <= 3; id++) {
+        final row = await outboxRepo.enqueue(
+          organizationId: 10, userId: 7, docId: 88,
+          operationType: OutboxOperationType.incidentChatMessage,
+          title: 'Чат', endpoint: '/incidents/88/comments/',
+          payload: {'incident_id': 88, 'text': 'Аууу'},
+        );
+        adapter.on('POST', '/api/v1/incidents/88/comments/', (_) => FakeReply(200, {
+          'id': id, 'incident_id': 88, 'user_id': 7, 'text': 'Аууу',
+          'created_at': '2026-12-28T12:10:01Z',
+          if (id == 2) 'client_message_id': null,
+          if (id == 3) 'client_message_id': 'other',
+        }));
+        final accepted = id != 3;
+        expect(await sender.syncNow(), accepted ? 1 : 0);
+        final saved = await syncRepo.commentsForIncident(88).get();
+        if (accepted) {
+          expect(saved.last.clientMessageId, row.idempotencyKey);
+        } else {
+          expect(saved, hasLength(2));
+          expect((await outboxRepo.getById(row.id))!.status, isNot(OutboxStatus.synced));
+        }
+        // Между чтением очереди и истории успело прийти подтверждение.
+        final merged = IncidentChat.mergeServerAndOutboxComments(
+          incidentId: 88, serverComments: saved, pendingOutbox: [row],
+        );
+        expect(merged, hasLength(id));
+        expect(merged.last.isPendingLocal, !accepted);
+      }
+    });
+
     test('реконнект WebSocket подтягивает пропущенные сообщения через GET ?after_id=maxId',
         () async {
       await syncRepo.upsertComments(88, [

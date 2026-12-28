@@ -2,16 +2,51 @@ import 'package:flutter/material.dart';
 
 import '../../services/incident_whatsapp_delivery.dart';
 
+/// Одинаковые габариты от локальной очереди до прочтения в группе.
+/// До подтверждения от сервера не показываем вымышленный статус.
+class WhatsappDeliverySlot extends StatelessWidget {
+  const WhatsappDeliverySlot({
+    super.key,
+    required this.summary,
+    required this.onAccent,
+  });
+
+  final WhatsappDeliverySummary? summary;
+  final bool onAccent;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = summary;
+    final font = MediaQuery.textScalerOf(context).scale(11);
+    return SizedBox(
+      width: 220,
+      height: 10 + font * 2.6,
+      child: status == null
+          ? null
+          : Align(
+              alignment: Alignment.centerRight,
+              child: WhatsappDeliveryBadge(
+                summary: status,
+                onAccent: onAccent,
+                compact: true,
+              ),
+            ),
+    );
+  }
+}
+
 /// Статусы отправки копий сообщения в WhatsApp, отдельно от очереди Pulse.
 class WhatsappDeliveryBadge extends StatelessWidget {
   const WhatsappDeliveryBadge({
     super.key,
     required this.summary,
     required this.onAccent,
+    this.compact = false,
   });
 
   final WhatsappDeliverySummary summary;
   final bool onAccent;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -144,7 +179,14 @@ class WhatsappDeliveryBadge extends StatelessWidget {
             children: [
               Icon(icon, size: 15),
               const SizedBox(width: 4),
-              Flexible(child: Text('WhatsApp · $badge')),
+              Flexible(
+                child: Text(
+                  'WhatsApp · $badge',
+                  maxLines: compact ? 2 : null,
+                  overflow: compact ? TextOverflow.ellipsis : null,
+                  style: compact ? const TextStyle(height: 1.3) : null,
+                ),
+              ),
               if (partialError) ...[
                 const SizedBox(width: 4),
                 const Icon(Icons.error_outline_rounded, size: 15),

@@ -1,4 +1,4 @@
-name: Pulse 5.1.149 Windows EXE
+name: Pulse Windows EXE
 
 on:
   push:
@@ -43,7 +43,12 @@ jobs:
           channel: 'stable'
           flutter-version: '3.41.2'
 
-      - name: Check version
+      - name: Check version of selected revision
+        if: github.event_name == 'workflow_dispatch'
+        run: python tool/sync_version.py --check
+
+      - name: Check pinned release version
+        if: github.event_name == 'push'
         run: python tool/sync_version.py --tag v5.1.149 --check
 
       - name: Install dependencies
@@ -109,7 +114,7 @@ jobs:
       - name: Save installer
         uses: actions/upload-artifact@v4
         with:
-          name: pulse-windows-exe-5.1.149
+          name: ${{ github.event_name == 'push' && 'pulse-windows-exe-5.1.149' || 'pulse-windows-exe' }}
           path: installer/Pulse_Installer.exe
           if-no-files-found: error
           retention-days: 7

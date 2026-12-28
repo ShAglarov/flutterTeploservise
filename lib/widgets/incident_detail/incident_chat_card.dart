@@ -371,10 +371,14 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
     return IncidentDarkActions.wrapTheme(context: context, child: card);
   }
 
+  // При первой отправке и короткой истории высота чата не должна
+  // сдвигать поле ввода под уже открытую клавиатуру.
+  static const _historyHeight = 340.0;
+
   Widget _buildStatusShell(BuildContext context, {required Widget child}) {
     return Container(
       width: double.infinity,
-      constraints: const BoxConstraints(minHeight: 148),
+      height: _historyHeight,
       decoration: BoxDecoration(
         color: AppTheme.subtleFill(context),
         borderRadius: BorderRadius.circular(16),
@@ -436,7 +440,7 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
     final isNarrow = MediaQuery.sizeOf(context).width < 420;
     return Container(
       width: double.infinity,
-      constraints: const BoxConstraints(maxHeight: 340),
+      height: _historyHeight,
       decoration: BoxDecoration(
         color: AppTheme.subtleFill(context),
         borderRadius: BorderRadius.circular(16),
@@ -445,7 +449,6 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
       clipBehavior: Clip.antiAlias,
       child: IncidentChatHistory(
         key: ValueKey(widget.incidentId),
-        shrinkWrap: true,
         padding: EdgeInsets.symmetric(
           horizontal: isNarrow ? 6 : 10,
           vertical: 10,
@@ -468,9 +471,8 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
             );
           }
 
-          final isMine = myId != null &&
-              comment.userId != null &&
-              comment.userId == myId;
+          final isMine = (myId != null && comment.userId == myId) ||
+              comment.localOutboxId != null;
 
           final prev = index > 0 ? comments[index - 1] : null;
           final showAuthorHeader = !isMine &&
@@ -500,6 +502,9 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
                   showAvatar: showAuthorHeader,
                   canEdit: canEdit,
                   canDelete: canDelete,
+                  reserveDelivery: isMine && expectsWhatsappDelivery(
+                    deliveryRef, widget.incidentId, comment,
+                  ),
                   whatsappDelivery: watchWhatsappDelivery(
                     deliveryRef,
                     widget.incidentId,
@@ -621,6 +626,7 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
     required bool showAvatar,
     required bool canEdit,
     required bool canDelete,
+    required bool reserveDelivery,
     WhatsappDeliverySummary? whatsappDelivery,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -967,8 +973,8 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
                                 size: 12,
                                 color: AppTheme.red(context),
                               ),
-                            ] else if (!comment.isPendingLocal && whatsappDelivery != null) ...[
-                              WhatsappDeliveryBadge(
+                            ] else if (reserveDelivery || whatsappDelivery != null) ...[
+                              WhatsappDeliverySlot(
                                 summary: whatsappDelivery,
                                 onAccent: isMine,
                               ),

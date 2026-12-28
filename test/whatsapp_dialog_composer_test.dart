@@ -75,7 +75,7 @@ class _Api implements WhatsappBroadcastService {
   ) async {
     sent.add(text);
     await sending.future;
-    return dialog = _dialog(2);
+    return dialog = _dialog(dialog.messages.length + 1);
   }
 
   @override
@@ -284,6 +284,126 @@ void main() {
   );
 
   for (final group in [false, true]) {
+    final destination = group ? 'группа' : 'личный диалог';
+    final send = group ? find.byTooltip('Отправить в группу') : _send;
+
+    ScrollPosition history(WidgetTester tester) => group
+        ? tester.widget<ListView>(find.byType(ListView)).controller!.position
+        : tester
+              .widget<CustomScrollView>(find.byType(CustomScrollView))
+              .controller!
+              .position;
+
+    Future<_Api> openHistory(WidgetTester tester) async {
+      final api = _Api()
+        ..dialog = _dialog(50)
+        ..groupSize = 50;
+      await _open(tester, api, group: group);
+      expect(history(tester).extentAfter, lessThan(1));
+      expect(find.text('Текст 49').hitTestable(), findsOneWidget);
+      return api;
+    }
+
+    testWidgets(
+      'Ответ из середины ленты виден с первого кадра, $destination',
+      (tester) async {
+        final api = await openHistory(tester);
+        final scroll = history(tester);
+        scroll.jumpTo(150);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Ответ с телефона');
+        await tester.tap(send);
+        await tester.pump();
+        api.sending.complete();
+        final latest = find.text(group ? 'Ответ с телефона' : 'Текст 50');
+        Rect? first;
+        for (var frame = 0; frame < 20; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (frame == 0 &&
+              tester
+                  .widget<TextField>(find.byType(TextField))
+                  .controller!
+                  .text
+                  .isNotEmpty) {
+            continue;
+          }
+          expect(latest.hitTestable(), findsOneWidget);
+          expect(scroll.extentAfter, lessThan(1));
+          expect(scroll.isScrollingNotifier.value, isFalse);
+          first ??= tester.getRect(latest);
+          expect(tester.getRect(latest), first);
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      'Прокрутка во время отправки отменяет переход вниз, $destination',
+      (tester) async {
+        final api = await openHistory(tester);
+        final scroll = history(tester);
+        await tester.enterText(find.byType(TextField), 'Читаю переписку');
+        await tester.tap(send);
+        await tester.pump();
+        scroll.jumpTo(200);
+        await tester.pump();
+        expect(scroll.extentAfter, greaterThan(120));
+        api.sending.complete();
+        await tester.pumpAndSettle();
+        expect(scroll.pixels, closeTo(200, 1));
+        expect(api.sent, ['Читаю переписку']);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      'Обновление у конца ленты не запускает анимацию, $destination',
+      (tester) async {
+        final api = await openHistory(tester);
+        final scroll = history(tester);
+        scroll.jumpTo(scroll.maxScrollExtent - 40);
+        await tester.pumpAndSettle();
+        api.dialog = _dialog(51);
+        api.groupSize = 51;
+        await tester.tap(find.byTooltip('Обновить'));
+        final latest = find.text('Текст 50');
+        Rect? first;
+        for (var frame = 0; frame < 18; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (frame == 0 && latest.evaluate().isEmpty) continue;
+          expect(latest.hitTestable(), findsOneWidget);
+          expect(scroll.isScrollingNotifier.value, isFalse);
+          expect(scroll.extentAfter, lessThan(1));
+          first ??= tester.getRect(latest);
+          expect(tester.getRect(latest), first);
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      'Ошибка и следующий ввод не сдвигают историю, $destination',
+      (tester) async {
+        final api = await openHistory(tester);
+        final field = find.byType(TextField);
+        await tester.enterText(field, 'Мой ответ');
+        await tester.pumpAndSettle();
+        final position = tester.getRect(find.text('Текст 49'));
+        final editor = tester.getRect(field);
+        await tester.tap(send);
+        await tester.pump();
+        api.sending.completeError(TimeoutException('Сервер не отвечает'));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(find.text('Текст 49')), position);
+        expect(tester.getRect(field), editor);
+        await tester.enterText(field, 'Мой второй ответ');
+        await tester.pumpAndSettle();
+        expect(tester.getRect(find.text('Текст 49')), position);
+        expect(tester.getRect(field), editor);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
     testWidgets(
       'Ошибка отправки ${group ? 'в группу' : 'в диалог'} видна над вводом, текст и фокус сохранены',
       (tester) async {

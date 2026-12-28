@@ -2,13 +2,17 @@ import 'package:flutter/widgets.dart';
 
 /// Удерживает низ переписки при добавлении сообщения, подтверждении
 /// отправки и изменении клавиатуры. Коррекция происходит до показа кадра,
-/// только если читатель оставался в самом конце и не прокручивает список.
+/// только если читатель оставался в конце переписки и не прокручивает список.
 class ChatScrollPhysics extends ScrollPhysics {
-  const ChatScrollPhysics({super.parent});
+  const ChatScrollPhysics({super.parent, this.followDistance = 0});
+
+  final double followDistance;
 
   @override
-  ChatScrollPhysics applyTo(ScrollPhysics? ancestor) =>
-      ChatScrollPhysics(parent: buildParent(ancestor));
+  ChatScrollPhysics applyTo(ScrollPhysics? ancestor) => ChatScrollPhysics(
+    parent: buildParent(ancestor),
+    followDistance: followDistance,
+  );
 
   @override
   double adjustPositionForNewDimensions({
@@ -20,7 +24,9 @@ class ChatScrollPhysics extends ScrollPhysics {
     if (!isScrolling &&
         !oldPosition.outOfRange &&
         (oldPosition.pixels - newPosition.pixels).abs() < 1 &&
-        oldPosition.extentAfter < 1) {
+        (oldPosition.extentAfter < 1 ||
+            (oldPosition.extentAfter <= followDistance &&
+                newPosition.maxScrollExtent > oldPosition.maxScrollExtent))) {
       return newPosition.maxScrollExtent;
     }
     return super.adjustPositionForNewDimensions(
@@ -29,5 +35,68 @@ class ChatScrollPhysics extends ScrollPhysics {
       isScrolling: isScrolling,
       velocity: velocity,
     );
+  }
+}
+
+/// Открытие и явная отправка ведут к последней реплике. Для обычных
+/// обновлений истории достаточно ChatScrollPhysics у самого списка.
+class ChatScrollController extends ScrollController {
+  ChatScrollController() : super(keepScrollOffset: false) {
+    addListener(() {
+      _readRevision++;
+      _reveal = false;
+    });
+  }
+
+  int _readRevision = 0;
+  bool _reveal = true;
+
+  int get readRevision => _readRevision;
+
+  /// Если за время запроса пользователь ушёл читать историю, не мешаем.
+  void revealReply(int revision) {
+    if (revision == _readRevision) _reveal = true;
+  }
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) => _ChatPosition(
+    controller: this,
+    physics: physics,
+    context: context,
+    oldPosition: oldPosition,
+  );
+}
+
+class _ChatPosition extends ScrollPositionWithSingleContext {
+  _ChatPosition({
+    required this.controller,
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+  }) : super(keepScrollOffset: false);
+
+  final ChatScrollController controller;
+
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    // До передачи позиции физике iOS уточняем конец ленивого списка.
+    // Завышенная оценка длины иначе запускает пружину за краем экрана.
+    if (controller._reveal &&
+        !isScrollingNotifier.value &&
+        maxScrollExtent.isFinite &&
+        (maxScrollExtent - pixels).abs() >= 0.5) {
+      correctBy(maxScrollExtent - pixels);
+      return false;
+    }
+    if (!super.applyContentDimensions(minScrollExtent, maxScrollExtent)) {
+      return false;
+    }
+    // Индикатор загрузки может появиться раньше самой истории.
+    if (maxScrollExtent > minScrollExtent) controller._reveal = false;
+    return true;
   }
 }

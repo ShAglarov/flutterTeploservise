@@ -973,7 +973,7 @@ class _WhatsappGroupActivitySheetState
   bool _loading = true;
   String? _error;
   bool _sending = false;
-  final _scrollCtrl = WhatsappChatScrollController();
+  final _scrollCtrl = ChatScrollController();
   int _messageRevision = 0;
   String? _sendError;
   final TextEditingController _msgCtrl = TextEditingController();
@@ -1031,6 +1031,7 @@ class _WhatsappGroupActivitySheetState
       setState(() => _sendError = 'Сократите сообщение до 4000 символов.');
       return;
     }
+    final reading = _scrollCtrl.readRevision;
     final revision = _messageRevision;
     setState(() {
       _sendError = null;
@@ -1060,7 +1061,7 @@ class _WhatsappGroupActivitySheetState
               : ([...messages, sent]..sort((a, b) => a.id.compareTo(b.id))),
         );
       });
-      _scrollCtrl.showLatestMessage();
+      _scrollCtrl.revealReply(reading);
       await _load(confirmedMessageId: confirmed ? sent.id : null);
     } catch (e) {
       if (!mounted) return;
@@ -1250,7 +1251,7 @@ class _WhatsappGroupActivitySheetState
                             )
                           : ListView(
                               controller: _scrollCtrl,
-                              physics: const ChatScrollPhysics(),
+                              physics: const ChatScrollPhysics(followDistance: 120),
                               padding: const EdgeInsets.fromLTRB(
                                 14,
                                 12,
@@ -1258,8 +1259,6 @@ class _WhatsappGroupActivitySheetState
                                 16,
                               ),
                               children: [
-                              if (_error case final error?)
-                                Text(error, style: TextStyle(color: AppTheme.red(context))),
                               WhatsappGroupPulseStatus(
                                 group: act?.group.pulseHourlyStatus != null
                                     ? act!.group
@@ -1391,18 +1390,13 @@ class _WhatsappGroupActivitySheetState
                             ],
                           ),
               ),
+              if (widget.canSend) const Divider(height: 1),
+              if (widget.canSend || act != null)
+                WhatsappChatNotice(
+                  message: _sendError ?? (act == null ? null : _error),
+                  color: AppTheme.red(context),
+                ),
               if (widget.canSend) ...[
-                const Divider(height: 1),
-                if (_sendError case final error?)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Text(
-                      error,
-                      maxLines: tightVertical ? 1 : 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: AppTheme.red(context)),
-                    ),
-                  ),
                 SafeArea(
                   top: false,
                   bottom: bottomInset == 0,

@@ -73,15 +73,13 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
 
   final TextEditingController _replyCtrl = TextEditingController();
   int _replyRevision = 0;
-  final _scrollCtrl = WhatsappChatScrollController();
+  final _scrollCtrl = ChatScrollController();
 
   WhatsappDialogItem? _dialog;
   bool _loading = true;
   bool _sending = false;
   bool _busyAction = false;
   bool get _writing => _sending || _busyAction;
-  bool get _nearBottom =>
-      !_scrollCtrl.hasClients || _scrollCtrl.position.extentAfter < 120;
   bool _silentRefreshing = false;
   String? _replyNotice;
   bool _replyFailed = false;
@@ -181,11 +179,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
           _error != null ||
           _dialogSignature(prev) != _dialogSignature(det) ||
           _replySource(prev) != _replySource(det)) {
-        final follow = _nearBottom &&
-            det.messages.lastOrNull?.id != prev?.messages.lastOrNull?.id;
         setState(() => _showDialogData(det));
         widget.onChanged?.call();
-        if (follow) _scrollCtrl.showLatestMessage();
       }
     } catch (e) {
       // Если отправка опередила первый GET и оба запроса завершились ошибкой,
@@ -218,10 +213,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
             previousDialog: _dialog,
           );
       if (!mounted || revision != _dialogRevision) return;
-      final follow = _nearBottom;
       setState(() => _showDialogData(det));
       widget.onChanged?.call();
-      if (follow) _scrollCtrl.showLatestMessage();
     } catch (e) {
       if (!mounted || revision != _dialogRevision) return;
       setState(() {
@@ -294,6 +287,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
       _showReplyNotice('Сократите ответ до 4000 символов.');
       return;
     }
+    final reading = _scrollCtrl.readRevision;
     final revision = ++_replyRevision;
     ++_dialogRevision;
     if (_opening || _silentRefreshing) _pendingUpdate = true;
@@ -318,7 +312,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
         _sending = false;
       });
       widget.onChanged?.call();
-      _scrollCtrl.showLatestMessage();
+      _scrollCtrl.revealReply(reading);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -1064,7 +1058,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                   Flexible(
                     child: CustomScrollView(
                       controller: _scrollCtrl,
-                      physics: const ChatScrollPhysics(),
+                      physics: const ChatScrollPhysics(followDistance: 120),
                       slivers: [
                         if (scrollExtras && hasExtras)
                           SliverToBoxAdapter(
@@ -1082,7 +1076,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                               ),
                             ),
                           )
-                        else if (_error != null)
+                        else if (_error != null && d == null)
                           SliverToBoxAdapter(
                             child: Padding(
                               padding: EdgeInsets.all(tightVertical ? 20 : 24),
@@ -1135,10 +1129,13 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                     ),
                   ),
 
+                  if (!widget.canCreate && d != null)
+                    WhatsappChatNotice(message: _error, color: AppTheme.red(context)),
+
                   // ── Закреплённое поле ручного ответа оператора ──
                   if (widget.canCreate) ...[
                     Divider(height: 1, color: cs.onSurface.withAlpha(22)),
-                    if (_replySource(d) case final source? when _error == null)
+                    if (_replySource(d) case final source?)
                       Align(
                         alignment: Alignment.centerRight,
                         child: Padding(
@@ -1161,29 +1158,22 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                                   child: IncidentAiReplyButton.whatsapp(
                                     source: source,
                                     controller: _replyCtrl,
-                                    enabled: !_writing,
+                                    enabled: !_writing && _error == null,
                                   ),
                                 )
                               : IncidentAiReplyButton.whatsapp(
                                   source: source,
                                   controller: _replyCtrl,
-                                  enabled: !_writing,
+                                  enabled: !_writing && _error == null,
                                 ),
                         ),
                       ),
-                    if (_replyNotice case final notice?)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: Text(
-                          notice,
-                          maxLines: tightVertical ? 1 : 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: _replyFailed ? AppTheme.red(context) : AppTheme.green(context),
-                          ),
-                        ),
-                      ),
+                    WhatsappChatNotice(
+                      message: _replyNotice ?? (d == null ? null : _error),
+                      color: _replyNotice != null && !_replyFailed
+                          ? AppTheme.green(context)
+                          : AppTheme.red(context),
+                    ),
                     SafeArea(
                       top: false,
                       child: Padding(

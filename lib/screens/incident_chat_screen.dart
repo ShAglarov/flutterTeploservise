@@ -503,6 +503,9 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                                   canEdit: canEdit,
                                   canDelete: canDelete,
                                   compact: ultraCompact,
+                                  reserveDelivery: isMine && expectsWhatsappDelivery(
+                                    deliveryRef, widget.incidentId, comment,
+                                  ),
                                   whatsappDelivery: watchWhatsappDelivery(
                                     deliveryRef,
                                     widget.incidentId,
@@ -985,6 +988,7 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
     required bool showAvatar,
     required bool canEdit,
     required bool canDelete,
+    required bool reserveDelivery,
     WhatsappDeliverySummary? whatsappDelivery,
     bool compact = false,
   }) {
@@ -1061,7 +1065,7 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
             isDark ? colorScheme.surfaceContainerHighest : colorScheme.surface,
           )
         : (isMine
-            ? accent.withAlpha(isPending ? 210 : 255)
+            ? accent
             : isDark
                 ? colorScheme.surfaceContainerHighest
                 : colorScheme.surface);
@@ -1448,8 +1452,8 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                                       ],
                                     ),
                                   ),
-                                  if (!isPending && whatsappDelivery != null)
-                                    WhatsappDeliveryBadge(
+                                  if (reserveDelivery || whatsappDelivery != null)
+                                    WhatsappDeliverySlot(
                                       summary: whatsappDelivery,
                                       onAccent: isMine,
                                     ),
@@ -2307,31 +2311,27 @@ class IncidentChatHistory extends StatefulWidget {
     required this.itemBuilder,
     required this.padding,
     this.header,
-    this.shrinkWrap = false,
   });
 
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
   final EdgeInsets padding;
   final Widget? header;
-  final bool shrinkWrap;
 
   @override
   State<IncidentChatHistory> createState() => _IncidentChatHistoryState();
 }
 
 class _IncidentChatHistoryState extends State<IncidentChatHistory> {
-  final _scroll = ScrollController();
+  final _scroll = ChatScrollController();
   var _nearEnd = true;
   var _pending = 0;
   int _scrollRequest = 0;
-  double? _lastViewportExtent;
 
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
-    _toEnd(animated: false);
   }
 
   @override
@@ -2353,47 +2353,25 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
   void didUpdateWidget(IncidentChatHistory oldWidget) {
     super.didUpdateWidget(oldWidget);
     final added = widget.itemCount - oldWidget.itemCount;
-    if (added > 0) {
-      if (_nearEnd) {
-        _toEnd(animated: false);
-      } else {
-        _pending += added;
-      }
-    } else if ((widget.header != null) != (oldWidget.header != null) &&
-        _nearEnd) {
-      _toEnd(animated: false);
-    }
+    if (added > 0 && !_nearEnd) _pending += added;
   }
 
-  void _toEnd({bool animated = true}) {
+  // Только явное нажатие «В конец» запускает анимацию.
+  Future<void> _toEnd() async {
+    if (!_scroll.hasClients) return;
     final request = ++_scrollRequest;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || !_scroll.hasClients || request != _scrollRequest) return;
-      // Обычно ChatScrollPhysics уже выставил нижнюю границу при раскладке.
-      // Доводка нужна только при неточной оценке высоты ленивого списка.
-      final position = _scroll.position;
-      if (!animated && (position.extentAfter < 1 || position.isScrollingNotifier.value)) {
-        return;
-      }
-      final target = position.maxScrollExtent;
-      if (animated) {
-        await _scroll.animateTo(
-          target,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-        );
-      } else {
-        _scroll.jumpTo(target);
-      }
-      // Пока длинное сообщение ещё не построено, ListView только оценивает
-      // его высоту. Уточняем конец после раскладки, если читатель не ушёл.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scroll.hasClients || request != _scrollRequest) return;
-        final pos = _scroll.position;
-        if (pos.extentAfter > 1) _scroll.jumpTo(pos.maxScrollExtent);
-      });
-      WidgetsBinding.instance.scheduleFrame();
-    });
+    await _scroll.animateTo(
+      _scroll.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+    // У длинного ленивого списка начальная оценка высоты приблизительна.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || !_scroll.hasClients || request != _scrollRequest) return;
+    final position = _scroll.position;
+    if (position.extentAfter > 1 && !position.isScrollingNotifier.value) {
+      _scroll.jumpTo(position.maxScrollExtent);
+    }
   }
 
   @override
@@ -2402,16 +2380,6 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
     final totalCount = widget.itemCount + (hasHeader ? 1 : 0);
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.hasBoundedHeight) {
-          final viewportHeight = constraints.maxHeight;
-          final prevViewport = _lastViewportExtent;
-          _lastViewportExtent = viewportHeight;
-          if (prevViewport != null &&
-              viewportHeight < prevViewport - 1 &&
-              _nearEnd) {
-            _toEnd(animated: false);
-          }
-        }
         final compactJump =
             constraints.hasBoundedHeight && constraints.maxHeight < 90;
         return Stack(
@@ -2426,8 +2394,7 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
               },
               child: ListView.builder(
                 controller: _scroll,
-                physics: const ChatScrollPhysics(),
-                shrinkWrap: widget.shrinkWrap,
+                physics: const ChatScrollPhysics(followDistance: 80),
                 padding: widget.padding,
                 itemCount: totalCount,
                 itemBuilder: (context, index) {

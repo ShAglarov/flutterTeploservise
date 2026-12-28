@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -9,6 +10,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/database/database.dart'
+    show OfflineOutboxDb;
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
@@ -132,7 +135,7 @@ void main() {
     Size size,
     List<IncidentComment> messages, {
     bool detail = false,
-    List<Map<String, int>> deliveries = const [],
+    List<Map<String, Object>> deliveries = const [],
   }) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = size;
@@ -236,6 +239,244 @@ void main() {
 
   ScrollPosition history(WidgetTester tester) =>
       tester.widget<ListView>(find.byType(ListView).first).controller!.position;
+
+  for (final (count, whatsapp) in [
+    (0, false),
+    (3, false),
+    (4, false),
+    (40, true),
+  ]) {
+    testWidgets(
+      'Карточка сохраняет видимый ввод и позицию сообщения, история $count, WhatsApp $whatsapp',
+      (tester) async {
+        final rows = List.generate(count, (i) => _message(i + 1));
+        final deliveries = <Map<String, int>>[
+          if (whatsapp)
+            for (var i = 1; i <= count; i++) {'comment_id': i, 'sent': 1},
+        ];
+        await open(
+          tester,
+          const Size(420, 912),
+          rows,
+          detail: true,
+          deliveries: deliveries,
+        );
+        final card = find.byType(IncidentChatCard);
+        final input = find.descendant(
+          of: card,
+          matching: find.byType(TextField),
+        );
+        final send = find.byKey(const Key('chat_card_send_btn'));
+        final outer = Scrollable.of(tester.element(card)).position;
+        outer.jumpTo(outer.maxScrollExtent);
+        await tester.pumpAndSettle();
+        await tester.tap(input);
+        for (final height in [10.0, 100.0, 190.0, 300.0, 340.0, 345.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: height);
+          await tester.pump(const Duration(milliseconds: 35));
+        }
+        await tester.pumpAndSettle();
+        tester.testTextInput.enterText('Аууу');
+        await tester.pumpAndSettle();
+        final initial = tester.getRect(input);
+        expect(send.hitTestable(), findsOneWidget);
+        final result = chat.sending = Completer<WriteOutcome>();
+        await tester.tap(send);
+        final id = count + 1;
+        final at = DateTime.parse('2026-12-15T12:15:22Z');
+        final pending = OfflineOutboxDb(
+          id: id,
+          organizationId: 1,
+          userId: 7,
+          operationType: 'incident_chat_message',
+          idempotencyKey: 'outbox-$id',
+          endpoint: '/incidents/42/comments',
+          method: 'POST',
+          payloadJson: jsonEncode({'text': chat.sent.single.$1, 'user_id': 7}),
+          title: 'Комментарий',
+          status: 'pending',
+          retryCount: 0,
+          clientCreatedAt: at,
+          updatedAt: at,
+        );
+        final ack = IncidentComment(
+          id: id,
+          text: 'Аууу',
+          userId: 7,
+          incidentId: 42,
+          clientMessageId: pending.idempotencyKey,
+          createdAt: at.toIso8601String(),
+        );
+        final sent = find.descendant(
+          of: find.byType(ListView),
+          matching: find.text('Аууу'),
+        );
+        final prev = find.text('Сообщение $count');
+        Rect? firstBubble;
+        Rect? firstPrev;
+        for (var frame = 0; frame < 24; frame++) {
+          if (frame == 2 || frame == 5 || frame == 10) {
+            if (frame == 2) result.complete(WriteOutcome.queued);
+            if (frame == 10 && whatsapp) {
+              deliveries.add({'comment_id': id, 'sent': 1});
+            }
+            chat.stream.add(
+              IncidentChat.mergeServerAndOutboxComments(
+                incidentId: 42,
+                serverComments: [...rows, if (frame == 10) ack],
+                pendingOutbox: [
+                  frame == 2 ? pending : pending.copyWith(status: 'syncing'),
+                ],
+              ),
+            );
+          }
+          if (frame == 13) chat.stream.add([...rows, ack]);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(tester.getRect(input), initial, reason: 'Поле в кадре $frame');
+          expect(send.hitTestable(), findsOneWidget);
+          expect(tester.testTextInput.isVisible, isTrue);
+          if (frame < 2) continue;
+          expect(sent, findsOneWidget);
+          firstBubble ??= tester.getRect(sent);
+          expect(
+            tester.getRect(sent),
+            firstBubble,
+            reason: 'Отправленное в кадре $frame',
+          );
+          if (count > 0) {
+            firstPrev ??= tester.getRect(prev);
+            expect(
+              tester.getRect(prev),
+              firstPrev,
+              reason: 'Предыдущее в кадре $frame',
+            );
+          }
+        }
+        if (whatsapp) expect(find.text('WhatsApp · Отправлено'), findsWidgets);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets(
+    'В полном чате ответ сервера и прочтения группы WhatsApp сохраняют геометрию первого кадра',
+    (tester) async {
+      final rows = List.generate(40, (i) => _message(i + 1));
+      final deliveries = <Map<String, Object>>[];
+      await open(tester, const Size(420, 912), rows, deliveries: deliveries);
+      final input = find.byKey(const Key('chat_message_input'));
+      await tester.enterText(input, 'Аууу');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 345);
+      await tester.pumpAndSettle();
+      final composer = tester.getRect(input);
+      final result = chat.sending = Completer<WriteOutcome>();
+      await tester.tap(find.byKey(const Key('chat_send_btn')));
+      final pending = OfflineOutboxDb(
+        id: 76,
+        organizationId: 1,
+        userId: 7,
+        operationType: 'incident_chat_message',
+        idempotencyKey: 'outbox-group',
+        endpoint: '/incidents/42/comments',
+        method: 'POST',
+        payloadJson: jsonEncode({'text': chat.sent.single.$1, 'user_id': 7}),
+        title: 'Комментарий',
+        status: 'pending',
+        retryCount: 0,
+        clientCreatedAt: DateTime.utc(2026, 12, 15, 12, 16),
+        updatedAt: DateTime.utc(2026, 12, 15, 12, 16),
+      );
+      final ack = IncidentComment(
+        id: 41,
+        incidentId: 42,
+        userId: 7,
+        text: 'Аууу',
+        clientMessageId: pending.idempotencyKey,
+        createdAt: pending.clientCreatedAt.toIso8601String(),
+      );
+      chat.stream.add(
+        IncidentChat.mergeServerAndOutboxComments(
+          incidentId: 42,
+          serverComments: rows,
+          pendingOutbox: [pending],
+        ),
+      );
+      result.complete(WriteOutcome.queued);
+      // Замеряем сразу при первой отрисовке очереди, до ответа API и анимаций.
+      await tester.pump(const Duration(milliseconds: 16));
+      final sent = find.descendant(
+        of: find.byType(ListView),
+        matching: find.text('Аууу'),
+      );
+      final previous = find.text(rows.last.text);
+      final bubble = find
+          .ancestor(of: sent, matching: find.byType(Container))
+          .first;
+      final firstBubble = tester.getRect(
+        find.byKey(const Key('chat_outbox_bubble_76')),
+      );
+      final firstText = tester.getRect(sent);
+      final firstPrevious = tester.getRect(previous);
+      void checkFrame(String phase) {
+        expect(sent, findsOneWidget, reason: phase);
+        expect(tester.getRect(bubble), firstBubble, reason: phase);
+        expect(tester.getRect(sent), firstText, reason: phase);
+        expect(tester.getRect(previous), firstPrevious, reason: phase);
+        expect(tester.getRect(input), composer, reason: phase);
+        expect(tester.testTextInput.isVisible, isTrue, reason: phase);
+        expect(history(tester).extentAfter, lessThan(1), reason: phase);
+      }
+
+      checkFrame('Локальная очередь');
+      await tester.pump(const Duration(milliseconds: 16));
+      checkFrame('Второй кадр');
+      for (final (status, delivered, read) in [
+        ('sent', 0, 0),
+        ('sent', 6, 1),
+        ('delivered', 7, 2),
+        ('read', 7, 7),
+      ]) {
+        final progress = (total: 7, delivered: delivered, read: read);
+        deliveries
+          ..clear()
+          ..add({
+            'comment_id': ack.id,
+            status: 1,
+            'group_progress': {
+              'total': 7,
+              'delivered': delivered,
+              'read': read,
+            },
+          });
+        if (delivered == 0) {
+          chat.stream.add([...rows, ack]);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(
+            find.byKey(const Key('chat_pending_clock_icon')),
+            findsNothing,
+          );
+        } else {
+          // Следующий опрос статусов не перезагружает историю чата.
+          await tester.pump(const Duration(seconds: 4));
+        }
+        checkFrame('Обновление $progress');
+        for (var frame = 1; frame <= 20; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          checkFrame('$progress, кадр $frame');
+        }
+        final badge = find.descendant(
+          of: bubble,
+          matching: find.byType(WhatsappDeliveryBadge),
+        );
+        final summary = tester.widget<WhatsappDeliveryBadge>(badge).summary;
+        expect(summary.groupProgress, progress);
+        expect(summary.read, status == 'read' ? 1 : 0);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   test(
     'Превью m4a и оригинал загружаются отдельно и только с сервера приложения',
