@@ -314,9 +314,15 @@ void main() {
 
       final jump = find.byKey(const Key('incident_gis_jump'));
       expect(jump.hitTestable(), findsOneWidget);
+      fullText(tester, 'К ответу на обращение');
       await tester.tap(jump);
       await _settle(tester);
-      expect(find.text('Обращение ГИС ЖКХ').hitTestable(), findsOneWidget);
+      expect(find.text('Ответ на обращение').hitTestable(), findsOneWidget);
+      final answer = find.byWidgetPredicate(
+        (w) => w is TextField && w.maxLength == 10000,
+      );
+      expect(answer.hitTestable(at: Alignment.topCenter), findsOneWidget);
+      expect(tester.widget<TextField>(answer).focusNode!.hasFocus, isFalse);
 
       const address = '$_address, пом. ТЕСТ-017';
       for (final text in [_number, address]) {

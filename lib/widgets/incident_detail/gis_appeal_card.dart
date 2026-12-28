@@ -35,12 +35,14 @@ import 'gis_pretrial_confirmation.dart';
 class GisAppealCard extends ConsumerStatefulWidget {
   final IncidentResponse incident;
   final Key? originalTextKey;
+  final Key? answerKey;
   final bool showRegistration;
 
   const GisAppealCard({
     super.key,
     required this.incident,
     this.originalTextKey,
+    this.answerKey,
     this.showRegistration = true,
   });
 
@@ -803,7 +805,11 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
               color: AppTheme.glassBorder(context),
             ),
           ),
-          IgnorePointer(ignoring: _saving, child: _answerBlock(theme)),
+          IgnorePointer(
+            key: widget.answerKey,
+            ignoring: _saving,
+            child: _answerBlock(theme),
+          ),
         ],
       ),
     );

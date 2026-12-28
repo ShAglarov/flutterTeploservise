@@ -281,13 +281,8 @@ class IncidentHeaderCard extends ConsumerWidget {
                         FilledButton.tonalIcon(
                           key: const Key('incident_gis_jump'),
                           onPressed: onOpenGisAppeal,
-                          icon: Icon(
-                            gisOnRight
-                                ? Icons.arrow_forward_rounded
-                                : Icons.arrow_downward_rounded,
-                            size: 16,
-                          ),
-                          label: const Text('К обращению ГИС ЖКХ'),
+                          icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                          label: const Text('К ответу на обращение'),
                           style: FilledButton.styleFrom(
                             visualDensity: VisualDensity.compact,
                             padding: const EdgeInsets.symmetric(horizontal: 12),

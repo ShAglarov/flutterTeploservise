@@ -71,14 +71,14 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   final GlobalKey _chatSectionKey = GlobalKey();
   final GlobalKey _gisSectionKey = GlobalKey();
   final GlobalKey _gisTextKey = GlobalKey();
+  final GlobalKey _gisAnswerKey = GlobalKey();
   bool _chatEntered = false;
   bool _chatOnRight = false;
   bool _emptyHousesExpanded = false;
   bool _noBoilerExpanded = false;
 
-  void _openGisAppeal({bool original = false}) {
-    final target = (original ? _gisTextKey.currentContext : null) ??
-        _gisSectionKey.currentContext;
+  void _openGisSection(GlobalKey section) {
+    final target = section.currentContext ?? _gisSectionKey.currentContext;
     if (target == null) return;
     Scrollable.ensureVisible(
       target,
@@ -1310,7 +1310,9 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       incident: incident,
                       showRsoDetails: hasRso,
                       gisOnRight: gisOnRight,
-                      onOpenGisAppeal: incident.isGisAppeal ? _openGisAppeal : null,
+                      onOpenGisAppeal: incident.isGisAppeal
+                          ? () => _openGisSection(_gisAnswerKey)
+                          : null,
                       onStatusToggle:
                           canEdit ? () => _toggleStatus(incident) : null,
                       onEdit: canEdit ? () => _openEdit(incident) : null,
@@ -1332,6 +1334,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       incident: incident,
                       showRegistration: gisOnRight,
                       originalTextKey: _gisTextKey,
+                      answerKey: _gisAnswerKey,
                     );
 
                     final leftCards = <Widget>[
@@ -1356,7 +1359,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           original: incident.isGisAppeal ? incident.gisText ?? '' : null,
                           onOpenOriginal: incident.isGisAppeal &&
                                   (incident.gisText?.trim().isNotEmpty ?? false)
-                              ? () => _openGisAppeal(original: true)
+                              ? () => _openGisSection(_gisTextKey)
                               : null,
                           action: incident.isGisAppeal
                               ? AppealBriefButton(incident: incident)
