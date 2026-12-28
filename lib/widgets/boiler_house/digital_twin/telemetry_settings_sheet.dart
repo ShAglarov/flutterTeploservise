@@ -114,6 +114,11 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   bool _sendingTestPacket = false;
 
   bool _saving = false;
+  bool _tabsCanScrollLeft = false;
+  bool _tabsCanScrollRight = false;
+  bool _pendingTabsLeft = false;
+  bool _pendingTabsRight = false;
+  bool _tabHintUpdateScheduled = false;
 
   @override
   void initState() {
@@ -409,15 +414,115 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     }
   }
 
+  void _updateTabScrollHints(ScrollMetrics metrics) {
+    if (metrics.axis != Axis.horizontal) return;
+    final left = metrics.pixels > 2;
+    final right = metrics.pixels < metrics.maxScrollExtent - 2;
+    _pendingTabsLeft = left;
+    _pendingTabsRight = right;
+    if (left == _tabsCanScrollLeft && right == _tabsCanScrollRight) return;
+    if (_tabHintUpdateScheduled) return;
+    _tabHintUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _tabHintUpdateScheduled = false;
+      if (!mounted) return;
+      if (_tabsCanScrollLeft != _pendingTabsLeft ||
+          _tabsCanScrollRight != _pendingTabsRight) {
+        setState(() {
+          _tabsCanScrollLeft = _pendingTabsLeft;
+          _tabsCanScrollRight = _pendingTabsRight;
+        });
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final onSurface = theme.colorScheme.onSurface;
+    final cs = theme.colorScheme;
+    final onSurface = cs.onSurface;
+    final isDark = theme.brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
+    final media = MediaQuery.of(context);
+    final isNarrow = media.size.width < 380;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final tabActiveInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final dividerInk =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFCBD5E1);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+    final baseTitle = theme.textTheme.titleMedium ?? baseLabel;
+
+    final addressSubtitle = widget.twin.boilerHouseAddress.isNotEmpty
+        ? widget.twin.boilerHouseAddress
+        : 'Котельная #${widget.boilerHouseId}';
+
+    Widget buildTabScrollHint({required bool isRight}) {
+      final bg = theme.scaffoldBackgroundColor;
+      final badgeBg = Color.alphaBlend(
+        tabActiveInk.withAlpha(isDark ? 38 : 24),
+        bg,
+      );
+      return Positioned(
+        left: isRight ? null : 0,
+        right: isRight ? 0 : null,
+        top: 0,
+        bottom: 0,
+        child: IgnorePointer(
+          child: ExcludeSemantics(
+            child: Container(
+              width: 48,
+              alignment:
+                  isRight ? Alignment.centerRight : Alignment.centerLeft,
+              padding: EdgeInsets.only(
+                left: isRight ? 0 : 4,
+                right: isRight ? 4 : 0,
+              ),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  stops: isRight
+                      ? const [0.0, 0.42, 0.62, 1.0]
+                      : const [0.0, 0.38, 0.58, 1.0],
+                  colors: isRight
+                      ? [bg.withAlpha(0), bg.withAlpha(235), bg, bg]
+                      : [bg, bg, bg.withAlpha(235), bg.withAlpha(0)],
+                ),
+              ),
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: tabActiveInk.withAlpha(isDark ? 105 : 85),
+                    width: 0.9,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  isRight
+                      ? Icons.chevron_right_rounded
+                      : Icons.chevron_left_rounded,
+                  size: 16,
+                  color: tabActiveInk,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Container(
       key: const ValueKey('telemetry_settings_sheet'),
-      height: MediaQuery.sizeOf(context).height * 0.84,
+      height: media.size.height * 0.84,
       decoration: BoxDecoration(
         color: theme.scaffoldBackgroundColor,
         borderRadius: const BorderRadius.vertical(
@@ -428,29 +533,134 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
         top: false,
         child: Column(
           children: [
-            IosSheetHeader(
-              title: 'Настройки телеметрии и схемы',
-              subtitle: widget.twin.boilerHouseAddress.isNotEmpty
-                  ? widget.twin.boilerHouseAddress
-                  : 'Котельная #${widget.boilerHouseId}',
-              icon: Icons.tune_rounded,
-              iconColor: accent,
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(top: 10, bottom: 6),
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: onSurface.withAlpha(70),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
             ),
-            LiveConflictBanner(controller: _settings, entityLabel: 'Настройки телеметрии'),
-            TabBar(
-              controller: _tabs,
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-              tabs: const [
-                Tab(text: 'Замер смены'),
-                Tab(text: 'Уставки и график'),
-                Tab(text: 'Контроллеры (API)'),
-                Tab(text: 'Схема 2.5D/3D'),
-                Tab(text: 'Дооснащение (4 этапа)'),
-                Tab(text: 'Качество данных'),
-              ],
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                isNarrow ? 12 : 16,
+                4,
+                isNarrow ? 10 : 12,
+                10,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: IosSquircleIcon(
+                      icon: Icons.tune_rounded,
+                      color: accent,
+                      size: isNarrow ? 34 : 36,
+                    ),
+                  ),
+                  SizedBox(width: isNarrow ? 10 : 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Настройки телеметрии и схемы',
+                          softWrap: true,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: baseTitle.copyWith(
+                            fontSize: isNarrow ? 16 : 17,
+                            fontWeight: FontWeight.w700,
+                            height: 1.22,
+                            letterSpacing: -0.25,
+                            color: titleInk,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          addressSubtitle,
+                          softWrap: true,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.3,
+                            color: secondaryInk,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IosCircleIconButton(
+                    icon: Icons.close_rounded,
+                    tooltip: 'Закрыть',
+                    size: 32,
+                    iconSize: 18,
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
             ),
+            Divider(height: 1, thickness: 0.75, color: dividerInk),
+            LiveConflictBanner(
+              controller: _settings,
+              entityLabel: 'Настройки телеметрии',
+            ),
+            NotificationListener<ScrollMetricsNotification>(
+              onNotification: (n) {
+                _updateTabScrollHints(n.metrics);
+                return false;
+              },
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  _updateTabScrollHints(n.metrics);
+                  return false;
+                },
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    TabBar(
+                      controller: _tabs,
+                      isScrollable: true,
+                      tabAlignment: TabAlignment.start,
+                      dividerColor: Colors.transparent,
+                      labelColor: tabActiveInk,
+                      unselectedLabelColor: secondaryInk,
+                      indicatorColor: tabActiveInk,
+                      indicatorWeight: 2.5,
+                      labelPadding: EdgeInsets.symmetric(
+                        horizontal: isNarrow ? 12 : 16,
+                      ),
+                      labelStyle: baseLabel.copyWith(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      unselectedLabelStyle: baseLabel.copyWith(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      tabs: const [
+                        Tab(text: 'Замер смены'),
+                        Tab(text: 'Уставки и график'),
+                        Tab(text: 'Контроллеры (API)'),
+                        Tab(text: 'Схема 2.5D/3D'),
+                        Tab(text: 'Дооснащение (4 этапа)'),
+                        Tab(text: 'Качество данных'),
+                      ],
+                    ),
+                    if (_tabsCanScrollLeft) buildTabScrollHint(isRight: false),
+                    if (_tabsCanScrollRight) buildTabScrollHint(isRight: true),
+                  ],
+                ),
+              ),
+            ),
+            Divider(height: 1, thickness: 0.75, color: dividerInk),
             Expanded(
               child: TabBarView(
                 controller: _tabs,
@@ -470,82 +680,203 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     );
   }
 
-  Widget _numField(TextEditingController ctrl, String label, String unit) {
-    return TextField(
-      controller: ctrl,
-      keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-      decoration: InputDecoration(
-        labelText: '$label ($unit)',
-        isDense: true,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
-  }
-
   Widget _buildManualTab(Color accent) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final singleColumn = screenWidth < 460 * textScale;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final focusBorder =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    Widget sectionHeading(String title) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+        child: Text(
+          title.toUpperCase(),
+          softWrap: true,
+          style: baseBodySmall.copyWith(
+            color: labelInk,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.55,
+            height: 1.25,
+          ),
+        ),
+      );
+    }
+
+    Widget manualNumField(
+      TextEditingController ctrl,
+      String label,
+      String unit,
+    ) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label ($unit)',
+            softWrap: true,
+            style: baseBodySmall.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: labelInk,
+            ),
+          ),
+          const SizedBox(height: 4),
+          TextField(
+            controller: ctrl,
+            keyboardType: const TextInputType.numberWithOptions(
+              decimal: true,
+              signed: true,
+            ),
+            style: baseBody.copyWith(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: titleInk,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: fieldFill,
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: isNarrow ? 10 : 12,
+                vertical: isNarrow ? 10 : 11,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: fieldBorder),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: fieldBorder),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: focusBorder, width: 1.5),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    Widget fieldPair(Widget left, Widget right) {
+      if (singleColumn) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            left,
+            const SizedBox(height: 10),
+            right,
+          ],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: left),
+          const SizedBox(width: 10),
+          Expanded(child: right),
+        ],
+      );
+    }
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        14,
+        hPad,
+        18 + media.padding.bottom,
+      ),
       children: [
-        const IosSectionHeader('Подача и обратка'),
+        sectionHeading('Подача и обратка'),
         IosGlassCard(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(isNarrow ? 11 : 13),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Expanded(child: _numField(_tSupCtrl, 'T подачи', '°C')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _numField(_tRetCtrl, 'T обратки', '°C')),
-                ],
+              fieldPair(
+                manualNumField(_tSupCtrl, 'T подачи', '°C'),
+                manualNumField(_tRetCtrl, 'T обратки', '°C'),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(child: _numField(_pSupCtrl, 'P подачи', 'кгс/см²')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _numField(_pRetCtrl, 'P обратки', 'кгс/см²')),
-                ],
+              fieldPair(
+                manualNumField(_pSupCtrl, 'P подачи', 'кгс/см²'),
+                manualNumField(_pRetCtrl, 'P обратки', 'кгс/см²'),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(child: _numField(_gSupCtrl, 'G подачи', 'т/ч')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _numField(_gRetCtrl, 'G обратки', 'т/ч')),
-                ],
+              fieldPair(
+                manualNumField(_gSupCtrl, 'G подачи', 'т/ч'),
+                manualNumField(_gRetCtrl, 'G обратки', 'т/ч'),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        const IosSectionHeader('Газ и погода'),
+        const SizedBox(height: 14),
+        sectionHeading('Газ и погода'),
         IosGlassCard(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(isNarrow ? 11 : 13),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Expanded(child: _numField(_pGasCtrl, 'P газа', 'кгс/см²')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _numField(_gGasCtrl, 'Расход газа', 'м³/ч')),
-                ],
+              fieldPair(
+                manualNumField(_pGasCtrl, 'P газа', 'кгс/см²'),
+                manualNumField(_gGasCtrl, 'Расход газа', 'м³/ч'),
               ),
               const SizedBox(height: 10),
-              _numField(_tOutCtrl, 'Наружная температура', '°C'),
+              manualNumField(_tOutCtrl, 'Наружная температура', '°C'),
             ],
           ),
         ),
         const SizedBox(height: 16),
         SizedBox(
-          height: 46,
+          width: double.infinity,
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: accent,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              backgroundColor: primaryBtnBg,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              textStyle: baseLabel.copyWith(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+              ),
             ),
             onPressed: _saving ? null : _saveManual,
             icon: const Icon(Icons.check_rounded),
-            label: const Text('Сохранить замер смены', style: TextStyle(fontWeight: FontWeight.w600)),
+            label: const Text(
+              'Сохранить замер смены',
+              softWrap: true,
+              textAlign: TextAlign.center,
+            ),
           ),
         ),
       ],
@@ -553,26 +884,160 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Widget _buildThresholdsTab(Color accent) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final singleColumn = screenWidth < 460 * textScale;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final focusBorder =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+    final dividerInk =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFE2E8F0);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    Widget sectionHeading(String title) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+        child: Text(
+          title.toUpperCase(),
+          softWrap: true,
+          style: baseBodySmall.copyWith(
+            color: labelInk,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.55,
+            height: 1.25,
+          ),
+        ),
+      );
+    }
+
+    Widget subLabel(String text) {
+      return Text(
+        text,
+        softWrap: true,
+        style: baseBodySmall.copyWith(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          height: 1.25,
+          color: labelInk,
+        ),
+      );
+    }
+
+    Widget thresholdNumField(
+      TextEditingController ctrl,
+      String label,
+      String unit,
+    ) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label ($unit)',
+            softWrap: true,
+            style: baseBodySmall.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: labelInk,
+            ),
+          ),
+          const SizedBox(height: 4),
+          TextField(
+            controller: ctrl,
+            keyboardType: const TextInputType.numberWithOptions(
+              decimal: true,
+              signed: true,
+            ),
+            style: baseBody.copyWith(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: titleInk,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: fieldFill,
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: isNarrow ? 10 : 12,
+                vertical: isNarrow ? 10 : 11,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: fieldBorder),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: fieldBorder),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: focusBorder, width: 1.5),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    Widget fieldPair(Widget left, Widget right) {
+      if (singleColumn) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            left,
+            const SizedBox(height: 10),
+            right,
+          ],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: left),
+          const SizedBox(width: 10),
+          Expanded(child: right),
+        ],
+      );
+    }
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        14,
+        hPad,
+        18 + media.padding.bottom,
+      ),
       children: [
-        const IosSectionHeader('Температурный график и единицы'),
+        sectionHeading('Температурный график и единицы'),
         IosGlassCard(
-          padding: const EdgeInsets.all(13),
+          padding: EdgeInsets.all(isNarrow ? 11 : 13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'График подачи / обратки (°C)',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: onSurface.withValues(alpha: 0.65),
-                ),
-              ),
+              subLabel('График подачи / обратки (°C)'),
               const SizedBox(height: 6),
               IosSegmentedControl<String>(
                 segments: const {
@@ -583,20 +1048,14 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                 selected: const {'95_70', '105_70', '115_70'}.contains(_curveCode)
                     ? _curveCode
                     : '95_70',
+                unselectedTextColor: labelInk,
                 onChanged: (v) {
                   HapticFeedback.selectionClick();
                   setState(() => _curveCode = v);
                 },
               ),
               const SizedBox(height: 12),
-              Text(
-                'Единицы отображения давления',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: onSurface.withValues(alpha: 0.65),
-                ),
-              ),
+              subLabel('Единицы отображения давления'),
               const SizedBox(height: 6),
               IosSegmentedControl<String>(
                 key: const ValueKey('settings_pressure_unit_dropdown'),
@@ -608,112 +1067,130 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                 selected: const {'kgf', 'bar', 'mpa'}.contains(_pressureUnit)
                     ? _pressureUnit
                     : 'kgf',
+                unselectedTextColor: labelInk,
                 onChanged: (v) {
                   HapticFeedback.selectionClick();
                   setState(() => _pressureUnit = v);
                 },
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(child: _numField(_tempDevCtrl, 'Допуск T подачи', '±°C')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _numField(_targetEffCtrl, 'Целевой КПД', '%')),
-                ],
+              fieldPair(
+                thresholdNumField(_tempDevCtrl, 'Допуск T подачи', '±°C'),
+                thresholdNumField(_targetEffCtrl, 'Целевой КПД', '%'),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(child: _numField(_maxMakeupCtrl, 'Макс. подпитка', 'т/ч')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _numField(_minGasCtrl, 'Мин. давление газа', 'кгс/см²')),
-                ],
+              fieldPair(
+                thresholdNumField(_maxMakeupCtrl, 'Макс. подпитка', 'т/ч'),
+                thresholdNumField(_minGasCtrl, 'Мин. давление газа', 'кгс/см²'),
               ),
             ],
           ),
         ),
         const SizedBox(height: 14),
-        const IosSectionHeader('Оповещения, SLA-эскалация и автоинциденты'),
+        sectionHeading('Оповещения, SLA-эскалация и автоинциденты'),
         IosGlassCard(
-          padding: const EdgeInsets.all(13),
+          padding: EdgeInsets.all(isNarrow ? 11 : 13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Expanded(child: _numField(_escalationMinCtrl, 'SLA-эскалация', 'мин')),
-                  const SizedBox(width: 8),
-                  Expanded(child: _numField(_offlineSecCtrl, 'Таймаут офлайн', 'сек')),
-                ],
+              fieldPair(
+                thresholdNumField(_escalationMinCtrl, 'SLA-эскалация', 'мин'),
+                thresholdNumField(_offlineSecCtrl, 'Таймаут офлайн', 'сек'),
               ),
               const SizedBox(height: 12),
-              Text(
-                'Кому отправлять SLA-эскалацию (роли):',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: onSurface.withValues(alpha: 0.65),
-                ),
-              ),
-              const SizedBox(height: 7),
+              subLabel('Кому отправлять SLA-эскалацию (роли):'),
+              const SizedBox(height: 8),
               Wrap(
-                spacing: 6,
-                runSpacing: 6,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   for (final r in const [
                     ('SITE_MANAGER', 'Начальник участка'),
                     ('ADMIN', 'Администратор'),
                     ('DISPATCHER', 'Диспетчер'),
                   ])
-                    GestureDetector(
-                      key: ValueKey('settings_esc_role_${r.$1}'),
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          if (_escalationRoles.contains(r.$1)) {
-                            _escalationRoles.remove(r.$1);
-                          } else {
-                            _escalationRoles.add(r.$1);
-                          }
-                        });
+                    Builder(
+                      builder: (_) {
+                        final selected = _escalationRoles.contains(r.$1);
+                        return Semantics(
+                          button: true,
+                          selected: selected,
+                          child: GestureDetector(
+                            key: ValueKey('settings_esc_role_${r.$1}'),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() {
+                                if (_escalationRoles.contains(r.$1)) {
+                                  _escalationRoles.remove(r.$1);
+                                } else {
+                                  _escalationRoles.add(r.$1);
+                                }
+                              });
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 140),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: selected ? primaryBtnBg : fieldFill,
+                                borderRadius: BorderRadius.circular(
+                                  AppTheme.pillCornerRadius,
+                                ),
+                                border: Border.all(
+                                  color: selected ? primaryBtnBg : fieldBorder,
+                                  width: 1.0,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (selected) ...[
+                                    const Icon(
+                                      Icons.check_rounded,
+                                      size: 14,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 5),
+                                  ],
+                                  Flexible(
+                                    child: Text(
+                                      r.$2,
+                                      softWrap: true,
+                                      style: baseLabel.copyWith(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        height: 1.2,
+                                        color: selected
+                                            ? Colors.white
+                                            : titleInk,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
                       },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 140),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: _escalationRoles.contains(r.$1)
-                              ? accent
-                              : onSurface.withValues(alpha: isDark ? 0.08 : 0.05),
-                          borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-                          border: Border.all(
-                            color: _escalationRoles.contains(r.$1)
-                                ? accent
-                                : AppTheme.glassBorder(context),
-                            width: 0.75,
-                          ),
-                        ),
-                        child: Text(
-                          r.$2,
-                          style: TextStyle(
-                            fontSize: 11.8,
-                            fontWeight: FontWeight.w600,
-                            color: _escalationRoles.contains(r.$1)
-                                ? Colors.white
-                                : onSurface.withValues(alpha: 0.8),
-                          ),
-                        ),
-                      ),
                     ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Divider(height: 0.75, color: onSurface.withValues(alpha: 0.08)),
+              const SizedBox(height: 10),
+              Divider(height: 1, color: dividerInk),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
-                title: const Text(
+                title: Text(
                   'Push при Аварии (останов котла / давление / утечка)',
-                  style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w600),
+                  softWrap: true,
+                  style: baseLabel.copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    color: titleInk,
+                  ),
                 ),
                 value: _pushOnAlarm,
                 onChanged: (v) => setState(() => _pushOnAlarm = v),
@@ -721,45 +1198,83 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
-                title: const Text(
+                title: Text(
                   'Push при Критической (загазованность / обесточивание)',
-                  style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w600),
+                  softWrap: true,
+                  style: baseLabel.copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    color: titleInk,
+                  ),
                 ),
                 value: _pushOnCritical,
                 onChanged: (v) => setState(() => _pushOnCritical = v),
               ),
-              Divider(height: 0.75, color: onSurface.withValues(alpha: 0.08)),
+              Divider(height: 1, color: dividerInk),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text(
+                title: Text(
                   'Автосоздание инцидента при длительной аварии',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  softWrap: true,
+                  style: baseLabel.copyWith(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    color: titleInk,
+                  ),
                 ),
-                subtitle: const Text(
-                  'По умолчанию показывается рекомендация и кнопка «Создать инцидент в 1 тап»',
-                  style: TextStyle(fontSize: 11.5),
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    'По умолчанию показывается рекомендация и кнопка «Создать инцидент в 1 тап»',
+                    softWrap: true,
+                    style: baseBodySmall.copyWith(
+                      fontSize: 12,
+                      height: 1.3,
+                      color: labelInk,
+                    ),
+                  ),
                 ),
                 value: _autoIncident,
                 onChanged: (v) => setState(() => _autoIncident = v),
               ),
               if (_autoIncident) ...[
-                const SizedBox(height: 6),
-                _numField(_autoIncidentMinCtrl, 'Задержка автосоздания инцидента', 'мин'),
+                const SizedBox(height: 8),
+                thresholdNumField(
+                  _autoIncidentMinCtrl,
+                  'Задержка автосоздания инцидента',
+                  'мин',
+                ),
               ],
             ],
           ),
         ),
         const SizedBox(height: 16),
         SizedBox(
-          height: 46,
+          width: double.infinity,
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: accent,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              backgroundColor: primaryBtnBg,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              textStyle: baseLabel.copyWith(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+              ),
             ),
             onPressed: _saving || _settings.hasWarning ? null : _saveThresholds,
             icon: const Icon(Icons.save_rounded),
-            label: const Text('Сохранить уставки', style: TextStyle(fontWeight: FontWeight.w600)),
+            label: const Text(
+              'Сохранить уставки',
+              softWrap: true,
+              textAlign: TextAlign.center,
+            ),
           ),
         ),
       ],
@@ -768,49 +1283,435 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
 
   Widget _buildDevicesTab(Color accent, Color onSurface) {
     final ingestUrl = ref.read(telemetryServiceProvider).ingestEndpointAbsoluteUrl;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final isNarrow = screenWidth < 380;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final focusBorder =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+    final dividerInk =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFE2E8F0);
+    final dangerInk =
+        isDark ? const Color(0xFFFECACA) : const Color(0xFF991B1B);
+    final dangerBg =
+        isDark ? const Color(0xFF3B151D) : const Color(0xFFFEE2E2);
+    final dangerBorder =
+        isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    final revokeIconInk =
+        isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    final fieldTextStyle = baseBody.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      height: 1.3,
+      color: titleInk,
+    );
+    final btnTextStyle = baseLabel.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w700,
+      height: 1.25,
+      color: Colors.white,
+    );
+
+    const profileItems = <(String, String)>[
+      ('owen_cloud', 'ОВЕН / OwenCloud (теги T1/T2/P1/P2/G1/Pg)'),
+      ('lers', 'ЛЭРС УЧЁТ / ВКТ-7 (t1/t2/p1/m1/q)'),
+      ('json_standard', 'Универсальный JSON API (MQTT/Modbus-bridge)'),
+    ];
+
+    Widget sectionHeading(String title) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+        child: Text(
+          title.toUpperCase(),
+          softWrap: true,
+          style: baseBodySmall.copyWith(
+            color: labelInk,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.55,
+            height: 1.25,
+          ),
+        ),
+      );
+    }
+
+    Widget fieldLabel(String text) {
+      return Text(
+        text,
+        softWrap: true,
+        style: baseBodySmall.copyWith(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          height: 1.25,
+          color: labelInk,
+        ),
+      );
+    }
+
+    InputDecoration fieldDecoration({EdgeInsetsGeometry? contentPadding}) {
+      return InputDecoration(
+        isDense: true,
+        filled: true,
+        fillColor: fieldFill,
+        contentPadding: contentPadding ??
+            EdgeInsets.symmetric(
+              horizontal: isNarrow ? 10 : 12,
+              vertical: isNarrow ? 10 : 11,
+            ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: fieldBorder),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: fieldBorder),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: focusBorder, width: 1.5),
+        ),
+      );
+    }
+
+    Widget buildRevokedBadge() {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: dangerBg,
+          borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+          border: Border.all(color: dangerBorder, width: 1),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.block_rounded,
+              size: 13,
+              color: dangerInk,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              'отозван',
+              style: baseLabel.copyWith(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                height: 1.2,
+                color: dangerInk,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget buildDeviceRow(BoilerTelemetryDeviceModel d) {
+      final metadata = Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: fieldFill,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: dividerInk),
+            ),
+            child: Text(
+              d.protocolProfile,
+              softWrap: true,
+              style: baseBodySmall.copyWith(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+                color: labelInk,
+              ),
+            ),
+          ),
+          if (d.apiKeyPrefix.isNotEmpty)
+            Text(
+              '${d.apiKeyPrefix}…',
+              softWrap: true,
+              style: baseBodySmall.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                height: 1.25,
+                color: labelInk,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          Text(
+            'пакетов: ${d.packetsReceived}',
+            softWrap: true,
+            style: baseBodySmall.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: labelInk,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      );
+
+      final revokeButton = d.isActive
+          ? IconButton(
+              tooltip: 'Отозвать ключ',
+              style: IconButton.styleFrom(
+                backgroundColor: dangerBg,
+                foregroundColor: revokeIconInk,
+                minimumSize: const Size(40, 40),
+                padding: const EdgeInsets.all(8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  side: BorderSide(color: dangerBorder.withAlpha(isDark ? 120 : 90)),
+                ),
+              ),
+              icon: Icon(Icons.block_rounded, color: revokeIconInk, size: 19),
+              onPressed: () async {
+                await ref
+                    .read(telemetryServiceProvider)
+                    .revokeDevice(widget.boilerHouseId, d.id);
+                await _loadDevices();
+              },
+            )
+          : null;
+
+      return Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 12 : 16,
+          vertical: 11,
+        ),
+        child: isNarrow
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          d.name,
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                            color: titleInk,
+                          ),
+                        ),
+                      ),
+                      if (revokeButton != null) ...[
+                        const SizedBox(width: 8),
+                        revokeButton,
+                      ],
+                    ],
+                  ),
+                  if (!d.isActive) ...[
+                    const SizedBox(height: 6),
+                    buildRevokedBadge(),
+                  ],
+                  const SizedBox(height: 6),
+                  metadata,
+                ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          d.name,
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                            color: titleInk,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        metadata,
+                      ],
+                    ),
+                  ),
+                  if (revokeButton != null) ...[
+                    const SizedBox(width: 12),
+                    revokeButton,
+                  ] else if (!d.isActive) ...[
+                    const SizedBox(width: 12),
+                    buildRevokedBadge(),
+                  ],
+                ],
+              ),
+      );
+    }
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        14,
+        hPad,
+        18 + media.padding.bottom,
+      ),
       children: [
-        const IosSectionHeader('Подключить контроллер / шлюз АСУ ТП'),
+        sectionHeading('Подключить контроллер / шлюз АСУ ТП'),
         IosGlassCard(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(isNarrow ? 11 : 13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              fieldLabel('Название шкафа / шлюза'),
+              const SizedBox(height: 4),
               TextField(
                 controller: _devNameCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Название шкафа / шлюза',
-                  isDense: true,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
+                style: fieldTextStyle,
+                decoration: fieldDecoration(),
               ),
               const SizedBox(height: 10),
+              fieldLabel('Профиль протокола'),
+              const SizedBox(height: 4),
               DropdownButtonFormField<String>(
                 initialValue: _devProfile,
-                decoration: InputDecoration(
-                  labelText: 'Профиль протокола',
-                  isDense: true,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                isExpanded: true,
+                isDense: false,
+                itemHeight: null,
+                iconEnabledColor: labelInk,
+                dropdownColor:
+                    isDark ? const Color(0xFF1E2433) : Colors.white,
+                style: fieldTextStyle,
+                decoration: fieldDecoration(
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: isNarrow ? 10 : 12,
+                    vertical: isNarrow ? 8 : 9,
+                  ),
                 ),
-                items: const [
-                  DropdownMenuItem(value: 'owen_cloud', child: Text('ОВЕН / OwenCloud (теги T1/T2/P1/P2/G1/Pg)')),
-                  DropdownMenuItem(value: 'lers', child: Text('ЛЭРС УЧЁТ / ВКТ-7 (t1/t2/p1/m1/q)')),
-                  DropdownMenuItem(value: 'json_standard', child: Text('Универсальный JSON API (MQTT/Modbus-bridge)')),
+                selectedItemBuilder: (ctx) => [
+                  for (final item in profileItems)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Text(
+                          item.$2,
+                          softWrap: true,
+                          style: fieldTextStyle,
+                        ),
+                      ),
+                    ),
+                ],
+                items: [
+                  for (final item in profileItems)
+                    DropdownMenuItem<String>(
+                      value: item.$1,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Text(
+                          item.$2,
+                          softWrap: true,
+                          style: fieldTextStyle,
+                        ),
+                      ),
+                    ),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => _devProfile = v);
                 },
               ),
-              const SizedBox(height: 10),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: accent,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: primaryBtnBg,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(double.infinity, 48),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isNarrow ? 12 : 16,
+                      vertical: 11,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    textStyle: btnTextStyle,
+                  ),
+                  onPressed: _saving ? null : _createDevice,
+                  child: LayoutBuilder(
+                    builder: (ctx, constraints) {
+                      final tp = TextPainter(
+                        text: TextSpan(
+                          text: 'Выпустить X-Telemetry-Key',
+                          style: btnTextStyle,
+                        ),
+                        maxLines: 1,
+                        textDirection: Directionality.of(ctx),
+                        textScaler: media.textScaler,
+                      )..layout();
+                      final fitsOneLine = tp.width + 26 <= constraints.maxWidth;
+                      if (fitsOneLine) {
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.vpn_key_rounded, size: 17),
+                            const SizedBox(width: 7),
+                            Text(
+                              'Выпустить X-Telemetry-Key',
+                              style: btnTextStyle,
+                            ),
+                          ],
+                        );
+                      }
+                      return Semantics(
+                        label: 'Выпустить X-Telemetry-Key',
+                        excludeSemantics: true,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.vpn_key_rounded, size: 17),
+                                const SizedBox(width: 6),
+                                Text('Выпустить', style: btnTextStyle),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'X-Telemetry-Key',
+                              softWrap: true,
+                              textAlign: TextAlign.center,
+                              style: btnTextStyle,
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 ),
-                onPressed: _saving ? null : _createDevice,
-                icon: const Icon(Icons.vpn_key_rounded, size: 17),
-                label: const Text('Выпустить X-Telemetry-Key'),
               ),
               if (_newlyCreatedKey != null) ...[
                 const SizedBox(height: 10),
@@ -819,32 +1720,54 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                   decoration: BoxDecoration(
                     color: AppTheme.green(context).withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppTheme.green(context).withValues(alpha: 0.4)),
+                    border: Border.all(
+                      color: AppTheme.green(context).withValues(alpha: 0.4),
+                    ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
+                      Text(
                         'Сохраните ключ сейчас (показывается 1 раз):',
-                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                        softWrap: true,
+                        style: baseBodySmall.copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: titleInk,
+                        ),
                       ),
                       const SizedBox(height: 4),
                       SelectableText(
                         _newlyCreatedKey!,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          color: titleInk,
+                        ),
                       ),
                       const SizedBox(height: 6),
                       Text(
                         'POST $ingestUrl\nHeader: X-Telemetry-Key: $_newlyCreatedKey',
-                        style: TextStyle(fontSize: 10.5, color: onSurface.withValues(alpha: 0.7)),
+                        softWrap: true,
+                        style: baseBodySmall.copyWith(
+                          fontSize: 11.5,
+                          color: labelInk,
+                        ),
                       ),
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: focusBorder,
+                          ),
                           onPressed: () {
-                            Clipboard.setData(ClipboardData(text: _newlyCreatedKey!));
+                            Clipboard.setData(
+                              ClipboardData(text: _newlyCreatedKey!),
+                            );
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('API-ключ скопирован')),
+                              const SnackBar(
+                                content: Text('API-ключ скопирован'),
+                              ),
                             );
                           },
                           icon: const Icon(Icons.copy_rounded, size: 15),
@@ -859,42 +1782,32 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
           ),
         ),
         const SizedBox(height: 14),
-        IosSectionHeader('Активные шлюзы (${_devices.length})'),
+        sectionHeading('Активные шлюзы (${_devices.length})'),
         if (_loadingDevices)
-          const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator(strokeWidth: 2)))
+          const Center(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          )
         else if (_devices.isEmpty)
           Padding(
             padding: const EdgeInsets.all(12),
             child: Text(
               'Контроллеры ещё не добавлены. Выпустите ключ выше для онлайн-передачи данных.',
-              style: TextStyle(fontSize: 12.5, color: onSurface.withValues(alpha: 0.6)),
+              softWrap: true,
+              style: baseBodySmall.copyWith(
+                fontSize: 13,
+                height: 1.35,
+                color: labelInk,
+              ),
             ),
           )
         else
           IosGroupedSection(
-            dividerIndent: 16,
+            dividerIndent: isNarrow ? 12 : 16,
             children: [
-              for (final d in _devices)
-                ListTile(
-                  dense: true,
-                  title: Text(d.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text(
-                    '${d.protocolProfile} • ${d.apiKeyPrefix}… • пакетов: ${d.packetsReceived}${d.isActive ? '' : ' • отозван'}',
-                    style: const TextStyle(fontSize: 11.5),
-                  ),
-                  trailing: d.isActive
-                      ? IconButton(
-                          tooltip: 'Отозвать ключ',
-                          icon: Icon(Icons.block_rounded, color: AppTheme.red(context), size: 18),
-                          onPressed: () async {
-                            await ref
-                                .read(telemetryServiceProvider)
-                                .revokeDevice(widget.boilerHouseId, d.id);
-                            await _loadDevices();
-                          },
-                        )
-                      : null,
-                ),
+              for (final d in _devices) buildDeviceRow(d),
             ],
           ),
       ],
@@ -902,12 +1815,48 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Widget _buildVisualTab(Color accent, Color onSurface) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final stackSegments = screenWidth < 380 * textScale;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        14,
+        hPad,
+        18 + media.padding.bottom,
+      ),
       children: [
-        const IosSectionHeader('Визуализация технологической схемы'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+          child: Text(
+            'Визуализация технологической схемы'.toUpperCase(),
+            softWrap: true,
+            style: baseBodySmall.copyWith(
+              color: labelInk,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.55,
+              height: 1.25,
+            ),
+          ),
+        ),
         IosGlassCard(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(isNarrow ? 11 : 13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -917,17 +1866,24 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                   'custom_image': 'Свой 3D-рендер (URL)',
                 },
                 selected: _visualMode,
+                columns: stackSegments ? 1 : 2,
+                unselectedTextColor: labelInk,
                 onChanged: (v) {
                   HapticFeedback.selectionClick();
                   setState(() => _visualMode = v);
                 },
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               Text(
                 _visualMode == 'auto_25d'
                     ? 'Встроенный фотореалистичный 3D-разрез котельной автоматически подбирается под реальное число котлов (1, 2, 3 или 4+) и узлов (Н, П, Г, Э).'
                     : 'Укажите URL собственного 3D-рендера котельной — поверх него будут отображаться те же живые пины и поповеры.',
-                style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.68)),
+                softWrap: true,
+                style: baseBody.copyWith(
+                  fontSize: 13.5,
+                  height: 1.4,
+                  color: labelInk,
+                ),
               ),
               if (_visualMode == 'custom_image') ...[
                 const SizedBox(height: 10),
@@ -945,15 +1901,32 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
         ),
         const SizedBox(height: 16),
         SizedBox(
-          height: 46,
+          width: double.infinity,
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: accent,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              backgroundColor: primaryBtnBg,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 48),
+              padding: EdgeInsets.symmetric(
+                horizontal: isNarrow ? 12 : 16,
+                vertical: 12,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              textStyle: baseLabel.copyWith(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+              ),
             ),
             onPressed: _saving || _settings.hasWarning ? null : _saveVisualMode,
             icon: const Icon(Icons.check_rounded),
-            label: const Text('Применить режим схемы', style: TextStyle(fontWeight: FontWeight.w600)),
+            label: const Text(
+              'Применить режим схемы',
+              softWrap: true,
+              textAlign: TextAlign.center,
+            ),
           ),
         ),
       ],
@@ -1057,15 +2030,28 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   (String, Color) _pointStatusMeta(BuildContext ctx, String st) {
+    final isDark = Theme.of(ctx).brightness == Brightness.dark;
     switch (st) {
       case 'verified':
-        return ('Проверен', AppTheme.green(ctx));
+        return (
+          'Проверен',
+          isDark ? const Color(0xFF4ADE80) : const Color(0xFF166534),
+        );
       case 'installed':
-        return ('Смонтирован', AppTheme.accent(ctx));
+        return (
+          'Смонтирован',
+          isDark ? const Color(0xFF60A5FA) : const Color(0xFF0052B4),
+        );
       case 'planned':
-        return ('В плане', AppTheme.orange(ctx));
+        return (
+          'В плане',
+          isDark ? const Color(0xFFFBBF24) : const Color(0xFF9A3412),
+        );
       default:
-        return ('Нет датчика', Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.45));
+        return (
+          'Нет датчика',
+          isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155),
+        );
     }
   }
 
@@ -1088,106 +2074,283 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     final liveReadiness = totalPts > 0
         ? (((installedPts * 0.5) + (verifiedPts * 0.5)) / totalPts) * 100.0
         : (_commissioning?.readinessPct ?? 0.0);
-    final green = AppTheme.green(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final greenInk =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF166534);
+    final accentInk =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF0052B4);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final focusBorder =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+    final dividerInk =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFE2E8F0);
+    final readinessColor = liveReadiness >= 85 ? greenInk : accentInk;
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    Widget sectionHeading(String title) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+        child: Text(
+          title.toUpperCase(),
+          softWrap: true,
+          style: baseBodySmall.copyWith(
+            color: labelInk,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.55,
+            height: 1.25,
+          ),
+        ),
+      );
+    }
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        14,
+        hPad,
+        18 + media.padding.bottom,
+      ),
       children: [
-        const IosSectionHeader('4 этапа дооснащения котельной'),
+        sectionHeading('4 этапа дооснащения котельной'),
         IosGlassCard(
-          padding: const EdgeInsets.all(13),
+          padding: EdgeInsets.all(isNarrow ? 11 : 13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               LayoutBuilder(
                 builder: (ctx, box) {
-                  final compact = box.maxWidth < 460;
-                  Widget stageTile(int num, String code, String title) {
+                  final singleCol = box.maxWidth < 260 * textScale;
+                  final twoByTwo =
+                      !singleCol && box.maxWidth < 460 * textScale;
+
+                  Widget stageTile(
+                    int num,
+                    String code,
+                    String title, {
+                    required bool horizontal,
+                  }) {
                     final active = _commStage == num;
                     final passed = _commStage > num;
-                    final col = passed ? green : (active ? accent : onSurface.withValues(alpha: 0.45));
-                    return Material(
-                      color: active
-                          ? col.withAlpha(isDark ? 44 : 24)
-                          : (passed
-                              ? green.withAlpha(isDark ? 24 : 16)
-                              : (isDark ? Colors.white.withAlpha(10) : Colors.black.withAlpha(7))),
-                      borderRadius: BorderRadius.circular(14),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(14),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _commStage = num);
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                    final col = passed ? greenInk : (active ? accentInk : labelInk);
+                    final tileBg = active
+                        ? accentInk.withAlpha(isDark ? 44 : 22)
+                        : (passed
+                            ? greenInk.withAlpha(isDark ? 30 : 20)
+                            : fieldFill);
+                    final tileBorder = active
+                        ? accentInk.withAlpha(isDark ? 160 : 150)
+                        : (passed
+                            ? greenInk.withAlpha(isDark ? 110 : 95)
+                            : fieldBorder.withAlpha(isDark ? 120 : 110));
+
+                    Widget indicator() {
+                      if (passed) {
+                        return Icon(
+                          Icons.check_circle_rounded,
+                          size: 16,
+                          color: greenInk,
+                        );
+                      }
+                      if (active) {
+                        return Container(
+                          width: 8,
+                          height: 8,
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: active ? col.withAlpha(130) : AppTheme.glassBorder(context),
-                              width: active ? 1.1 : 0.7,
-                            ),
+                            color: accentInk,
+                            shape: BoxShape.circle,
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    code,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w900,
-                                      color: col,
-                                      fontFeatures: const [FontFeature.tabularFigures()],
-                                    ),
+                        );
+                      }
+                      return const SizedBox.shrink();
+                    }
+
+                    return Semantics(
+                      button: true,
+                      selected: active,
+                      child: Material(
+                        color: tileBg,
+                        borderRadius: BorderRadius.circular(14),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _commStage = num);
+                          },
+                          child: Container(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: horizontal ? 11 : 10,
+                              vertical: horizontal ? 9 : 9,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: tileBorder,
+                                width: active ? 1.25 : 0.9,
+                              ),
+                            ),
+                            child: horizontal
+                                ? Row(
+                                    children: [
+                                      Text(
+                                        code,
+                                        style: baseLabel.copyWith(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                          color: col,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          title,
+                                          softWrap: true,
+                                          style: baseBody.copyWith(
+                                            fontSize: 13,
+                                            fontWeight: active
+                                                ? FontWeight.w800
+                                                : FontWeight.w600,
+                                            height: 1.25,
+                                            color: active || passed
+                                                ? titleInk
+                                                : labelInk,
+                                          ),
+                                        ),
+                                      ),
+                                      if (passed || active) ...[
+                                        const SizedBox(width: 8),
+                                        indicator(),
+                                      ],
+                                    ],
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            code,
+                                            style: baseLabel.copyWith(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: col,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                          indicator(),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        title,
+                                        softWrap: true,
+                                        style: baseBody.copyWith(
+                                          fontSize: 12.5,
+                                          fontWeight: active
+                                              ? FontWeight.w800
+                                              : FontWeight.w600,
+                                          height: 1.25,
+                                          color: active || passed
+                                              ? titleInk
+                                              : labelInk,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  if (passed)
-                                    Icon(Icons.check_circle_rounded, size: 14, color: green)
-                                  else if (active)
-                                    Container(
-                                      width: 7,
-                                      height: 7,
-                                      decoration: BoxDecoration(color: col, shape: BoxShape.circle),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-                                  color: active || passed ? onSurface : onSurface.withValues(alpha: 0.65),
-                                ),
-                              ),
-                            ],
                           ),
                         ),
                       ),
                     );
                   }
 
-                  if (compact) {
+                  if (singleCol) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (int i = 0; i < stages.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 6),
+                          stageTile(
+                            stages[i].$1,
+                            stages[i].$2,
+                            stages[i].$3,
+                            horizontal: true,
+                          ),
+                        ],
+                      ],
+                    );
+                  }
+                  if (twoByTwo) {
                     return Column(
                       children: [
                         Row(
                           children: [
-                            Expanded(child: stageTile(stages[0].$1, stages[0].$2, stages[0].$3)),
+                            Expanded(
+                              child: stageTile(
+                                stages[0].$1,
+                                stages[0].$2,
+                                stages[0].$3,
+                                horizontal: false,
+                              ),
+                            ),
                             const SizedBox(width: 8),
-                            Expanded(child: stageTile(stages[1].$1, stages[1].$2, stages[1].$3)),
+                            Expanded(
+                              child: stageTile(
+                                stages[1].$1,
+                                stages[1].$2,
+                                stages[1].$3,
+                                horizontal: false,
+                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 8),
                         Row(
                           children: [
-                            Expanded(child: stageTile(stages[2].$1, stages[2].$2, stages[2].$3)),
+                            Expanded(
+                              child: stageTile(
+                                stages[2].$1,
+                                stages[2].$2,
+                                stages[2].$3,
+                                horizontal: false,
+                              ),
+                            ),
                             const SizedBox(width: 8),
-                            Expanded(child: stageTile(stages[3].$1, stages[3].$2, stages[3].$3)),
+                            Expanded(
+                              child: stageTile(
+                                stages[3].$1,
+                                stages[3].$2,
+                                stages[3].$3,
+                                horizontal: false,
+                              ),
+                            ),
                           ],
                         ),
                       ],
@@ -1197,7 +2360,14 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                     children: [
                       for (int i = 0; i < stages.length; i++) ...[
                         if (i > 0) const SizedBox(width: 8),
-                        Expanded(child: stageTile(stages[i].$1, stages[i].$2, stages[i].$3)),
+                        Expanded(
+                          child: stageTile(
+                            stages[i].$1,
+                            stages[i].$2,
+                            stages[i].$3,
+                            horizontal: false,
+                          ),
+                        ),
                       ],
                     ],
                   );
@@ -1205,74 +2375,162 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               ),
               const SizedBox(height: 12),
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: Text(
                       'Готовность точек (смонт. $installedPts · пров. $verifiedPts из $totalPts)',
-                      style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.7)),
+                      softWrap: true,
+                      style: baseBodySmall.copyWith(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.3,
+                        color: labelInk,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 10),
                   Text(
                     '${TelemetryFormat.numRu(liveReadiness)}%',
-                    style: TextStyle(
-                      fontSize: 13.5,
+                    style: baseLabel.copyWith(
+                      fontSize: 14,
                       fontWeight: FontWeight.w900,
-                      color: liveReadiness >= 85 ? green : accent,
+                      color: readinessColor,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               ClipRRect(
                 borderRadius: BorderRadius.circular(999),
                 child: LinearProgressIndicator(
                   minHeight: 7,
                   value: (liveReadiness / 100.0).clamp(0.0, 1.0),
-                  backgroundColor: isDark
-                      ? Colors.white.withValues(alpha: 0.08)
-                      : Colors.black.withValues(alpha: 0.07),
-                  valueColor: AlwaysStoppedAnimation(liveReadiness >= 85 ? green : accent),
+                  backgroundColor: dividerInk,
+                  valueColor: AlwaysStoppedAnimation(readinessColor),
                 ),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        const IosSectionHeader('Чек-лист точек измерения (тап — сменить статус)'),
+        const SizedBox(height: 14),
+        sectionHeading('Чек-лист точек измерения (тап — сменить статус)'),
         IosGlassCard(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          padding: EdgeInsets.symmetric(
+            horizontal: isNarrow ? 11 : 13,
+            vertical: 4,
+          ),
           child: Column(
             children: [
               for (int i = 0; i < _commPoints.length; i++) ...[
-                if (i > 0) Divider(height: 1, color: onSurface.withValues(alpha: 0.08)),
+                if (i > 0) Divider(height: 1, color: dividerInk),
                 Builder(
                   builder: (ctx) {
                     final pt = _commPoints[i];
                     final (stLabel, stCol) = _pointStatusMeta(ctx, pt.status);
-                    return ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        pt.label,
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: Text(
+                    final subtitleText =
                         pt.sensorModel != null && pt.sensorModel!.isNotEmpty
                             ? '${pt.group} · ${pt.sensorModel}'
-                            : pt.group,
-                        style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.55)),
+                            : pt.group;
+                    final pill = IosStatusPill(
+                      label: stLabel,
+                      color: stCol,
+                      showDot: true,
+                    );
+                    return Semantics(
+                      button: true,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            final next =
+                                List<CommissioningPointModel>.from(_commPoints);
+                            next[i] = pt.copyWith(
+                              status: _nextPointStatus(pt.status),
+                            );
+                            _commPoints = next;
+                          });
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: isNarrow
+                              ? Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      pt.label,
+                                      softWrap: true,
+                                      style: baseBody.copyWith(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        height: 1.3,
+                                        color: titleInk,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          subtitleText,
+                                          softWrap: true,
+                                          style: baseBodySmall.copyWith(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                            height: 1.25,
+                                            color: labelInk,
+                                          ),
+                                        ),
+                                        pill,
+                                      ],
+                                    ),
+                                  ],
+                                )
+                              : Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            pt.label,
+                                            softWrap: true,
+                                            style: baseBody.copyWith(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                              height: 1.3,
+                                              color: titleInk,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            subtitleText,
+                                            softWrap: true,
+                                            style: baseBodySmall.copyWith(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                              height: 1.25,
+                                              color: labelInk,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    pill,
+                                  ],
+                                ),
+                        ),
                       ),
-                      trailing: IosStatusPill(label: stLabel, color: stCol, showDot: true),
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          final next = List<CommissioningPointModel>.from(_commPoints);
-                          next[i] = pt.copyWith(status: _nextPointStatus(pt.status));
-                          _commPoints = next;
-                        });
-                      },
                     );
                   },
                 ),
@@ -1280,26 +2538,77 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
             ],
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+          child: Text(
+            'Спецификация шкафа, датчиков и линии связи',
+            softWrap: true,
+            style: baseBodySmall.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: labelInk,
+            ),
+          ),
+        ),
         TextField(
           controller: _commNotesCtrl,
           maxLines: 3,
+          style: baseBody.copyWith(
+            fontSize: 14,
+            height: 1.35,
+            color: titleInk,
+          ),
           decoration: InputDecoration(
-            labelText: 'Спецификация шкафа, датчиков и линии связи',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            filled: true,
+            fillColor: fieldFill,
+            contentPadding: EdgeInsets.symmetric(
+              horizontal: isNarrow ? 10 : 12,
+              vertical: 10,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: fieldBorder),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: fieldBorder),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: focusBorder, width: 1.5),
+            ),
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         SizedBox(
-          height: 46,
+          width: double.infinity,
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: accent,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              backgroundColor: primaryBtnBg,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 48),
+              padding: EdgeInsets.symmetric(
+                horizontal: isNarrow ? 12 : 16,
+                vertical: 12,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              textStyle: baseLabel.copyWith(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+              ),
             ),
             onPressed: _saving || _settings.hasWarning ? null : _saveCommissioning,
             icon: const Icon(Icons.save_rounded),
-            label: const Text('Сохранить паспорт дооснащения', style: TextStyle(fontWeight: FontWeight.w600)),
+            label: const Text(
+              'Сохранить паспорт дооснащения',
+              softWrap: true,
+              textAlign: TextAlign.center,
+            ),
           ),
         ),
       ],
@@ -1311,11 +2620,39 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       return const Center(child: CircularProgressIndicator.adaptive());
     }
     final dq = _dataQuality;
-    final green = AppTheme.green(context);
-    final orange = AppTheme.orange(context);
-    final red = AppTheme.red(context);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final stackHeader = screenWidth < 380 * textScale;
+    final stackActions = screenWidth < 400 * textScale;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final greenInk =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF166534);
+    final orangeInk =
+        isDark ? const Color(0xFFFBBF24) : const Color(0xFF9A3412);
+    final redInk =
+        isDark ? const Color(0xFFF87171) : const Color(0xFFB91C1C);
+    final accentInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
     final score = dq?.score ?? 0;
-    final scoreColor = score >= 85 ? green : (score >= 65 ? orange : red);
+    final scoreColor = score >= 85 ? greenInk : (score >= 65 ? orangeInk : redInk);
     final gradeLabel = switch (dq?.grade) {
       'excellent' => 'Отлично',
       'good' => 'Хорошо',
@@ -1342,58 +2679,190 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       _ => owenJson,
     };
 
+    Widget sectionHeading(String title) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+        child: Text(
+          title.toUpperCase(),
+          softWrap: true,
+          style: baseBodySmall.copyWith(
+            color: labelInk,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.55,
+            height: 1.25,
+          ),
+        ),
+      );
+    }
+
+    final scoreBox = ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 72, minHeight: 58),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: scoreColor.withValues(alpha: isDark ? 0.14 : 0.12),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: scoreColor.withValues(alpha: isDark ? 0.55 : 0.45),
+            width: 1.4,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          '$score%',
+          style: baseLabel.copyWith(
+            fontSize: 20,
+            fontWeight: FontWeight.w900,
+            height: 1.1,
+            color: scoreColor,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ),
+    );
+
+    final gradePill = IosStatusPill(
+      label: gradeLabel,
+      color: scoreColor,
+      showDot: true,
+    );
+
+    final uptimeText = Text(
+      'Аптайм пакетов: ${TelemetryFormat.numRu(dq?.packetsUptimePct ?? 0)}%',
+      softWrap: true,
+      style: baseBody.copyWith(
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+        height: 1.3,
+        color: titleInk,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
+
+    final samplesText = Text(
+      'Реальных точек за 24 ч: ${dq?.samples24h ?? 0}',
+      softWrap: true,
+      style: baseBodySmall.copyWith(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w500,
+        height: 1.3,
+        color: labelInk,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
+
+    final sendTestBtn = FilledButton.tonalIcon(
+      style: FilledButton.styleFrom(
+        backgroundColor: primaryBtnBg,
+        foregroundColor: Colors.white,
+        minimumSize: Size(stackActions ? double.infinity : 0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          height: 1.25,
+        ),
+      ),
+      onPressed: _sendingTestPacket ? null : _sendTestPacket,
+      icon: _sendingTestPacket
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.send_rounded, size: 15),
+      label: const Text(
+        'Отправить тестовый пакет',
+        softWrap: true,
+        textAlign: TextAlign.center,
+      ),
+    );
+
+    final recalcBtn = OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: accentInk,
+        side: BorderSide(color: fieldBorder, width: 1.1),
+        minimumSize: Size(stackActions ? double.infinity : 0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          height: 1.25,
+        ),
+      ),
+      onPressed: _loadDataQuality,
+      icon: const Icon(Icons.refresh_rounded, size: 15),
+      label: const Text(
+        'Пересчитать',
+        softWrap: true,
+        textAlign: TextAlign.center,
+      ),
+    );
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        14,
+        hPad,
+        18 + media.padding.bottom,
+      ),
       children: [
-        const IosSectionHeader('Индекс достоверности телеметрии (24 ч)'),
+        sectionHeading('Индекс достоверности телеметрии (24 ч)'),
         IosGlassCard(
-          padding: const EdgeInsets.all(14),
+          padding: EdgeInsets.all(isNarrow ? 12 : 14),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 62,
-                    height: 62,
-                    decoration: BoxDecoration(
-                      color: scoreColor.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: scoreColor.withValues(alpha: 0.45), width: 1.4),
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      '$score%',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w900,
-                        color: scoreColor,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+              if (stackHeader) ...[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    scoreBox,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: gradePill,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        IosStatusPill(label: gradeLabel, color: scoreColor, showDot: true),
-                        const SizedBox(height: 5),
-                        Text(
-                          'Аптайм пакетов: ${TelemetryFormat.numRu(dq?.packetsUptimePct ?? 0)}%',
-                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                        ),
-                        Text(
-                          'Реальных точек за 24 ч: ${dq?.samples24h ?? 0}',
-                          style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.65)),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              if (dq != null && dq.samples24h > 0) ...[
+                  ],
+                ),
                 const SizedBox(height: 10),
+                uptimeText,
+                const SizedBox(height: 3),
+                samplesText,
+              ] else
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    scoreBox,
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          gradePill,
+                          const SizedBox(height: 6),
+                          uptimeText,
+                          const SizedBox(height: 2),
+                          samplesText,
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              if (dq != null && dq.samples24h > 0) ...[
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
@@ -1402,58 +2871,54 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                       label: dq.flatlineChannels.isEmpty
                           ? 'Залипаний нет'
                           : 'Залипание: ${dq.flatlineChannels.length} кан.',
-                      color: dq.flatlineChannels.isEmpty ? green : orange,
+                      color: dq.flatlineChannels.isEmpty ? greenInk : orangeInk,
                       showDot: true,
                     ),
                     IosStatusPill(
                       label: dq.flowImbalanceDetected
                           ? 'Невязка расхода'
                           : 'Баланс расхода OK',
-                      color: dq.flowImbalanceDetected ? orange : green,
+                      color: dq.flowImbalanceDetected ? orangeInk : greenInk,
                       showDot: true,
                     ),
                     IosStatusPill(
                       label: dq.efficiencyAnomalyDetected
                           ? 'Аномалия КПД'
                           : 'Теплобаланс OK',
-                      color: dq.efficiencyAnomalyDetected ? red : green,
+                      color: dq.efficiencyAnomalyDetected ? redInk : greenInk,
                       showDot: true,
                     ),
                   ],
                 ),
               ],
               const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed: _sendingTestPacket ? null : _sendTestPacket,
-                    icon: _sendingTestPacket
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send_rounded, size: 15),
-                    label: const Text('Отправить тестовый пакет', style: TextStyle(fontSize: 12)),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _loadDataQuality,
-                    icon: const Icon(Icons.refresh_rounded, size: 15),
-                    label: const Text('Пересчитать', style: TextStyle(fontSize: 12)),
-                  ),
-                ],
-              ),
+              if (stackActions)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(width: double.infinity, child: sendTestBtn),
+                    const SizedBox(height: 8),
+                    SizedBox(width: double.infinity, child: recalcBtn),
+                  ],
+                )
+              else
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    sendTestBtn,
+                    recalcBtn,
+                  ],
+                ),
             ],
           ),
         ),
         if (dq != null && dq.issues.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          const IosSectionHeader('Выявленные замечания по датчикам'),
+          const SizedBox(height: 14),
+          sectionHeading('Выявленные замечания по датчикам'),
           for (final iss in dq.issues) ...[
             IosGlassCard(
-              padding: const EdgeInsets.all(12),
+              padding: EdgeInsets.all(isNarrow ? 12 : 13),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1461,9 +2926,10 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                     icon: iss.severity == 'critical'
                         ? Icons.error_outline_rounded
                         : Icons.warning_amber_rounded,
-                    color: iss.severity == 'critical' ? red : orange,
-                    size: 28,
-                    iconSize: 15,
+                    color: iss.severity == 'critical' ? redInk : orangeInk,
+                    size: 30,
+                    iconSize: 17,
+                    soft: true,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -1472,16 +2938,26 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                       children: [
                         Text(
                           iss.message,
-                          style: TextStyle(
-                            fontSize: 12.5,
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w700,
-                            color: iss.severity == 'critical' ? red : orange,
+                            height: 1.3,
+                            color: iss.severity == 'critical'
+                                ? redInk
+                                : orangeInk,
                           ),
                         ),
-                        const SizedBox(height: 3),
+                        const SizedBox(height: 4),
                         Text(
                           iss.recommendation,
-                          style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.7)),
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.35,
+                            color: labelInk,
+                          ),
                         ),
                       ],
                     ),
@@ -1492,19 +2968,19 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
             const SizedBox(height: 8),
           ],
         ] else if (dq != null && dq.samples24h > 0) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           IosGlassCard(
             child: IosEmptyState(
               icon: Icons.verified_rounded,
-              iconColor: green,
+              iconColor: greenInk,
               title: 'Замечаний по датчикам нет',
               subtitle: 'Все каналы телеметрии в физических пределах, залипаний и невязок не выявлено.',
             ),
           ),
         ],
         if (owenJson.isNotEmpty || peJson.isNotEmpty || lersJson.isNotEmpty || curlCmd.isNotEmpty || pyCmd.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          const IosSectionHeader('Шаблоны интеграции ОВЕН и ЛЭРС'),
+          const SizedBox(height: 14),
+          sectionHeading('Шаблоны интеграции ОВЕН и ЛЭРС'),
           IosGlassCard(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -1519,6 +2995,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                     'python': 'Python',
                   },
                   selected: _gatewayPreviewTab,
+                  unselectedTextColor: labelInk,
                   onChanged: (v) {
                     HapticFeedback.selectionClick();
                     setState(() => _gatewayPreviewTab = v);

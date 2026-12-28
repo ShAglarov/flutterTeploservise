@@ -442,16 +442,35 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final scrollableTabs = width < 520 * textScale;
+
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final tabActiveInk = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+    final tabIdleInk = dark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 12, 10, 4),
           child: Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Text(
                   'Мастер обмена ПУ с ГИС ЖКХ',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                    color: titleInk,
+                  ),
                 ),
               ),
               const MeterHelpButton(
@@ -467,6 +486,22 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
         ),
         TabBar(
           controller: _tabController,
+          isScrollable: scrollableTabs,
+          tabAlignment: scrollableTabs ? TabAlignment.start : TabAlignment.fill,
+          labelColor: tabActiveInk,
+          unselectedLabelColor: tabIdleInk,
+          indicatorColor: tabActiveInk,
+          labelStyle: theme.textTheme.labelLarge?.copyWith(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w700,
+          ),
+          unselectedLabelStyle: theme.textTheme.labelLarge?.copyWith(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+          ),
+          labelPadding: scrollableTabs
+              ? const EdgeInsets.symmetric(horizontal: 14)
+              : null,
           tabs: const [
             Tab(
               key: Key('gis_wizard_tab_export'),
@@ -499,11 +534,195 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
   // ─────────────────────────── Вкладка 1: Выгрузка ───────────────────────────
 
   Widget _buildExportTab() {
-    final cs = Theme.of(context).colorScheme;
-    final green = AppTheme.green(context);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final compactModeSelector = width < 480 * textScale;
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final report = _validationReport;
+
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final hintInk = dark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final noteBg = dark ? const Color(0xFF1D273B) : const Color(0xFFF4F7FB);
+    final noteBorder = dark
+        ? Colors.white.withAlpha(28)
+        : const Color(0xFFE2E8F0);
+    final segSelectedBg = dark
+        ? const Color(0xFF1D4ED8)
+        : const Color(0xFF005FCC);
+    final segIdleBg = dark ? const Color(0xFF1E2638) : Colors.white;
+    final segIdleFg = dark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B);
+    final segBorder = dark
+        ? Colors.white.withAlpha(42)
+        : const Color(0xFFCBD5E1);
+    final actionAccent = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+
+    const modeItems = <(String, String)>[
+      ('info', 'Сведения о ПУ'),
+      ('readings_ipu', 'Показания ИПУ'),
+      ('readings_odpu', 'Показания ОДПУ'),
+    ];
+
+    Widget buildExportHint(
+      String text, {
+      EdgeInsetsGeometry padding = const EdgeInsets.only(top: 8),
+      bool framed = false,
+    }) {
+      final textWidget = Text(
+        text,
+        softWrap: true,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          fontSize: 13,
+          height: 1.42,
+          color: hintInk,
+        ),
+      );
+      if (!framed) {
+        return Padding(padding: padding, child: textWidget);
+      }
+      return Padding(
+        padding: padding,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+          decoration: BoxDecoration(
+            color: noteBg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: noteBorder),
+          ),
+          child: textWidget,
+        ),
+      );
+    }
+
+    Widget buildStatusBadge(
+      String label, {
+      required Color fg,
+      required Color bg,
+      required Color border,
+    }) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: border),
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.labelMedium?.copyWith(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          height: 1.2,
+          color: fg,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+
+    Widget buildModeSelector() {
+      if (!compactModeSelector) {
+        return SegmentedButton<String>(
+          key: const Key('gis_wizard_mode_selector'),
+          style: SegmentedButton.styleFrom(
+            selectedBackgroundColor: segSelectedBg,
+            selectedForegroundColor: Colors.white,
+            backgroundColor: segIdleBg,
+            foregroundColor: segIdleFg,
+            side: BorderSide(color: segBorder),
+            textStyle: theme.textTheme.labelLarge?.copyWith(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          segments: [
+            for (final (value, label) in modeItems)
+              ButtonSegment(value: value, label: Text(label)),
+          ],
+          selected: {_exportMode},
+          onSelectionChanged: (s) {
+            setState(() => _exportMode = s.first);
+            _runValidate();
+          },
+        );
+      }
+      return Container(
+        key: const Key('gis_wizard_mode_selector'),
+        decoration: BoxDecoration(
+          color: segIdleBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: segBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (int i = 0; i < modeItems.length; i++) ...[
+              if (i > 0) Divider(height: 1, color: segBorder),
+              Builder(
+                builder: (context) {
+                  final (value, label) = modeItems[i];
+                  final selected = _exportMode == value;
+                  return Semantics(
+                    button: true,
+                    selected: selected,
+                    inMutuallyExclusiveGroup: true,
+                    child: Material(
+                      color: selected ? segSelectedBg : Colors.transparent,
+                      child: InkWell(
+                        onTap: () {
+                          if (_exportMode == value) return;
+                          setState(() => _exportMode = value);
+                          _runValidate();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 11,
+                          ),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 20,
+                                child: selected
+                                    ? const Icon(
+                                        Icons.check_rounded,
+                                        size: 18,
+                                        color: Colors.white,
+                                      )
+                                    : null,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  label,
+                                  style: theme.textTheme.labelLarge?.copyWith(
+                                    fontSize: 14,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    height: 1.25,
+                                    color: selected ? Colors.white : segIdleFg,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ],
+        ),
+      );
+    }
 
     // Группировка проблем по коду
     final grouped = <String, List<MeterValidationIssue>>{};
@@ -516,20 +735,8 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
-        SegmentedButton<String>(
-          key: const Key('gis_wizard_mode_selector'),
-          segments: const [
-            ButtonSegment(value: 'info', label: Text('Сведения о ПУ')),
-            ButtonSegment(value: 'readings_ipu', label: Text('Показания ИПУ')),
-            ButtonSegment(value: 'readings_odpu', label: Text('Показания ОДПУ')),
-          ],
-          selected: {_exportMode},
-          onSelectionChanged: (s) {
-            setState(() => _exportMode = s.first);
-            _runValidate();
-          },
-        ),
-        MeterFieldHint(
+        buildModeSelector(),
+        buildExportHint(
           switch (_exportMode) {
             'info' =>
               '«Сведения о ПУ» — выгрузка паспортов новых и изменённых счётчиков. После загрузки на портал обязательно верните файл-результат во вкладку «Загрузка из ГИС».',
@@ -598,7 +805,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
               ),
             ],
           ),
-          const MeterFieldHint(
+          buildExportHint(
             'Выберите месяц сдачи. Фильтр «Только невыгруженные» выгрузит новые показания и строки с ошибками ГИС, без повтора уже принятых',
           ),
           const SizedBox(height: 10),
@@ -644,11 +851,30 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
             ),
           Wrap(
             spacing: 6,
-            runSpacing: 4,
+            runSpacing: 6,
             children: [
               FilterChip(
-                label: const Text('Все дома'),
+                label: Text(
+                  'Все дома',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontSize: 13,
+                    fontWeight: _selectedLocationIds.isEmpty
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: _selectedLocationIds.isEmpty
+                        ? Colors.white
+                        : segIdleFg,
+                  ),
+                ),
                 selected: _selectedLocationIds.isEmpty,
+                selectedColor: segSelectedBg,
+                checkmarkColor: Colors.white,
+                backgroundColor: segIdleBg,
+                side: BorderSide(
+                  color: _selectedLocationIds.isEmpty
+                      ? segSelectedBg
+                      : segBorder,
+                ),
                 onSelected: (_) {
                   setState(() => _selectedLocationIds.clear());
                   _runValidate();
@@ -656,23 +882,53 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
               ),
               for (final loc in _locations)
                 if (_locations.length <= 12 || _selectedLocationIds.contains(loc['id']))
-                  FilterChip(
-                    label: Text(
-                      loc['name']?.toString() ?? 'Дом #${loc['id']}',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    selected: _selectedLocationIds
-                        .contains((loc['id'] as num).toInt()),
-                    onSelected: (v) {
+                  Builder(
+                    builder: (context) {
                       final id = (loc['id'] as num).toInt();
-                      setState(() {
-                        if (v) {
-                          _selectedLocationIds.add(id);
-                        } else {
-                          _selectedLocationIds.remove(id);
-                        }
-                      });
-                      _runValidate();
+                      final selected = _selectedLocationIds.contains(id);
+                      final labelStyle = theme.textTheme.labelMedium?.copyWith(
+                        fontSize: 13,
+                        height: 1.3,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: selected ? Colors.white : segIdleFg,
+                      );
+                      return FilterChip(
+                        label: DefaultTextStyle(
+                          style: labelStyle ?? const TextStyle(),
+                          softWrap: true,
+                          child: Text(
+                            loc['name']?.toString() ?? 'Дом #${loc['id']}',
+                            softWrap: true,
+                            style: labelStyle,
+                          ),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 6,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        selected: selected,
+                        selectedColor: segSelectedBg,
+                        checkmarkColor: Colors.white,
+                        backgroundColor: segIdleBg,
+                        side: BorderSide(
+                          color: selected ? segSelectedBg : segBorder,
+                        ),
+                        onSelected: (v) {
+                          setState(() {
+                            if (v) {
+                              _selectedLocationIds.add(id);
+                            } else {
+                              _selectedLocationIds.remove(id);
+                            }
+                          });
+                          _runValidate();
+                        },
+                      );
                     },
                   ),
             ],
@@ -724,18 +980,23 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
               children: [
                 Row(
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         'Предпроверка перед выгрузкой',
-                        style: TextStyle(
-                          fontSize: 14.5,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontSize: 15,
                           fontWeight: FontWeight.w700,
+                          color: titleInk,
                         ),
                       ),
                     ),
                     IconButton(
                       tooltip: 'Перепроверить готовность счётчиков',
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      icon: Icon(
+                        Icons.refresh_rounded,
+                        size: 20,
+                        color: hintInk,
+                      ),
                       onPressed: _runValidate,
                     ),
                   ],
@@ -745,21 +1006,77 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    IosStatusPill(
-                      label: 'Проверено: ${report.totalChecked}',
-                      color: AppTheme.accent(context),
+                    buildStatusBadge(
+                      'Проверено: ${report.totalChecked}',
+                      fg: dark
+                          ? const Color(0xFF93C5FD)
+                          : const Color(0xFF004B9A),
+                      bg: dark
+                          ? const Color(0xFF1B2D4B)
+                          : const Color(0xFFE6F0FF),
+                      border: dark
+                          ? const Color(0xFF60A5FA).withAlpha(115)
+                          : const Color(0xFF93C5FD),
                     ),
-                    IosStatusPill(
-                      label: 'Готовы: ${report.readyCount}',
-                      color: green,
+                    buildStatusBadge(
+                      'Готовы: ${report.readyCount}',
+                      fg: dark
+                          ? const Color(0xFF6EE7B7)
+                          : const Color(0xFF0B6B46),
+                      bg: dark
+                          ? const Color(0xFF103527)
+                          : const Color(0xFFDCFCE7),
+                      border: dark
+                          ? const Color(0xFF34D399).withAlpha(120)
+                          : const Color(0xFF86EFAC),
                     ),
-                    IosStatusPill(
-                      label: 'Ошибок: ${report.errorCount}',
-                      color: report.errorCount > 0 ? red : Colors.blueGrey,
+                    buildStatusBadge(
+                      'Ошибок: ${report.errorCount}',
+                      fg: report.errorCount > 0
+                          ? (dark
+                                ? const Color(0xFFFECACA)
+                                : const Color(0xFF991B1B))
+                          : (dark
+                                ? const Color(0xFFCBD5E1)
+                                : const Color(0xFF334155)),
+                      bg: report.errorCount > 0
+                          ? (dark
+                                ? const Color(0xFF3B1A1F)
+                                : const Color(0xFFFEF2F2))
+                          : (dark
+                                ? const Color(0xFF232D42)
+                                : const Color(0xFFEEF2F6)),
+                      border: report.errorCount > 0
+                          ? (dark
+                                ? const Color(0xFFF87171).withAlpha(140)
+                                : const Color(0xFFFCA5A5))
+                          : (dark
+                                ? Colors.white.withAlpha(38)
+                                : const Color(0xFFCBD5E1)),
                     ),
-                    IosStatusPill(
-                      label: 'Предупреждений: ${report.warningCount}',
-                      color: report.warningCount > 0 ? orange : Colors.blueGrey,
+                    buildStatusBadge(
+                      'Предупреждений: ${report.warningCount}',
+                      fg: report.warningCount > 0
+                          ? (dark
+                                ? const Color(0xFFFDE68A)
+                                : const Color(0xFF9A3412))
+                          : (dark
+                                ? const Color(0xFFCBD5E1)
+                                : const Color(0xFF334155)),
+                      bg: report.warningCount > 0
+                          ? (dark
+                                ? const Color(0xFF332414)
+                                : const Color(0xFFFFF7ED))
+                          : (dark
+                                ? const Color(0xFF232D42)
+                                : const Color(0xFFEEF2F6)),
+                      border: report.warningCount > 0
+                          ? (dark
+                                ? const Color(0xFFF59E0B).withAlpha(135)
+                                : const Color(0xFFFDBA74))
+                          : (dark
+                                ? Colors.white.withAlpha(38)
+                                : const Color(0xFFCBD5E1)),
                     ),
                   ],
                 ),
@@ -770,6 +1087,14 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                   children: [
                     FilledButton.icon(
                       key: const Key('gis_wizard_export_valid_btn'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: segSelectedBg,
+                        foregroundColor: Colors.white,
+                        textStyle: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                       onPressed: (!_exporting && report.readyCount > 0)
                           ? () => _runExport(onlyValid: true)
                           : null,
@@ -787,6 +1112,18 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                     ),
                     OutlinedButton.icon(
                       key: const Key('gis_wizard_export_all_btn'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: actionAccent,
+                        side: BorderSide(
+                          color: (!_exporting && report.totalChecked > 0)
+                              ? actionAccent.withAlpha(dark ? 130 : 120)
+                              : segBorder,
+                        ),
+                        textStyle: theme.textTheme.labelLarge?.copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                       onPressed: (!_exporting && report.totalChecked > 0)
                           ? () => _runExport(onlyValid: false)
                           : null,
@@ -795,9 +1132,10 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                     ),
                   ],
                 ),
-                const MeterActionHint(
+                buildExportHint(
                   'Рекомендуется «Скачать валидные» — в файл попадут только 100% готовые строки (кнопка обновления перепроверит список после правок). НЕ открывайте и НЕ пересохраняйте скачанный .xlsx в Excel перед загрузкой в ГИС ЖКХ!',
-                  padding: EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.only(top: 12),
+                  framed: true,
                 ),
               ],
             ),
@@ -871,29 +1209,209 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
   // ─────────────────────────── Вкладка 2: Загрузка из ГИС ───────────────────────────
 
   Widget _buildImportTab() {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final compactImport = width < 460 * textScale;
+    final stackImportActions = width < 380 && textScale > 1.1;
     final green = AppTheme.green(context);
     final red = AppTheme.red(context);
     final orange = AppTheme.orange(context);
     final report = _importReport;
 
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final hintInk = dark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final fieldFill = dark ? const Color(0xFF1E2638) : const Color(0xFFF8FAFC);
+    final fieldBorder = dark
+        ? Colors.white.withAlpha(42)
+        : const Color(0xFFCBD5E1);
+    final guideBg = dark ? const Color(0xFF1B2D4B) : const Color(0xFFEFF6FF);
+    final guideBorder = dark
+        ? const Color(0xFF60A5FA).withAlpha(110)
+        : const Color(0xFFBFDBFE);
+    final noteBg = dark ? const Color(0xFF1D273B) : const Color(0xFFF4F7FB);
+    final noteBorder = dark
+        ? Colors.white.withAlpha(28)
+        : const Color(0xFFE2E8F0);
+    final actionAccent = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+    final primaryBtnBg = dark
+        ? const Color(0xFF1D4ED8)
+        : const Color(0xFF005FCC);
+    final pickBtnBg = dark ? const Color(0xFF1B2B44) : const Color(0xFFF0F6FF);
+    final actionsEnabled = !_importing && _pickedFile != null;
+
+    final pickFileBtn = OutlinedButton(
+      key: const Key('gis_wizard_pick_file_btn'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: actionAccent,
+        backgroundColor: _importing ? null : pickBtnBg,
+        side: BorderSide(
+          color: _importing
+              ? fieldBorder
+              : actionAccent.withAlpha(dark ? 155 : 130),
+        ),
+        minimumSize: Size(compactImport ? double.infinity : 0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+        textStyle: theme.textTheme.labelLarge?.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      onPressed: _importing ? null : _pickImportFile,
+      child: const Text('Выбрать'),
+    );
+
+    final dryRunBtn = OutlinedButton.icon(
+      key: const Key('gis_wizard_import_dry_btn'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: actionAccent,
+        side: BorderSide(
+          color: actionsEnabled
+              ? actionAccent.withAlpha(dark ? 140 : 125)
+              : fieldBorder,
+        ),
+        minimumSize: const Size(double.infinity, 46),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: theme.textTheme.labelLarge?.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      onPressed: actionsEnabled ? () => _runImport(dryRun: true) : null,
+      icon: const Icon(Icons.preview_rounded, size: 17),
+      label: const Text('Проверить'),
+    );
+
+    final applyBtn = FilledButton.icon(
+      key: const Key('gis_wizard_import_apply_btn'),
+      style: FilledButton.styleFrom(
+        backgroundColor: primaryBtnBg,
+        foregroundColor: Colors.white,
+        minimumSize: const Size(double.infinity, 46),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: theme.textTheme.labelLarge?.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      onPressed: actionsEnabled ? () => _runImport(dryRun: false) : null,
+      icon: _importing
+          ? const SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.check_rounded, size: 17),
+      label: const Text('Применить'),
+    );
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
+        Text(
+          'Тип файла из ГИС ЖКХ',
+          style: theme.textTheme.labelLarge?.copyWith(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            height: 1.25,
+            color: titleInk,
+          ),
+        ),
+        const SizedBox(height: 6),
         DropdownButtonFormField<String>(
           key: const Key('gis_wizard_import_kind_dropdown'),
           isExpanded: true,
+          isDense: false,
+          itemHeight: null,
           initialValue: _importKind,
-          decoration: const InputDecoration(
-            labelText: 'Тип файла из ГИС ЖКХ',
-            border: OutlineInputBorder(),
-            isDense: true,
+          iconEnabledColor: hintInk,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            height: 1.32,
+            color: titleInk,
           ),
+          decoration: InputDecoration(
+            filled: true,
+            fillColor: fieldFill,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: fieldBorder),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: fieldBorder),
+            ),
+          ),
+          selectedItemBuilder: (context) => [
+            for (final item in _importKinds)
+              item.kind == _importKind
+                  ? Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          item.title,
+                          softWrap: true,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            height: 1.32,
+                            color: titleInk,
+                          ),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+          ],
           items: [
             for (final item in _importKinds)
               DropdownMenuItem(
                 value: item.kind,
-                child: Text(item.title, overflow: TextOverflow.ellipsis),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item.title,
+                          softWrap: true,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 14,
+                            fontWeight: item.kind == _importKind
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            height: 1.35,
+                            color: titleInk,
+                          ),
+                        ),
+                      ),
+                      if (item.kind == _importKind) ...[
+                        const SizedBox(width: 8),
+                        Icon(
+                          Icons.check_rounded,
+                          size: 18,
+                          color: actionAccent,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
           ],
           onChanged: (v) {
@@ -906,18 +1424,17 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
             }
           },
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         Builder(
           builder: (ctx) {
             final meta = _importKinds.firstWhere((e) => e.kind == _importKind);
-            final accent = AppTheme.accent(ctx);
             return Container(
               key: const Key('gis_wizard_import_guide_card'),
-              padding: const EdgeInsets.all(11),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: accent.withAlpha(18),
+                color: guideBg,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: accent.withAlpha(75)),
+                border: Border.all(color: guideBorder),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -925,30 +1442,37 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.info_outline_rounded, size: 17, color: accent),
-                      const SizedBox(width: 7),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(
+                          Icons.info_outline_rounded,
+                          size: 18,
+                          color: actionAccent,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'Где скачать: ${meta.whereToGet}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.35,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 13,
+                            height: 1.4,
                             fontWeight: FontWeight.w600,
-                            color: cs.onSurface.withAlpha(225),
+                            color: titleInk,
                           ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 6),
                   Padding(
-                    padding: const EdgeInsets.only(left: 24),
+                    padding: const EdgeInsets.only(left: 26),
                     child: Text(
                       'Что обновит: ${meta.hint}',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.32,
-                        color: cs.onSurface.withAlpha(170),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontSize: 13,
+                        height: 1.4,
+                        color: hintInk,
                       ),
                     ),
                   ),
@@ -963,95 +1487,182 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
             onChanged: (v) => setState(() => _fillEmptyOnly = v),
             dense: true,
             contentPadding: EdgeInsets.zero,
-            title: const Text(
+            title: Text(
               'Заполнять только пустые уникальные номера',
-              style: TextStyle(fontSize: 13),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: titleInk,
+              ),
             ),
-            subtitle: const Text(
+            subtitle: Text(
               'Оставьте включённым, чтобы не перезаписать уже проверенные номера домов и квартир',
-              style: TextStyle(fontSize: 11.5),
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 12.5,
+                height: 1.38,
+                color: hintInk,
+              ),
             ),
           ),
         const SizedBox(height: 12),
 
         IosGlassCard(
           padding: const EdgeInsets.all(14),
-          child: Row(
-            children: [
-              const Icon(Icons.upload_file_rounded, size: 28),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          child: compactImport
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      _pickedFile?.name ?? 'Файл не выбран (.xlsx или .zip)',
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Icon(
+                            Icons.upload_file_rounded,
+                            size: 24,
+                            color: actionAccent,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _pickedFile?.name ??
+                                    'Файл не выбран (.xlsx или .zip)',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.3,
+                                  color: titleInk,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Поддерживаются .xlsx и архивы .zip прямо с портала ГИС ЖКХ',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 13,
+                                  height: 1.38,
+                                  color: hintInk,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    pickFileBtn,
+                  ],
+                )
+              : Row(
+                  children: [
+                    Icon(
+                      Icons.upload_file_rounded,
+                      size: 28,
+                      color: actionAccent,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _pickedFile?.name ??
+                                'Файл не выбран (.xlsx или .zip)',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              height: 1.3,
+                              color: titleInk,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            'Поддерживаются .xlsx и архивы .zip прямо с портала ГИС ЖКХ',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 13,
+                              height: 1.38,
+                              color: hintInk,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 2),
-                      Text(
-                        'Поддерживаются .xlsx и архивы .zip прямо с портала ГИС ЖКХ',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: cs.onSurface.withAlpha(140),
-                        ),
-                      ),
-                    ],
-                  ),
+                    const SizedBox(width: 12),
+                    pickFileBtn,
+                  ],
                 ),
-                OutlinedButton(
-                  key: const Key('gis_wizard_pick_file_btn'),
-                  onPressed: _importing ? null : _pickImportFile,
-                  child: const Text('Выбрать'),
-                ),
-              ],
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(2, 8, 2, 0),
+          child: Text(
+            'Нажмите «Выбрать» и укажите скачанный с dom.gosuslugi.ru файл — колонки распознаются автоматически по заголовкам',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontSize: 13,
+              height: 1.4,
+              color: hintInk,
             ),
           ),
-          const MeterActionHint(
-            'Нажмите «Выбрать» и укажите скачанный с dom.gosuslugi.ru файл — колонки распознаются автоматически по заголовкам',
-          ),
-          const SizedBox(height: 12),
+        ),
+        const SizedBox(height: 14),
 
+        if (stackImportActions) ...[
+          dryRunBtn,
+          const SizedBox(height: 8),
+          applyBtn,
+        ] else
           Row(
             children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  key: const Key('gis_wizard_import_dry_btn'),
-                  onPressed: (_importing || _pickedFile == null)
-                      ? null
-                      : () => _runImport(dryRun: true),
-                  icon: const Icon(Icons.preview_rounded, size: 17),
-                  label: const Text('Проверить'),
-                ),
-              ),
+              Expanded(child: dryRunBtn),
               const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.icon(
-                  key: const Key('gis_wizard_import_apply_btn'),
-                  onPressed: (_importing || _pickedFile == null)
-                      ? null
-                      : () => _runImport(dryRun: false),
-                  icon: _importing
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.check_rounded, size: 17),
-                  label: const Text('Применить'),
-                ),
-              ),
+              Expanded(child: applyBtn),
             ],
           ),
-          const MeterActionHint(
-            '«Проверить» — безопасный предпросмотр без записи в базу; «Применить» — сохранить проверенные данные из файла в программу',
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: noteBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: noteBorder),
+            ),
+            child: Text.rich(
+              TextSpan(
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontSize: 13,
+                  height: 1.42,
+                  color: hintInk,
+                ),
+                children: [
+                  TextSpan(
+                    text: '«Проверить»',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: titleInk,
+                    ),
+                  ),
+                  const TextSpan(
+                    text: ' — безопасный предпросмотр без записи в базу; ',
+                  ),
+                  TextSpan(
+                    text: '«Применить»',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: titleInk,
+                    ),
+                  ),
+                  const TextSpan(
+                    text: ' — сохранить проверенные данные из файла в программу',
+                  ),
+                ],
+              ),
+            ),
           ),
+        ),
 
         if (_importError != null) ...[
           const SizedBox(height: 10),
@@ -1142,6 +1753,17 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
 
   // ─────────────────────────── Вкладка 3: История и действия ───────────────────────────
 
+  static const Map<String, String> _batchKindLabels = {
+    'export_info': 'Выгрузка: Сведения о ПУ',
+    'export_readings_ipu': 'Выгрузка: Показания ИПУ',
+    'export_readings_odpu': 'Выгрузка: Показания ОДПУ',
+    'import_info_result': 'Загрузка: Результат импорта «Сведения о ПУ»',
+    'import_readings_result': 'Загрузка: Результат импорта показаний ИПУ/ОДПУ',
+    'import_export_meters': 'Загрузка: Экспорт сведений о ПУ (6 листов)',
+    'import_export_readings': 'Загрузка: Экспорт показаний ПУ (Госуслуги/ГИС)',
+    'import_housing_objects': 'Загрузка: Экспорт объектов ЖФ / ЕЛС',
+  };
+
   Widget _buildHistoryTab() {
     if (_loadingHistory) {
       return const Center(child: CircularProgressIndicator());
@@ -1159,8 +1781,61 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
       );
     }
 
-    final orange = AppTheme.orange(context);
-    final red = AppTheme.red(context);
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final width = MediaQuery.sizeOf(context).width;
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final compactHistory = width < 460 * textScale;
+
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final bodyInk = dark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final hintInk = dark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final noteBg = dark ? const Color(0xFF1D273B) : const Color(0xFFF4F7FB);
+    final noteBorder = dark
+        ? Colors.white.withAlpha(28)
+        : const Color(0xFFE2E8F0);
+    final neutralPillBg = dark
+        ? const Color(0xFF232D42)
+        : const Color(0xFFEEF2F6);
+    final neutralPillBorder = dark
+        ? Colors.white.withAlpha(38)
+        : const Color(0xFFCBD5E1);
+    final actionAccent = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+    final blankBtnBg = dark
+        ? const Color(0xFF1B2B44)
+        : const Color(0xFFF0F6FF);
+    final warnIconInk = dark
+        ? const Color(0xFFFDBA74)
+        : const Color(0xFF9A3412);
+    final errIconInk = dark
+        ? const Color(0xFFFCA5A5)
+        : const Color(0xFF991B1B);
+
+    Widget buildHistoryPill(
+      String label, {
+      required Color fg,
+      required Color bg,
+      required Color border,
+    }) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: border),
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.labelSmall?.copyWith(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          height: 1.2,
+          color: fg,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
 
     return RefreshIndicator(
       onRefresh: _loadHistory,
@@ -1170,16 +1845,42 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
           // ── Очередь ручных действий ──
           Text(
             'Очередь ручных действий в ЛК ГИС (${_manualActions.length})',
-            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              height: 1.28,
+              color: titleInk,
+            ),
           ),
-          const MeterFieldHint(
-            'ГИС ЖКХ не умеет архивировать приборы через Excel. По каждой записи ниже: 1) найдите номер ПУ на dom.gosuslugi.ru → «Реестр приборов учета»; 2) нажмите «Архивировать» вручную; 3) загрузите свежий «Экспорт сведений о ПУ» — задача закроется сама.',
-            padding: EdgeInsets.only(top: 4, bottom: 8),
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: noteBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: noteBorder),
+            ),
+            child: Text(
+              'ГИС ЖКХ не умеет архивировать приборы через Excel. По каждой записи ниже: 1) найдите номер ПУ на dom.gosuslugi.ru → «Реестр приборов учета»; 2) нажмите «Архивировать» вручную; 3) загрузите свежий «Экспорт сведений о ПУ» — задача закроется сама.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontSize: 13,
+                height: 1.42,
+                color: hintInk,
+              ),
+            ),
           ),
+          const SizedBox(height: 10),
           if (_manualActions.isEmpty)
-            const IosGlassCard(
-              padding: EdgeInsets.all(12),
-              child: Text('Ручных действий в портале ГИС ЖКХ не требуется.'),
+            IosGlassCard(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                'Ручных действий в портале ГИС ЖКХ не требуется.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontSize: 13.5,
+                  color: hintInk,
+                ),
+              ),
             )
           else
             for (final act in _manualActions)
@@ -1196,30 +1897,49 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(
-                            act.actionKind == 'fix_gis_error'
-                                ? Icons.error_outline_rounded
-                                : Icons.archive_outlined,
-                            size: 18,
-                            color: act.actionKind == 'fix_gis_error' ? red : orange,
+                          Padding(
+                            padding: const EdgeInsets.only(top: 1),
+                            child: Icon(
+                              act.actionKind == 'fix_gis_error'
+                                  ? Icons.error_outline_rounded
+                                  : Icons.archive_outlined,
+                              size: 18,
+                              color: act.actionKind == 'fix_gis_error'
+                                  ? errIconInk
+                                  : warnIconInk,
+                            ),
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'ПУ № ${act.serialNumber}'
                               '${act.gisMeterNumber != null ? ' · ГИС ${act.gisMeterNumber}' : ''}',
-                              style: const TextStyle(
-                                fontSize: 13.5,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontSize: 14,
                                 fontWeight: FontWeight.w700,
+                                height: 1.28,
+                                color: titleInk,
                               ),
                             ),
                           ),
-                          const Icon(Icons.chevron_right_rounded, size: 18),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: hintInk,
+                          ),
                         ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(act.instruction, style: const TextStyle(fontSize: 12)),
+                      const SizedBox(height: 5),
+                      Text(
+                        act.instruction,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 13,
+                          height: 1.38,
+                          color: hintInk,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1228,44 +1948,99 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
           // ── Эталонные шаблоны ──
           if (_templates.isNotEmpty) ...[
             const SizedBox(height: 16),
-            const Text(
+            Text(
               'Эталонные шаблоны ГИС ЖКХ',
-              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                height: 1.28,
+                color: titleInk,
+              ),
             ),
             const SizedBox(height: 8),
             for (final tpl in _templates)
               Padding(
-                padding: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.only(bottom: 8),
                 child: IosGlassCard(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              tpl.title,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              '${tpl.type ?? '—'} · версия ${tpl.version ?? '—'}',
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                          ],
+                  padding: const EdgeInsets.all(12),
+                  child: Builder(
+                    builder: (context) {
+                      final blankBtn = OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: actionAccent,
+                          backgroundColor: tpl.available ? blankBtnBg : null,
+                          side: BorderSide(
+                            color: tpl.available
+                                ? actionAccent.withAlpha(dark ? 150 : 125)
+                                : neutralPillBorder,
+                          ),
+                          minimumSize: Size(
+                            compactHistory ? double.infinity : 0,
+                            40,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          textStyle: theme.textTheme.labelLarge?.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                      TextButton.icon(
-                        onPressed:
-                            tpl.available ? () => _downloadBlank(tpl.kind) : null,
+                        onPressed: tpl.available
+                            ? () => _downloadBlank(tpl.kind)
+                            : null,
                         icon: const Icon(Icons.download_outlined, size: 16),
                         label: const Text('Бланк'),
-                      ),
-                    ],
+                      );
+                      final infoCol = Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            tpl.title,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              height: 1.3,
+                              color: titleInk,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${tpl.type ?? '—'} · версия ${tpl.version ?? '—'}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 13,
+                              height: 1.35,
+                              color: hintInk,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                      if (compactHistory) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            infoCol,
+                            const SizedBox(height: 10),
+                            blankBtn,
+                          ],
+                        );
+                      }
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(child: infoCol),
+                          const SizedBox(width: 12),
+                          blankBtn,
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -1275,48 +2050,190 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
           const SizedBox(height: 16),
           Text(
             'История пакетов обмена (${_batches.length})',
-            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              height: 1.28,
+              color: titleInk,
+            ),
           ),
           const SizedBox(height: 8),
           if (_batches.isEmpty)
-            const IosGlassCard(
-              padding: EdgeInsets.all(12),
-              child: Text('История обменов пуста.'),
+            IosGlassCard(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                'История обменов пуста.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontSize: 13.5,
+                  color: hintInk,
+                ),
+              ),
             )
           else
             for (final b in _batches)
               Padding(
-                padding: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.only(bottom: 8),
                 child: IosGlassCard(
                   padding: const EdgeInsets.all(12),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${b.kind} · ${b.fileName ?? '—'}',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
+                  child: Builder(
+                    builder: (context) {
+                      final knownLabel = _batchKindLabels[b.kind];
+                      final okFg = b.rowsOk > 0
+                          ? (dark
+                                ? const Color(0xFF6EE7B7)
+                                : const Color(0xFF0B6B46))
+                          : hintInk;
+                      final okBg = b.rowsOk > 0
+                          ? (dark
+                                ? const Color(0xFF103527)
+                                : const Color(0xFFDCFCE7))
+                          : neutralPillBg;
+                      final okBorder = b.rowsOk > 0
+                          ? (dark
+                                ? const Color(0xFF34D399).withAlpha(115)
+                                : const Color(0xFF86EFAC))
+                          : neutralPillBorder;
+                      final errFg = b.rowsError > 0
+                          ? (dark
+                                ? const Color(0xFFFECACA)
+                                : const Color(0xFF991B1B))
+                          : hintInk;
+                      final errBg = b.rowsError > 0
+                          ? (dark
+                                ? const Color(0xFF3B1A1F)
+                                : const Color(0xFFFEF2F2))
+                          : neutralPillBg;
+                      final errBorder = b.rowsError > 0
+                          ? (dark
+                                ? const Color(0xFFF87171).withAlpha(140)
+                                : const Color(0xFFFCA5A5))
+                          : neutralPillBorder;
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                knownLabel ?? b.kind,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.3,
+                                  color: titleInk,
+                                ),
                               ),
-                            ),
-                            Text(
-                              '${MeterUiHelper.formatIsoDateRu(b.createdAt)} · '
-                              'строк: ${b.rowsTotal} (ок: ${b.rowsOk}, ош: ${b.rowsError}) · '
-                              'файлов: ${b.filesCount}',
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (b.dryRun)
-                        const IosStatusPill(
-                          label: 'предпросмотр',
-                          color: Colors.blueGrey,
-                        ),
-                    ],
+                              if (b.dryRun)
+                                buildHistoryPill(
+                                  'предпросмотр',
+                                  fg: hintInk,
+                                  bg: neutralPillBg,
+                                  border: neutralPillBorder,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                b.fileName ?? '—',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.35,
+                                  color: bodyInk,
+                                ),
+                              ),
+                              if (knownLabel != null)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: neutralPillBg,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: neutralPillBorder,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    b.kind,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.2,
+                                      color: hintInk,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.schedule_rounded,
+                                size: 14,
+                                color: hintInk,
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  MeterUiHelper.formatIsoDateRu(b.createdAt),
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.25,
+                                    color: hintInk,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 7),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              buildHistoryPill(
+                                'Строк: ${b.rowsTotal}',
+                                fg: hintInk,
+                                bg: neutralPillBg,
+                                border: neutralPillBorder,
+                              ),
+                              buildHistoryPill(
+                                'Ок: ${b.rowsOk}',
+                                fg: okFg,
+                                bg: okBg,
+                                border: okBorder,
+                              ),
+                              buildHistoryPill(
+                                'Ошибок: ${b.rowsError}',
+                                fg: errFg,
+                                bg: errBg,
+                                border: errBorder,
+                              ),
+                              buildHistoryPill(
+                                'Файлов: ${b.filesCount}',
+                                fg: hintInk,
+                                bg: neutralPillBg,
+                                border: neutralPillBorder,
+                              ),
+                            ],
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),

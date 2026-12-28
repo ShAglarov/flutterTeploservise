@@ -54,151 +54,389 @@ Future<Map<String, String>?> showHouseDocumentUploadDialog(
   final types = await fetchHouseDocumentTypes(dio);
   if (!context.mounted) return null;
 
-  var selectedType = types.first['code'] ?? 'other';
-  final titleCtrl = TextEditingController(text: initialTitle);
-  final descCtrl = TextEditingController();
-
-  final result = await showDialog<Map<String, String>>(
+  return showDialog<Map<String, String>>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDlgState) {
-        final cs = Theme.of(ctx).colorScheme;
-        final isDark = Theme.of(ctx).brightness == Brightness.dark;
-        final accent = AppTheme.accent(ctx);
-        const indigo = AppTheme.systemIndigo;
-        final borderColor = AppTheme.glassBorder(ctx);
+    builder: (ctx) => _HouseDocumentUploadDialog(
+      types: types,
+      initialTitle: initialTitle,
+    ),
+  );
+}
 
-        void submit() {
-          final title = titleCtrl.text.trim();
-          Navigator.pop(ctx, {
-            'document_type': selectedType,
-            'title': title.isNotEmpty ? title : initialTitle,
-            'description': descCtrl.text.trim(),
-          });
-        }
+class _HouseDocumentUploadDialog extends StatefulWidget {
+  final List<Map<String, String>> types;
+  final String initialTitle;
 
-        InputDecoration fieldDecoration({
-          required String label,
-          required String hint,
-          IconData? prefixIcon,
-          Widget? suffixIcon,
-          bool alignLabelWithHint = false,
-        }) {
-          final radius = BorderRadius.circular(AppTheme.fieldCornerRadius);
-          return InputDecoration(
-            labelText: label,
-            hintText: hint,
-            alignLabelWithHint: alignLabelWithHint,
-            filled: true,
-            fillColor: cs.surfaceContainerHighest,
-            isDense: true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-            prefixIcon: prefixIcon != null
-                ? Icon(prefixIcon, size: 19, color: cs.onSurface.withAlpha(135))
-                : null,
-            suffixIcon: suffixIcon,
-            border: OutlineInputBorder(
-              borderRadius: radius,
-              borderSide: BorderSide(color: borderColor, width: 0.8),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: radius,
-              borderSide: BorderSide(color: borderColor, width: 0.8),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: radius,
-              borderSide: BorderSide(color: accent, width: 1.5),
-            ),
-          );
-        }
+  const _HouseDocumentUploadDialog({
+    required this.types,
+    required this.initialTitle,
+  });
 
-        return IosDialogShell(
+  @override
+  State<_HouseDocumentUploadDialog> createState() =>
+      _HouseDocumentUploadDialogState();
+}
+
+class _HouseDocumentUploadDialogState
+    extends State<_HouseDocumentUploadDialog> {
+  late String _selectedType = widget.types.first['code'] ?? 'other';
+  late final TextEditingController _titleCtrl = TextEditingController(
+    text: widget.initialTitle,
+  );
+  final TextEditingController _descCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _descCtrl.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final title = _titleCtrl.text.trim();
+    Navigator.pop(context, {
+      'document_type': _selectedType,
+      'title': title.isNotEmpty ? title : widget.initialTitle,
+      'description': _descCtrl.text.trim(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = media.size.width < 420;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final dialogBg =
+        isDark ? AppTheme.effectiveDarkSurface : AppTheme.lightBackground;
+    final dialogBorder =
+        isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+    final dividerColor =
+        isDark ? const Color(0xFF28324A) : const Color(0xFFE2E8F0);
+    final cardBg =
+        isDark ? AppTheme.tertiaryDarkBackground : Colors.white;
+    final cardBorder =
+        isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final hintInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final closeBg =
+        isDark ? const Color(0xFF253047) : const Color(0xFFE2E8F0);
+    final closeInk =
+        isDark ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B);
+    final headerIconBg =
+        isDark ? const Color(0xFF4F46E5) : const Color(0xFF4338CA);
+
+    // Высокий контраст выбранного и невыбранного типа документа в обеих темах
+    final selBg =
+        isDark ? const Color(0xFF2B2A5A) : const Color(0xFFEEF2FF);
+    final selBorder =
+        isDark ? const Color(0xFF818CF8) : const Color(0xFF4338CA);
+    final selInk =
+        isDark ? const Color(0xFFC7D2FE) : const Color(0xFF3730A3);
+    final idleBg =
+        isDark ? const Color(0xFF1B2335) : const Color(0xFFF8FAFC);
+    final idleBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+
+    final fieldFill =
+        isDark ? const Color(0xFF1B2335) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final focusBorder =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final cancelBg =
+        isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
+    final cancelBorder =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final cancelFg =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final uploadBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    InputDecoration fieldDecoration({
+      required String hint,
+      IconData? prefixIcon,
+      Widget? suffixIcon,
+      int hintMaxLines = 1,
+    }) {
+      final radius = BorderRadius.circular(12);
+      return InputDecoration(
+        hintText: hint,
+        hintMaxLines: hintMaxLines,
+        hintStyle: baseBody.copyWith(
+          fontSize: 13.5,
+          height: 1.35,
+          color: hintInk,
+        ),
+        filled: true,
+        fillColor: fieldFill,
+        isDense: true,
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 10 : 12,
+          vertical: 11,
+        ),
+        prefixIcon: prefixIcon != null
+            ? Icon(prefixIcon, size: 19, color: labelInk)
+            : null,
+        suffixIcon: suffixIcon,
+        border: OutlineInputBorder(
+          borderRadius: radius,
+          borderSide: BorderSide(color: fieldBorder),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: radius,
+          borderSide: BorderSide(color: fieldBorder),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: radius,
+          borderSide: BorderSide(color: focusBorder, width: 1.5),
+        ),
+      );
+    }
+
+    final cancelBtn = OutlinedButton(
+      onPressed: () => Navigator.pop(context),
+      style: OutlinedButton.styleFrom(
+        backgroundColor: cancelBg,
+        foregroundColor: cancelFg,
+        side: BorderSide(color: cancelBorder, width: 1.2),
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          height: 1.2,
+        ),
+      ),
+      child: const Text(
+        'Отмена',
+        softWrap: true,
+        textAlign: TextAlign.center,
+      ),
+    );
+
+    final uploadBtn = FilledButton.icon(
+      onPressed: _submit,
+      style: FilledButton.styleFrom(
+        backgroundColor: uploadBg,
+        foregroundColor: Colors.white,
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+          height: 1.2,
+        ),
+      ),
+      icon: const Icon(Icons.upload_rounded, size: 18),
+      label: const Text(
+        'Загрузить',
+        softWrap: true,
+        textAlign: TextAlign.center,
+      ),
+    );
+
+    return Dialog(
+      backgroundColor: dialogBg,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 12 : 24,
+        vertical: isNarrow ? 12 : 24,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: dialogBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
           maxWidth: 540,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IosSheetHeader(
-                title: 'Параметры документа',
-                subtitle: 'Укажите тип, название и описание файла',
-                icon: Icons.upload_file_rounded,
-                iconColor: indigo,
-                showHandle: false,
-                onClose: () => Navigator.pop(ctx),
+          maxHeight: media.size.height * 0.90,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                hPad,
+                isNarrow ? 12 : 16,
+                isNarrow ? 10 : 14,
+                10,
               ),
-              Flexible(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.upload_file_rounded,
+                    color: headerIconBg,
+                    size: 36,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Параметры документа',
+                          softWrap: true,
+                          style: (theme.textTheme.titleMedium ?? baseBody)
+                              .copyWith(
+                                fontSize: isNarrow ? 16 : 17.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.25,
+                                color: titleInk,
+                              ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Укажите тип, название и описание файла',
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 12.5,
+                            height: 1.35,
+                            color: labelInk,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: 'Закрыть',
+                    style: IconButton.styleFrom(
+                      backgroundColor: closeBg,
+                      foregroundColor: closeInk,
+                      minimumSize: const Size(36, 36),
+                      padding: EdgeInsets.zero,
+                    ),
+                    icon: const Icon(Icons.close_rounded, size: 19),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, thickness: 1, color: dividerColor),
+            Flexible(
+              child: Scrollbar(
+                controller: _scrollCtrl,
+                thumbVisibility: true,
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  controller: _scrollCtrl,
+                  padding: EdgeInsets.fromLTRB(hPad, 12, hPad + 4, 14),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const IosSectionHeader(
-                        'Тип документа',
-                        padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
+                        child: Text(
+                          'ТИП ДОКУМЕНТА',
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                            color: labelInk,
+                          ),
+                        ),
                       ),
-                      IosGlassCard(
-                        padding: const EdgeInsets.all(12),
+                      Container(
+                        padding: EdgeInsets.all(isNarrow ? 10 : 12),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: cardBorder),
+                        ),
                         child: Wrap(
                           spacing: 8,
                           runSpacing: 8,
-                          children: types.map((t) {
+                          children: widget.types.map((t) {
                             final code = t['code'] ?? 'other';
                             final label = t['label'] ?? code;
-                            final isSelected = selectedType == code;
-                            return Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(14),
-                                onTap: () => setDlgState(() => selectedType = code),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 160),
-                                  curve: Curves.easeOutCubic,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 11,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isSelected
-                                        ? indigo.withAlpha(isDark ? 52 : 28)
-                                        : AppTheme.subtleFill(ctx),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? indigo
-                                          : borderColor,
-                                      width: isSelected ? 1.2 : 0.8,
+                            final isSelected = _selectedType == code;
+                            final fg = isSelected ? selInk : titleInk;
+                            return Semantics(
+                              button: true,
+                              selected: isSelected,
+                              child: Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: () =>
+                                      setState(() => _selectedType = code),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    curve: Curves.easeOutCubic,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 11,
+                                      vertical: 8,
                                     ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        isSelected
-                                            ? Icons.check_circle_rounded
-                                            : _iconForDocumentType(code),
-                                        size: 16,
+                                    decoration: BoxDecoration(
+                                      color: isSelected ? selBg : idleBg,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
                                         color: isSelected
-                                            ? indigo
-                                            : cs.onSurface.withAlpha(145),
+                                            ? selBorder
+                                            : idleBorder,
+                                        width: isSelected ? 1.4 : 1.0,
                                       ),
-                                      const SizedBox(width: 6),
-                                      Flexible(
-                                        child: Text(
-                                          label,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: isSelected
-                                                ? FontWeight.w600
-                                                : FontWeight.w500,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 1,
+                                          ),
+                                          child: Icon(
+                                            isSelected
+                                                ? Icons.check_circle_rounded
+                                                : _iconForDocumentType(code),
+                                            size: 16,
                                             color: isSelected
-                                                ? indigo
-                                                : cs.onSurface,
+                                                ? selInk
+                                                : labelInk,
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            label,
+                                            softWrap: true,
+                                            style: baseBody.copyWith(
+                                              fontSize: 13,
+                                              height: 1.3,
+                                              fontWeight: isSelected
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              color: fg,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -206,51 +444,96 @@ Future<Map<String, String>?> showHouseDocumentUploadDialog(
                           }).toList(),
                         ),
                       ),
-                      const SizedBox(height: 16),
-                      const IosSectionHeader(
-                        'Сведения о файле',
-                        padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      const SizedBox(height: 14),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
+                        child: Text(
+                          'СВЕДЕНИЯ О ФАЙЛЕ',
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                            color: labelInk,
+                          ),
+                        ),
                       ),
-                      IosGlassCard(
-                        padding: const EdgeInsets.all(14),
+                      Container(
+                        padding: EdgeInsets.all(isNarrow ? 12 : 14),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: cardBorder),
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            Text(
+                              'Название документа',
+                              softWrap: true,
+                              style: baseBody.copyWith(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                height: 1.3,
+                                color: labelInk,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
                             TextField(
-                              controller: titleCtrl,
+                              controller: _titleCtrl,
                               textInputAction: TextInputAction.next,
-                              onChanged: (_) => setDlgState(() {}),
+                              onChanged: (_) => setState(() {}),
+                              style: baseBody.copyWith(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                                height: 1.35,
+                                color: titleInk,
+                              ),
                               decoration: fieldDecoration(
-                                label: 'Название документа',
-                                hint: initialTitle,
+                                hint: widget.initialTitle,
                                 prefixIcon: Icons.description_rounded,
-                                suffixIcon: titleCtrl.text.isNotEmpty
+                                suffixIcon: _titleCtrl.text.isNotEmpty
                                     ? IconButton(
                                         tooltip: 'Очистить',
                                         icon: Icon(
                                           Icons.cancel_rounded,
                                           size: 18,
-                                          color: cs.onSurface.withAlpha(115),
+                                          color: labelInk,
                                         ),
                                         onPressed: () {
-                                          titleCtrl.clear();
-                                          setDlgState(() {});
+                                          _titleCtrl.clear();
+                                          setState(() {});
                                         },
                                       )
                                     : null,
                               ),
                             ),
                             const SizedBox(height: 12),
+                            Text(
+                              'Описание (необязательно)',
+                              softWrap: true,
+                              style: baseBody.copyWith(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                height: 1.3,
+                                color: labelInk,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
                             TextField(
-                              controller: descCtrl,
+                              controller: _descCtrl,
                               minLines: 2,
                               maxLines: 3,
                               textInputAction: TextInputAction.done,
-                              onSubmitted: (_) => submit(),
+                              onSubmitted: (_) => _submit(),
+                              style: baseBody.copyWith(
+                                fontSize: 14,
+                                height: 1.35,
+                                color: titleInk,
+                              ),
                               decoration: fieldDecoration(
-                                label: 'Описание (необязательно)',
                                 hint: 'Краткое примечание к документу...',
-                                alignLabelWithHint: true,
+                                hintMaxLines: 2,
                               ),
                             ),
                           ],
@@ -260,37 +543,42 @@ Future<Map<String, String>?> showHouseDocumentUploadDialog(
                   ),
                 ),
               ),
-              Divider(height: 0.75, thickness: 0.75, color: borderColor),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('Отмена'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: FilledButton.icon(
-                        onPressed: submit,
-                        icon: const Icon(Icons.upload_rounded, size: 18),
-                        label: const Text('Загрузить'),
-                      ),
-                    ),
-                  ],
-                ),
+            ),
+            Divider(height: 1, thickness: 1, color: dividerColor),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                hPad,
+                10,
+                hPad,
+                isNarrow ? 12 : 14,
               ),
-            ],
-          ),
-        );
-      },
-    ),
-  );
-
-  titleCtrl.dispose();
-  descCtrl.dispose();
-  return result;
+              child: LayoutBuilder(
+                builder: (btnCtx, constraints) {
+                  final stackActions = constraints.maxWidth < 310 * textScale;
+                  if (stackActions) {
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        cancelBtn,
+                        const SizedBox(height: 6),
+                        uploadBtn,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: cancelBtn),
+                      const SizedBox(width: 10),
+                      Expanded(flex: 2, child: uploadBtn),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

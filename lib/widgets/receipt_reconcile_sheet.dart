@@ -24,44 +24,271 @@ Future<String?> confirmReceiptUndo(
   var reason = '';
   return showDialog<String>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      scrollable: true,
-      title: const Text('Отменить сверку чека?'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(description),
-          const SizedBox(height: 12),
-          const Text('Платёжные документы и кассовые операции вернутся к состоянию до сверки.'),
-          const SizedBox(height: 16),
-          TextField(
-            key: const Key('reconcile_undo_reason'),
-            maxLength: 500,
-            maxLines: 3,
-            minLines: 1,
-            decoration: const InputDecoration(
-              labelText: 'Причина отмены',
-              hintText: 'Необязательно',
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (value) => reason = value.trim(),
+    builder: (ctx) {
+      final theme = Theme.of(ctx);
+      final isDark = theme.brightness == Brightness.dark;
+      final media = MediaQuery.of(ctx);
+      final screenW = media.size.width;
+      final textScale = media.textScaler.scale(1.0);
+      final isNarrow = screenW < 380;
+
+      final titleInk =
+          isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+      final labelInk =
+          isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+      final hintInk =
+          isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+      final fieldFill =
+          isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+      final fieldBorder =
+          isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+      final focusBorder =
+          isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+      final warnBg =
+          isDark ? const Color(0xFF332614) : const Color(0xFFFFFBEB);
+      final warnBorder =
+          isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706);
+      final warnText =
+          isDark ? const Color(0xFFFEF3C7) : const Color(0xFF78350F);
+      final dangerBg =
+          isDark ? const Color(0xFFC81E1E) : const Color(0xFFB91C1C);
+
+      final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+      final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+      final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+      final btnTextStyle = baseLabel.copyWith(
+        fontSize: 14,
+        fontWeight: FontWeight.w700,
+        height: 1.2,
+      );
+      final cancelBtn = OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: titleInk,
+          side: BorderSide(color: fieldBorder, width: 1.1),
+          minimumSize: const Size(0, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
           ),
+          textStyle: btnTextStyle,
+        ),
+        onPressed: () => Navigator.of(ctx).pop(),
+        child: const Text(
+          'Отмена',
+          softWrap: true,
+          textAlign: TextAlign.center,
+        ),
+      );
+      final confirmBtn = FilledButton(
+        key: confirmKey,
+        style: FilledButton.styleFrom(
+          backgroundColor: dangerBg,
+          foregroundColor: Colors.white,
+          minimumSize: const Size(0, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          textStyle: btnTextStyle,
+        ),
+        onPressed: () => Navigator.of(ctx).pop(reason),
+        child: const Text(
+          'Откатить',
+          softWrap: true,
+          textAlign: TextAlign.center,
+        ),
+      );
+
+      final stackButtons = isNarrow && textScale >= 1.5;
+
+      return AlertDialog(
+        scrollable: true,
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 14 : 24,
+          vertical: isNarrow ? 16 : 24,
+        ),
+        titlePadding: EdgeInsets.fromLTRB(
+          isNarrow ? 16 : 24,
+          isNarrow ? 18 : 22,
+          isNarrow ? 16 : 24,
+          10,
+        ),
+        contentPadding: EdgeInsets.fromLTRB(
+          isNarrow ? 16 : 24,
+          0,
+          isNarrow ? 16 : 24,
+          14,
+        ),
+        actionsPadding: EdgeInsets.fromLTRB(
+          isNarrow ? 16 : 24,
+          0,
+          isNarrow ? 16 : 24,
+          isNarrow ? 16 : 20,
+        ),
+        title: Text(
+          'Отменить сверку чека?',
+          softWrap: true,
+          style: baseBody.copyWith(
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+            height: 1.22,
+            color: titleInk,
+          ),
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                description,
+                softWrap: true,
+                style: baseBody.copyWith(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  height: 1.38,
+                  color: titleInk,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: warnBg,
+                    border: Border(
+                      left: BorderSide(color: warnBorder, width: 3.5),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(
+                          Icons.warning_amber_rounded,
+                          size: 18,
+                          color: warnBorder,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Платёжные документы и кассовые операции вернутся к состоянию до сверки.',
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                            color: warnText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Причина отмены',
+                softWrap: true,
+                style: baseBodySmall.copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.25,
+                  color: labelInk,
+                ),
+              ),
+              const SizedBox(height: 5),
+              TextField(
+                key: const Key('reconcile_undo_reason'),
+                maxLength: 500,
+                maxLines: 3,
+                minLines: 1,
+                style: baseBody.copyWith(
+                  fontSize: 14,
+                  height: 1.35,
+                  color: titleInk,
+                ),
+                decoration: InputDecoration(
+                  hintText: 'Необязательно',
+                  hintStyle: baseBody.copyWith(
+                    fontSize: 14,
+                    color: hintInk,
+                  ),
+                  counterStyle: baseBodySmall.copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: labelInk,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                  filled: true,
+                  fillColor: fieldFill,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: isNarrow ? 10 : 12,
+                    vertical: 10,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: fieldBorder),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: fieldBorder),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: focusBorder, width: 1.5),
+                  ),
+                ),
+                onChanged: (value) => reason = value.trim(),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (stackButtons)
+            SizedBox(
+              width: double.infinity,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  cancelBtn,
+                  const SizedBox(height: 8),
+                  confirmBtn,
+                ],
+              ),
+            )
+          else if (isNarrow)
+            SizedBox(
+              width: double.infinity,
+              child: Row(
+                children: [
+                  Expanded(child: cancelBtn),
+                  const SizedBox(width: 10),
+                  Expanded(child: confirmBtn),
+                ],
+              ),
+            )
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                cancelBtn,
+                const SizedBox(width: 10),
+                confirmBtn,
+              ],
+            ),
         ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('Отмена'),
-        ),
-        FilledButton(
-          key: confirmKey,
-          style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-          onPressed: () => Navigator.of(ctx).pop(reason),
-          child: const Text('Откатить'),
-        ),
-      ],
-    ),
+      );
+    },
   );
 }
 
@@ -820,6 +1047,9 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final isNarrow = media.size.width < 380;
+    final isStep1Only = _currentItem == null;
     final bgColor =
         isDark ? AppTheme.secondaryDarkBackground : AppTheme.lightBackground;
 
@@ -845,7 +1075,19 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
                     ? const Center(child: CircularProgressIndicator())
                     : ListView(
                         controller: widget.scrollController,
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                        padding: isStep1Only && isNarrow
+                            ? EdgeInsets.fromLTRB(
+                                10,
+                                10,
+                                10,
+                                24 + media.padding.bottom,
+                              )
+                            : EdgeInsets.fromLTRB(
+                                16,
+                                12,
+                                16,
+                                28 + media.padding.bottom,
+                              ),
                         children: [
                           if (_conflictMessage != null)
                             _buildConflictBanner(context),
@@ -888,6 +1130,16 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     ColorScheme cs, {
     required bool canScan,
   }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+
     final subtitleParts = <String>[];
     if (widget.accountNumber != null && widget.accountNumber!.isNotEmpty) {
       subtitleParts.add('ЛС ${widget.accountNumber}');
@@ -901,7 +1153,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+      padding: EdgeInsets.fromLTRB(isNarrow ? 12 : 16, 10, isNarrow ? 6 : 10, 10),
       child: Column(
         children: [
           Container(
@@ -909,7 +1161,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
             height: 4,
             margin: const EdgeInsets.only(bottom: 10),
             decoration: BoxDecoration(
-              color: cs.onSurface.withAlpha(55),
+              color: cs.onSurface.withAlpha(isDark ? 90 : 75),
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -920,34 +1172,41 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
                 color: AppTheme.accent(context),
                 size: 38,
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: isNarrow ? 10 : 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Сверка по чеку (QR + OCR)',
-                      style: TextStyle(
+                      softWrap: true,
+                      style: baseBody.copyWith(
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
+                        height: 1.2,
+                        color: titleInk,
                       ),
                     ),
-                    if (subtitleParts.isNotEmpty)
+                    if (subtitleParts.isNotEmpty) ...[
+                      const SizedBox(height: 2),
                       Text(
                         subtitleParts.join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: cs.onSurface.withAlpha(160),
+                        softWrap: true,
+                        style: baseBodySmall.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          height: 1.25,
+                          color: labelInk,
                         ),
                       ),
+                    ],
                   ],
                 ),
               ),
               if (_currentItem != null && canScan && !_showUploadCard)
                 IconButton(
                   tooltip: 'Загрузить ещё чеки',
+                  color: labelInk,
                   icon: const Icon(Icons.add_photo_alternate_outlined),
                   onPressed: _isBusy
                       ? null
@@ -955,6 +1214,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
                 ),
               IconButton(
                 tooltip: 'Закрыть',
+                color: labelInk,
                 icon: const Icon(Icons.close_rounded),
                 onPressed: () => Navigator.of(context).pop(_currentItem),
               ),
@@ -1145,36 +1405,79 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     required String title,
     Widget? trailing,
   }) {
-    final accent = AppTheme.accent(context);
-    return Row(
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: accent.withAlpha(28),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(
-            step,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: accent,
-            ),
-          ),
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final stepBadgeBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final stepBadgeInk =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF0052B4);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    final stepBadge = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: stepBadgeBg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        step,
+        style: baseLabel.copyWith(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: stepBadgeInk,
         ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            title,
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-        ?trailing,
-      ],
+      ),
+    );
+    final stepTitle = Text(
+      title,
+      softWrap: true,
+      style: baseBody.copyWith(
+        fontSize: 15,
+        fontWeight: FontWeight.w700,
+        height: 1.25,
+        color: titleInk,
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (ctx, constraints) {
+        final textScale = MediaQuery.textScalerOf(ctx).scale(1.0);
+        final stacked =
+            trailing != null && constraints.maxWidth < 460 * textScale;
+        if (stacked) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  stepBadge,
+                  trailing,
+                ],
+              ),
+              const SizedBox(height: 8),
+              stepTitle,
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            stepBadge,
+            const SizedBox(width: 8),
+            Expanded(child: stepTitle),
+            if (trailing != null) ...[
+              const SizedBox(width: 10),
+              trailing,
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -1184,38 +1487,168 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     BuildContext context, {
     required bool canScan,
   }) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final hintInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final badgeBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final badgeInk =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF0052B4);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final focusBorder =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    final dropZoneTheme = theme.copyWith(
+      colorScheme: cs.copyWith(
+        onSurface: isDark ? Colors.white : Colors.black,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: primaryBtnBg,
+          foregroundColor: Colors.white,
+          minimumSize: Size(isNarrow ? double.infinity : 0, 46),
+          padding: EdgeInsets.symmetric(
+            horizontal: isNarrow ? 10 : 18,
+            vertical: isNarrow ? 11 : 12,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          textStyle: baseLabel.copyWith(
+            fontSize: isNarrow ? 13.0 : 14.5,
+            fontWeight: FontWeight.w700,
+            height: 1.25,
+          ),
+        ),
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: _buildCard(
-        context,
+      child: Container(
         key: const Key('receipt_reconcile_step1_card'),
+        padding: EdgeInsets.all(isNarrow ? 10 : 14),
+        decoration: BoxDecoration(
+          color: isDark ? AppTheme.tertiaryDarkBackground : Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: cs.onSurface.withAlpha(isDark ? 36 : 26),
+          ),
+        ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _buildStepHeader(
-              context,
-              step: 'Шаг 1',
-              title: 'Загрузка фото или PDF чеков',
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Шаг 1',
+                    style: baseLabel.copyWith(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: badgeInk,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Загрузка фото или PDF чеков',
+                    softWrap: true,
+                    style: baseBody.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                      color: titleInk,
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             Text(
               'Поддерживаются JPG, PNG, WEBP и PDF (до 25 МБ на файл). '
               'Движок извлечёт ГОСТ-QR ST00012, распознает таблицу услуг, восстановит обрезанные цифры и отделит рукописные заметки.',
-              style: TextStyle(
-                fontSize: 12.5,
-                color: cs.onSurface.withAlpha(170),
+              softWrap: true,
+              style: baseBodySmall.copyWith(
+                fontSize: 13,
+                height: 1.4,
+                color: labelInk,
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
+            Text(
+              'Комментарий к загрузке (необязательно)',
+              softWrap: true,
+              style: baseBodySmall.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+                color: labelInk,
+              ),
+            ),
+            const SizedBox(height: 5),
             TextField(
               controller: _noteCtrl,
               enabled: canScan && !_uploading,
-              decoration: const InputDecoration(
-                labelText: 'Комментарий к загрузке (необязательно)',
+              style: baseBody.copyWith(
+                fontSize: 14,
+                height: 1.35,
+                color: titleInk,
+              ),
+              decoration: InputDecoration(
                 hintText: 'Например: чеки за ноябрь от жильца кв. 120',
+                hintMaxLines: 2,
+                hintStyle: baseBody.copyWith(
+                  fontSize: 13.5,
+                  height: 1.3,
+                  color: hintInk,
+                ),
                 isDense: true,
-                border: OutlineInputBorder(),
+                filled: true,
+                fillColor: fieldFill,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: isNarrow ? 10 : 12,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: fieldBorder),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: fieldBorder),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: focusBorder, width: 1.5),
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -1228,26 +1661,33 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
                     : (_uploadProgress != null && _uploadProgress! < 1.0
                         ? 'Загрузка сканов: ${(_uploadProgress! * 100).round()}%...'
                         : 'Распознавание QR + OCR и построение Diff-превью...'),
-                style: TextStyle(
+                softWrap: true,
+                style: baseBodySmall.copyWith(
                   fontSize: 12.5,
-                  color: AppTheme.accent(context),
+                  color: badgeInk,
                   fontWeight: FontWeight.w600,
                 ),
               ),
             ] else
-              ReceiptFileDropZone(
-                compact: true,
-                enabled: canScan && !_isBusy,
-                isBusy: _isBusy,
-                buttonKey: const Key('receipt_reconcile_upload_btn'),
-                title: canScan
-                    ? 'Перетащите чеки или папку сюда мышкой'
-                    : 'Нет права «receipt_reconcile.scan»',
-                buttonLabel: canScan
-                    ? 'Выбрать скан(ы) чеков и распознать'
-                    : 'Нет права «receipt_reconcile.scan»',
-                onTapPick: _onPickAndScan,
-                onFilesDropped: _onFilesDropped,
+              Theme(
+                data: dropZoneTheme,
+                child: DefaultTextStyle.merge(
+                  style: const TextStyle(height: 1.35),
+                  child: ReceiptFileDropZone(
+                    compact: true,
+                    enabled: canScan && !_isBusy,
+                    isBusy: _isBusy,
+                    buttonKey: const Key('receipt_reconcile_upload_btn'),
+                    title: canScan
+                        ? 'Перетащите чеки или папку сюда мышкой'
+                        : 'Нет права «receipt_reconcile.scan»',
+                    buttonLabel: canScan
+                        ? 'Выбрать скан(ы) чеков и распознать'
+                        : 'Нет права «receipt_reconcile.scan»',
+                    onTapPick: _onPickAndScan,
+                    onFilesDropped: _onFilesDropped,
+                  ),
+                ),
               ),
           ],
         ),
@@ -1262,14 +1702,115 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     ReceiptReconcileItemModel item, {
     required bool canScan,
   }) {
-    final cs = Theme.of(context).colorScheme;
-    final statusColor = item.status.color(context);
-    final editable = canScan && item.status != ReceiptReconcileStatus.applied && !_isBusy;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final editable =
+        canScan && item.status != ReceiptReconcileStatus.applied && !_isBusy;
     final confidencePct =
         item.confidence != null ? '${(item.confidence! * 100).round()}%' : '—';
     final sizeKb = (item.fileSizeBytes / 1024).toStringAsFixed(0);
     final corrections = item.mathValidation?.corrections ?? const [];
     final allWarnings = item.allWarnings;
+
+    final (statusBg, statusBorder, statusInk) = switch (item.status) {
+      ReceiptReconcileStatus.scanned => isDark
+          ? (
+              const Color(0xFF3B280D),
+              const Color(0xFFB45309),
+              const Color(0xFFFCD34D),
+            )
+          : (
+              const Color(0xFFFFF3E0),
+              const Color(0xFFD97706),
+              const Color(0xFF9A3412),
+            ),
+      ReceiptReconcileStatus.previewed => isDark
+          ? (
+              const Color(0xFF1E3A5F),
+              const Color(0xFF3B82F6),
+              const Color(0xFF93C5FD),
+            )
+          : (
+              const Color(0xFFDBEAFE),
+              const Color(0xFF60A5FA),
+              const Color(0xFF0052B4),
+            ),
+      ReceiptReconcileStatus.applied => isDark
+          ? (
+              const Color(0xFF123124),
+              const Color(0xFF22C55E),
+              const Color(0xFF86EFAC),
+            )
+          : (
+              const Color(0xFFDCFCE7),
+              const Color(0xFF4ADE80),
+              const Color(0xFF14532D),
+            ),
+      ReceiptReconcileStatus.undone => isDark
+          ? (
+              const Color(0xFF23224A),
+              const Color(0xFF6366F1),
+              const Color(0xFFA5B4FC),
+            )
+          : (
+              const Color(0xFFE0E7FF),
+              const Color(0xFF818CF8),
+              const Color(0xFF3730A3),
+            ),
+      ReceiptReconcileStatus.duplicate => isDark
+          ? (
+              const Color(0xFF331B45),
+              const Color(0xFFA855F7),
+              const Color(0xFFD8B4FE),
+            )
+          : (
+              const Color(0xFFF3E8FF),
+              const Color(0xFFC084FC),
+              const Color(0xFF6B21A8),
+            ),
+      ReceiptReconcileStatus.error => isDark
+          ? (
+              const Color(0xFF3F181B),
+              const Color(0xFFEF4444),
+              const Color(0xFFFCA5A5),
+            )
+          : (
+              const Color(0xFFFEE2E2),
+              const Color(0xFFF87171),
+              const Color(0xFF991B1B),
+            ),
+    };
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    final statusBadge = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: statusBg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: statusBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(item.status.icon, size: 14, color: statusInk),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              item.status.label,
+              softWrap: true,
+              style: baseLabel.copyWith(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                height: 1.2,
+                color: statusInk,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
 
     return _buildCard(
       context,
@@ -1281,28 +1822,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
             context,
             step: 'Шаг 2',
             title: 'Распознанные данные чека #${item.id}',
-            trailing: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: statusColor.withAlpha(28),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(item.status.icon, size: 14, color: statusColor),
-                  const SizedBox(width: 4),
-                  Text(
-                    item.status.label,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: statusColor,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            trailing: statusBadge,
           ),
           const SizedBox(height: 10),
 
@@ -1479,107 +1999,212 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
           ],
 
           const SizedBox(height: 14),
-          const Text(
-            'Поля для сверки (можно уточнить вручную)',
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 8),
+          Builder(
+            builder: (ctx) {
+              final theme = Theme.of(ctx);
+              final isDark = theme.brightness == Brightness.dark;
+              final media = MediaQuery.of(ctx);
+              final screenW = media.size.width;
+              final textScale = media.textScaler.scale(1.0);
+              final isNarrow = screenW < 380;
+              final singleColumn = screenW < 500 * textScale;
 
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('receipt_reconcile_account_id_field'),
-                  controller: _accountIdCtrl,
-                  enabled: editable,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: 'ID ЛС',
-                    hintText: item.accountId == null ? 'Укажите ID ЛС' : null,
-                    isDense: true,
-                    border: const OutlineInputBorder(),
+              final titleInk =
+                  isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+              final labelInk =
+                  isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+              final hintInk =
+                  isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+              final fieldFill =
+                  isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+              final fieldBorder =
+                  isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+              final focusBorder =
+                  isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+              final actionInk =
+                  isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+
+              final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+              final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+
+              final labelStyle = baseBodySmall.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+                color: labelInk,
+              );
+              final inputStyle = baseBody.copyWith(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                height: 1.25,
+                color: titleInk,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              );
+              final hintStyle = baseBody.copyWith(
+                fontSize: 13.5,
+                height: 1.25,
+                color: hintInk,
+              );
+
+              InputDecoration fieldDecoration({String? hintText}) {
+                return InputDecoration(
+                  hintText: hintText,
+                  hintStyle: hintStyle,
+                  isDense: true,
+                  filled: true,
+                  fillColor: fieldFill,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: isNarrow ? 10 : 12,
+                    vertical: isNarrow ? 10 : 11,
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  key: const Key('receipt_reconcile_notice_field'),
-                  controller: _noticeCtrl,
-                  enabled: editable,
-                  decoration: const InputDecoration(
-                    labelText: 'Извещение №',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: fieldBorder),
                   ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('receipt_reconcile_pay_date_field'),
-                  controller: _paymentDateCtrl,
-                  enabled: editable,
-                  decoration: const InputDecoration(
-                    labelText: 'Дата оплаты',
-                    hintText: 'YYYY-MM-DD',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: fieldBorder),
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  key: const Key('receipt_reconcile_total_paid_field'),
-                  controller: _totalPaidCtrl,
-                  enabled: editable,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'Итого оплачено (₽)',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  disabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: fieldBorder.withAlpha(110)),
                   ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('receipt_reconcile_period_from_field'),
-                  controller: _periodFromCtrl,
-                  enabled: editable,
-                  decoration: const InputDecoration(
-                    labelText: 'Период с',
-                    hintText: 'YYYY-MM-DD',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: focusBorder, width: 1.5),
                   ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  key: const Key('receipt_reconcile_period_to_field'),
-                  controller: _periodToCtrl,
+                );
+              }
+
+              Widget labeledTextField({
+                required Key fieldKey,
+                required TextEditingController controller,
+                required String label,
+                String? hintText,
+                TextInputType? keyboardType,
+              }) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label, softWrap: true, style: labelStyle),
+                    const SizedBox(height: 4),
+                    TextField(
+                      key: fieldKey,
+                      controller: controller,
+                      enabled: editable,
+                      keyboardType: keyboardType,
+                      style: inputStyle,
+                      decoration: fieldDecoration(hintText: hintText),
+                    ),
+                  ],
+                );
+              }
+
+              Widget dateField({
+                required Key fieldKey,
+                required TextEditingController isoController,
+                required String label,
+              }) {
+                return _ReconcileDateField(
+                  fieldKey: fieldKey,
+                  isoController: isoController,
+                  label: label,
                   enabled: editable,
-                  decoration: const InputDecoration(
-                    labelText: 'Период по',
-                    hintText: 'YYYY-MM-DD',
-                    isDense: true,
-                    border: OutlineInputBorder(),
+                  isNarrow: isNarrow,
+                  labelStyle: labelStyle,
+                  inputStyle: inputStyle,
+                  hintStyle: hintStyle,
+                  labelInk: labelInk,
+                  actionInk: actionInk,
+                  fieldFill: fieldFill,
+                  fieldBorder: fieldBorder,
+                  focusBorder: focusBorder,
+                );
+              }
+
+              Widget fieldPair(Widget left, Widget right) {
+                if (singleColumn) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      left,
+                      const SizedBox(height: 10),
+                      right,
+                    ],
+                  );
+                }
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: left),
+                    const SizedBox(width: 10),
+                    Expanded(child: right),
+                  ],
+                );
+              }
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Поля для сверки (можно уточнить вручную)',
+                    softWrap: true,
+                    style: baseBody.copyWith(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                      color: titleInk,
+                    ),
                   ),
-                ),
-              ),
-            ],
+                  const SizedBox(height: 10),
+                  fieldPair(
+                    labeledTextField(
+                      fieldKey: const Key('receipt_reconcile_account_id_field'),
+                      controller: _accountIdCtrl,
+                      label: 'ID ЛС',
+                      hintText: item.accountId == null ? 'Укажите ID ЛС' : null,
+                      keyboardType: TextInputType.number,
+                    ),
+                    labeledTextField(
+                      fieldKey: const Key('receipt_reconcile_notice_field'),
+                      controller: _noticeCtrl,
+                      label: 'Извещение №',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  fieldPair(
+                    dateField(
+                      fieldKey: const Key('receipt_reconcile_pay_date_field'),
+                      isoController: _paymentDateCtrl,
+                      label: 'Дата оплаты',
+                    ),
+                    labeledTextField(
+                      fieldKey: const Key('receipt_reconcile_total_paid_field'),
+                      controller: _totalPaidCtrl,
+                      label: 'Итого оплачено (₽)',
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  fieldPair(
+                    dateField(
+                      fieldKey: const Key('receipt_reconcile_period_from_field'),
+                      isoController: _periodFromCtrl,
+                      label: 'Период с',
+                    ),
+                    dateField(
+                      fieldKey: const Key('receipt_reconcile_period_to_field'),
+                      isoController: _periodToCtrl,
+                      label: 'Период по',
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
 
           const SizedBox(height: 12),
@@ -1689,222 +2314,416 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     required bool canScan,
   }) {
     final diff = item.diffPreview;
-    final cs = Theme.of(context).colorScheme;
-    final editable = canScan && item.status != ReceiptReconcileStatus.applied && !_isBusy;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenW = media.size.width;
+    final isNarrow = screenW < 380;
+    final editable =
+        canScan && item.status != ReceiptReconcileStatus.applied && !_isBusy;
 
-    return _buildCard(
-      context,
-      key: const Key('receipt_reconcile_diff_card'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildStepHeader(
-            context,
-            step: 'Шаг 3',
-            title: 'Diff: Сейчас в базе → Станет после сверки',
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final mutedInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final badgeBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final badgeInk =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF0052B4);
+    final chipSelectedBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final chipSelectedBorder =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final chipIdleBg =
+        isDark ? const Color(0xFF1B2335) : const Color(0xFFF8FAFC);
+    final chipIdleBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    Widget buildRoundingChip({
+      required Key chipKey,
+      required String text,
+      required bool selected,
+      required ValueChanged<bool>? onSelected,
+    }) {
+      final chipLabelStyle = baseLabel.copyWith(
+        fontSize: 13,
+        height: 1.3,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        color: editable
+            ? (selected ? titleInk : labelInk)
+            : mutedInk,
+      );
+      return ChoiceChip(
+        key: chipKey,
+        selected: selected,
+        showCheckmark: false,
+        padding: EdgeInsets.zero,
+        labelPadding: EdgeInsets.zero,
+        label: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: isNarrow ? 10 : 12,
+            vertical: 7,
           ),
-          const SizedBox(height: 10),
-          if (diff == null)
-            Text(
-              'Diff-превью ещё не рассчитано. Проверьте привязку ЛС и нажмите «Пересчитать Diff».',
-              style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(165)),
-            )
-          else ...[
-            // Сводка периода и аванса Before → After
-            _buildDiffSummaryRow(
-              context,
-              label: 'Закрытый период',
-              before: diff.before.closedPeriodLabel ?? '—',
-              after: diff.after.closedPeriodLabel ?? '—',
-            ),
-            const SizedBox(height: 6),
-            _buildDiffSummaryRow(
-              context,
-              label: 'Итоговый остаток / долг',
-              before: '${diff.before.debtEnd.toStringAsFixed(2)} ₽',
-              after: '${diff.after.debtEnd.toStringAsFixed(2)} ₽',
-            ),
-            const SizedBox(height: 6),
-            _buildDiffSummaryRow(
-              context,
-              label: 'Аванс на след. месяц',
-              before: '${diff.before.advanceAmount.toStringAsFixed(2)} ₽',
-              after: '${diff.after.advanceAmount.toStringAsFixed(2)} ₽',
-            ),
-
-            // Сравнение по услугам
-            if (diff.before.services.isNotEmpty ||
-                diff.after.services.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              const Text(
-                'По услугам (Долг нач. / Оплачено / Остаток)',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              for (final svcCode in {
-                ...diff.before.services.keys,
-                ...diff.after.services.keys,
-              })
-                _buildServiceDiffTile(
-                  context,
-                  svcCode: svcCode,
-                  before: diff.before.services[svcCode],
-                  after: diff.after.services[svcCode],
-                ),
-            ],
-
-            // Пошаговый список plannedSteps
-            if (diff.plannedSteps.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              const Text(
-                'План изменений (атомарная транзакция)',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              for (var i = 0; i < diff.plannedSteps.length; i++)
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (selected)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
+                  padding: const EdgeInsets.only(top: 2, right: 6),
+                  child: Icon(
+                    Icons.check_rounded,
+                    size: 16,
+                    color: editable ? badgeInk : mutedInk,
+                  ),
+                ),
+              Flexible(
+                child: DefaultTextStyle(
+                  style: chipLabelStyle,
+                  softWrap: true,
+                  child: Text(
+                    text,
+                    softWrap: true,
+                    style: chipLabelStyle,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        selectedColor: chipSelectedBg,
+        backgroundColor: chipIdleBg,
+        disabledColor: chipIdleBg.withAlpha(isDark ? 160 : 180),
+        side: BorderSide(
+          color: selected ? chipSelectedBorder : chipIdleBorder,
+          width: selected ? 1.5 : 1.0,
+        ),
+        onSelected: onSelected,
+      );
+    }
+
+    final stepBadge = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: badgeBg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        'Шаг 3',
+        style: baseLabel.copyWith(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: badgeInk,
+        ),
+      ),
+    );
+    final stepTitle = Text(
+      'Diff: Сейчас в базе → Станет после сверки',
+      softWrap: true,
+      style: baseBody.copyWith(
+        fontSize: 15,
+        fontWeight: FontWeight.w700,
+        height: 1.25,
+        color: titleInk,
+      ),
+    );
+
+    final warnIconColor = item.isDuplicate
+        ? (isDark ? const Color(0xFFD8B4FE) : const Color(0xFF7E22CE))
+        : (isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309));
+    final warnBg = item.isDuplicate
+        ? (isDark ? const Color(0xFF2D1B3D) : const Color(0xFFFAF5FF))
+        : (isDark ? const Color(0xFF332612) : const Color(0xFFFFFBEB));
+    final warnBorder = item.isDuplicate
+        ? (isDark ? const Color(0xFF9333EA) : const Color(0xFFA855F7))
+        : (isDark ? const Color(0xFFB45309) : const Color(0xFFD97706));
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        key: const Key('receipt_reconcile_diff_card'),
+        padding: EdgeInsets.all(isNarrow ? 10 : 14),
+        decoration: BoxDecoration(
+          color: isDark ? AppTheme.tertiaryDarkBackground : Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: cs.onSurface.withAlpha(isDark ? 36 : 26),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (isNarrow) ...[
+              stepBadge,
+              const SizedBox(height: 6),
+              stepTitle,
+            ] else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  stepBadge,
+                  const SizedBox(width: 8),
+                  Expanded(child: stepTitle),
+                ],
+              ),
+            const SizedBox(height: 10),
+            if (diff == null)
+              Text(
+                'Diff-превью ещё не рассчитано. Проверьте привязку ЛС и нажмите «Пересчитать Diff».',
+                softWrap: true,
+                style: baseBody.copyWith(
+                  fontSize: 13,
+                  height: 1.35,
+                  color: labelInk,
+                ),
+              )
+            else ...[
+              // Сводка периода и аванса Before → After
+              _buildDiffSummaryRow(
+                context,
+                label: 'Закрытый период',
+                before: diff.before.closedPeriodLabel ?? '—',
+                after: diff.after.closedPeriodLabel ?? '—',
+              ),
+              const SizedBox(height: 6),
+              _buildDiffSummaryRow(
+                context,
+                label: 'Итоговый остаток / долг',
+                before: '${diff.before.debtEnd.toStringAsFixed(2)} ₽',
+                after: '${diff.after.debtEnd.toStringAsFixed(2)} ₽',
+              ),
+              const SizedBox(height: 6),
+              _buildDiffSummaryRow(
+                context,
+                label: 'Аванс на след. месяц',
+                before: '${diff.before.advanceAmount.toStringAsFixed(2)} ₽',
+                after: '${diff.after.advanceAmount.toStringAsFixed(2)} ₽',
+              ),
+
+              // Сравнение по услугам
+              if (diff.before.services.isNotEmpty ||
+                  diff.after.services.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'По услугам (Долг нач. / Оплачено / Остаток)',
+                  softWrap: true,
+                  style: baseBodySmall.copyWith(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.3,
+                    color: titleInk,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                for (final svcCode in {
+                  ...diff.before.services.keys,
+                  ...diff.after.services.keys,
+                })
+                  _buildServiceDiffTile(
+                    context,
+                    svcCode: svcCode,
+                    before: diff.before.services[svcCode],
+                    after: diff.after.services[svcCode],
+                  ),
+              ],
+
+              // Пошаговый список plannedSteps
+              if (diff.plannedSteps.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'План изменений (атомарная транзакция)',
+                  softWrap: true,
+                  style: baseBodySmall.copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    height: 1.3,
+                    color: titleInk,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (var i = 0; i < diff.plannedSteps.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          constraints: const BoxConstraints(
+                            minWidth: 22,
+                            minHeight: 22,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: badgeBg,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${i + 1}',
+                            style: baseLabel.copyWith(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              height: 1.1,
+                              color: badgeInk,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            diff.plannedSteps[i].description,
+                            softWrap: true,
+                            style: baseBody.copyWith(
+                              fontSize: 13,
+                              height: 1.35,
+                              color: titleInk,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+
+              // Пояснения на русском
+              if (diff.explanations.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Пояснения',
+                  softWrap: true,
+                  style: baseBodySmall.copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    height: 1.3,
+                    color: titleInk,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final exp in diff.explanations)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '• $exp',
+                      softWrap: true,
+                      style: baseBody.copyWith(
+                        fontSize: 13,
+                        height: 1.35,
+                        color: labelInk,
+                      ),
+                    ),
+                  ),
+              ],
+
+              // Переключатель режима копеек округления (roundingMode)
+              const SizedBox(height: 14),
+              Text(
+                'Режим копеек округления',
+                softWrap: true,
+                style: baseBodySmall.copyWith(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  height: 1.3,
+                  color: titleInk,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  buildRoundingChip(
+                    chipKey: const Key('receipt_reconcile_rounding_advance'),
+                    text: ReceiptRoundingMode.advance.shortLabel,
+                    selected: _roundingMode == ReceiptRoundingMode.advance,
+                    onSelected: editable
+                        ? (selected) {
+                            if (selected &&
+                                _roundingMode != ReceiptRoundingMode.advance) {
+                              _recalculatePreview(
+                                overrideMode: ReceiptRoundingMode.advance,
+                              );
+                            }
+                          }
+                        : null,
+                  ),
+                  buildRoundingChip(
+                    chipKey: const Key('receipt_reconcile_rounding_writeoff'),
+                    text: ReceiptRoundingMode.writeoff.label,
+                    selected: _roundingMode == ReceiptRoundingMode.writeoff,
+                    onSelected: editable
+                        ? (selected) {
+                            if (selected &&
+                                _roundingMode != ReceiptRoundingMode.writeoff) {
+                              _recalculatePreview(
+                                overrideMode: ReceiptRoundingMode.writeoff,
+                              );
+                            }
+                          }
+                        : null,
+                  ),
+                ],
+              ),
+
+              // Блокировка для duplicate / canApply == false
+              if (item.isDuplicate || !diff.canApply) ...[
+                const SizedBox(height: 12),
+                Container(
+                  key: const Key('receipt_reconcile_duplicate_lock'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: warnBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: warnBorder),
+                  ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      CircleAvatar(
-                        radius: 10,
-                        backgroundColor: AppTheme.accent(context).withAlpha(32),
-                        child: Text(
-                          '${i + 1}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.accent(context),
-                          ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(
+                          item.isDuplicate
+                              ? Icons.content_copy_rounded
+                              : Icons.block_rounded,
+                          size: 18,
+                          color: warnIconColor,
                         ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          diff.plannedSteps[i].description,
-                          style: const TextStyle(fontSize: 12.5),
+                          item.isDuplicate
+                              ? 'Дубль заблокирован: этот чек или идентичная корректная оплата уже учтены в базе.'
+                              : 'Применение недоступно: нет готового плана изменений. Проверьте привязку ЛС и поля выше.',
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                            color: titleInk,
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
-            ],
-
-            // Пояснения на русском
-            if (diff.explanations.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              const Text(
-                'Пояснения',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              for (final exp in diff.explanations)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text(
-                    '• $exp',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: cs.onSurface.withAlpha(190),
-                    ),
-                  ),
-                ),
-            ],
-
-            // Переключатель режима копеек округления (roundingMode)
-            const SizedBox(height: 14),
-            const Text(
-              'Режим копеек округления',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ChoiceChip(
-                  key: const Key('receipt_reconcile_rounding_advance'),
-                  selected: _roundingMode == ReceiptRoundingMode.advance,
-                  label: Text(ReceiptRoundingMode.advance.shortLabel),
-                  onSelected: editable
-                      ? (selected) {
-                          if (selected &&
-                              _roundingMode != ReceiptRoundingMode.advance) {
-                            _recalculatePreview(
-                              overrideMode: ReceiptRoundingMode.advance,
-                            );
-                          }
-                        }
-                      : null,
-                ),
-                ChoiceChip(
-                  key: const Key('receipt_reconcile_rounding_writeoff'),
-                  selected: _roundingMode == ReceiptRoundingMode.writeoff,
-                  label: Text(ReceiptRoundingMode.writeoff.label),
-                  onSelected: editable
-                      ? (selected) {
-                          if (selected &&
-                              _roundingMode != ReceiptRoundingMode.writeoff) {
-                            _recalculatePreview(
-                              overrideMode: ReceiptRoundingMode.writeoff,
-                            );
-                          }
-                        }
-                      : null,
-                ),
               ],
-            ),
-
-            // Блокировка для duplicate / canApply == false
-            if (item.isDuplicate || !diff.canApply) ...[
-              const SizedBox(height: 12),
-              Container(
-                key: const Key('receipt_reconcile_duplicate_lock'),
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: (item.isDuplicate
-                          ? AppTheme.systemPurple
-                          : AppTheme.orange(context))
-                      .withAlpha(24),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: (item.isDuplicate
-                            ? AppTheme.systemPurple
-                            : AppTheme.orange(context))
-                        .withAlpha(120),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      item.isDuplicate
-                          ? Icons.content_copy_rounded
-                          : Icons.block_rounded,
-                      size: 18,
-                      color: item.isDuplicate
-                          ? AppTheme.systemPurple
-                          : AppTheme.orange(context),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        item.isDuplicate
-                            ? 'Дубль заблокирован: этот чек или идентичная корректная оплата уже учтены в базе.'
-                            : 'Применение недоступно: нет готового плана изменений. Проверьте привязку ЛС и поля выше.',
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -1915,49 +2734,134 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     required String before,
     required String after,
   }) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final changed = before != after;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withAlpha(90),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            flex: 3,
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(180)),
-            ),
+
+    final rowFill =
+        isDark ? const Color(0xFF1B2335) : const Color(0xFFF8FAFC);
+    final rowBorder =
+        isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final valueInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final arrowInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final changedInk =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF146C2E);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final labelStyle = baseBody.copyWith(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w500,
+      height: 1.3,
+      color: labelInk,
+    );
+    final beforeStyle = baseBody.copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w500,
+      height: 1.3,
+      color: valueInk,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final afterStyle = baseBody.copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w700,
+      height: 1.3,
+      color: changed ? changedInk : valueInk,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+
+    return LayoutBuilder(
+      builder: (ctx, constraints) {
+        final compact = constraints.maxWidth < 380 * textScale;
+        return Container(
+          width: double.infinity,
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 10 : 12,
+            vertical: compact ? 9 : 8,
           ),
-          Expanded(
-            flex: 2,
-            child: Text(
-              before,
-              textAlign: TextAlign.right,
-              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
-            ),
+          decoration: BoxDecoration(
+            color: rowFill,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: rowBorder),
           ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 6),
-            child: Icon(Icons.arrow_forward_rounded, size: 14),
-          ),
-          Expanded(
-            flex: 2,
-            child: Text(
-              after,
-              textAlign: TextAlign.right,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: changed ? AppTheme.green(context) : cs.onSurface,
-              ),
-            ),
-          ),
-        ],
-      ),
+          child: compact
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(label, softWrap: true, style: labelStyle),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(before, softWrap: true, style: beforeStyle),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 14,
+                              color: arrowInk,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                after,
+                                softWrap: true,
+                                style: afterStyle,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: Text(label, softWrap: true, style: labelStyle),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: Text(
+                        before,
+                        textAlign: TextAlign.right,
+                        softWrap: true,
+                        style: beforeStyle,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 15,
+                        color: arrowInk,
+                      ),
+                    ),
+                    Expanded(
+                      flex: 2,
+                      child: Text(
+                        after,
+                        textAlign: TextAlign.right,
+                        softWrap: true,
+                        style: afterStyle,
+                      ),
+                    ),
+                  ],
+                ),
+        );
+      },
     );
   }
 
@@ -1967,7 +2871,18 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     ReceiptDiffServiceBalance? before,
     ReceiptDiffServiceBalance? after,
   }) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final rowFill =
+        isDark ? const Color(0xFF1B2335) : const Color(0xFFF8FAFC);
+    final rowBorder =
+        isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+
     final bStart = (before?.debtStart ?? 0.0).toStringAsFixed(2);
     final aStart = (after?.debtStart ?? 0.0).toStringAsFixed(2);
     final bPaid = (before?.paid ?? 0.0).toStringAsFixed(2);
@@ -1976,23 +2891,37 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     final aEnd = (after?.debtEnd ?? 0.0).toStringAsFixed(2);
 
     return Container(
+      width: double.infinity,
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
+        color: rowFill,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: cs.onSurface.withAlpha(24)),
+        border: Border.all(color: rowBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             receiptServiceLabelRu(svcCode),
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            softWrap: true,
+            style: baseBody.copyWith(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              height: 1.3,
+              color: titleInk,
+            ),
           ),
           const SizedBox(height: 4),
           Text(
             'Долг нач.: $bStart → $aStart ₽ · Оплачено: $bPaid → $aPaid ₽ · Остаток: $bEnd → $aEnd ₽',
-            style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(190)),
+            softWrap: true,
+            style: baseBody.copyWith(
+              fontSize: 12.5,
+              height: 1.35,
+              color: labelInk,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ],
       ),
@@ -2007,114 +2936,589 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     required bool canApply,
     required bool canUndo,
   }) {
-    final green = AppTheme.green(context);
-    final red = AppTheme.red(context);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
     final isApplied = item.status == ReceiptReconcileStatus.applied;
 
-    return _buildCard(
-      context,
-      key: const Key('receipt_reconcile_step4_card'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildStepHeader(
-            context,
-            step: 'Шаг 4',
-            title: isApplied ? 'Сверка применена' : 'Применение сверки',
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final mutedInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+    final badgeBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final badgeInk =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF0052B4);
+
+    final warnBg =
+        isDark ? const Color(0xFF332612) : const Color(0xFFFFFBEB);
+    final warnBorder =
+        isDark ? const Color(0xFFB45309) : const Color(0xFFD97706);
+    final warnIcon =
+        isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
+    final warnInk =
+        isDark ? const Color(0xFFFEF3C7) : const Color(0xFF7C2D12);
+
+    final okBg =
+        isDark ? const Color(0xFF123124) : const Color(0xFFECFDF5);
+    final okBorder =
+        isDark ? const Color(0xFF22C55E) : const Color(0xFF16A34A);
+    final okIcon =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF146C2E);
+    final okInk =
+        isDark ? const Color(0xFFDCFCE7) : const Color(0xFF14532D);
+
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+    final disabledBtnBg =
+        isDark ? const Color(0xFF2D374B) : const Color(0xFFE2E8F0);
+    final disabledBtnFg =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final undoRed =
+        isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        key: const Key('receipt_reconcile_step4_card'),
+        padding: EdgeInsets.all(isNarrow ? 10 : 14),
+        decoration: BoxDecoration(
+          color: isDark ? AppTheme.tertiaryDarkBackground : Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: cs.onSurface.withAlpha(isDark ? 36 : 26),
           ),
-          const SizedBox(height: 10),
-          if (isApplied) ...[
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: green.withAlpha(24),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: green.withAlpha(110)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.check_circle_rounded, color: green, size: 20),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Изменения применены атомарно'
-                      '${item.appliedDocIds.isNotEmpty ? " (документов: ${item.appliedDocIds.length})" : ""}.',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: green,
-                      ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Шаг 4',
+                    style: baseLabel.copyWith(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: badgeInk,
                     ),
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isApplied ? 'Сверка применена' : 'Применение сверки',
+                    softWrap: true,
+                    style: baseBody.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                      color: titleInk,
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 10),
-            if (canUndo)
+            if (isApplied) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: okBg,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: okBorder),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.check_circle_rounded,
+                        color: okIcon,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Изменения применены атомарно'
+                        '${item.appliedDocIds.isNotEmpty ? " (документов: ${item.appliedDocIds.length})" : ""}.',
+                        softWrap: true,
+                        style: baseBody.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                          color: okInk,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (canUndo)
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const Key('receipt_reconcile_undo_btn'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: undoRed,
+                      disabledForegroundColor: disabledBtnFg,
+                      side: BorderSide(color: undoRed.withAlpha(180)),
+                      minimumSize: const Size(double.infinity, 46),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isNarrow ? 12 : 16,
+                        vertical: 11,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      textStyle: baseLabel.copyWith(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
+                      ),
+                    ),
+                    onPressed:
+                        _isBusy || !_canWrite ? null : _confirmAndUndoCurrentItem,
+                    icon: _undoing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.undo_rounded, size: 18),
+                    label: const Text(
+                      'Откатить сверку (Undo)',
+                      softWrap: true,
+                    ),
+                  ),
+                )
+              else
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Откат недоступен: у вашей учётной записи нет прав на отмену сверки. Обратитесь к администратору.',
+                      softWrap: true,
+                      style: baseBodySmall.copyWith(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                        color: labelInk,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Для администратора: право receipt_reconcile.undo',
+                      softWrap: true,
+                      style: baseBodySmall.copyWith(
+                        fontSize: 11.5,
+                        height: 1.3,
+                        color: mutedInk,
+                      ),
+                    ),
+                  ],
+                ),
+            ] else ...[
+              if (!canApply)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: warnBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: warnBorder),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.lock_outline_rounded,
+                            size: 18,
+                            color: warnIcon,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Применение недоступно: у вашей учётной записи нет прав на применение сверки. Обратитесь к администратору.',
+                                softWrap: true,
+                                style: baseBodySmall.copyWith(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.35,
+                                  color: warnInk,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Для администратора: право receipt_reconcile.apply',
+                                softWrap: true,
+                                style: baseBodySmall.copyWith(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.3,
+                                  color: mutedInk,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               SizedBox(
                 width: double.infinity,
-                child: OutlinedButton.icon(
-                  key: const Key('receipt_reconcile_undo_btn'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: red,
-                    side: BorderSide(color: red.withAlpha(160)),
+                child: FilledButton.icon(
+                  key: const Key('receipt_reconcile_apply_btn'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: primaryBtnBg,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: disabledBtnBg,
+                    disabledForegroundColor: disabledBtnFg,
+                    minimumSize: const Size(double.infinity, 46),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isNarrow ? 12 : 16,
+                      vertical: 11,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    textStyle: baseLabel.copyWith(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                    ),
                   ),
-                  onPressed: _isBusy || !_canWrite ? null : _confirmAndUndoCurrentItem,
-                  icon: _undoing
+                  onPressed: (canApply && item.canApply && !_isBusy && _canWrite)
+                      ? _applyCurrentItem
+                      : null,
+                  icon: _applying
                       ? const SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
                         )
-                      : const Icon(Icons.undo_rounded, size: 18),
-                  label: const Text('Откатить сверку (Undo)'),
-                ),
-              )
-            else
-              Text(
-                'Откат недоступен: требуется право «receipt_reconcile.undo».',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurface.withAlpha(150),
-                ),
-              ),
-          ] else ...[
-            if (!canApply)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  'Применение недоступно: требуется право «receipt_reconcile.apply».',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: AppTheme.orange(context),
-                    fontWeight: FontWeight.w600,
+                      : const Icon(Icons.check_rounded, size: 18),
+                  label: const Text(
+                    'Применить сверку',
+                    softWrap: true,
                   ),
                 ),
               ),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                key: const Key('receipt_reconcile_apply_btn'),
-                onPressed: (canApply && item.canApply && !_isBusy && _canWrite)
-                    ? _applyCurrentItem
-                    : null,
-                icon: _applying
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.check_rounded, size: 18),
-                label: const Text('Применить сверку'),
-              ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
+    );
+  }
+}
+
+/// UI-обёртка поля даты Шага 2: показывает `ДД.ММ.ГГГГ` и календарь,
+/// сохраняя в [isoController] формат `YYYY-MM-DD` и не теряя неполные/нестандартные строки.
+class _ReconcileDateField extends StatefulWidget {
+  final Key fieldKey;
+  final TextEditingController isoController;
+  final String label;
+  final bool enabled;
+  final bool isNarrow;
+  final TextStyle labelStyle;
+  final TextStyle inputStyle;
+  final TextStyle hintStyle;
+  final Color labelInk;
+  final Color actionInk;
+  final Color fieldFill;
+  final Color fieldBorder;
+  final Color focusBorder;
+
+  const _ReconcileDateField({
+    required this.fieldKey,
+    required this.isoController,
+    required this.label,
+    required this.enabled,
+    required this.isNarrow,
+    required this.labelStyle,
+    required this.inputStyle,
+    required this.hintStyle,
+    required this.labelInk,
+    required this.actionInk,
+    required this.fieldFill,
+    required this.fieldBorder,
+    required this.focusBorder,
+  });
+
+  @override
+  State<_ReconcileDateField> createState() => _ReconcileDateFieldState();
+}
+
+class _ReconcileDateFieldState extends State<_ReconcileDateField> {
+  static final _isoRe = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
+  static final _ruRe = RegExp(r'^(\d{2})\.(\d{2})\.(\d{4})$');
+  static final DateTime _minCalendarDate = DateTime(1, 1, 1);
+  static final DateTime _maxCalendarDate = DateTime(9999, 12, 31);
+
+  late final TextEditingController _displayCtrl;
+  bool _syncing = false;
+  String _lastSyncedIso = '';
+
+  static DateTime? _parseStrictIso(String raw) {
+    final m = _isoRe.firstMatch(raw.trim());
+    if (m == null) return null;
+    final y = int.parse(m.group(1)!);
+    final mo = int.parse(m.group(2)!);
+    final d = int.parse(m.group(3)!);
+    if (y < 1 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    final dt = DateTime(y, mo, d);
+    return (dt.year == y && dt.month == mo && dt.day == d) ? dt : null;
+  }
+
+  static DateTime? _parseStrictRu(String raw) {
+    final m = _ruRe.firstMatch(raw.trim());
+    if (m == null) return null;
+    final d = int.parse(m.group(1)!);
+    final mo = int.parse(m.group(2)!);
+    final y = int.parse(m.group(3)!);
+    if (y < 1 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    final dt = DateTime(y, mo, d);
+    return (dt.year == y && dt.month == mo && dt.day == d) ? dt : null;
+  }
+
+  static String _formatIso(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  static String _formatRu(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year.toString().padLeft(4, '0')}';
+
+  static String _isoToDisplay(String raw) {
+    if (raw.isEmpty) return '';
+    final dt = _parseStrictIso(raw);
+    return dt != null ? _formatRu(dt) : raw;
+  }
+
+  static String _displayToStored(String raw) {
+    if (raw.trim().isEmpty) return '';
+    final dtRu = _parseStrictRu(raw);
+    if (dtRu != null) return _formatIso(dtRu);
+    final dtIso = _parseStrictIso(raw);
+    if (dtIso != null) return _formatIso(dtIso);
+    return raw;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _lastSyncedIso = widget.isoController.text;
+    _displayCtrl = TextEditingController(text: _isoToDisplay(_lastSyncedIso));
+    widget.isoController.addListener(_onIsoChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReconcileDateField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isoController != widget.isoController) {
+      oldWidget.isoController.removeListener(_onIsoChanged);
+      widget.isoController.addListener(_onIsoChanged);
+      _syncFromIso();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.isoController.removeListener(_onIsoChanged);
+    _displayCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onIsoChanged() {
+    if (_syncing) return;
+    _syncFromIso();
+  }
+
+  void _syncFromIso() {
+    final nextIso = widget.isoController.text;
+    if (nextIso == _lastSyncedIso) return;
+    _lastSyncedIso = nextIso;
+    final nextDisplay = _isoToDisplay(nextIso);
+    if (_displayCtrl.text != nextDisplay) {
+      _syncing = true;
+      _displayCtrl.value = TextEditingValue(
+        text: nextDisplay,
+        selection: TextSelection.collapsed(offset: nextDisplay.length),
+      );
+      _syncing = false;
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _onDisplayChanged(String value) {
+    final stored = _displayToStored(value);
+    _syncing = true;
+    _lastSyncedIso = stored;
+    if (widget.isoController.text != stored) {
+      widget.isoController.text = stored;
+    }
+    _syncing = false;
+    setState(() {});
+  }
+
+  void _clearDate() {
+    if (!widget.enabled) return;
+    _syncing = true;
+    _lastSyncedIso = '';
+    widget.isoController.text = '';
+    _displayCtrl.clear();
+    _syncing = false;
+    setState(() {});
+  }
+
+  Future<void> _pickDate() async {
+    if (!widget.enabled) return;
+    final now = DateTime.now();
+    var initial = _parseStrictIso(widget.isoController.text) ??
+        _parseStrictRu(_displayCtrl.text) ??
+        DateTime(now.year, now.month, now.day);
+    if (initial.isBefore(_minCalendarDate)) initial = _minCalendarDate;
+    if (initial.isAfter(_maxCalendarDate)) initial = _maxCalendarDate;
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: _minCalendarDate,
+      lastDate: _maxCalendarDate,
+      helpText: widget.label,
+    );
+    if (picked == null || !mounted || !widget.enabled) return;
+
+    final iso = _formatIso(picked);
+    final ru = _formatRu(picked);
+    _syncing = true;
+    _lastSyncedIso = iso;
+    widget.isoController.text = iso;
+    _displayCtrl.value = TextEditingValue(
+      text: ru,
+      selection: TextSelection.collapsed(offset: ru.length),
+    );
+    _syncing = false;
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(widget.label, softWrap: true, style: widget.labelStyle),
+        const SizedBox(height: 4),
+        TextField(
+          key: widget.fieldKey,
+          controller: _displayCtrl,
+          enabled: widget.enabled,
+          style: widget.inputStyle,
+          onChanged: _onDisplayChanged,
+          decoration: InputDecoration(
+            hintText: 'ДД.ММ.ГГГГ',
+            hintStyle: widget.hintStyle,
+            isDense: true,
+            filled: true,
+            fillColor: widget.fieldFill,
+            contentPadding: EdgeInsets.fromLTRB(
+              widget.isNarrow ? 10 : 12,
+              widget.isNarrow ? 10 : 11,
+              4,
+              widget.isNarrow ? 10 : 11,
+            ),
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.enabled && _displayCtrl.text.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Очистить дату',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 36,
+                    ),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 17,
+                      color: widget.labelInk,
+                    ),
+                    onPressed: _clearDate,
+                  ),
+                IconButton(
+                  tooltip: 'Выбрать дату',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  icon: Icon(
+                    Icons.calendar_today_rounded,
+                    size: 17,
+                    color: widget.enabled
+                        ? widget.actionInk
+                        : widget.labelInk.withAlpha(110),
+                  ),
+                  onPressed: widget.enabled ? _pickDate : null,
+                ),
+              ],
+            ),
+            suffixIconConstraints: const BoxConstraints(
+              minHeight: 36,
+              minWidth: 36,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: widget.fieldBorder),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: widget.fieldBorder),
+            ),
+            disabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: widget.fieldBorder.withAlpha(110)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: widget.focusBorder, width: 1.5),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -1538,14 +1538,8 @@ void main() {
     );
 
     // Вводим ключи с префиксами cURL — кнопка «Сохранить DaData» загорается!
-    final tokenField = find.widgetWithText(
-      TextField,
-      'DaData API Token (API-ключ)',
-    );
-    final secretField = find.widgetWithText(
-      TextField,
-      'DaData Secret Key (Секретный ключ)',
-    );
+    final tokenField = find.byKey(const ValueKey('address_dadataKey'));
+    final secretField = find.byKey(const ValueKey('address_dadataSecret'));
     await tester.enterText(
       tokenField,
       'Authorization: Token demo-api-key-123',
@@ -1635,9 +1629,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('open_settings_sheet_btn')));
     await tester.pumpAndSettle();
 
-    final urlField = find.widgetWithText(TextField, 'URL сервера LLM');
-    final keyField = find.widgetWithText(TextField, 'API-ключ LLM');
-    final modelField = find.widgetWithText(TextField, 'Модель LLM');
+    final urlField = find.byKey(const ValueKey('address_llmUrl'));
+    final keyField = find.byKey(const ValueKey('address_llmKey'));
+    final modelField = find.byKey(const ValueKey('address_llmModel'));
     await tester.ensureVisible(urlField);
     await tester.pumpAndSettle();
 

@@ -42,6 +42,7 @@ class ResidentFormSheet extends ConsumerStatefulWidget {
 
 class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
   final _formKey = GlobalKey<FormState>();
+  final _scrollCtrl = ScrollController();
   late final TextEditingController _usernameCtrl;
   late final TextEditingController _emailCtrl;
   final _passwordCtrl = TextEditingController();
@@ -183,6 +184,7 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _conflictCtrl?.dispose();
     _usernameCtrl.dispose();
     _emailCtrl.dispose();
@@ -486,392 +488,735 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final accent = AppTheme.accent(context);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = media.size.width < 420;
+    final bottomInset = media.viewInsets.bottom;
+
     final isNew = widget.isNew;
     final existingUsername = widget.existing?['username']?.toString() ?? '';
+    final title = isNew ? 'Новый жилец' : 'Редактировать жильца';
+    final subtitle = isNew
+        ? 'Учётная запись для личного кабинета'
+        : (existingUsername.isNotEmpty ? '@$existingUsername' : null);
 
-    return IosFormSheetShell(
-      title: isNew ? 'Новый жилец' : 'Редактировать жильца',
-      subtitle: isNew
-          ? 'Учётная запись для личного кабинета'
-          : (existingUsername.isNotEmpty ? '@$existingUsername' : null),
-      icon: isNew
-          ? Icons.person_add_alt_1_rounded
-          : Icons.manage_accounts_rounded,
-      iconColor: accent,
-      isSaving: _isSaving,
-      submitLabel: isNew ? 'Создать жильца' : 'Сохранить изменения',
-      savingLabel: isNew ? 'Создание...' : 'Сохранение...',
-      onSubmit: _submit,
-      body: Form(
-        key: _formKey,
-        autovalidateMode: _submittedOnce
-            ? AutovalidateMode.onUserInteraction
-            : AutovalidateMode.disabled,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+    // Высококонтрастная палитра для обеих тем.
+    final sheetBg = theme.scaffoldBackgroundColor;
+    final cardBg =
+        isDark ? AppTheme.effectiveDarkSurface : Colors.white;
+    final cardBorder =
+        isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+    final dividerColor =
+        isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final hintInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final linkAccent =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF0052B4);
+    final submitBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+    final closeBg =
+        isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
+    final handleColor =
+        isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
+
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 640,
+          maxHeight: media.size.height * 0.92,
+        ),
+        child: Container(
+          decoration: BoxDecoration(
+            color: sheetBg,
+            borderRadius: const BorderRadius.vertical(
+              top: Radius.circular(AppTheme.sheetCornerRadius),
+            ),
+            border: Border(
+              top: BorderSide(color: cardBorder, width: 1),
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_conflictCtrl != null)
-                LiveConflictBanner(
-                  controller: _conflictCtrl!,
-                  entityLabel: 'Карточка жильца',
-                  onCloseDeleted: () => Navigator.of(context).pop(),
-                ),
-              if (_errorMessage != null)
-                IosFormErrorBanner(message: _errorMessage!),
-
-              // Section 1: Credentials
-              const IosFormSectionLabel('УЧЁТНЫЕ ДАННЫЕ'),
-              const SizedBox(height: 6),
-              IosFormGroupCard(
-                children: [
-                  IosFormInput(
-                    controller: _usernameCtrl,
-                    label: 'Логин *',
-                    hint: 'например, petrov_kv12',
-                    icon: Icons.alternate_email,
-                    textInputAction: TextInputAction.next,
-                    autocapitalize: false,
-                    validator: validateFormUsername,
-                  ),
-                  const IosFormGroupDivider(),
-                  IosFormInput(
-                    controller: _emailCtrl,
-                    label: 'Email *',
-                    hint: 'resident@mail.ru',
-                    icon: Icons.mail_outline,
-                    keyboardType: TextInputType.emailAddress,
-                    textInputAction: TextInputAction.next,
-                    autocapitalize: false,
-                    validator: validateFormEmail,
-                  ),
-                  if (isNew) ...[
-                    const IosFormGroupDivider(),
-                    IosPasswordFieldBlock(
-                      controller: _passwordCtrl,
-                      obscure: _obscurePassword,
-                      isSaving: _isSaving,
-                      onToggleObscure: () => setState(
-                          () => _obscurePassword = !_obscurePassword),
-                      onGenerate: _generatePassword,
-                      onCopy: _copyPassword,
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 18),
-
-              // Section 2: Personal info
-              IosFormSectionLabel(
-                'ЛИЧНЫЕ ДАННЫЕ',
-                trailingHint: isNew ? 'необязательно' : null,
-              ),
-              const SizedBox(height: 6),
-              IosFormGroupCard(
-                children: [
-                  IntrinsicHeight(
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: IosFormInput(
-                            controller: _lastNameCtrl,
-                            label: 'Фамилия',
-                            icon: Icons.badge_outlined,
-                            keyboardType: TextInputType.name,
-                            textInputAction: TextInputAction.next,
-                          ),
-                        ),
-                        VerticalDivider(
-                          width: 1,
-                          color: cs.onSurface.withAlpha(18),
-                        ),
-                        Expanded(
-                          child: IosFormInput(
-                            controller: _firstNameCtrl,
-                            label: 'Имя',
-                            keyboardType: TextInputType.name,
-                            textInputAction: TextInputAction.next,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const IosFormGroupDivider(),
-                  IosFormInput(
-                    controller: _middleNameCtrl,
-                    label: 'Отчество',
-                    icon: Icons.person_outline,
-                    keyboardType: TextInputType.name,
-                    textInputAction: TextInputAction.next,
-                  ),
-                  const IosFormGroupDivider(),
-                  IosFormInput(
-                    controller: _phoneCtrl,
-                    label: 'Телефон',
-                    hint: '+7 (999) 123-45-67',
-                    icon: Icons.phone_outlined,
-                    keyboardType: TextInputType.phone,
-                    textInputAction: TextInputAction.next,
-                    autocapitalize: false,
-                    inputFormatters: const [RuPhoneInputFormatter()],
-                    validator: validateRuPhoneOptional,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-
-              // Section 3: Address & Account
-              IosFormSectionLabel(
-                'АДРЕС И ЛИЦЕВОЙ СЧЁТ',
-                trailing: InkWell(
-                  onTap: _isSaving
-                      ? null
-                      : () => setState(() => _manualAddress = !_manualAddress),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _manualAddress
-                              ? Icons.list_rounded
-                              : Icons.edit_outlined,
-                          size: 14,
-                          color: accent,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          _manualAddress
-                              ? 'Выбрать из списка'
-                              : 'Ввести вручную',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: accent,
-                          ),
-                        ),
-                      ],
-                    ),
+              // Шапка с переносимыми заголовком и подзаголовком.
+              Center(
+                child: Container(
+                  margin: const EdgeInsets.only(top: 10, bottom: 6),
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: handleColor,
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
-              IosFormGroupCard(
-                children: [
-                  if (_manualAddress) ...[
-                    IosFormInput(
-                      controller: _addressCtrl,
-                      label: 'Адрес',
-                      hint: 'ул. Ленина, д. 10',
-                      icon: Icons.home_outlined,
-                      textInputAction: TextInputAction.next,
-                    ),
-                    const IosFormGroupDivider(),
-                    IosFormInput(
-                      controller: _apartmentCtrl,
-                      label: 'Квартира',
-                      hint: 'например, 15',
-                      icon: Icons.door_front_door_outlined,
-                      textInputAction: TextInputAction.next,
-                      autocapitalize: false,
-                    ),
-                  ] else ...[
-                    _buildPickerRow(
-                      context,
-                      icon: Icons.home_outlined,
-                      label: 'Дом',
-                      value: _selectedLocationName ??
-                          (_addressCtrl.text.trim().isNotEmpty
-                              ? _addressCtrl.text.trim()
-                              : null),
-                      placeholder: _loadingLocations
-                          ? 'Загрузка списка домов...'
-                          : (_locations.isEmpty
-                              ? 'Нет домов — нажмите для ручного ввода'
-                              : 'Выберите дом'),
-                      loading: _loadingLocations,
-                      onTap: _isSaving || _loadingLocations ? null : _pickHouse,
-                    ),
-                    const IosFormGroupDivider(),
-                    if (_loadingApartments)
-                      _buildPickerRow(
-                        context,
-                        icon: Icons.door_front_door_outlined,
-                        label: 'Квартира',
-                        value: null,
-                        placeholder: 'Загрузка квартир...',
-                        loading: true,
-                        onTap: null,
-                      )
-                    else if (_apartments.isNotEmpty)
-                      _buildPickerRow(
-                        context,
-                        icon: Icons.door_front_door_outlined,
-                        label: 'Квартира',
-                        value: _selectedApartment != null
-                            ? 'кв. $_selectedApartment'
-                            : (_apartmentCtrl.text.trim().isNotEmpty
-                                ? 'кв. ${_apartmentCtrl.text.trim()}'
-                                : null),
-                        placeholder: 'Выберите квартиру',
-                        loading: false,
-                        onTap: _isSaving ? null : _pickApartment,
-                      )
-                    else
-                      IosFormInput(
-                        controller: _apartmentCtrl,
-                        label: 'Квартира',
-                        hint: 'например, 15',
-                        icon: Icons.door_front_door_outlined,
-                        textInputAction: TextInputAction.next,
-                        autocapitalize: false,
-                      ),
-                  ],
-                  const IosFormGroupDivider(),
-                  IosFormInput(
-                    controller: _accountCtrl,
-                    label: 'Лицевой счёт',
-                    hint: 'например, 00103500100',
-                    icon: Icons.receipt_long_outlined,
-                    textInputAction: TextInputAction.next,
-                    autocapitalize: false,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-
-              // Section 4: Payment promise & notes
-              const IosFormSectionLabel('ОПЛАТА И ЗАМЕТКИ'),
-              const SizedBox(height: 6),
-              IosFormGroupCard(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 10),
-                    child: Row(
+              Padding(
+                padding: EdgeInsets.fromLTRB(hPad, 2, hPad - 4, 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         IosSquircleIcon(
-                          icon: Icons.handshake_outlined,
-                          color: _promiseToPay
-                              ? AppTheme.orange(context)
-                              : cs.onSurface.withAlpha(110),
-                          size: 34,
+                          icon: isNew
+                              ? Icons.person_add_alt_1_rounded
+                              : Icons.manage_accounts_rounded,
+                          color: submitBg,
+                          size: 36,
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 10),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Обещание оплатить',
+                                title,
+                                softWrap: true,
                                 style: TextStyle(
-                                  color: cs.onSurface,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
+                                  color: titleInk,
+                                  fontSize: isNarrow ? 16.5 : 17.5,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.22,
+                                  letterSpacing: -0.2,
                                 ),
                               ),
-                              const SizedBox(height: 1),
-                              Text(
-                                _promiseToPay && _promiseDate != null
-                                    ? 'Оплата обещана до $_formattedPromiseDateDisplay'
-                                    : 'Отметка о договорённости по оплате',
-                                style: TextStyle(
-                                  color: cs.onSurface.withAlpha(135),
-                                  fontSize: 12,
+                              if (!isNarrow &&
+                                  subtitle != null &&
+                                  subtitle.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  subtitle,
+                                  softWrap: true,
+                                  style: TextStyle(
+                                    color: secondaryInk,
+                                    fontSize: 12.5,
+                                    height: 1.3,
+                                  ),
                                 ),
-                              ),
+                              ],
                             ],
                           ),
                         ),
-                        Switch.adaptive(
-                          value: _promiseToPay,
-                          activeThumbColor: AppTheme.orange(context),
-                          onChanged: _isSaving
-                              ? null
-                              : (v) => setState(() => _promiseToPay = v),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          onPressed:
+                              _isSaving ? null : () => Navigator.pop(context),
+                          tooltip: _isSaving
+                              ? 'Подождите завершения'
+                              : 'Закрыть',
+                          style: IconButton.styleFrom(
+                            backgroundColor: closeBg,
+                            foregroundColor: titleInk,
+                            minimumSize: const Size(40, 40),
+                            tapTargetSize: MaterialTapTargetSize.padded,
+                          ),
+                          icon: const Icon(Icons.close_rounded, size: 20),
                         ),
                       ],
                     ),
-                  ),
-                  if (_promiseToPay) ...[
-                    const IosFormGroupDivider(),
-                    InkWell(
-                      onTap: _isSaving ? null : _pickPromiseDate,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.calendar_today_rounded,
-                              size: 19,
-                              color: cs.onSurface.withAlpha(130),
-                            ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'До какого числа',
-                                    style: TextStyle(
-                                      color: cs.onSurface.withAlpha(140),
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    _formattedPromiseDateDisplay,
-                                    style: TextStyle(
-                                      color: _promiseDate != null
-                                          ? cs.onSurface
-                                          : cs.onSurface.withAlpha(105),
-                                      fontSize: 15,
-                                      fontWeight: _promiseDate != null
-                                          ? FontWeight.w500
-                                          : FontWeight.w400,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (_promiseDate != null)
-                              IconButton(
-                                icon: Icon(
-                                  Icons.close_rounded,
-                                  size: 18,
-                                  color: cs.onSurface.withAlpha(120),
-                                ),
-                                tooltip: 'Сбросить дату',
-                                visualDensity: VisualDensity.compact,
-                                onPressed: _isSaving
-                                    ? null
-                                    : () => setState(() => _promiseDate = null),
-                              )
-                            else
-                              Icon(
-                                Icons.chevron_right_rounded,
-                                size: 20,
-                                color: cs.onSurface.withAlpha(100),
-                              ),
-                          ],
+                    if (isNarrow &&
+                        subtitle != null &&
+                        subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Text(
+                          subtitle,
+                          softWrap: true,
+                          style: TextStyle(
+                            color: secondaryInk,
+                            fontSize: 12.5,
+                            height: 1.3,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
-                  const IosFormGroupDivider(),
-                  IosFormInput(
-                    controller: _notesCtrl,
-                    label: 'Заметки',
-                    icon: Icons.notes_outlined,
-                    keyboardType: TextInputType.multiline,
-                    maxLines: 2,
+                ),
+              ),
+              Divider(height: 1, color: dividerColor),
+              Flexible(
+                child: Form(
+                  key: _formKey,
+                  autovalidateMode: _submittedOnce
+                      ? AutovalidateMode.onUserInteraction
+                      : AutovalidateMode.disabled,
+                  child: Scrollbar(
+                    controller: _scrollCtrl,
+                    thumbVisibility: true,
+                    child: SingleChildScrollView(
+                      controller: _scrollCtrl,
+                      padding: EdgeInsets.fromLTRB(
+                        hPad,
+                        12,
+                        hPad + 4,
+                        16,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_conflictCtrl != null)
+                            LiveConflictBanner(
+                              controller: _conflictCtrl!,
+                              entityLabel: 'Карточка жильца',
+                              onCloseDeleted: () =>
+                                  Navigator.of(context).pop(),
+                            ),
+                          if (_errorMessage != null)
+                            IosFormErrorBanner(message: _errorMessage!),
+
+                          // Section 1: Credentials
+                          _ResidentSectionLabel(
+                            'УЧЁТНЫЕ ДАННЫЕ',
+                            color: secondaryInk,
+                          ),
+                          const SizedBox(height: 6),
+                          _ResidentFormCard(
+                            backgroundColor: cardBg,
+                            borderColor: cardBorder,
+                            children: [
+                              _ResidentFormInput(
+                                controller: _usernameCtrl,
+                                label: 'Логин *',
+                                hint: 'например, petrov_kv12',
+                                icon: Icons.alternate_email,
+                                textInputAction: TextInputAction.next,
+                                autocapitalize: false,
+                                validator: validateFormUsername,
+                                textColor: titleInk,
+                                labelColor: secondaryInk,
+                                floatingLabelColor: linkAccent,
+                                hintColor: hintInk,
+                                iconColor: secondaryInk,
+                                focusColor: linkAccent,
+                              ),
+                              _ResidentFormDivider(color: dividerColor),
+                              _ResidentFormInput(
+                                controller: _emailCtrl,
+                                label: 'Email *',
+                                hint: 'resident@mail.ru',
+                                icon: Icons.mail_outline,
+                                keyboardType: TextInputType.emailAddress,
+                                textInputAction: TextInputAction.next,
+                                autocapitalize: false,
+                                validator: validateFormEmail,
+                                textColor: titleInk,
+                                labelColor: secondaryInk,
+                                floatingLabelColor: linkAccent,
+                                hintColor: hintInk,
+                                iconColor: secondaryInk,
+                                focusColor: linkAccent,
+                              ),
+                              if (isNew) ...[
+                                _ResidentFormDivider(color: dividerColor),
+                                IosPasswordFieldBlock(
+                                  controller: _passwordCtrl,
+                                  obscure: _obscurePassword,
+                                  isSaving: _isSaving,
+                                  onToggleObscure: () => setState(
+                                      () => _obscurePassword = !_obscurePassword),
+                                  onGenerate: _generatePassword,
+                                  onCopy: _copyPassword,
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+
+                          // Section 2: Personal info
+                          _ResidentSectionLabel(
+                            'ЛИЧНЫЕ ДАННЫЕ',
+                            color: secondaryInk,
+                            trailingHint: isNew ? 'необязательно' : null,
+                            hintColor: hintInk,
+                          ),
+                          const SizedBox(height: 6),
+                          _ResidentFormCard(
+                            backgroundColor: cardBg,
+                            borderColor: cardBorder,
+                            children: [
+                              LayoutBuilder(
+                                builder: (ctx, constraints) {
+                                  final stackNameFields =
+                                      constraints.maxWidth < 340 * textScale;
+                                  final lastNameField = _ResidentFormInput(
+                                    controller: _lastNameCtrl,
+                                    label: 'Фамилия',
+                                    icon: Icons.badge_outlined,
+                                    keyboardType: TextInputType.name,
+                                    textInputAction: TextInputAction.next,
+                                    textColor: titleInk,
+                                    labelColor: secondaryInk,
+                                    floatingLabelColor: linkAccent,
+                                    hintColor: hintInk,
+                                    iconColor: secondaryInk,
+                                    focusColor: linkAccent,
+                                  );
+                                  final firstNameField = _ResidentFormInput(
+                                    controller: _firstNameCtrl,
+                                    label: 'Имя',
+                                    icon: stackNameFields
+                                        ? Icons.person_outline
+                                        : null,
+                                    keyboardType: TextInputType.name,
+                                    textInputAction: TextInputAction.next,
+                                    textColor: titleInk,
+                                    labelColor: secondaryInk,
+                                    floatingLabelColor: linkAccent,
+                                    hintColor: hintInk,
+                                    iconColor: secondaryInk,
+                                    focusColor: linkAccent,
+                                  );
+                                  if (stackNameFields) {
+                                    return Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        lastNameField,
+                                        _ResidentFormDivider(
+                                            color: dividerColor),
+                                        firstNameField,
+                                      ],
+                                    );
+                                  }
+                                  return IntrinsicHeight(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Expanded(child: lastNameField),
+                                        VerticalDivider(
+                                          width: 1,
+                                          color: dividerColor,
+                                        ),
+                                        Expanded(child: firstNameField),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                              _ResidentFormDivider(color: dividerColor),
+                              _ResidentFormInput(
+                                controller: _middleNameCtrl,
+                                label: 'Отчество',
+                                icon: Icons.person_outline,
+                                keyboardType: TextInputType.name,
+                                textInputAction: TextInputAction.next,
+                                textColor: titleInk,
+                                labelColor: secondaryInk,
+                                floatingLabelColor: linkAccent,
+                                hintColor: hintInk,
+                                iconColor: secondaryInk,
+                                focusColor: linkAccent,
+                              ),
+                              _ResidentFormDivider(color: dividerColor),
+                              _ResidentFormInput(
+                                controller: _phoneCtrl,
+                                label: 'Телефон',
+                                hint: '+7 (999) 123-45-67',
+                                icon: Icons.phone_outlined,
+                                keyboardType: TextInputType.phone,
+                                textInputAction: TextInputAction.next,
+                                autocapitalize: false,
+                                inputFormatters: const [RuPhoneInputFormatter()],
+                                validator: validateRuPhoneOptional,
+                                textColor: titleInk,
+                                labelColor: secondaryInk,
+                                floatingLabelColor: linkAccent,
+                                hintColor: hintInk,
+                                iconColor: secondaryInk,
+                                focusColor: linkAccent,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+
+                          // Section 3: Address & Account
+                          _ResidentSectionLabel(
+                            'АДРЕС И ЛИЦЕВОЙ СЧЁТ',
+                            color: secondaryInk,
+                            trailing: InkWell(
+                              onTap: _isSaving
+                                  ? null
+                                  : () => setState(
+                                      () => _manualAddress = !_manualAddress),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 4),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _manualAddress
+                                          ? Icons.list_rounded
+                                          : Icons.edit_outlined,
+                                      size: 15,
+                                      color: linkAccent,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        _manualAddress
+                                            ? 'Выбрать из списка'
+                                            : 'Ввести вручную',
+                                        softWrap: true,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: linkAccent,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          _ResidentFormCard(
+                            backgroundColor: cardBg,
+                            borderColor: cardBorder,
+                            children: [
+                              if (_manualAddress) ...[
+                                _ResidentFormInput(
+                                  controller: _addressCtrl,
+                                  label: 'Адрес',
+                                  hint: 'ул. Ленина, д. 10',
+                                  icon: Icons.home_outlined,
+                                  textInputAction: TextInputAction.next,
+                                  textColor: titleInk,
+                                  labelColor: secondaryInk,
+                                  floatingLabelColor: linkAccent,
+                                  hintColor: hintInk,
+                                  iconColor: secondaryInk,
+                                  focusColor: linkAccent,
+                                ),
+                                _ResidentFormDivider(color: dividerColor),
+                                _ResidentFormInput(
+                                  controller: _apartmentCtrl,
+                                  label: 'Квартира',
+                                  hint: 'например, 15',
+                                  icon: Icons.door_front_door_outlined,
+                                  textInputAction: TextInputAction.next,
+                                  autocapitalize: false,
+                                  textColor: titleInk,
+                                  labelColor: secondaryInk,
+                                  floatingLabelColor: linkAccent,
+                                  hintColor: hintInk,
+                                  iconColor: secondaryInk,
+                                  focusColor: linkAccent,
+                                ),
+                              ] else ...[
+                                _buildPickerRow(
+                                  context,
+                                  icon: Icons.home_outlined,
+                                  label: 'Дом',
+                                  value: _selectedLocationName ??
+                                      (_addressCtrl.text.trim().isNotEmpty
+                                          ? _addressCtrl.text.trim()
+                                          : null),
+                                  placeholder: _loadingLocations
+                                      ? 'Загрузка списка домов...'
+                                      : (_locations.isEmpty
+                                          ? 'Нет домов — нажмите для ручного ввода'
+                                          : 'Выберите дом'),
+                                  loading: _loadingLocations,
+                                  onTap: _isSaving || _loadingLocations
+                                      ? null
+                                      : _pickHouse,
+                                  titleInk: titleInk,
+                                  secondaryInk: secondaryInk,
+                                  hintInk: hintInk,
+                                ),
+                                _ResidentFormDivider(color: dividerColor),
+                                if (_loadingApartments)
+                                  _buildPickerRow(
+                                    context,
+                                    icon: Icons.door_front_door_outlined,
+                                    label: 'Квартира',
+                                    value: null,
+                                    placeholder: 'Загрузка квартир...',
+                                    loading: true,
+                                    onTap: null,
+                                    titleInk: titleInk,
+                                    secondaryInk: secondaryInk,
+                                    hintInk: hintInk,
+                                  )
+                                else if (_apartments.isNotEmpty)
+                                  _buildPickerRow(
+                                    context,
+                                    icon: Icons.door_front_door_outlined,
+                                    label: 'Квартира',
+                                    value: _selectedApartment != null
+                                        ? 'кв. $_selectedApartment'
+                                        : (_apartmentCtrl.text.trim().isNotEmpty
+                                            ? 'кв. ${_apartmentCtrl.text.trim()}'
+                                            : null),
+                                    placeholder: 'Выберите квартиру',
+                                    loading: false,
+                                    onTap: _isSaving ? null : _pickApartment,
+                                    titleInk: titleInk,
+                                    secondaryInk: secondaryInk,
+                                    hintInk: hintInk,
+                                  )
+                                else
+                                  _ResidentFormInput(
+                                    controller: _apartmentCtrl,
+                                    label: 'Квартира',
+                                    hint: 'например, 15',
+                                    icon: Icons.door_front_door_outlined,
+                                    textInputAction: TextInputAction.next,
+                                    autocapitalize: false,
+                                    textColor: titleInk,
+                                    labelColor: secondaryInk,
+                                    floatingLabelColor: linkAccent,
+                                    hintColor: hintInk,
+                                    iconColor: secondaryInk,
+                                    focusColor: linkAccent,
+                                  ),
+                              ],
+                              _ResidentFormDivider(color: dividerColor),
+                              _ResidentFormInput(
+                                controller: _accountCtrl,
+                                label: 'Лицевой счёт',
+                                hint: 'например, 00103500100',
+                                icon: Icons.receipt_long_outlined,
+                                textInputAction: TextInputAction.next,
+                                autocapitalize: false,
+                                textColor: titleInk,
+                                labelColor: secondaryInk,
+                                floatingLabelColor: linkAccent,
+                                hintColor: hintInk,
+                                iconColor: secondaryInk,
+                                focusColor: linkAccent,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+
+                          // Section 4: Payment promise & notes
+                          _ResidentSectionLabel(
+                            'ОПЛАТА И ЗАМЕТКИ',
+                            color: secondaryInk,
+                          ),
+                          const SizedBox(height: 6),
+                          _ResidentFormCard(
+                            backgroundColor: cardBg,
+                            borderColor: cardBorder,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 10),
+                                child: Row(
+                                  children: [
+                                    IosSquircleIcon(
+                                      icon: Icons.handshake_outlined,
+                                      color: _promiseToPay
+                                          ? AppTheme.orange(context)
+                                          : hintInk,
+                                      size: 34,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'Обещание оплатить',
+                                            softWrap: true,
+                                            style: TextStyle(
+                                              color: titleInk,
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            _promiseToPay &&
+                                                    _promiseDate != null
+                                                ? 'Оплата обещана до $_formattedPromiseDateDisplay'
+                                                : 'Отметка о договорённости по оплате',
+                                            softWrap: true,
+                                            style: TextStyle(
+                                              color: secondaryInk,
+                                              fontSize: 12.5,
+                                              height: 1.3,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Switch.adaptive(
+                                      value: _promiseToPay,
+                                      activeThumbColor: AppTheme.orange(context),
+                                      onChanged: _isSaving
+                                          ? null
+                                          : (v) => setState(
+                                              () => _promiseToPay = v),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (_promiseToPay) ...[
+                                _ResidentFormDivider(color: dividerColor),
+                                InkWell(
+                                  onTap: _isSaving ? null : _pickPromiseDate,
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                        12, 10, 12, 10),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.calendar_today_rounded,
+                                          size: 19,
+                                          color: secondaryInk,
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'До какого числа',
+                                                softWrap: true,
+                                                style: TextStyle(
+                                                  color: secondaryInk,
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                _formattedPromiseDateDisplay,
+                                                softWrap: true,
+                                                style: TextStyle(
+                                                  color: _promiseDate != null
+                                                      ? titleInk
+                                                      : hintInk,
+                                                  fontSize: 15,
+                                                  fontWeight:
+                                                      _promiseDate != null
+                                                          ? FontWeight.w500
+                                                          : FontWeight.w400,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (_promiseDate != null)
+                                          IconButton(
+                                            icon: Icon(
+                                              Icons.close_rounded,
+                                              size: 18,
+                                              color: secondaryInk,
+                                            ),
+                                            tooltip: 'Сбросить дату',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed: _isSaving
+                                                ? null
+                                                : () => setState(
+                                                    () => _promiseDate = null),
+                                          )
+                                        else
+                                          Icon(
+                                            Icons.chevron_right_rounded,
+                                            size: 20,
+                                            color: secondaryInk,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              _ResidentFormDivider(color: dividerColor),
+                              _ResidentFormInput(
+                                controller: _notesCtrl,
+                                label: 'Заметки',
+                                icon: Icons.notes_outlined,
+                                keyboardType: TextInputType.multiline,
+                                maxLines: 2,
+                                textColor: titleInk,
+                                labelColor: secondaryInk,
+                                floatingLabelColor: linkAccent,
+                                hintColor: hintInk,
+                                iconColor: secondaryInk,
+                                focusColor: linkAccent,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ],
+                ),
+              ),
+              Container(
+                padding: EdgeInsets.fromLTRB(
+                  hPad,
+                  10,
+                  hPad,
+                  12 + bottomInset,
+                ),
+                decoration: BoxDecoration(
+                  color: sheetBg,
+                  border: Border(top: BorderSide(color: dividerColor)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: FilledButton.icon(
+                    onPressed: _isSaving ? null : _submit,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: submitBg,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(double.infinity, 48),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: _isSaving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.check_rounded, size: 20),
+                    label: Text(
+                      _isSaving
+                          ? (isNew ? 'Создание...' : 'Сохранение...')
+                          : (isNew ? 'Создать жильца' : 'Сохранить изменения'),
+                      textAlign: TextAlign.center,
+                      softWrap: true,
+                      style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.2,
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
@@ -888,8 +1233,10 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
     required String placeholder,
     required bool loading,
     required VoidCallback? onTap,
+    required Color titleInk,
+    required Color secondaryInk,
+    required Color hintInk,
   }) {
-    final cs = Theme.of(context).colorScheme;
     final hasValue = value != null && value.isNotEmpty;
     return InkWell(
       onTap: onTap,
@@ -897,7 +1244,7 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
         padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
         child: Row(
           children: [
-            Icon(icon, size: 19, color: cs.onSurface.withAlpha(130)),
+            Icon(icon, size: 19, color: secondaryInk),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
@@ -905,25 +1252,27 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
                 children: [
                   Text(
                     label,
+                    softWrap: true,
                     style: TextStyle(
-                      color: cs.onSurface.withAlpha(140),
-                      fontSize: 12,
+                      color: secondaryInk,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     hasValue ? value : placeholder,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    softWrap: true,
                     style: TextStyle(
-                      color:
-                          hasValue ? cs.onSurface : cs.onSurface.withAlpha(100),
+                      color: hasValue ? titleInk : hintInk,
                       fontSize: 15,
+                      height: 1.3,
                     ),
                   ),
                 ],
               ),
             ),
+            const SizedBox(width: 8),
             if (loading)
               const SizedBox(
                 width: 18,
@@ -934,10 +1283,204 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
               Icon(
                 Icons.unfold_more_rounded,
                 size: 20,
-                color: cs.onSurface.withAlpha(110),
+                color: secondaryInk,
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ResidentSectionLabel extends StatelessWidget {
+  final String text;
+  final Color color;
+  final String? trailingHint;
+  final Color? hintColor;
+  final Widget? trailing;
+
+  const _ResidentSectionLabel(
+    this.text, {
+    required this.color,
+    this.trailingHint,
+    this.hintColor,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final titleWidget = Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
+      child: Text(
+        text,
+        softWrap: true,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+          color: color,
+        ),
+      ),
+    );
+    if (trailing == null && trailingHint == null) return titleWidget;
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          titleWidget,
+          if (trailing != null)
+            trailing!
+          else if (trailingHint != null)
+            Text(
+              trailingHint!,
+              softWrap: true,
+              style: TextStyle(
+                fontSize: 12,
+                color: hintColor ?? color,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ResidentFormCard extends StatelessWidget {
+  final Color backgroundColor;
+  final Color borderColor;
+  final List<Widget> children;
+
+  const _ResidentFormCard({
+    required this.backgroundColor,
+    required this.borderColor,
+    required this.children,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: borderColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: children,
+      ),
+    );
+  }
+}
+
+class _ResidentFormDivider extends StatelessWidget {
+  final Color color;
+
+  const _ResidentFormDivider({required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Divider(
+      height: 1,
+      indent: 44,
+      endIndent: 14,
+      color: color,
+    );
+  }
+}
+
+/// Текстовое поле формы жильца с нерамочной (не-outline) декорацией:
+/// плавающая подпись остаётся строго внутри границ поля и карточки
+/// и не обрезается по верхнему краю.
+class _ResidentFormInput extends StatelessWidget {
+  final TextEditingController controller;
+  final String label;
+  final String? hint;
+  final IconData? icon;
+  final TextInputType keyboardType;
+  final TextInputAction? textInputAction;
+  final bool autocapitalize;
+  final int maxLines;
+  final List<TextInputFormatter>? inputFormatters;
+  final String? Function(String?)? validator;
+  final Color textColor;
+  final Color labelColor;
+  final Color floatingLabelColor;
+  final Color hintColor;
+  final Color iconColor;
+  final Color focusColor;
+
+  const _ResidentFormInput({
+    required this.controller,
+    required this.label,
+    this.hint,
+    this.icon,
+    this.keyboardType = TextInputType.text,
+    this.textInputAction,
+    this.autocapitalize = true,
+    this.maxLines = 1,
+    this.inputFormatters,
+    this.validator,
+    required this.textColor,
+    required this.labelColor,
+    required this.floatingLabelColor,
+    required this.hintColor,
+    required this.iconColor,
+    required this.focusColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final errorColor = Theme.of(context).colorScheme.error;
+    return TextFormField(
+      controller: controller,
+      keyboardType: keyboardType,
+      textInputAction: textInputAction,
+      maxLines: maxLines,
+      autocorrect: autocapitalize,
+      textCapitalization:
+          autocapitalize ? TextCapitalization.words : TextCapitalization.none,
+      inputFormatters: inputFormatters,
+      style: TextStyle(color: textColor, fontSize: 15),
+      validator: validator,
+      decoration: InputDecoration(
+        filled: false,
+        labelText: label,
+        hintText: hint,
+        hintStyle: TextStyle(color: hintColor, fontSize: 14),
+        labelStyle: TextStyle(color: labelColor, fontSize: 14),
+        floatingLabelStyle: TextStyle(
+          color: floatingLabelColor,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        ),
+        prefixIcon: icon != null
+            ? Icon(icon, size: 19, color: iconColor)
+            : null,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        disabledBorder: InputBorder.none,
+        focusedBorder: UnderlineInputBorder(
+          borderSide: BorderSide(color: focusColor, width: 1.5),
+        ),
+        errorBorder: UnderlineInputBorder(
+          borderSide: BorderSide(color: errorColor, width: 1.2),
+        ),
+        focusedErrorBorder: UnderlineInputBorder(
+          borderSide: BorderSide(color: errorColor, width: 1.5),
+        ),
+        contentPadding: EdgeInsets.fromLTRB(
+          icon != null ? 8 : 14,
+          10,
+          14,
+          10,
+        ),
+        errorStyle: const TextStyle(fontSize: 11.5),
+        errorMaxLines: 2,
       ),
     );
   }

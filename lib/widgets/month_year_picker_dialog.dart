@@ -102,13 +102,26 @@ class _MonthYearPickerDialogState extends State<_MonthYearPickerDialog> {
     super.dispose();
   }
 
+  static const double _yearGridSpacing = 8.0;
+  static const int _maxVisibleYearRows = 4;
+
+  double _yearRowHeight(double textScale) =>
+      (44.0 + (textScale - 1.0) * 10.0).clamp(44.0, 52.0);
+
   void _toggleYearGrid() {
     setState(() {
       _pickingYear = !_pickingYear;
       if (_pickingYear) {
         _yearScrollCtrl?.dispose();
-        final row = ((_pickerYear - widget.firstYear) ~/ 3) - 1;
-        final offset = (row > 0 ? row : 0) * 55.0;
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final rowHeight = _yearRowHeight(textScale);
+        final yearCount = widget.lastYear - widget.firstYear + 1;
+        final totalRows = (yearCount + 2) ~/ 3;
+        final visibleRows = totalRows.clamp(1, _maxVisibleYearRows);
+        final selectedRow = (_pickerYear - widget.firstYear) ~/ 3;
+        final maxStartRow = (totalRows - visibleRows).clamp(0, totalRows);
+        final startRow = (selectedRow - 1).clamp(0, maxStartRow);
+        final offset = startRow * (rowHeight + _yearGridSpacing);
         _yearScrollCtrl = ScrollController(initialScrollOffset: offset);
       }
     });
@@ -116,17 +129,96 @@ class _MonthYearPickerDialogState extends State<_MonthYearPickerDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
-    final cs = Theme.of(context).colorScheme;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final stackActions = isNarrow && textScale > 1.15;
+
+    final titleInk = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final cellBg = isDark ? const Color(0xFF212736) : const Color(0xFFF4F6FA);
+    final cellBorder =
+        isDark ? const Color(0xFF364159) : const Color(0xFFCBD5E1);
+    final selectedBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+    final selectedBorder =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF004799);
+    final todayBg = isDark ? const Color(0xFF1A2942) : const Color(0xFFEAF3FF);
+    final todayBorder =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF005FCC);
+    final todayInk = isDark ? const Color(0xFFBAE6FD) : const Color(0xFF004799);
+    final actionInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final baseLabel = theme.textTheme.labelLarge ?? const TextStyle();
+
     final now = widget.currentDate ?? DateTime.now();
     final todayInRange =
         now.year >= widget.firstYear && now.year <= widget.lastYear;
     final yearCount = widget.lastYear - widget.firstYear + 1;
 
+    final todayButton = TextButton(
+      onPressed: () =>
+          Navigator.pop(context, DateTime(now.year, now.month, 1)),
+      style: TextButton.styleFrom(
+        foregroundColor: actionInk,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: isNarrow ? BorderSide(color: cellBorder) : BorderSide.none,
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      child: const Text('Текущий месяц'),
+    );
+
+    final cancelButton = TextButton(
+      onPressed: () => Navigator.pop(context),
+      style: TextButton.styleFrom(
+        foregroundColor: actionInk,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: isNarrow ? BorderSide(color: cellBorder) : BorderSide.none,
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      child: const Text('Отмена'),
+    );
+
     return AlertDialog(
-      titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-      contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 12 : 24,
+        vertical: isNarrow ? 14 : 24,
+      ),
+      titlePadding: EdgeInsets.fromLTRB(
+        isNarrow ? 14 : 20,
+        isNarrow ? 14 : 18,
+        isNarrow ? 14 : 20,
+        4,
+      ),
+      contentPadding: EdgeInsets.fromLTRB(
+        isNarrow ? 14 : 20,
+        8,
+        isNarrow ? 14 : 20,
+        10,
+      ),
+      actionsPadding: EdgeInsets.fromLTRB(
+        isNarrow ? 14 : 20,
+        0,
+        isNarrow ? 14 : 20,
+        12,
+      ),
       title: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -134,10 +226,12 @@ class _MonthYearPickerDialogState extends State<_MonthYearPickerDialog> {
             Text(
               widget.title!,
               textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: cs.onSurface.withAlpha(165),
+              softWrap: true,
+              style: (theme.textTheme.titleMedium ?? baseLabel).copyWith(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+                color: titleInk,
               ),
             ),
             const SizedBox(height: 6),
@@ -204,124 +298,279 @@ class _MonthYearPickerDialogState extends State<_MonthYearPickerDialog> {
       content: SizedBox(
         width: 340,
         child: _pickingYear
-            ? SizedBox(
-                height: 236,
-                child: GridView.builder(
-                  controller: _yearScrollCtrl,
-                  itemCount: yearCount,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 2.3,
-                  ),
-                  itemBuilder: (ctx, index) {
-                    final year = widget.firstYear + index;
-                    final isSelected = year == _pickerYear;
-                    final isThisYear = year == now.year;
-                    return InkWell(
-                      key: ValueKey('month_picker_y_$year'),
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () => setState(() {
-                        _pickerYear = year;
-                        _pickingYear = false;
-                      }),
-                      child: Container(
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(10),
-                          color: isSelected
-                              ? accent
-                              : cs.surfaceContainerHighest.withAlpha(110),
-                          border: !isSelected && isThisYear
-                              ? Border.all(
-                                  color: accent.withAlpha(140),
-                                  width: 1.2,
-                                )
-                              : null,
+            ? Builder(
+                builder: (context) {
+                  final rowHeight = _yearRowHeight(textScale);
+                  final totalRows = (yearCount + 2) ~/ 3;
+                  final visibleRows = totalRows.clamp(1, _maxVisibleYearRows);
+                  final gridHeight = visibleRows * rowHeight +
+                      (visibleRows - 1) * _yearGridSpacing;
+                  final scrollable = totalRows > visibleRows;
+                  return SizedBox(
+                    height: gridHeight,
+                    child: Scrollbar(
+                      controller: _yearScrollCtrl,
+                      thumbVisibility: scrollable,
+                      child: GridView.builder(
+                        controller: _yearScrollCtrl,
+                        padding: EdgeInsets.only(right: scrollable ? 10 : 0),
+                        itemCount: yearCount,
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          mainAxisSpacing: _yearGridSpacing,
+                          crossAxisSpacing: _yearGridSpacing,
+                          mainAxisExtent: rowHeight,
                         ),
-                        child: Text(
-                          '$year',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: isSelected || isThisYear
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: isSelected ? Colors.white : cs.onSurface,
-                          ),
-                        ),
+                        itemBuilder: (ctx, index) {
+                          final year = widget.firstYear + index;
+                          final isSelected = year == _pickerYear;
+                          final isThisYear = year == now.year;
+                          final bg = isSelected
+                              ? selectedBg
+                              : isThisYear
+                                  ? todayBg
+                                  : cellBg;
+                          final border = isSelected
+                              ? BorderSide(color: selectedBorder, width: 1.5)
+                              : isThisYear
+                                  ? BorderSide(color: todayBorder, width: 1.6)
+                                  : BorderSide(color: cellBorder, width: 1.0);
+                          final fg = isSelected
+                              ? Colors.white
+                              : isThisYear
+                                  ? todayInk
+                                  : titleInk;
+                          return Semantics(
+                            button: true,
+                            selected: isSelected,
+                            child: Material(
+                              color: bg,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: border,
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                key: ValueKey('month_picker_y_$year'),
+                                onTap: () => setState(() {
+                                  _pickerYear = year;
+                                  _pickingYear = false;
+                                }),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                  ),
+                                  child: Center(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (isSelected) ...[
+                                            const ExcludeSemantics(
+                                              child: Icon(
+                                                Icons.check_rounded,
+                                                size: 14,
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                          ] else if (isThisYear) ...[
+                                            ExcludeSemantics(
+                                              child: Container(
+                                                width: 6,
+                                                height: 6,
+                                                decoration: BoxDecoration(
+                                                  color: todayBorder,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 5),
+                                          ],
+                                          Text(
+                                            '$year',
+                                            maxLines: 1,
+                                            style: baseLabel.copyWith(
+                                              fontSize: 14,
+                                              fontWeight:
+                                                  isSelected || isThisYear
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                              color: fg,
+                                              height: 1.2,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
-              )
-            : GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: 12,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                  childAspectRatio: 2.05,
-                ),
-                itemBuilder: (ctx, index) {
-                  final month = index + 1;
-                  final isSelected = _pickerYear == widget.initialDate.year &&
-                      month == widget.initialDate.month;
-                  final isTodayMonth =
-                      _pickerYear == now.year && month == now.month;
-                  return InkWell(
-                    key: ValueKey('month_picker_m_$month'),
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => Navigator.pop(
-                      ctx,
-                      DateTime(_pickerYear, month, 1),
                     ),
-                    child: Container(
-                      alignment: Alignment.center,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        color: isSelected
-                            ? accent
-                            : cs.surfaceContainerHighest.withAlpha(110),
-                        border: !isSelected && isTodayMonth
-                            ? Border.all(
-                                color: accent.withAlpha(140),
-                                width: 1.2,
-                              )
-                            : null,
+                  );
+                },
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final useTwoCols = constraints.maxWidth < 290 * textScale;
+                  final monthRowHeight =
+                      (42.0 + (textScale - 1.0) * 10.0).clamp(44.0, 50.0);
+                  return SingleChildScrollView(
+                    child: GridView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: 12,
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: useTwoCols ? 2 : 3,
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                        mainAxisExtent: monthRowHeight,
                       ),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          kRussianMonthsFull[index],
-                          maxLines: 1,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: isSelected || isTodayMonth
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: isSelected ? Colors.white : cs.onSurface,
+                      itemBuilder: (ctx, index) {
+                        final month = index + 1;
+                        final isSelected =
+                            _pickerYear == widget.initialDate.year &&
+                                month == widget.initialDate.month;
+                        final isTodayMonth =
+                            _pickerYear == now.year && month == now.month;
+                        final bg = isSelected
+                            ? selectedBg
+                            : isTodayMonth
+                                ? todayBg
+                                : cellBg;
+                        final border = isSelected
+                            ? BorderSide(color: selectedBorder, width: 1.5)
+                            : isTodayMonth
+                                ? BorderSide(color: todayBorder, width: 1.6)
+                                : BorderSide(color: cellBorder, width: 1.0);
+                        final fg = isSelected
+                            ? Colors.white
+                            : isTodayMonth
+                                ? todayInk
+                                : titleInk;
+
+                        return Semantics(
+                          button: true,
+                          selected: isSelected,
+                          child: Material(
+                            color: bg,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              side: border,
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              key: ValueKey('month_picker_m_$month'),
+                              onTap: () => Navigator.pop(
+                                ctx,
+                                DateTime(_pickerYear, month, 1),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                child: Center(
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (isSelected) ...[
+                                          const ExcludeSemantics(
+                                            child: Icon(
+                                              Icons.check_rounded,
+                                              size: 14,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                        ] else if (isTodayMonth) ...[
+                                          ExcludeSemantics(
+                                            child: Container(
+                                              width: 6,
+                                              height: 6,
+                                              decoration: BoxDecoration(
+                                                color: todayBorder,
+                                                shape: BoxShape.circle,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 5),
+                                        ],
+                                        Text(
+                                          kRussianMonthsFull[index],
+                                          maxLines: 1,
+                                          style: baseLabel.copyWith(
+                                            fontSize: 13.5,
+                                            fontWeight:
+                                                isSelected || isTodayMonth
+                                                    ? FontWeight.w700
+                                                    : FontWeight.w500,
+                                            color: fg,
+                                            height: 1.2,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
                     ),
                   );
                 },
               ),
       ),
       actions: [
-        if (todayInRange)
-          TextButton(
-            onPressed: () =>
-                Navigator.pop(context, DateTime(now.year, now.month, 1)),
-            child: const Text('Текущий месяц'),
+        SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Divider(height: 1, color: cellBorder),
+              const SizedBox(height: 10),
+              if (stackActions) ...[
+                if (todayInRange) ...[
+                  todayButton,
+                  const SizedBox(height: 8),
+                ],
+                cancelButton,
+              ] else if (isNarrow)
+                Row(
+                  children: [
+                    if (todayInRange) ...[
+                      Expanded(flex: 3, child: todayButton),
+                      const SizedBox(width: 8),
+                      Expanded(flex: 2, child: cancelButton),
+                    ] else
+                      Expanded(child: cancelButton),
+                  ],
+                )
+              else
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (todayInRange) ...[
+                      todayButton,
+                      const SizedBox(width: 8),
+                    ],
+                    cancelButton,
+                  ],
+                ),
+            ],
           ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отмена'),
         ),
       ],
     );

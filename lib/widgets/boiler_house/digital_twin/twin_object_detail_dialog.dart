@@ -19,7 +19,6 @@ import '../../../models/equipment_models.dart';
 import '../../../models/telemetry_models.dart';
 import '../../../providers/boiler_digital_twin_provider.dart';
 import '../../../services/equipment_service.dart';
-import '../../../utils/app_theme.dart';
 import 'twin_node_popover.dart';
 
 /// Открывает подробную «Карточку объекта» поверх Цифрового двойника котельной.
@@ -227,12 +226,19 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     final screenW = MediaQuery.sizeOf(context).width;
     final isWide = screenW >= 780;
     final isCompact = screenW < 640;
+    final isNarrow = screenW < 380;
 
     final pageBg = isDark ? const Color(0xFF0E1624) : const Color(0xFFF1F5F8);
     final cardBg = isDark ? const Color(0xFF162032) : Colors.white;
     final cardBorder = isDark
         ? Colors.white.withValues(alpha: 0.09)
         : const Color(0xFFE2E8F0);
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final accentInk =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF0052B4);
 
     final invNumber = TwinNodePopoverCard.fallbackInventoryNumber(unit);
     final modelName = _resolveModelName(unit);
@@ -254,12 +260,12 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                 ? (isDark ? const Color(0xFF0F3530) : const Color(0xFFD1FAE5))
                 : (isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0))));
     final statusFg = isEffectiveFault
-        ? (isDark ? const Color(0xFFFF8A80) : const Color(0xFFDC2626))
+        ? (isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C))
         : (isEffectiveWarning
-            ? (isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309))
+            ? (isDark ? const Color(0xFFFBBF24) : const Color(0xFF9A3412))
             : (unit.state == 'running'
-                ? (isDark ? const Color(0xFF34D399) : const Color(0xFF047857))
-                : onSurface.withValues(alpha: 0.72)));
+                ? (isDark ? const Color(0xFF34D399) : const Color(0xFF065F46))
+                : labelInk));
     final statusBadgeText = isEffectiveFault && !unit.isFault
         ? 'Авария'
         : (isEffectiveWarning && !unit.isWarning ? 'Внимание' : unit.stateLabel);
@@ -333,7 +339,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                                 style: TextStyle(
                                   fontSize: 13.2,
                                   fontWeight: FontWeight.w600,
-                                  color: onSurface.withValues(alpha: 0.85),
+                                  color: titleInk,
                                 ),
                               ),
                             ),
@@ -341,69 +347,75 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                         ),
                         const Spacer(),
                         if (widget.onShowTrend != null) ...[
-                          Material(
-                            color: cardBg,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(11),
-                              side: BorderSide(color: cardBorder),
-                            ),
-                            child: InkWell(
-                              key: const ValueKey('twin_object_trend_btn'),
-                              borderRadius: BorderRadius.circular(11),
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                widget.onShowTrend!(unit.nodeKey, unit.label);
-                              },
-                              child: Padding(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: isCompact ? 10 : 12,
-                                  vertical: 8,
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.show_chart_rounded,
-                                      size: 16,
-                                      color: AppTheme.accent(context),
-                                    ),
-                                    if (!isCompact) ...[
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        'Тренд',
-                                        style: TextStyle(
-                                          fontSize: 12.8,
-                                          fontWeight: FontWeight.w600,
-                                          color: onSurface.withValues(alpha: 0.85),
-                                        ),
+                          Tooltip(
+                            message: 'Тренд',
+                            child: Material(
+                              color: cardBg,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                                side: BorderSide(color: cardBorder),
+                              ),
+                              child: InkWell(
+                                key: const ValueKey('twin_object_trend_btn'),
+                                borderRadius: BorderRadius.circular(11),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  widget.onShowTrend!(unit.nodeKey, unit.label);
+                                },
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: isCompact ? 10 : 12,
+                                    vertical: 8,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.show_chart_rounded,
+                                        size: 16,
+                                        color: accentInk,
                                       ),
+                                      if (!isCompact) ...[
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          'Тренд',
+                                          style: TextStyle(
+                                            fontSize: 12.8,
+                                            fontWeight: FontWeight.w600,
+                                            color: titleInk,
+                                          ),
+                                        ),
+                                      ],
                                     ],
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                           const SizedBox(width: 8),
                         ],
-                        Material(
-                          color: isDark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : Colors.black.withValues(alpha: 0.055),
-                          borderRadius: BorderRadius.circular(10),
-                          child: InkWell(
-                            key: const ValueKey('twin_object_close_btn'),
+                        Tooltip(
+                          message: 'Закрыть',
+                          child: Material(
+                            color: isDark
+                                ? Colors.white.withValues(alpha: 0.08)
+                                : Colors.black.withValues(alpha: 0.055),
                             borderRadius: BorderRadius.circular(10),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              Navigator.of(context).pop();
-                            },
-                            child: SizedBox(
-                              width: 34,
-                              height: 34,
-                              child: Icon(
-                                Icons.close_rounded,
-                                size: 18,
-                                color: onSurface.withValues(alpha: 0.72),
+                            child: InkWell(
+                              key: const ValueKey('twin_object_close_btn'),
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                Navigator.of(context).pop();
+                              },
+                              child: SizedBox(
+                                width: 34,
+                                height: 34,
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 18,
+                                  color: labelInk,
+                                ),
                               ),
                             ),
                           ),
@@ -415,77 +427,114 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                   // ── Шапка объекта: иконка, название, бейдж состояния, адрес ──
                   Padding(
                     padding: EdgeInsets.fromLTRB(isCompact ? 14 : 24, 6, isCompact ? 14 : 24, 14),
-                    child: Row(
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          width: isCompact ? 42 : 48,
-                          height: isCompact ? 42 : 48,
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF0D9488).withValues(alpha: 0.18)
-                                : const Color(0xFFE6F4F1),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Icon(
-                            _unitIcon(unit.kind),
-                            color: const Color(0xFF0D9488),
-                            size: isCompact ? 22 : 25,
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Wrap(
-                                spacing: 10,
-                                runSpacing: 6,
-                                crossAxisAlignment: WrapCrossAlignment.center,
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: isNarrow ? 40 : (isCompact ? 42 : 48),
+                              height: isNarrow ? 40 : (isCompact ? 42 : 48),
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? const Color(0xFF0D9488).withValues(alpha: 0.18)
+                                    : const Color(0xFFE6F4F1),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Icon(
+                                _unitIcon(unit.kind),
+                                color: isDark
+                                    ? const Color(0xFF2DD4BF)
+                                    : const Color(0xFF0F766E),
+                                size: isCompact ? 22 : 25,
+                              ),
+                            ),
+                            SizedBox(width: isNarrow ? 11 : 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    unit.label,
-                                    style: TextStyle(
-                                      fontSize: isCompact ? 20 : 24,
-                                      fontWeight: FontWeight.w800,
-                                      color: onSurface,
-                                      letterSpacing: -0.4,
-                                      height: 1.15,
-                                    ),
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 6,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        unit.label,
+                                        softWrap: true,
+                                        style: TextStyle(
+                                          fontSize: isCompact ? 20 : 24,
+                                          fontWeight: FontWeight.w800,
+                                          color: titleInk,
+                                          letterSpacing: -0.4,
+                                          height: 1.15,
+                                        ),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: statusBg,
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
+                                        child: Text(
+                                          statusBadgeText,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: statusFg,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 4.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: statusBg,
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Text(
-                                      statusBadgeText,
+                                  if (!isNarrow) ...[
+                                    const SizedBox(height: 5),
+                                    Text(
+                                      '${unit.kindSubtitle} · $invNumber · $address',
+                                      softWrap: true,
                                       style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        color: statusFg,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        height: 1.3,
+                                        color: labelInk,
                                       ),
                                     ),
-                                  ),
+                                  ],
                                 ],
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${unit.kindSubtitle} · $invNumber · $address',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.8,
-                                  color: onSurface.withValues(alpha: 0.56),
-                                ),
-                              ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
+                        if (isNarrow) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            '${unit.kindSubtitle} · $invNumber',
+                            softWrap: true,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              height: 1.3,
+                              color: labelInk,
+                            ),
+                          ),
+                          if (address.trim().isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              address,
+                              softWrap: true,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                height: 1.3,
+                                color: labelInk,
+                              ),
+                            ),
+                          ],
+                        ],
                       ],
                     ),
                   ),
@@ -570,9 +619,19 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
   }) {
     final source = _sourceLabel(latest);
     final isOnline = _isOnline(latest);
+    final media = MediaQuery.of(context);
+    final screenW = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenW < 380;
+    final singleColumn = screenW < 420 * textScale;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
     final dividerColor = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : const Color(0xFFF1F5F9);
+        ? Colors.white.withValues(alpha: 0.10)
+        : const Color(0xFFE2E8F0);
 
     return Container(
       key: const ValueKey('twin_object_passport_card'),
@@ -590,26 +649,30 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                 ),
               ],
       ),
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(isNarrow ? 14 : 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
             'Цифровой паспорт',
+            softWrap: true,
             style: TextStyle(
               fontSize: 16.5,
               fontWeight: FontWeight.w800,
-              color: onSurface,
+              color: titleInk,
               letterSpacing: -0.2,
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
 
           _PassportPairRow(
             leftLabel: 'Инвентарный номер',
             leftValue: invNumber,
             rightLabel: 'Модель',
             rightValue: modelName,
+            labelColor: labelInk,
+            valueColor: titleInk,
+            singleColumn: singleColumn,
             dividerColor: dividerColor,
           ),
           _PassportPairRow(
@@ -617,6 +680,9 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
             leftValue: commissionedYear,
             rightLabel: 'Наработка',
             rightValue: operatingHours,
+            labelColor: labelInk,
+            valueColor: titleInk,
+            singleColumn: singleColumn,
             dividerColor: dividerColor,
           ),
           _PassportPairRow(
@@ -625,13 +691,16 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
             rightLabel: source != null ? 'Источник данных' : 'Связь с АСУ ТП',
             rightValue: source ?? (isOnline ? 'Онлайн' : 'Офлайн'),
             rightValueColor: source != null ? null : isOnline
-                ? (isDark ? const Color(0xFF34D399) : const Color(0xFF0F766E))
-                : const Color(0xFFDC2626),
+                ? (isDark ? const Color(0xFF34D399) : const Color(0xFF065F46))
+                : (isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C)),
+            labelColor: labelInk,
+            valueColor: titleInk,
+            singleColumn: singleColumn,
             dividerColor: dividerColor,
             showDivider: false,
           ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
 
           // Плашка: Последнее техническое обслуживание (бирюзовая полоска слева)
           _AccentCalloutTile(
@@ -641,7 +710,8 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
             backgroundColor: isDark
                 ? const Color(0xFF0D9488).withValues(alpha: 0.14)
                 : const Color(0xFFECFDF5),
-            valueColor: onSurface,
+            valueColor: titleInk,
+            labelColor: labelInk,
           ),
           const SizedBox(height: 10),
 
@@ -660,8 +730,9 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                     ? const Color(0xFF0D9488).withValues(alpha: 0.14)
                     : const Color(0xFFF0FDFA)),
             valueColor: nextMaintUrgent
-                ? (isDark ? const Color(0xFFFF8A80) : const Color(0xFFB91C1C))
-                : onSurface,
+                ? (isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C))
+                : titleInk,
+            labelColor: labelInk,
           ),
 
           // Переход к полному 4-вкладочному паспорту запчастей и схем котла
@@ -698,17 +769,18 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                       Expanded(
                         child: Text(
                           'Запчасти, схема и история замен',
+                          softWrap: true,
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
-                            color: onSurface,
+                            color: titleInk,
                           ),
                         ),
                       ),
                       Icon(
                         Icons.chevron_right_rounded,
                         size: 19,
-                        color: onSurface.withValues(alpha: 0.45),
+                        color: labelInk,
                       ),
                     ],
                   ),
@@ -731,6 +803,9 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     required BoilerTelemetryLatestModel latest,
     required BoilerTelemetryEventModel? matchedEvent,
   }) {
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
+    final diagLabelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
     final isEffectiveFault = unit.isFault || matchedEvent?.isSevere == true;
     final isEffectiveWarning = !isEffectiveFault &&
         (unit.isWarning || (matchedEvent != null && matchedEvent.severity == 'warning'));
@@ -751,7 +826,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
       diagBg = isDark
           ? const Color(0xFFDC2626).withValues(alpha: 0.16)
           : const Color(0xFFFEF2F2);
-      diagText = isDark ? const Color(0xFFFF8A80) : const Color(0xFFB91C1C);
+      diagText = isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
     } else if (isEffectiveWarning) {
       final reason = (unit.faultText != null && unit.faultText!.isNotEmpty)
           ? unit.faultText!
@@ -763,7 +838,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
       diagBg = isDark
           ? const Color(0xFFD97706).withValues(alpha: 0.16)
           : const Color(0xFFFFFBEB);
-      diagText = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
+      diagText = isDark ? const Color(0xFFFCD34D) : const Color(0xFF9A3412);
     } else {
       if (latest.source == 'passport') {
         diagnosticVerdict = 'Данные паспорта. Онлайн-измерений нет.';
@@ -803,7 +878,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                 ),
               ],
       ),
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(isNarrow ? 14 : 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -848,6 +923,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
             barColor: diagBar,
             backgroundColor: diagBg,
             valueColor: diagText,
+            labelColor: diagLabelInk,
           ),
 
           if (matchedEvent?.recommendation != null &&
@@ -1113,6 +1189,9 @@ class _PassportPairRow extends StatelessWidget {
   final String rightLabel;
   final String rightValue;
   final Color? rightValueColor;
+  final Color labelColor;
+  final Color valueColor;
+  final bool singleColumn;
   final Color dividerColor;
   final bool showDivider;
 
@@ -1122,39 +1201,59 @@ class _PassportPairRow extends StatelessWidget {
     required this.rightLabel,
     required this.rightValue,
     this.rightValueColor,
+    required this.labelColor,
+    required this.valueColor,
+    this.singleColumn = false,
     required this.dividerColor,
     this.showDivider = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    Widget cell(String label, String value, Color? valueColor) {
+    Widget cell(String label, String value, Color? customValueColor) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            softWrap: true,
             style: TextStyle(
-              fontSize: 11.5,
-              color: onSurface.withValues(alpha: 0.52),
-              fontWeight: FontWeight.w500,
+              fontSize: 12,
+              color: labelColor,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
             ),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 3),
           Text(
             value,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+            softWrap: true,
             style: TextStyle(
               fontSize: 14.5,
               fontWeight: FontWeight.w700,
-              color: valueColor ?? onSurface,
+              color: customValueColor ?? valueColor,
+              height: 1.25,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
+        ],
+      );
+    }
+
+    if (singleColumn) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            child: cell(leftLabel, leftValue, null),
+          ),
+          Divider(height: 1, color: dividerColor),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            child: cell(rightLabel, rightValue, rightValueColor),
+          ),
+          if (showDivider) Divider(height: 1, color: dividerColor),
         ],
       );
     }
@@ -1184,6 +1283,7 @@ class _AccentCalloutTile extends StatelessWidget {
   final Color barColor;
   final Color backgroundColor;
   final Color valueColor;
+  final Color? labelColor;
 
   const _AccentCalloutTile({
     required this.label,
@@ -1191,6 +1291,7 @@ class _AccentCalloutTile extends StatelessWidget {
     required this.barColor,
     required this.backgroundColor,
     required this.valueColor,
+    this.labelColor,
   });
 
   @override
@@ -1211,15 +1312,18 @@ class _AccentCalloutTile extends StatelessWidget {
           children: [
             Text(
               label,
+              softWrap: true,
               style: TextStyle(
-                fontSize: 11.5,
-                color: onSurface.withValues(alpha: 0.58),
-                fontWeight: FontWeight.w500,
+                fontSize: labelColor != null ? 12 : 11.5,
+                color: labelColor ?? onSurface.withValues(alpha: 0.58),
+                fontWeight:
+                    labelColor != null ? FontWeight.w600 : FontWeight.w500,
               ),
             ),
             const SizedBox(height: 3),
             Text(
               value,
+              softWrap: true,
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w800,
@@ -1257,6 +1361,8 @@ class _LiveParamPillRow extends StatelessWidget {
     final Color bg;
     final Color border;
     final Color valColor;
+    final labelColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
     if (alert) {
       bg = isDark
           ? const Color(0xFFDC2626).withValues(alpha: 0.16)
@@ -1264,18 +1370,35 @@ class _LiveParamPillRow extends StatelessWidget {
       border = isDark
           ? const Color(0xFFEF4444).withValues(alpha: 0.48)
           : const Color(0xFFFCA5A5);
-      valColor = isDark ? const Color(0xFFFF8A80) : const Color(0xFFDC2626);
+      valColor = isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
     } else {
       bg = isDark
           ? Colors.white.withValues(alpha: 0.055)
           : const Color(0xFFF4F7FA);
       border = isDark
           ? Colors.white.withValues(alpha: 0.08)
-          : const Color(0xFFE8EEF4);
+          : const Color(0xFFE2E8F0);
       valColor = positive
-          ? (isDark ? const Color(0xFF34D399) : const Color(0xFF0F766E))
-          : onSurface;
+          ? (isDark ? const Color(0xFF34D399) : const Color(0xFF065F46))
+          : (isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A));
     }
+
+    final baseStyle = Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
+    final labelStyle = baseStyle.copyWith(
+      fontSize: 13.2,
+      fontWeight: FontWeight.w500,
+      height: 1.25,
+      color: labelColor,
+    );
+    final valueStyle = baseStyle.copyWith(
+      fontSize: 14.5,
+      fontWeight: FontWeight.w800,
+      height: 1.25,
+      color: valColor,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
@@ -1284,31 +1407,58 @@ class _LiveParamPillRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: border, width: 1.0),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.2,
-                fontWeight: FontWeight.w500,
-                color: onSurface.withValues(alpha: 0.68),
+      child: LayoutBuilder(
+        builder: (ctx, constraints) {
+          final labelTp = TextPainter(
+            text: TextSpan(text: label, style: labelStyle),
+            maxLines: 1,
+            textDirection: textDirection,
+            textScaler: textScaler,
+          )..layout();
+          final valueTp = TextPainter(
+            text: TextSpan(text: value, style: valueStyle),
+            maxLines: 1,
+            textDirection: textDirection,
+            textScaler: textScaler,
+          )..layout();
+          final fitsOneLine =
+              labelTp.width + 12 + valueTp.width <= constraints.maxWidth;
+          if (fitsOneLine) {
+            return Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    softWrap: true,
+                    style: labelStyle,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  value,
+                  style: valueStyle,
+                ),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                softWrap: true,
+                style: labelStyle,
               ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w800,
-              color: valColor,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
+              const SizedBox(height: 3),
+              Text(
+                value,
+                softWrap: true,
+                style: valueStyle,
+              ),
+            ],
+          );
+        },
       ),
     );
   }

@@ -7,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/meter_models.dart';
 import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
-import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../live_conflict_guard.dart';
@@ -33,6 +32,7 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog>
   int _request = 0;
   bool _refreshing = false;
   late final LiveConflictController _conflict;
+  final _scrollCtrl = ScrollController();
   final _warnDaysCtrl = TextEditingController(text: '60');
   final _spikeMultCtrl = TextEditingController(text: '3');
   final _historyMonthsCtrl = TextEditingController(text: '6');
@@ -93,6 +93,7 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog>
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _conflict.dispose();
     _warnDaysCtrl.dispose();
     _spikeMultCtrl.dispose();
@@ -206,188 +207,545 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog>
 
   @override
   Widget build(BuildContext context) {
-    final red = AppTheme.red(context);
-    return AlertDialog(
-      title: const Row(
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isCompact = screenWidth < 460;
+    final stackActions = isCompact && textScale > 1.15;
+
+    final titleInk = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final hintInk = isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final sectionBg =
+        isDark ? const Color(0xFF23293A) : const Color(0xFFF4F6FA);
+    final sectionBorder =
+        isDark ? const Color(0xFF3B4660) : const Color(0xFFCBD5E1);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final accentInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+    final errorBg = isDark ? const Color(0xFF3B1A20) : const Color(0xFFFEF2F2);
+    final errorBorder =
+        isDark ? const Color(0xFF9F2D3A) : const Color(0xFFFCA5A5);
+    final errorInk = isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? const TextStyle();
+    final fieldLabelStyle = baseLabel.copyWith(
+      fontSize: 13.5,
+      fontWeight: FontWeight.w600,
+      height: 1.28,
+      color: titleInk,
+    );
+    final fieldValueStyle = baseBody.copyWith(
+      fontSize: 15,
+      fontWeight: FontWeight.w500,
+      height: 1.3,
+      color: titleInk,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final hintStyle = baseBody.copyWith(
+      fontSize: 13,
+      height: 1.4,
+      color: hintInk,
+    );
+    final sectionTitleStyle = (theme.textTheme.titleSmall ?? baseLabel).copyWith(
+      fontSize: 14.5,
+      fontWeight: FontWeight.w700,
+      height: 1.3,
+      color: titleInk,
+    );
+    final switchTitleStyle = baseLabel.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      height: 1.3,
+      color: titleInk,
+    );
+
+    Widget buildLabeledField({
+      required String label,
+      required TextEditingController controller,
+      required TextInputType keyboardType,
+      String? helper,
+    }) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(child: Text('Настройки приборов учёта')),
-          MeterHelpButton(
+          ExcludeSemantics(
+            child: Text(
+              label,
+              softWrap: true,
+              style: fieldLabelStyle,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Semantics(
+            label: label,
+            child: TextField(
+              controller: controller,
+              keyboardType: keyboardType,
+              style: fieldValueStyle,
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: fieldFill,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: fieldBorder),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: fieldBorder),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: accentInk, width: 1.6),
+                ),
+              ),
+            ),
+          ),
+          if (helper != null) ...[
+            const SizedBox(height: 6),
+            Text(helper, softWrap: true, style: hintStyle),
+          ],
+        ],
+      );
+    }
+
+    Widget buildFieldPair({
+      required bool stack,
+      required Widget first,
+      required Widget second,
+    }) {
+      if (stack) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            first,
+            const SizedBox(height: 10),
+            second,
+          ],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: first),
+          const SizedBox(width: 10),
+          Expanded(child: second),
+        ],
+      );
+    }
+
+    Widget buildSwitchCard({
+      required bool compactSwitch,
+      required bool value,
+      required ValueChanged<bool> onChanged,
+      required String title,
+      required String subtitle,
+    }) {
+      final shape = RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: sectionBorder),
+      );
+      if (!compactSwitch) {
+        return Material(
+          color: sectionBg,
+          shape: shape,
+          clipBehavior: Clip.antiAlias,
+          child: SwitchListTile(
+            value: value,
+            onChanged: onChanged,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 6,
+            ),
+            title: Text(title, softWrap: true, style: switchTitleStyle),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(subtitle, softWrap: true, style: hintStyle),
+            ),
+          ),
+        );
+      }
+      return Semantics(
+        container: true,
+        toggled: value,
+        enabled: true,
+        child: Material(
+          color: sectionBg,
+          shape: shape,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => onChanged(!value),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          title,
+                          softWrap: true,
+                          style: switchTitleStyle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ExcludeSemantics(
+                        child: Switch(
+                          value: value,
+                          onChanged: onChanged,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(subtitle, softWrap: true, style: hintStyle),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final cancelButton = TextButton(
+      onPressed: _saving ? null : () => Navigator.of(context).pop(),
+      style: TextButton.styleFrom(
+        foregroundColor: accentInk,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: isCompact ? BorderSide(color: sectionBorder) : BorderSide.none,
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      child: const Text('Отмена'),
+    );
+
+    final saveButton = FilledButton(
+      onPressed: (_loading || _saving || _refreshing || _conflict.hasWarning)
+          ? null
+          : _save,
+      style: FilledButton.styleFrom(
+        backgroundColor: primaryBtnBg,
+        foregroundColor: Colors.white,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      child: Text(_saving ? 'Сохранение…' : 'Сохранить'),
+    );
+
+    return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isCompact ? 12 : 24,
+        vertical: isCompact ? 14 : 24,
+      ),
+      titlePadding: EdgeInsets.fromLTRB(
+        isCompact ? 16 : 24,
+        isCompact ? 16 : 20,
+        isCompact ? 8 : 14,
+        8,
+      ),
+      contentPadding: EdgeInsets.fromLTRB(
+        isCompact ? 16 : 24,
+        4,
+        isCompact ? 12 : 20,
+        12,
+      ),
+      actionsPadding: EdgeInsets.fromLTRB(
+        isCompact ? 16 : 24,
+        0,
+        isCompact ? 16 : 24,
+        14,
+      ),
+      title: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Text(
+              'Настройки приборов учёта',
+              softWrap: true,
+              style: (theme.textTheme.titleLarge ?? baseLabel).copyWith(
+                fontSize: isCompact ? 18 : 20,
+                fontWeight: FontWeight.w700,
+                height: 1.24,
+                color: titleInk,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          const MeterHelpButton(
             initialSection: MeterHelpSection.setup,
             compact: true,
           ),
         ],
       ),
       content: SizedBox(
-        width: 400,
+        width: 420,
         child: _loading
             ? const Padding(
                 padding: EdgeInsets.all(24),
                 child: Center(child: CircularProgressIndicator()),
               )
-            : SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    LiveConflictBanner(controller: _conflict, entityLabel: 'Настройки ПУ'),
-                    TextField(
-                      controller: _warnDaysCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Предупреждать о поверке за (дней)',
-                        helperText:
-                            'По умолчанию 60 дней — за этот срок счётчик станет оранжевым и попадёт во вкладку «Поверка»',
-                        helperMaxLines: 2,
-                        border: OutlineInputBorder(),
-                        isDense: true,
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final contentWidth = constraints.maxWidth;
+                  final stackPairs = contentWidth < 330 * textScale;
+                  final compactSwitch = contentWidth < 340 * textScale;
+                  return Scrollbar(
+                    controller: _scrollCtrl,
+                    thumbVisibility: isCompact,
+                    child: SingleChildScrollView(
+                      controller: _scrollCtrl,
+                      padding: EdgeInsets.only(
+                        top: 4,
+                        right: isCompact ? 8 : 6,
+                        bottom: 4,
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _spikeMultCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            decoration: const InputDecoration(
-                              labelText: 'Порог скачка (×)',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          LiveConflictBanner(
+                            controller: _conflict,
+                            entityLabel: 'Настройки ПУ',
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: _historyMonthsCtrl,
+                          buildLabeledField(
+                            label: 'Предупреждать о поверке за (дней)',
+                            controller: _warnDaysCtrl,
                             keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'История (мес.)',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
+                            helper:
+                                'По умолчанию 60 дней — за этот срок счётчик станет оранжевым и попадёт во вкладку «Поверка»',
                           ),
-                        ),
-                      ],
-                    ),
-                    const MeterFieldHint(
-                      'Если расход за месяц выше среднего за указанные месяцы более чем в N раз (напр. 3× за 6 мес.), появится жёлтое предупреждение',
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Кабинет жильца (/jkh)',
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                    ),
-                    SwitchListTile(
-                      value: _residentEnabled,
-                      onChanged: (v) => setState(() => _residentEnabled = v),
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Разрешить передачу показаний жильцам'),
-                      subtitle: const Text(
-                        'Включает или временно приостанавливает приём показаний через сайт /jkh',
-                        style: TextStyle(fontSize: 11.5),
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _winStartCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'С числа месяца',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: _winEndCtrl,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'По число месяца',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const MeterFieldHint(
-                      'Например: 15–25 (обычное окно), 25–5 (переход через конец месяца) или 1–31 (весь месяц)',
-                    ),
-                    SwitchListTile(
-                      value: _blockExpired,
-                      onChanged: (v) => setState(() => _blockExpired = v),
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Блокировать при просроченной поверке'),
-                      subtitle: const Text(
-                        'Если включено, жилец не сможет сдать показания по просроченному счётчику и увидит просьбу обратиться в УК',
-                        style: TextStyle(fontSize: 11.5),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: const EdgeInsets.only(top: 6, bottom: 4),
-                      title: const Text(
-                        'Пороги абсолютного расхода (ИПУ)',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      subtitle: const Text(
-                        'Верхняя граница расхода за месяц на одну квартиру, выше которой показывается предупреждение',
-                        style: TextStyle(fontSize: 11.5),
-                      ),
-                      children: [
-                        for (final code in MeterUiHelper.resourceCodes)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: TextField(
-                              controller: _absLimitCtrls[code],
+                          const SizedBox(height: 14),
+                          buildFieldPair(
+                            stack: stackPairs,
+                            first: buildLabeledField(
+                              label: 'Порог скачка (×)',
+                              controller: _spikeMultCtrl,
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                 decimal: true,
                               ),
-                              decoration: InputDecoration(
-                                labelText:
-                                    '${MeterUiHelper.resourceLabel(code)} (${MeterUiHelper.defaultUnitLabel(code)})',
-                                border: const OutlineInputBorder(),
-                                isDense: true,
+                            ),
+                            second: buildLabeledField(
+                              label: 'История (мес.)',
+                              controller: _historyMonthsCtrl,
+                              keyboardType: TextInputType.number,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Если расход за месяц выше среднего за указанные месяцы более чем в N раз (напр. 3× за 6 мес.), появится жёлтое предупреждение',
+                            softWrap: true,
+                            style: hintStyle,
+                          ),
+                          const SizedBox(height: 16),
+                          Divider(height: 1, color: sectionBorder),
+                          const SizedBox(height: 14),
+                          Text(
+                            'Кабинет жильца (/jkh)',
+                            softWrap: true,
+                            style: sectionTitleStyle,
+                          ),
+                          const SizedBox(height: 10),
+                          buildSwitchCard(
+                            compactSwitch: compactSwitch,
+                            value: _residentEnabled,
+                            onChanged: (v) =>
+                                setState(() => _residentEnabled = v),
+                            title: 'Разрешить передачу показаний жильцам',
+                            subtitle:
+                                'Включает или временно приостанавливает приём показаний через сайт /jkh',
+                          ),
+                          const SizedBox(height: 12),
+                          buildFieldPair(
+                            stack: stackPairs,
+                            first: buildLabeledField(
+                              label: 'С числа месяца',
+                              controller: _winStartCtrl,
+                              keyboardType: TextInputType.number,
+                            ),
+                            second: buildLabeledField(
+                              label: 'По число месяца',
+                              controller: _winEndCtrl,
+                              keyboardType: TextInputType.number,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Например: 15–25 (обычное окно), 25–5 (переход через конец месяца) или 1–31 (весь месяц)',
+                            softWrap: true,
+                            style: hintStyle,
+                          ),
+                          const SizedBox(height: 12),
+                          buildSwitchCard(
+                            compactSwitch: compactSwitch,
+                            value: _blockExpired,
+                            onChanged: (v) =>
+                                setState(() => _blockExpired = v),
+                            title: 'Блокировать при просроченной поверке',
+                            subtitle:
+                                'Если включено, жилец не сможет сдать показания по просроченному счётчику и увидит просьбу обратиться в УК',
+                          ),
+                          const SizedBox(height: 12),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: sectionBg,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: sectionBorder),
+                            ),
+                            child: Theme(
+                              data: theme.copyWith(
+                                dividerColor: Colors.transparent,
+                              ),
+                              child: ExpansionTile(
+                                tilePadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 4,
+                                ),
+                                childrenPadding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  4,
+                                  12,
+                                  12,
+                                ),
+                                iconColor: titleInk,
+                                collapsedIconColor: hintInk,
+                                title: Text(
+                                  'Пороги абсолютного расхода (ИПУ)',
+                                  softWrap: true,
+                                  style: switchTitleStyle,
+                                ),
+                                subtitle: Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    'Верхняя граница расхода за месяц на одну квартиру, выше которой показывается предупреждение',
+                                    softWrap: true,
+                                    style: hintStyle,
+                                  ),
+                                ),
+                                children: [
+                                  for (final code
+                                      in MeterUiHelper.resourceCodes)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 10),
+                                      child: buildLabeledField(
+                                        label:
+                                            '${MeterUiHelper.resourceLabel(code)} (${MeterUiHelper.defaultUnitLabel(code)})',
+                                        controller: _absLimitCtrls[code]!,
+                                        keyboardType: const TextInputType
+                                            .numberWithOptions(decimal: true),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ),
-                      ],
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: sectionBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: sectionBorder),
+                            ),
+                            child: Text(
+                              'Кнопка «Сохранить» применит правила для всех сотрудников и кабинета жильца вашей организации',
+                              softWrap: true,
+                              style: hintStyle,
+                            ),
+                          ),
+                          if (_error != null) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: errorBg,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: errorBorder),
+                              ),
+                              child: Text(
+                                _error!,
+                                softWrap: true,
+                                style: baseBody.copyWith(
+                                  color: errorInk,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.38,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                    const MeterActionHint(
-                      'Кнопка «Сохранить» применит правила для всех сотрудников и кабинета жильца вашей организации',
-                      padding: EdgeInsets.only(top: 6),
-                    ),
-                    if (_error != null) ...[
-                      const SizedBox(height: 8),
-                      Text(_error!, style: TextStyle(color: red, fontSize: 12.5)),
-                    ],
-                  ],
-                ),
+                  );
+                },
               ),
       ),
       actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: const Text('Отмена'),
-        ),
-        FilledButton(
-          onPressed: (_loading || _saving || _refreshing || _conflict.hasWarning) ? null : _save,
-          child: Text(_saving ? 'Сохранение…' : 'Сохранить'),
+        SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Divider(height: 1, color: sectionBorder),
+              const SizedBox(height: 12),
+              if (stackActions) ...[
+                cancelButton,
+                const SizedBox(height: 8),
+                saveButton,
+              ] else if (isCompact)
+                Row(
+                  children: [
+                    Expanded(child: cancelButton),
+                    const SizedBox(width: 8),
+                    Expanded(child: saveButton),
+                  ],
+                )
+              else
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    cancelButton,
+                    const SizedBox(width: 10),
+                    saveButton,
+                  ],
+                ),
+            ],
+          ),
         ),
       ],
     );

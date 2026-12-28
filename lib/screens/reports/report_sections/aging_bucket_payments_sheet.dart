@@ -405,9 +405,24 @@ class _AgingBucketPaymentsSheetState
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final height = MediaQuery.of(context).size.height * 0.86;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final hideTabIcons = screenWidth < 360 * textScale;
+    final height = media.size.height * 0.86;
+
+    final titleInk = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final tabSelectedBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+    final tabUnselectedBg =
+        isDark ? const Color(0xFF1F2636) : const Color(0xFFF4F6FA);
+    final tabBorder =
+        isDark ? const Color(0xFF3B4660) : const Color(0xFFCBD5E1);
+    final baseLabel = theme.textTheme.labelLarge ?? const TextStyle();
 
     return Container(
       height: height,
@@ -419,42 +434,82 @@ class _AgingBucketPaymentsSheetState
         children: [
           IosSheetHeader(
             title: widget.title,
+            titleMaxLines: 2,
             icon: Icons.payments_outlined,
             onClose: () => Navigator.pop(context),
           ),
           // Переключатель вкладок «Жильцы / Платежи выбранных»
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-            child: SegmentedButton<int>(
-              showSelectedIcon: false,
-              segments: [
-                ButtonSegment<int>(
-                  value: 0,
-                  icon: const Icon(Icons.people_alt_outlined, size: 16),
-                  label: Text(
-                    'Жильцы (${_residents.length})',
-                    overflow: TextOverflow.ellipsis,
+            padding: EdgeInsets.fromLTRB(isNarrow ? 10 : 14, 6, isNarrow ? 10 : 14, 8),
+            child: SizedBox(
+              width: isNarrow ? double.infinity : null,
+              child: SegmentedButton<int>(
+                showSelectedIcon: false,
+                style: ButtonStyle(
+                  backgroundColor: WidgetStateProperty.resolveWith((states) {
+                    return states.contains(WidgetState.selected)
+                        ? tabSelectedBg
+                        : tabUnselectedBg;
+                  }),
+                  foregroundColor: WidgetStateProperty.resolveWith((states) {
+                    return states.contains(WidgetState.selected)
+                        ? Colors.white
+                        : titleInk;
+                  }),
+                  side: WidgetStatePropertyAll(BorderSide(color: tabBorder)),
+                  padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(
+                      horizontal: isNarrow ? 8 : 14,
+                      vertical: 8,
+                    ),
+                  ),
+                  visualDensity: isNarrow
+                      ? VisualDensity.compact
+                      : VisualDensity.standard,
+                  textStyle: WidgetStatePropertyAll(
+                    baseLabel.copyWith(
+                      fontSize: isNarrow ? 12.5 : 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                ButtonSegment<int>(
-                  value: 1,
-                  icon: const Icon(Icons.receipt_long_rounded, size: 16),
-                  label: Text(
-                    _loadingPayments
-                        ? 'Платежи…'
-                        : 'Платежи ($_paymentsCount)',
-                    overflow: TextOverflow.ellipsis,
+                segments: [
+                  ButtonSegment<int>(
+                    value: 0,
+                    icon: hideTabIcons
+                        ? null
+                        : const Icon(Icons.people_alt_outlined, size: 16),
+                    label: Text(
+                      'Жильцы (${_residents.length})',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-              ],
-              selected: {_activeTab},
-              onSelectionChanged: (sel) {
-                final next = sel.first;
-                setState(() => _activeTab = next);
-                if (next == 1) {
-                  _loadPayments();
-                }
-              },
+                  ButtonSegment<int>(
+                    value: 1,
+                    icon: hideTabIcons
+                        ? null
+                        : const Icon(Icons.receipt_long_rounded, size: 16),
+                    label: Text(
+                      _loadingPayments
+                          ? 'Платежи…'
+                          : 'Платежи ($_paymentsCount)',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                selected: {_activeTab},
+                onSelectionChanged: (sel) {
+                  final next = sel.first;
+                  setState(() => _activeTab = next);
+                  if (next == 1) {
+                    _loadPayments();
+                  }
+                },
+              ),
             ),
           ),
           Expanded(
@@ -493,77 +548,169 @@ class _AgingBucketPaymentsSheetState
       return const Center(child: Text('Нет лицевых счетов в этой категории'));
     }
 
+    final theme = Theme.of(context);
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final hPad = isNarrow ? 10.0 : 14.0;
+    final stackBulkBar = screenWidth < 430 * textScale;
+
+    final titleInk = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final hintInk = isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final actionInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+    final selectedCardBg =
+        isDark ? const Color(0xFF1A2942) : const Color(0xFFEFF6FF);
+    final selectedCardBorder =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF3B82F6);
+    final unselectedCardBorder =
+        isDark ? const Color(0xFF364159) : const Color(0xFFCBD5E1);
+    final debtRedInk =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB91C1C);
+    final paidGreenInk =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
     final filtered = _filteredResidents;
     final selectedCount = _selectedAccountIds.length;
+
+    final selectAllBtn = TextButton.icon(
+      style: TextButton.styleFrom(
+        foregroundColor: actionInk,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: baseLabel.copyWith(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      onPressed: _selectAllResidents,
+      icon: const Icon(Icons.done_all_rounded, size: 15),
+      label: Text('Выбрать всех (${filtered.length})'),
+    );
+
+    final clearSelectionBtn = selectedCount > 0
+        ? TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: actionInk,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: baseLabel.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            onPressed: _clearSelection,
+            child: const Text('Снять выбор'),
+          )
+        : null;
+
+    final selectedCountText = Text(
+      'Выбрано: $selectedCount',
+      style: baseLabel.copyWith(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w700,
+        color: actionInk,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
 
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 8),
           child: TextField(
             controller: _searchCtrl,
             onChanged: (v) => setState(() => _searchQuery = v),
+            style: baseBody.copyWith(
+              color: titleInk,
+              fontSize: isNarrow ? 13.5 : 14.5,
+              height: 1.25,
+            ),
             decoration: InputDecoration(
               isDense: true,
+              filled: true,
+              fillColor: fieldFill,
               hintText: 'Поиск жильца по ФИО, ЛС или адресу…',
-              prefixIcon: const Icon(Icons.search, size: 18),
+              hintMaxLines: 2,
+              hintStyle: baseBody.copyWith(
+                color: hintInk,
+                fontSize: isNarrow ? 13.5 : 14.5,
+                height: 1.25,
+              ),
+              prefixIcon: Icon(Icons.search, size: 18, color: hintInk),
               suffixIcon: _searchQuery.isNotEmpty
                   ? IconButton(
-                      icon: const Icon(Icons.close, size: 16),
+                      icon: Icon(Icons.close, size: 16, color: hintInk),
                       onPressed: () {
                         _searchCtrl.clear();
                         setState(() => _searchQuery = '');
                       },
                     )
                   : null,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: fieldBorder),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: fieldBorder),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: actionInk, width: 1.5),
+              ),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             ),
           ),
         ),
         // Панель массового выбора
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-          child: Row(
-            children: [
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: _selectAllResidents,
-                icon: const Icon(Icons.done_all_rounded, size: 15),
-                label: Text('Выбрать всех (${filtered.length})', style: const TextStyle(fontSize: 12)),
-              ),
-              const SizedBox(width: 6),
-              if (selectedCount > 0)
-                TextButton(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 8),
+          child: stackBulkBar
+              ? SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      selectAllBtn,
+                      ?clearSelectionBtn,
+                      selectedCountText,
+                    ],
                   ),
-                  onPressed: _clearSelection,
-                  child: const Text('Снять выбор', style: TextStyle(fontSize: 12)),
+                )
+              : Row(
+                  children: [
+                    selectAllBtn,
+                    if (clearSelectionBtn != null) ...[
+                      const SizedBox(width: 6),
+                      clearSelectionBtn,
+                    ],
+                    const Spacer(),
+                    selectedCountText,
+                  ],
                 ),
-              const Spacer(),
-              Text(
-                'Выбрано: $selectedCount',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.accent(context),
-                ),
-              ),
-            ],
-          ),
         ),
         Expanded(
           child: filtered.isEmpty
               ? const Center(child: Text('По запросу жильцы не найдены'))
               : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 12),
                   itemCount: filtered.length,
                   itemBuilder: (_, i) {
                     final d = filtered[i];
@@ -584,25 +731,56 @@ class _AgingBucketPaymentsSheetState
                         ? debt
                         : (_isOpenPeriod && widget.onlyOverdue ? overdue : debt);
 
+                    final debtText = shownDebt < -0.005
+                        ? 'Аванс ${fmtRub(-shownDebt)}'
+                        : fmtRub(shownDebt);
+                    final debtStyle = baseLabel.copyWith(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      height: 1.25,
+                      color: isRegular || shownDebt <= 0.01
+                          ? paidGreenInk
+                          : debtRedInk,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    );
+                    final fioText = Text(
+                      d['fio']?.toString() ?? '—',
+                      softWrap: true,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: baseLabel.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.28,
+                        color: titleInk,
+                      ),
+                    );
+                    final hasPills = paidInPeriod > 0.01 ||
+                        (lastPaidLabel != null && lastPaidLabel.isNotEmpty) ||
+                        (oldest != null && oldest != '—') ||
+                        tokenPay ||
+                        court ||
+                        sid > 0.01;
+
                     return Container(
-                      margin: const EdgeInsets.only(bottom: 7),
+                      margin: const EdgeInsets.only(bottom: 8),
                       decoration: BoxDecoration(
-                        color: isSelected
-                            ? Color.alphaBlend(
-                                AppTheme.accent(context).withAlpha(isDark ? 26 : 14),
-                                cs.surface,
-                              )
-                            : cs.surface,
+                        color: isSelected ? selectedCardBg : cs.surface,
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
                           color: isSelected
-                              ? AppTheme.accent(context).withAlpha(isDark ? 120 : 95)
-                              : AppTheme.glassBorder(context),
-                          width: isSelected ? 1.1 : 0.8,
+                              ? selectedCardBorder
+                              : unselectedCardBorder,
+                          width: isSelected ? 1.2 : 0.9,
                         ),
                       ),
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 6, 10, 8),
+                        padding: EdgeInsets.fromLTRB(
+                          isNarrow ? 2 : 4,
+                          8,
+                          isNarrow ? 10 : 12,
+                          10,
+                        ),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -615,119 +793,117 @@ class _AgingBucketPaymentsSheetState
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          d['fio']?.toString() ?? '—',
-                                          style: const TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        shownDebt < -0.005
-                                            ? 'Аванс ${fmtRub(-shownDebt)}'
-                                            : fmtRub(shownDebt),
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: isRegular || shownDebt <= 0.01
-                                              ? AppTheme.green(context)
-                                              : AppTheme.red(context),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
+                                  if (isNarrow) ...[
+                                    fioText,
+                                    const SizedBox(height: 2),
+                                    Text(debtText, style: debtStyle),
+                                  ] else
+                                    Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(child: fioText),
+                                        const SizedBox(width: 8),
+                                        Text(debtText, style: debtStyle),
+                                      ],
+                                    ),
+                                  const SizedBox(height: 3),
                                   Text(
                                     '${d['address'] ?? ''} • ЛС ${d['account_number'] ?? ''}',
-                                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                    softWrap: true,
+                                    style: baseBodySmall.copyWith(
+                                      fontSize: 12.5,
+                                      height: 1.32,
+                                      color: secondaryInk,
+                                    ),
                                   ),
-                                  const SizedBox(height: 4),
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 3,
-                                    children: [
-                                      if (paidInPeriod > 0.01)
-                                        IosStatusPill(
-                                          label: 'Опл. в мес.: ${fmtRub(paidInPeriod)}',
-                                          color: AppTheme.green(context),
-                                        ),
-                                      if (lastPaidLabel != null && lastPaidLabel.isNotEmpty)
-                                        IosStatusPill(
-                                          label: 'Посл. опл.: $lastPaidLabel',
-                                          color: Colors.teal,
-                                        ),
-                                      if (oldest != null && oldest != '—')
-                                        IosStatusPill(
-                                          label: 'Долг с $oldest',
-                                          color: Colors.blueGrey,
-                                        ),
-                                      if (tokenPay)
-                                        IosStatusPill(
-                                          label: 'Символ. оплата',
-                                          color: AppTheme.orange(context),
-                                        ),
-                                      if (court)
-                                        const IosStatusPill(
-                                          label: 'Суд. приказ',
-                                          color: AppTheme.systemIndigo,
-                                        ),
-                                      if (sid > 0.01)
-                                        IosStatusPill(
-                                          label: 'СИД ${fmtRub(sid)}',
-                                          color: AppTheme.red(context),
-                                        ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Row(
-                                    children: [
-                                      if (aid != null)
-                                        FilledButton.tonalIcon(
-                                          style: FilledButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 4,
+                                  if (hasPills) ...[
+                                    const SizedBox(height: 6),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      children: [
+                                        if (paidInPeriod > 0.01)
+                                          IosStatusPill(
+                                            label: 'Опл. в мес.: ${fmtRub(paidInPeriod)}',
+                                            color: AppTheme.green(context),
+                                          ),
+                                        if (lastPaidLabel != null && lastPaidLabel.isNotEmpty)
+                                          IosStatusPill(
+                                            label: 'Посл. опл.: $lastPaidLabel',
+                                            color: Colors.teal,
+                                          ),
+                                        if (oldest != null && oldest != '—')
+                                          IosStatusPill(
+                                            label: 'Долг с $oldest',
+                                            color: Colors.blueGrey,
+                                          ),
+                                        if (tokenPay)
+                                          IosStatusPill(
+                                            label: 'Символ. оплата',
+                                            color: AppTheme.orange(context),
+                                          ),
+                                        if (court)
+                                          const IosStatusPill(
+                                            label: 'Суд. приказ',
+                                            color: AppTheme.systemIndigo,
+                                          ),
+                                        if (sid > 0.01)
+                                          IosStatusPill(
+                                            label: 'СИД ${fmtRub(sid)}',
+                                            color: AppTheme.red(context),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                  if (aid != null || docId != null) ...[
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      children: [
+                                        if (aid != null)
+                                          FilledButton.tonalIcon(
+                                            style: FilledButton.styleFrom(
+                                              backgroundColor: primaryBtnBg,
+                                              foregroundColor: Colors.white,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              minimumSize: Size.zero,
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              textStyle: baseLabel.copyWith(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
                                             ),
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            onPressed: () => _openSingleResidentPayments(aid),
+                                            icon: const Icon(Icons.payments_outlined, size: 14),
+                                            label: const Text('Платежи жильца'),
                                           ),
-                                          onPressed: () => _openSingleResidentPayments(aid),
-                                          icon: const Icon(Icons.payments_outlined, size: 14),
-                                          label: const Text(
-                                            'Платежи жильца',
-                                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                                          ),
-                                        ),
-                                      const SizedBox(width: 8),
-                                      if (docId != null)
-                                        OutlinedButton.icon(
-                                          style: OutlinedButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 9,
-                                              vertical: 4,
+                                        if (docId != null)
+                                          OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              foregroundColor: actionInk,
+                                              side: BorderSide(color: actionInk),
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              minimumSize: Size.zero,
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              textStyle: baseLabel.copyWith(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
                                             ),
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            onPressed: () => widget.onOpenAccountDoc(docId),
+                                            icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                                            label: const Text('Карточка ЛС'),
                                           ),
-                                          onPressed: () => widget.onOpenAccountDoc(docId),
-                                          icon: const Icon(Icons.open_in_new_rounded, size: 13),
-                                          label: const Text(
-                                            'Карточка ЛС',
-                                            style: TextStyle(fontSize: 11.5),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
+                                      ],
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
@@ -742,21 +918,36 @@ class _AgingBucketPaymentsSheetState
         SafeArea(
           top: false,
           child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+            padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 10),
             decoration: BoxDecoration(
               color: cs.surface,
-              border: Border(top: BorderSide(color: cs.outlineVariant.withAlpha(90))),
+              border: Border(top: BorderSide(color: unselectedCardBorder)),
             ),
             child: SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: primaryBtnBg,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  textStyle: baseLabel.copyWith(
+                    fontSize: isNarrow ? 13.5 : 14.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                  ),
+                ),
                 onPressed: selectedCount > 0 ? _openSelectedPayments : null,
                 icon: const Icon(Icons.receipt_long_rounded, size: 18),
                 label: Text(
                   selectedCount > 0
                       ? 'Показать платежи выбранных ($selectedCount ЛС)'
                       : 'Выберите жильцов для просмотра платежей',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                  softWrap: true,
+                  textAlign: TextAlign.center,
                 ),
               ),
             ),
@@ -766,357 +957,753 @@ class _AgingBucketPaymentsSheetState
     );
   }
 
-  Widget _buildPaymentsTab(BuildContext context, ColorScheme cs, bool isDark) {
-    if (_selectedAccountIds.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.person_search_rounded, size: 40, color: cs.onSurfaceVariant),
-              const SizedBox(height: 8),
-              const Text(
-                'Не выбран ни один жилец',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Отметьте конкретных жильцов на вкладке «Жильцы», чтобы увидеть их платежи.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-              ),
-              const SizedBox(height: 12),
-              FilledButton.tonal(
-                onPressed: () => setState(() => _activeTab = 0),
-                child: const Text('Перейти к выбору жильцов'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
+  static final RegExp _isoDateRe =
+      RegExp(r'^(\d{4})-(\d{2})-(\d{2})(?:$|\s+(.+)$)');
 
-    return Column(
-      children: [
-        // Полоса выбранных жильцов + сброс
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: AppTheme.accent(context).withAlpha(isDark ? 30 : 14),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppTheme.accent(context).withAlpha(70)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.filter_alt_outlined, size: 16, color: AppTheme.accent(context)),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    _selectionSummaryLabel(),
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.accent(context),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (_selectedAccountIds.length < _residents.length)
-                  TextButton(
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: _resetToAllBucketResidents,
-                    child: const Text('Все в группе', style: TextStyle(fontSize: 11.5)),
-                  ),
-                TextButton(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () => setState(() => _activeTab = 0),
-                  child: const Text('Изменить', style: TextStyle(fontSize: 11.5)),
-                ),
-              ],
-            ),
+  String _formatIsoDateForDisplay(String raw) {
+    final trimmed = raw.trim();
+    final m = _isoDateRe.firstMatch(trimmed);
+    if (m == null) return raw;
+    final month = int.tryParse(m.group(2)!);
+    final day = int.tryParse(m.group(3)!);
+    if (month == null ||
+        day == null ||
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        day > 31) {
+      return raw;
+    }
+    final formatted = '${m.group(3)}.${m.group(2)}.${m.group(1)}';
+    final tail = m.group(4);
+    return tail != null && tail.isNotEmpty ? '$formatted $tail' : formatted;
+  }
+
+  Widget _buildPaymentsTab(BuildContext context, ColorScheme cs, bool isDark) {
+    final theme = Theme.of(context);
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final hPad = isNarrow ? 10.0 : 14.0;
+    final isCompactWidth = screenWidth < 430 * textScale;
+    final sideBySideFilterGroups =
+        _hasPeriodScope && screenWidth >= 600 * textScale;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final actionInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+    final bannerBg =
+        isDark ? const Color(0xFF1A2942) : const Color(0xFFEFF6FF);
+    final bannerBorder =
+        isDark ? const Color(0xFF3B649B) : const Color(0xFF93C5FD);
+    final chipSelectedBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final chipSelectedInk =
+        isDark ? const Color(0xFFE0F2FE) : const Color(0xFF0C4A6E);
+    final chipSelectedBorder =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB);
+    final chipUnselectedBg =
+        isDark ? const Color(0xFF1F2636) : const Color(0xFFF8FAFC);
+    final chipUnselectedBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final amountGreenInk =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF166534);
+    final cashierPillColor =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final xlsPillColor =
+        isDark ? const Color(0xFF5EEAD4) : const Color(0xFF115E59);
+    final serviceTagBg =
+        isDark ? const Color(0xFF252D3F) : const Color(0xFFF1F5F9);
+    final serviceTagBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1);
+    final errorInk =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB91C1C);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    if (_selectedAccountIds.isEmpty) {
+      return LayoutBuilder(
+        builder: (_, constraints) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            16,
+            24,
+            16 + media.padding.bottom,
           ),
-        ),
-        // Фильтры: период и источник
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (_hasPeriodScope) ...[
-                ChoiceChip(
-                  label: const Text('За всё время', style: TextStyle(fontSize: 11.5)),
-                  selected: _allTimePayments,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) {
-                    if (!_allTimePayments) {
-                      setState(() => _allTimePayments = true);
-                      _loadPayments();
-                    }
-                  },
-                ),
-                ChoiceChip(
-                  label: const Text('За период отчёта', style: TextStyle(fontSize: 11.5)),
-                  selected: !_allTimePayments,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) {
-                    if (_allTimePayments) {
-                      setState(() => _allTimePayments = false);
-                      _loadPayments();
-                    }
-                  },
-                ),
-              ],
-              for (final src in const [
-                ('all', 'Все каналы'),
-                ('cashier', 'Касса'),
-                ('xls', 'Реестр XLS'),
-              ])
-                ChoiceChip(
-                  label: Text(src.$2, style: const TextStyle(fontSize: 11.5)),
-                  selected: _paymentSource == src.$1,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) {
-                    if (_paymentSource != src.$1) {
-                      setState(() => _paymentSource = src.$1);
-                      _loadPayments();
-                    }
-                  },
-                ),
-            ],
-          ),
-        ),
-        // Итоговая плашка
-        if (!_loadingPayments && _paymentsError == null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-            child: IosGlassCard(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              tintColor: AppTheme.green(context).withAlpha(18),
-              child: Row(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - 32 - media.padding.bottom)
+                  .clamp(0.0, double.infinity),
+            ),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Платежей: $_paymentsCount',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Касса: ${fmtRub(_cashierTotal)} · Реестр XLS: ${fmtRub(_xlsTotal)}',
-                          style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
-                        ),
-                      ],
+                  Icon(
+                    Icons.person_search_rounded,
+                    size: 40,
+                    color: secondaryInk,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Не выбран ни один жилец',
+                    textAlign: TextAlign.center,
+                    style: baseLabel.copyWith(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: titleInk,
                     ),
                   ),
+                  const SizedBox(height: 6),
                   Text(
-                    fmtRub(_paymentsTotal),
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.green(context),
+                    'Отметьте конкретных жильцов на вкладке «Жильцы», чтобы увидеть их платежи.',
+                    textAlign: TextAlign.center,
+                    style: baseBodySmall.copyWith(
+                      fontSize: 12.5,
+                      height: 1.35,
+                      color: secondaryInk,
                     ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonal(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: primaryBtnBg,
+                      foregroundColor: Colors.white,
+                      textStyle: baseLabel.copyWith(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onPressed: () => setState(() => _activeTab = 0),
+                    child: const Text('Перейти к выбору жильцов'),
                   ),
                 ],
               ),
             ),
           ),
-        // Контент списка платежей
+        ),
+      );
+    }
+
+    Widget buildFilterChip({
+      required String label,
+      required bool selected,
+      required ValueChanged<bool> onSelected,
+    }) {
+      return ChoiceChip(
+        label: Text(
+          label,
+          style: baseLabel.copyWith(
+            fontSize: isNarrow ? 11.5 : 12,
+            fontWeight: FontWeight.w600,
+            color: selected ? chipSelectedInk : titleInk,
+          ),
+        ),
+        selected: selected,
+        showCheckmark: true,
+        checkmarkColor: selected ? chipSelectedInk : titleInk,
+        selectedColor: chipSelectedBg,
+        backgroundColor: chipUnselectedBg,
+        side: BorderSide(
+          color: selected ? chipSelectedBorder : chipUnselectedBorder,
+          width: selected ? 1.2 : 0.9,
+        ),
+        visualDensity: isNarrow
+            ? const VisualDensity(horizontal: -2, vertical: -2)
+            : VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 5 : 8,
+          vertical: 2,
+        ),
+        labelPadding: EdgeInsets.symmetric(horizontal: isNarrow ? 3 : 4),
+        onSelected: onSelected,
+      );
+    }
+
+    Widget buildFilterGroup(String caption, List<Widget> chips) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            caption,
+            style: baseBodySmall.copyWith(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              height: 1.2,
+              color: secondaryInk,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: chips,
+          ),
+        ],
+      );
+    }
+
+    final hasResetAction = _selectedAccountIds.length < _residents.length;
+    final stackBannerActions = isCompactWidth && hasResetAction;
+
+    final bannerBtnStyle = TextButton.styleFrom(
+      foregroundColor: actionInk,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      minimumSize: Size.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: baseLabel.copyWith(
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+      ),
+    );
+
+    final resetBtn = hasResetAction
+        ? TextButton(
+            style: bannerBtnStyle,
+            onPressed: _resetToAllBucketResidents,
+            child: const Text('Все в группе'),
+          )
+        : null;
+
+    final changeBtn = TextButton(
+      style: bannerBtnStyle,
+      onPressed: () => setState(() => _activeTab = 0),
+      child: const Text('Изменить'),
+    );
+
+    final bannerSummaryRow = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(Icons.filter_alt_outlined, size: 16, color: actionInk),
+        ),
+        const SizedBox(width: 6),
         Expanded(
-          child: _loadingPayments
-              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-              : _paymentsError != null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
+          child: Text(
+            _selectionSummaryLabel(),
+            softWrap: true,
+            style: baseLabel.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: actionInk,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final periodGroup = _hasPeriodScope
+        ? buildFilterGroup(
+            'Период',
+            [
+              buildFilterChip(
+                label: 'За всё время',
+                selected: _allTimePayments,
+                onSelected: (_) {
+                  if (!_allTimePayments) {
+                    setState(() => _allTimePayments = true);
+                    _loadPayments();
+                  }
+                },
+              ),
+              buildFilterChip(
+                label: 'За период отчёта',
+                selected: !_allTimePayments,
+                onSelected: (_) {
+                  if (_allTimePayments) {
+                    setState(() => _allTimePayments = false);
+                    _loadPayments();
+                  }
+                },
+              ),
+            ],
+          )
+        : null;
+
+    final channelGroup = buildFilterGroup(
+      'Канал',
+      [
+        for (final src in const [
+          ('all', 'Все каналы'),
+          ('cashier', 'Касса'),
+          ('xls', 'Реестр XLS'),
+        ])
+          buildFilterChip(
+            label: src.$2,
+            selected: _paymentSource == src.$1,
+            onSelected: (_) {
+              if (_paymentSource != src.$1) {
+                setState(() => _paymentSource = src.$1);
+                _loadPayments();
+              }
+            },
+          ),
+      ],
+    );
+
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 8),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Полоса выбранных жильцов + сброс
+                Container(
+                  width: double.infinity,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isNarrow ? 10 : 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: bannerBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: bannerBorder),
+                  ),
+                  child: stackBannerActions
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Ошибка загрузки платежей: $_paymentsError', textAlign: TextAlign.center),
-                            const SizedBox(height: 10),
-                            FilledButton.tonal(
-                              onPressed: _loadPayments,
-                              child: const Text('Повторить'),
+                            bannerSummaryRow,
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: [
+                                ?resetBtn,
+                                changeBtn,
+                              ],
+                            ),
+                          ],
+                        )
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(child: bannerSummaryRow),
+                            const SizedBox(width: 6),
+                            ?resetBtn,
+                            changeBtn,
+                          ],
+                        ),
+                ),
+                const SizedBox(height: 8),
+                // Фильтры: период и канал разделены визуально
+                if (sideBySideFilterGroups && periodGroup != null)
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      spacing: 16,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.start,
+                      children: [
+                        periodGroup,
+                        channelGroup,
+                      ],
+                    ),
+                  )
+                else ...[
+                  if (periodGroup != null) ...[
+                    periodGroup,
+                    const SizedBox(height: 8),
+                  ],
+                  channelGroup,
+                ],
+                // Итоговая плашка
+                if (!_loadingPayments && _paymentsError == null) ...[
+                  const SizedBox(height: 8),
+                  IosGlassCard(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isNarrow ? 10 : 12,
+                      vertical: 9,
+                    ),
+                    borderRadius: 14,
+                    tintColor: amountGreenInk,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Платежей: $_paymentsCount',
+                                style: baseLabel.copyWith(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.25,
+                                  color: titleInk,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              fmtRub(_paymentsTotal),
+                              style: baseLabel.copyWith(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w800,
+                                height: 1.2,
+                                color: amountGreenInk,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                             ),
                           ],
                         ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 2,
+                          children: [
+                            Text(
+                              'Касса: ${fmtRub(_cashierTotal)}',
+                              style: baseBodySmall.copyWith(
+                                fontSize: 12,
+                                height: 1.3,
+                                color: secondaryInk,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                            Text(
+                              'Реестр XLS: ${fmtRub(_xlsTotal)}',
+                              style: baseBodySmall.copyWith(
+                                fontSize: 12,
+                                height: 1.3,
+                                color: secondaryInk,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (_loadingPayments)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          )
+        else if (_paymentsError != null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  24,
+                  16,
+                  24,
+                  16 + media.padding.bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Ошибка загрузки платежей: $_paymentsError',
+                      textAlign: TextAlign.center,
+                      style: baseBody.copyWith(
+                        fontSize: 13,
+                        height: 1.35,
+                        color: errorInk,
                       ),
-                    )
-                  : _payments.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: primaryBtnBg,
+                        foregroundColor: Colors.white,
+                        textStyle: baseLabel.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onPressed: _loadPayments,
+                      child: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (_payments.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  24,
+                  16,
+                  24,
+                  16 + media.padding.bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.payments_outlined,
+                      size: 38,
+                      color: secondaryInk,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _allTimePayments
+                          ? 'У выбранных жильцов платежей не найдено'
+                          : 'За выбранный период у этих жильцов нет платежей',
+                      textAlign: TextAlign.center,
+                      style: baseLabel.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.3,
+                        color: titleInk,
+                      ),
+                    ),
+                    if (!_allTimePayments) ...[
+                      const SizedBox(height: 10),
+                      FilledButton.tonal(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: primaryBtnBg,
+                          foregroundColor: Colors.white,
+                          textStyle: baseLabel.copyWith(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: () {
+                          setState(() => _allTimePayments = true);
+                          _loadPayments();
+                        },
+                        child: const Text('Показать платежи за всё время'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              hPad,
+              0,
+              hPad,
+              16 + media.padding.bottom,
+            ),
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (_, i) {
+                  final p = _payments[i];
+                  final amount = (p['amount'] as num?)?.toDouble() ?? 0.0;
+                  final isCashier = p['channel'] == 'cashier';
+                  final chColor = isCashier ? cashierPillColor : xlsPillColor;
+                  final docId = p['doc_id'] is num
+                      ? (p['doc_id'] as num).toInt()
+                      : int.tryParse(p['doc_id']?.toString() ?? '');
+                  final dateStr = p['date']?.toString() ?? '—';
+                  final formattedDate = _formatIsoDateForDisplay(dateStr);
+                  final timeStr = p['time']?.toString();
+                  final whenLabel = timeStr != null && timeStr.isNotEmpty
+                      ? '$formattedDate $timeStr'
+                      : formattedDate;
+                  final serviceStr = p['service']?.toString() ?? '';
+                  final cashierStr = p['cashier']?.toString() ?? '';
+                  final period = paymentPeriodLabel(p);
+                  final periodCaption =
+                      period.isEmpty ? null : 'Период: $period';
+
+                  return Padding(
+                    padding: EdgeInsets.only(
+                      bottom: i == _payments.length - 1 ? 0 : 8,
+                    ),
+                    child: IosGlassCard(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isNarrow ? 10 : 12,
+                        vertical: 10,
+                      ),
+                      borderRadius: 14,
+                      onTap: docId != null
+                          ? () => widget.onOpenAccountDoc(docId)
+                          : null,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
                             child: Column(
-                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(Icons.payments_outlined, size: 38, color: cs.onSurfaceVariant),
-                                const SizedBox(height: 8),
-                                Text(
-                                  _allTimePayments
-                                      ? 'У выбранных жильцов платежей не найдено'
-                                      : 'За выбранный период у этих жильцов нет платежей',
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        p['fio']?.toString() ?? '—',
+                                        softWrap: true,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: baseLabel.copyWith(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          height: 1.25,
+                                          color: titleInk,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      '+${fmtRub(amount)}',
+                                      style: baseLabel.copyWith(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                        height: 1.25,
+                                        color: amountGreenInk,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                if (!_allTimePayments) ...[
-                                  const SizedBox(height: 10),
-                                  FilledButton.tonal(
-                                    onPressed: () {
-                                      setState(() => _allTimePayments = true);
-                                      _loadPayments();
-                                    },
-                                    child: const Text('Показать платежи за всё время'),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '${p['address'] ?? ''} • ЛС ${p['account_number'] ?? ''}',
+                                  softWrap: true,
+                                  style: baseBodySmall.copyWith(
+                                    fontSize: 12.5,
+                                    height: 1.32,
+                                    color: secondaryInk,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 5,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    IosStatusPill(
+                                      label: p['channel_label']?.toString() ??
+                                          (isCashier ? 'Касса' : 'Реестр XLS'),
+                                      color: chColor,
+                                    ),
+                                    Text(
+                                      whenLabel,
+                                      style: baseBodySmall.copyWith(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        height: 1.25,
+                                        color: titleInk,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                    if (serviceStr.isNotEmpty)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: serviceTagBg,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: serviceTagBorder,
+                                            width: 0.7,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          serviceStr,
+                                          softWrap: true,
+                                          style: baseBodySmall.copyWith(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            height: 1.25,
+                                            color: secondaryInk,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                if (periodCaption != null ||
+                                    cashierStr.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 2,
+                                    children: [
+                                      if (periodCaption != null)
+                                        Text(
+                                          periodCaption,
+                                          softWrap: true,
+                                          style: baseBodySmall.copyWith(
+                                            fontSize: 11.5,
+                                            height: 1.3,
+                                            color: secondaryInk,
+                                          ),
+                                        ),
+                                      if (cashierStr.isNotEmpty)
+                                        Text(
+                                          cashierStr,
+                                          softWrap: true,
+                                          style: baseBodySmall.copyWith(
+                                            fontSize: 11.5,
+                                            height: 1.3,
+                                            color: secondaryInk,
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                 ],
                               ],
                             ),
                           ),
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 16),
-                          itemCount: _payments.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 6),
-                          itemBuilder: (_, i) {
-                            final p = _payments[i];
-                            final amount = (p['amount'] as num?)?.toDouble() ?? 0.0;
-                            final isCashier = p['channel'] == 'cashier';
-                            final chColor = isCashier ? AppTheme.accent(context) : Colors.teal;
-                            final docId = p['doc_id'] is num
-                                ? (p['doc_id'] as num).toInt()
-                                : int.tryParse(p['doc_id']?.toString() ?? '');
-                            final dateStr = p['date']?.toString() ?? '—';
-                            final timeStr = p['time']?.toString();
-                            final period = paymentPeriodLabel(p);
-                            final periodCaption = period.isEmpty ? null : 'Период: $period';
-
-                            return IosGlassCard(
-                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-                              onTap: docId != null ? () => widget.onOpenAccountDoc(docId) : null,
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                p['fio']?.toString() ?? '—',
-                                                style: const TextStyle(
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              '+${fmtRub(amount)}',
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.w800,
-                                                color: AppTheme.green(context),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${p['address'] ?? ''} • ЛС ${p['account_number'] ?? ''}',
-                                          style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Wrap(
-                                          spacing: 6,
-                                          runSpacing: 3,
-                                          crossAxisAlignment: WrapCrossAlignment.center,
-                                          children: [
-                                            IosStatusPill(
-                                              label: p['channel_label']?.toString() ??
-                                                  (isCashier ? 'Касса' : 'Реестр XLS'),
-                                              color: chColor,
-                                            ),
-                                            Text(
-                                              timeStr != null && timeStr.isNotEmpty
-                                                  ? '$dateStr $timeStr'
-                                                  : dateStr,
-                                              style: TextStyle(
-                                                fontSize: 10.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: cs.onSurface,
-                                              ),
-                                            ),
-                                            if (p['service'] != null &&
-                                                p['service'].toString().isNotEmpty)
-                                              Text(
-                                                '· ${p['service']}',
-                                                style: TextStyle(
-                                                  fontSize: 10.5,
-                                                  color: cs.onSurfaceVariant,
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                        if (periodCaption != null ||
-                                            (p['cashier'] != null &&
-                                                p['cashier'].toString().isNotEmpty)) ...[
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            [
-                                              ?periodCaption,
-                                              if (p['cashier'] != null &&
-                                                  p['cashier'].toString().isNotEmpty)
-                                                p['cashier'].toString(),
-                                            ].join(' · '),
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              color: cs.onSurfaceVariant,
-                                            ),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                  if (docId != null) ...[
-                                    const SizedBox(width: 4),
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Icon(
-                                        Icons.chevron_right_rounded,
-                                        size: 16,
-                                        color: cs.onSurfaceVariant,
-                                      ),
-                                    ),
-                                  ],
-                                ],
+                          if (docId != null) ...[
+                            const SizedBox(width: 4),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: secondaryInk,
                               ),
-                            );
-                          },
-                        ),
-        ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                },
+                childCount: _payments.length,
+              ),
+            ),
+          ),
       ],
     );
   }

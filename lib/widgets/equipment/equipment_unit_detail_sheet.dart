@@ -88,6 +88,11 @@ class _EquipmentUnitDetailSheetState
   bool _includeArchived = false;
   bool _uploadingDoc = false;
   String? _error;
+  bool _tabsCanScrollLeft = false;
+  bool _tabsCanScrollRight = false;
+  bool _pendingTabsLeft = false;
+  bool _pendingTabsRight = false;
+  bool _tabHintUpdateScheduled = false;
 
   // Режим расстановки пина на схеме
   EquipmentComponentModel? _pinPlacementComponent;
@@ -406,6 +411,45 @@ class _EquipmentUnitDetailSheetState
     );
   }
 
+  void _updateTabScrollHints(ScrollMetrics metrics) {
+    if (metrics.axis != Axis.horizontal) return;
+    final left = metrics.pixels > 2;
+    final right = metrics.pixels < metrics.maxScrollExtent - 2;
+    _pendingTabsLeft = left;
+    _pendingTabsRight = right;
+    if (left == _tabsCanScrollLeft && right == _tabsCanScrollRight) return;
+    if (_tabHintUpdateScheduled) return;
+    _tabHintUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _tabHintUpdateScheduled = false;
+      if (!mounted) return;
+      if (_tabsCanScrollLeft != _pendingTabsLeft ||
+          _tabsCanScrollRight != _pendingTabsRight) {
+        setState(() {
+          _tabsCanScrollLeft = _pendingTabsLeft;
+          _tabsCanScrollRight = _pendingTabsRight;
+        });
+      }
+    });
+  }
+
+  Color _statusBadgeColor(String status, bool isDark) {
+    switch (status) {
+      case 'active':
+        return isDark ? const Color(0xFF5EEAD4) : const Color(0xFF115E59);
+      case 'standby':
+        return isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
+      case 'maintenance':
+        return isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
+      case 'faulty':
+        return isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
+      case 'decommissioned':
+        return isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+      default:
+        return isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
@@ -413,6 +457,25 @@ class _EquipmentUnitDetailSheetState
     final canDelete = perms.hasPermission(PermissionKey.equipmentDelete);
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final stackHeaderStatus = screenWidth < 460 * textScale;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final tabActiveInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final dividerInk =
+        isDark ? const Color(0xFF364159) : const Color(0xFFCBD5E1);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+    final baseTitle = theme.textTheme.titleMedium ?? baseLabel;
 
     return DraggableScrollableSheet(
       initialChildSize: 0.88,
@@ -424,6 +487,95 @@ class _EquipmentUnitDetailSheetState
         final statusColor = unit != null
             ? EquipmentCatalogs.unitStatusColor(unit.status)
             : const Color(0xFF0D9488);
+        final statusBadgeColor = unit != null
+            ? _statusBadgeColor(unit.status, isDark)
+            : _statusBadgeColor('active', isDark);
+        final unitTitle = unit?.name ?? 'Оборудование #${widget.unitId}';
+        final subtitleText = unit == null
+            ? ''
+            : [
+                if (unit.model != null && unit.model!.isNotEmpty) unit.model!,
+                if (unit.effectivePowerMw > 0)
+                  '${unit.effectivePowerMw.toStringAsFixed(2)} МВт (${unit.effectivePowerGcalH.toStringAsFixed(2)} Гкал/ч)',
+              ].join(' • ');
+
+        final statusPill = unit == null
+            ? null
+            : IosStatusPill(
+                label:
+                    EquipmentCatalogs.unitStatusLabels[unit.status] ?? unit.status,
+                color: statusBadgeColor,
+              );
+
+        final subtitleWidget = subtitleText.isEmpty
+            ? null
+            : Text(
+                subtitleText,
+                softWrap: true,
+                style: baseBodySmall.copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  height: 1.3,
+                  color: secondaryInk,
+                ),
+              );
+
+        Widget buildTabScrollHint({required bool isRight}) {
+          final bg = theme.scaffoldBackgroundColor;
+          final badgeBg = Color.alphaBlend(
+            tabActiveInk.withAlpha(isDark ? 38 : 24),
+            bg,
+          );
+          return Positioned(
+            left: isRight ? null : 0,
+            right: isRight ? 0 : null,
+            top: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              child: ExcludeSemantics(
+                child: Container(
+                  width: 52,
+                  alignment:
+                      isRight ? Alignment.centerRight : Alignment.centerLeft,
+                  padding: EdgeInsets.only(
+                    left: isRight ? 0 : 4,
+                    right: isRight ? 4 : 0,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      stops: isRight
+                          ? const [0.0, 0.42, 0.62, 1.0]
+                          : const [0.0, 0.38, 0.58, 1.0],
+                      colors: isRight
+                          ? [bg.withAlpha(0), bg.withAlpha(235), bg, bg]
+                          : [bg, bg, bg.withAlpha(235), bg.withAlpha(0)],
+                    ),
+                  ),
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: tabActiveInk.withAlpha(isDark ? 105 : 85),
+                        width: 0.9,
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      isRight
+                          ? Icons.chevron_right_rounded
+                          : Icons.chevron_left_rounded,
+                      size: 16,
+                      color: tabActiveInk,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
 
         return Container(
           decoration: BoxDecoration(
@@ -440,89 +592,168 @@ class _EquipmentUnitDetailSheetState
                   width: 38,
                   height: 4.5,
                   decoration: BoxDecoration(
-                    color: cs.onSurface.withAlpha(55),
+                    color: cs.onSurface.withAlpha(75),
                     borderRadius: BorderRadius.circular(3),
                   ),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
-                child: Row(
+                padding: EdgeInsets.fromLTRB(
+                  isNarrow ? 12 : 16,
+                  4,
+                  isNarrow ? 10 : 12,
+                  8,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    IosSquircleIcon(
-                      icon: EquipmentCatalogs.unitTypeIcon(unit?.unitType ?? 'boiler'),
-                      color: statusColor,
-                      size: 38,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: IosSquircleIcon(
+                            icon: EquipmentCatalogs.unitTypeIcon(
+                              unit?.unitType ?? 'boiler',
+                            ),
+                            color: statusColor,
+                            size: isNarrow ? 34 : 38,
+                          ),
+                        ),
+                        SizedBox(width: isNarrow ? 10 : 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Flexible(
-                                child: Text(
-                                  unit?.name ?? 'Оборудование #${widget.unitId}',
-                                  maxLines: 1,
+                              if (stackHeaderStatus)
+                                Text(
+                                  unitTitle,
+                                  softWrap: true,
+                                  maxLines: 3,
                                   overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleMedium?.copyWith(
+                                  style: baseTitle.copyWith(
+                                    fontSize: isNarrow ? 15 : 16,
                                     fontWeight: FontWeight.w800,
+                                    height: 1.22,
+                                    color: titleInk,
                                   ),
+                                )
+                              else
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        unitTitle,
+                                        softWrap: true,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: baseTitle.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          height: 1.22,
+                                          color: titleInk,
+                                        ),
+                                      ),
+                                    ),
+                                    if (statusPill != null) ...[
+                                      const SizedBox(width: 8),
+                                      statusPill,
+                                    ],
+                                  ],
                                 ),
-                              ),
-                              if (unit != null) ...[
-                                const SizedBox(width: 8),
-                                IosStatusPill(
-                                  label: EquipmentCatalogs.unitStatusLabels[unit.status] ??
-                                      unit.status,
-                                  color: statusColor,
-                                ),
+                              if (!stackHeaderStatus &&
+                                  subtitleWidget != null) ...[
+                                const SizedBox(height: 3),
+                                subtitleWidget,
                               ],
                             ],
                           ),
-                          if (unit != null)
-                            Text(
-                              [
-                                if (unit.model != null && unit.model!.isNotEmpty)
-                                  unit.model!,
-                                if (unit.effectivePowerMw > 0)
-                                  '${unit.effectivePowerMw.toStringAsFixed(2)} МВт (${unit.effectivePowerGcalH.toStringAsFixed(2)} Гкал/ч)',
-                              ].join(' • '),
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: cs.onSurface.withAlpha(170),
-                              ),
-                            ),
+                        ),
+                        if (canWrite && unit != null) ...[
+                          const SizedBox(width: 6),
+                          IosCircleIconButton(
+                            icon: Icons.edit_rounded,
+                            tooltip: 'Редактировать паспорт',
+                            onPressed: () => _editUnitPassport(unit),
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        IosCircleIconButton(
+                          icon: Icons.close_rounded,
+                          tooltip: 'Закрыть',
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                      ],
+                    ),
+                    if (stackHeaderStatus &&
+                        (statusPill != null || subtitleWidget != null)) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ?statusPill,
+                          ?subtitleWidget,
                         ],
                       ),
-                    ),
-                    if (canWrite && unit != null)
-                      IosCircleIconButton(
-                        icon: Icons.edit_rounded,
-                        tooltip: 'Редактировать паспорт',
-                        onPressed: () => _editUnitPassport(unit),
-                      ),
-                    const SizedBox(width: 6),
-                    IosCircleIconButton(
-                      icon: Icons.close_rounded,
-                      tooltip: 'Закрыть',
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
+                    ],
                   ],
                 ),
               ),
-              TabBar(
-                controller: _tabController,
-                isScrollable: true,
-                tabAlignment: TabAlignment.start,
-                tabs: [
-                  const Tab(text: 'Паспорт'),
-                  Tab(text: 'Схема (${_detail?.documents.length ?? 0})'),
-                  Tab(text: 'Запчасти (${_detail?.components.length ?? 0})'),
-                  Tab(text: 'История (${_detail?.changeLogs.length ?? 0})'),
-                ],
+              NotificationListener<ScrollMetricsNotification>(
+                onNotification: (n) {
+                  _updateTabScrollHints(n.metrics);
+                  return false;
+                },
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (n) {
+                    _updateTabScrollHints(n.metrics);
+                    return false;
+                  },
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      TabBar(
+                        controller: _tabController,
+                        isScrollable: true,
+                        tabAlignment: TabAlignment.start,
+                        dividerColor: Colors.transparent,
+                        labelColor: tabActiveInk,
+                        unselectedLabelColor: secondaryInk,
+                        indicatorColor: tabActiveInk,
+                        indicatorWeight: 2.5,
+                        labelPadding: EdgeInsets.symmetric(
+                          horizontal: isNarrow ? 12 : 16,
+                        ),
+                        labelStyle: baseLabel.copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        unselectedLabelStyle: baseLabel.copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        tabs: [
+                          const Tab(text: 'Паспорт'),
+                          Tab(text: 'Схема (${_detail?.documents.length ?? 0})'),
+                          Tab(
+                            text: 'Запчасти (${_detail?.components.length ?? 0})',
+                          ),
+                          Tab(
+                            text: 'История (${_detail?.changeLogs.length ?? 0})',
+                          ),
+                        ],
+                      ),
+                      if (_tabsCanScrollLeft)
+                        buildTabScrollHint(isRight: false),
+                      if (_tabsCanScrollRight)
+                        buildTabScrollHint(isRight: true),
+                    ],
+                  ),
+                ),
               ),
-              Divider(height: 1, color: AppTheme.glassBorder(context)),
+              Divider(height: 1, color: dividerInk),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
@@ -543,9 +774,24 @@ class _EquipmentUnitDetailSheetState
                         : TabBarView(
                             controller: _tabController,
                             children: [
-                              _buildPassportTab(context, _detail!.unit, canWrite, canDelete),
-                              _buildSchematicTab(context, _detail!, canWrite, canDelete),
-                              _buildComponentsTab(context, _detail!, canWrite, canDelete),
+                              _buildPassportTab(
+                                context,
+                                _detail!.unit,
+                                canWrite,
+                                canDelete,
+                              ),
+                              _buildSchematicTab(
+                                context,
+                                _detail!,
+                                canWrite,
+                                canDelete,
+                              ),
+                              _buildComponentsTab(
+                                context,
+                                _detail!,
+                                canWrite,
+                                canDelete,
+                              ),
                               _buildHistoryTab(context, _detail!.changeLogs),
                             ],
                           ),
@@ -563,6 +809,29 @@ class _EquipmentUnitDetailSheetState
     bool canWrite,
     bool canDelete,
   ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final isNarrow = media.size.width < 380;
+
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+    final valueInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final cardBorder =
+        isDark ? const Color(0xFF364159) : const Color(0xFFCBD5E1);
+    final rowDivider =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFE2E8F0);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+    final dangerInk =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB91C1C);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
     final rows = <(String, String)>[
       ('Тип агрегата', EquipmentCatalogs.unitTypeLabels[unit.unitType] ?? unit.unitType),
       if (unit.boilerNumber != null) ('Номер котла', '№${unit.boilerNumber}'),
@@ -595,60 +864,109 @@ class _EquipmentUnitDetailSheetState
       if (unit.notes != null && unit.notes!.isNotEmpty) ('Примечания', unit.notes!),
     ];
 
+    final hPad = isNarrow ? 12.0 : 16.0;
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        12,
+        hPad,
+        16 + media.padding.bottom,
+      ),
       children: [
         Card(
+          margin: EdgeInsets.zero,
           elevation: 0,
+          color: cs.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: AppTheme.glassBorder(context)),
+            side: BorderSide(color: cardBorder),
           ),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (int i = 0; i < rows.length; i++) ...[
-                ListTile(
-                  dense: true,
-                  title: Text(
-                    rows[i].$1,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                Semantics(
+                  container: true,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isNarrow ? 12 : 16,
+                      vertical: isNarrow ? 9 : 11,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          rows[i].$1,
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.25,
+                            color: labelInk,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          rows[i].$2,
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                            color: rows[i].$2 == '—' ? labelInk : valueInk,
+                            fontFeatures: const [
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  subtitle: Text(
-                    rows[i].$2,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                  ),
                 ),
-                if (i < rows.length - 1) const Divider(height: 1),
+                if (i < rows.length - 1)
+                  Divider(height: 1, thickness: 1, color: rowDivider),
               ],
             ],
           ),
         ),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            if (canWrite)
-              FilledButton.icon(
-                onPressed: () => _editUnitPassport(unit),
-                icon: const Icon(Icons.edit_rounded, size: 17),
-                label: const Text('Редактировать паспорт'),
-              ),
-            if (canDelete)
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFFDC2626),
-                  side: const BorderSide(color: Color(0xFFDC2626)),
+        if (canWrite || canDelete) ...[
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              if (canWrite)
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: primaryBtnBg,
+                    foregroundColor: Colors.white,
+                    textStyle: baseLabel.copyWith(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  onPressed: () => _editUnitPassport(unit),
+                  icon: const Icon(Icons.edit_rounded, size: 17),
+                  label: const Text('Редактировать паспорт'),
                 ),
-                onPressed: () => _deleteUnit(unit),
-                icon: const Icon(Icons.delete_outline_rounded, size: 17),
-                label: const Text('Удалить агрегат'),
-              ),
-          ],
-        ),
+              if (canDelete)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: dangerInk,
+                    side: BorderSide(color: dangerInk),
+                    textStyle: baseLabel.copyWith(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  onPressed: () => _deleteUnit(unit),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                  label: const Text('Удалить агрегат'),
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -659,7 +977,35 @@ class _EquipmentUnitDetailSheetState
     bool canWrite,
     bool canDelete,
   ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final isNarrow = media.size.width < 380;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final iconMutedInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final cardBorder =
+        isDark ? const Color(0xFF364159) : const Color(0xFFCBD5E1);
+    final pdfIconColor =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF1D4ED8);
+    final imageIconColor =
+        isDark ? const Color(0xFF2DD4BF) : const Color(0xFF0F766E);
+    final dangerInk =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB91C1C);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+    final baseTitleSmall = theme.textTheme.titleSmall ?? baseLabel;
+
     final primary = detail.primarySchematic;
+    final hasDocs = detail.documents.isNotEmpty;
     final activeComps = detail.components.where((c) => !c.isArchived).toList();
     final pinnedComps = primary == null
         ? const <EquipmentComponentModel>[]
@@ -670,18 +1016,36 @@ class _EquipmentUnitDetailSheetState
                 c.schematicY != null)
             .toList();
 
+    final emptyTitle = hasDocs
+        ? 'Нет изображения схемы для меток'
+        : 'Схема котла пока не загружена';
+    final emptyDescription = hasDocs
+        ? (canWrite
+            ? 'Интерактивные метки запчастей доступны только на изображении схемы (PNG/JPG/WEBP). Загрузите изображение кнопкой выше или откройте документы ниже.'
+            : 'Интерактивные метки запчастей доступны только на изображении схемы (PNG/JPG/WEBP). Загруженные документы доступны в списке ниже.')
+        : (canWrite
+            ? 'Загрузите технологическую или электрическую схему (PNG/JPG/WEBP), чтобы расставлять кликабельные пины запчастей.'
+            : 'Изображение схемы (PNG/JPG/WEBP) и документы ещё не добавлены.');
+
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        12,
+        hPad,
+        16 + media.padding.bottom,
+      ),
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            if (canWrite)
+        if (canWrite) ...[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
               FilledButton.icon(
                 key: const ValueKey('unit_upload_schematic_btn'),
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0D9488)),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF0D9488),
+                ),
                 onPressed: _uploadingDoc ? null : _uploadDocument,
                 icon: _uploadingDoc
                     ? const SizedBox(
@@ -695,85 +1059,157 @@ class _EquipmentUnitDetailSheetState
                     : const Icon(Icons.upload_file_rounded, size: 18),
                 label: const Text('Загрузить схему / PDF'),
               ),
-            if (canWrite && primary != null && activeComps.isNotEmpty)
-              OutlinedButton.icon(
-                onPressed: () async {
-                  if (_pinPlacementComponent != null) {
-                    setState(() => _pinPlacementComponent = null);
-                    return;
-                  }
-                  final picked = await showDialog<EquipmentComponentModel>(
-                    context: context,
-                    builder: (ctx) => SimpleDialog(
-                      title: const Text('Выберите запчасть для пина'),
-                      children: activeComps
-                          .map(
-                            (c) => SimpleDialogOption(
-                              onPressed: () => Navigator.of(ctx).pop(c),
-                              child: Text(c.slotName),
-                            ),
-                          )
-                          .toList(),
-                    ),
-                  );
-                  if (picked != null && mounted) {
-                    setState(() => _pinPlacementComponent = picked);
-                  }
-                },
-                icon: Icon(
-                  _pinPlacementComponent != null
-                      ? Icons.close_rounded
-                      : Icons.push_pin_outlined,
-                  size: 17,
+              if (primary != null && activeComps.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    if (_pinPlacementComponent != null) {
+                      setState(() => _pinPlacementComponent = null);
+                      return;
+                    }
+                    final picked = await showDialog<EquipmentComponentModel>(
+                      context: context,
+                      builder: (ctx) => SimpleDialog(
+                        title: const Text('Выберите запчасть для пина'),
+                        children: activeComps
+                            .map(
+                              (c) => SimpleDialogOption(
+                                onPressed: () => Navigator.of(ctx).pop(c),
+                                child: Text(c.slotName),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    );
+                    if (picked != null && mounted) {
+                      setState(() => _pinPlacementComponent = picked);
+                    }
+                  },
+                  icon: Icon(
+                    _pinPlacementComponent != null
+                        ? Icons.close_rounded
+                        : Icons.push_pin_outlined,
+                    size: 17,
+                  ),
+                  label: Text(
+                    _pinPlacementComponent != null
+                        ? 'Отменить пин'
+                        : 'Поставить пин запчасти',
+                  ),
                 ),
-                label: Text(
-                  _pinPlacementComponent != null
-                      ? 'Отменить пин'
-                      : 'Поставить пин запчасти',
+            ],
+          ),
+          if (_pinPlacementComponent != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0D9488).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFF0D9488)),
+              ),
+              child: Text(
+                'Кликните в нужную точку схемы, чтобы закрепить «${_pinPlacementComponent!.slotName}»',
+                style: baseBodySmall.copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: titleInk,
                 ),
               ),
+            ),
           ],
-        ),
-        if (_pinPlacementComponent != null) ...[
-          const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0D9488).withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFF0D9488)),
-            ),
-            child: Text(
-              'Кликните в нужную точку схемы, чтобы закрепить «${_pinPlacementComponent!.slotName}»',
-              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-            ),
-          ),
+          const SizedBox(height: 12),
         ],
-        const SizedBox(height: 12),
 
         if (primary == null)
           Container(
-            padding: const EdgeInsets.all(24),
+            padding: hasDocs
+                ? EdgeInsets.symmetric(
+                    horizontal: isNarrow ? 12 : 14,
+                    vertical: isNarrow ? 10 : 12,
+                  )
+                : EdgeInsets.symmetric(
+                    horizontal: isNarrow ? 14 : 20,
+                    vertical: isNarrow ? 14 : 18,
+                  ),
             decoration: BoxDecoration(
+              color: cs.surface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppTheme.glassBorder(context)),
+              border: Border.all(color: cardBorder),
             ),
-            child: Column(
-              children: [
-                const Icon(Icons.schema_outlined, size: 42, color: Colors.grey),
-                const SizedBox(height: 8),
-                const Text(
-                  'Схема котла пока не загружена',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Загрузите технологическую или электрическую схему (PNG/JPG/WEBP), чтобы расставлять кликабельные пины запчастей.',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ),
+            child: hasDocs
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.schema_outlined,
+                          size: 20,
+                          color: iconMutedInk,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              emptyTitle,
+                              softWrap: true,
+                              style: baseTitleSmall.copyWith(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.25,
+                                color: titleInk,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              emptyDescription,
+                              softWrap: true,
+                              style: baseBodySmall.copyWith(
+                                fontSize: 12.5,
+                                height: 1.35,
+                                color: secondaryInk,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  )
+                : Column(
+                    children: [
+                      Icon(
+                        Icons.schema_outlined,
+                        size: isNarrow ? 30 : 34,
+                        color: iconMutedInk,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        emptyTitle,
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        style: baseTitleSmall.copyWith(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.25,
+                          color: titleInk,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        emptyDescription,
+                        textAlign: TextAlign.center,
+                        softWrap: true,
+                        style: baseBodySmall.copyWith(
+                          fontSize: 12.5,
+                          height: 1.38,
+                          color: secondaryInk,
+                        ),
+                      ),
+                    ],
+                  ),
           )
         else
           Container(
@@ -864,89 +1300,181 @@ class _EquipmentUnitDetailSheetState
           const SizedBox(height: 16),
           Text(
             'Все схемы и документы (${detail.documents.length})',
-            style: Theme.of(context)
-                .textTheme
-                .titleSmall
-                ?.copyWith(fontWeight: FontWeight.w700),
+            style: baseTitleSmall.copyWith(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: titleInk,
+            ),
           ),
           const SizedBox(height: 8),
-          for (final doc in detail.documents)
-            Card(
-              elevation: 0,
-              margin: const EdgeInsets.only(bottom: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(
-                  color: doc.isPrimarySchematic
-                      ? const Color(0xFF0D9488)
-                      : AppTheme.glassBorder(context),
-                ),
-              ),
-              child: ListTile(
-                dense: true,
-                leading: Icon(
-                  doc.isPdf ? Icons.picture_as_pdf_rounded : Icons.image_rounded,
-                  color: doc.isPdf
-                      ? const Color(0xFF2563EB)
-                      : const Color(0xFF0D9488),
-                ),
-                title: Text(
-                  doc.title ?? doc.fileName ?? 'Документ #${doc.id}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: Text(
-                  '${EquipmentCatalogs.documentTypeLabels[doc.documentType] ?? doc.documentType}'
-                  '${doc.isPrimarySchematic ? ' • Основная схема' : ''}',
-                  style: const TextStyle(fontSize: 11.5),
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (canWrite && doc.isImage && !doc.isPrimarySchematic)
-                      IconButton(
-                        tooltip: 'Сделать основной',
-                        icon: const Icon(Icons.star_outline_rounded, size: 19),
-                        onPressed: () => _saveSchematicChange(
-                          (service) => service.setPrimarySchematic(
-                            doc.id,
-                            ifUnmodifiedSince: doc.equipmentUnitId == null
-                                ? doc.updatedAt
-                                : detail.unit.updatedAt,
-                          ),
+          for (final doc in detail.documents) ...[
+            Builder(
+              builder: (_) {
+                final docTitle =
+                    doc.title ?? doc.fileName ?? 'Документ #${doc.id}';
+                final docSubtitle =
+                    '${EquipmentCatalogs.documentTypeLabels[doc.documentType] ?? doc.documentType}'
+                    '${doc.isPrimarySchematic ? ' • Основная схема' : ''}';
+                final actionButtons = <Widget>[
+                  if (canWrite && doc.isImage && !doc.isPrimarySchematic)
+                    IconButton(
+                      tooltip: 'Сделать основной',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      icon: Icon(
+                        Icons.star_outline_rounded,
+                        size: 19,
+                        color: secondaryInk,
+                      ),
+                      onPressed: () => _saveSchematicChange(
+                        (service) => service.setPrimarySchematic(
+                          doc.id,
+                          ifUnmodifiedSince: doc.equipmentUnitId == null
+                              ? doc.updatedAt
+                              : detail.unit.updatedAt,
                         ),
                       ),
+                    ),
+                  IconButton(
+                    tooltip: 'Открыть файл',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 36,
+                      minHeight: 36,
+                    ),
+                    icon: Icon(
+                      Icons.open_in_new_rounded,
+                      size: 19,
+                      color: secondaryInk,
+                    ),
+                    onPressed: () {
+                      final uri = Uri.tryParse(doc.url);
+                      if (uri != null) {
+                        launchUrl(uri, mode: LaunchMode.externalApplication);
+                      }
+                    },
+                  ),
+                  if (canDelete)
                     IconButton(
-                      tooltip: 'Открыть файл',
-                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                      onPressed: () {
-                        final uri = Uri.tryParse(doc.url);
-                        if (uri != null) {
-                          launchUrl(uri, mode: LaunchMode.externalApplication);
-                        }
+                      tooltip: 'Удалить',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 19,
+                        color: dangerInk,
+                      ),
+                      onPressed: () async {
+                        await ref
+                            .read(equipmentServiceProvider)
+                            .deleteDocument(doc.id);
+                        await _loadDetail();
+                        _notifyChanged();
                       },
                     ),
-                    if (canDelete)
-                      IconButton(
-                        tooltip: 'Удалить',
-                        icon: const Icon(
-                          Icons.delete_outline_rounded,
-                          size: 18,
-                          color: Color(0xFFDC2626),
+                ];
+                final stackDocActions = isNarrow && actionButtons.length > 1;
+
+                return Card(
+                  elevation: 0,
+                  color: cs.surface,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(
+                      color: doc.isPrimarySchematic
+                          ? imageIconColor
+                          : cardBorder,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      isNarrow ? 10 : 12,
+                      10,
+                      isNarrow ? 6 : 8,
+                      10,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(
+                                doc.isPdf
+                                    ? Icons.picture_as_pdf_rounded
+                                    : Icons.image_rounded,
+                                size: 22,
+                                color: doc.isPdf
+                                    ? pdfIconColor
+                                    : imageIconColor,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    docTitle,
+                                    softWrap: true,
+                                    style: baseLabel.copyWith(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.3,
+                                      color: titleInk,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    docSubtitle,
+                                    softWrap: true,
+                                    style: baseBodySmall.copyWith(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.3,
+                                      color: secondaryInk,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (!stackDocActions) ...[
+                              const SizedBox(width: 4),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: actionButtons,
+                              ),
+                            ],
+                          ],
                         ),
-                        onPressed: () async {
-                          await ref
-                              .read(equipmentServiceProvider)
-                              .deleteDocument(doc.id);
-                          await _loadDetail();
-                          _notifyChanged();
-                        },
-                      ),
-                  ],
-                ),
-              ),
+                        if (stackDocActions) ...[
+                          const SizedBox(height: 6),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              children: actionButtons,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
+          ],
         ],
       ],
     );
@@ -1015,45 +1543,138 @@ class _EquipmentUnitDetailSheetState
     );
   }
 
+  Color _componentStatusBadgeColor(String status, bool isDark) {
+    switch (status) {
+      case 'installed':
+        return isDark ? const Color(0xFF5EEAD4) : const Color(0xFF115E59);
+      case 'faulty':
+        return isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
+      case 'in_repair':
+        return isDark ? const Color(0xFFFCD34D) : const Color(0xFF92400E);
+      case 'replaced':
+      case 'decommissioned':
+        return isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+      default:
+        return isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    }
+  }
+
   Widget _buildComponentsTab(
     BuildContext context,
     EquipmentUnitDetailModel detail,
     bool canWrite,
     bool canDelete,
   ) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final isNarrow = media.size.width < 380;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final chipSelectedBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final chipSelectedInk =
+        isDark ? const Color(0xFFE0F2FE) : const Color(0xFF0C4A6E);
+    final chipSelectedBorder =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB);
+    final chipUnselectedBg =
+        isDark ? const Color(0xFF1F2636) : const Color(0xFFF8FAFC);
+    final chipUnselectedBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF0F766E) : const Color(0xFF0F766E);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    final archiveChip = FilterChip(
+      label: Text(
+        'Архив',
+        style: baseLabel.copyWith(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: _includeArchived ? chipSelectedInk : titleInk,
+        ),
+      ),
+      selected: _includeArchived,
+      checkmarkColor: chipSelectedInk,
+      selectedColor: chipSelectedBg,
+      backgroundColor: chipUnselectedBg,
+      side: BorderSide(
+        color: _includeArchived ? chipSelectedBorder : chipUnselectedBorder,
+        width: _includeArchived ? 1.2 : 0.9,
+      ),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      onSelected: (v) {
+        setState(() => _includeArchived = v);
+        _loadDetail();
+      },
+    );
+
     final comps = detail.components;
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        10,
+        hPad,
+        16 + media.padding.bottom,
+      ),
       children: [
-        Row(
-          children: [
-            if (canWrite)
-              FilledButton.icon(
-                key: const ValueKey('unit_add_component_btn'),
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0D9488)),
-                onPressed: () => _openComponentForm(),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('Добавить запчасть'),
-              ),
-            const Spacer(),
-            FilterChip(
-              label: const Text('Архив'),
-              selected: _includeArchived,
-              onSelected: (v) {
-                setState(() => _includeArchived = v);
-                _loadDetail();
-              },
+        if (canWrite)
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                FilledButton.icon(
+                  key: const ValueKey('unit_add_component_btn'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: primaryBtnBg,
+                    foregroundColor: Colors.white,
+                    textStyle: baseLabel.copyWith(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  onPressed: () => _openComponentForm(),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Добавить запчасть'),
+                ),
+                archiveChip,
+              ],
             ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (comps.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(20),
-            child: Center(child: Text('Узлы и запчасти ещё не добавлены.')),
           )
         else
-          for (final c in comps) _buildComponentCard(context, c, canWrite, canDelete),
+          Align(
+            alignment: Alignment.centerRight,
+            child: archiveChip,
+          ),
+        const SizedBox(height: 10),
+        if (comps.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Center(
+              child: Text(
+                'Узлы и запчасти ещё не добавлены.',
+                textAlign: TextAlign.center,
+                style: baseBody.copyWith(
+                  fontSize: 13.5,
+                  color: secondaryInk,
+                ),
+              ),
+            ),
+          )
+        else
+          for (final c in comps)
+            _buildComponentCard(context, c, canWrite, canDelete),
       ],
     );
   }
@@ -1064,94 +1685,214 @@ class _EquipmentUnitDetailSheetState
     bool canWrite,
     bool canDelete,
   ) {
-    final stColor = EquipmentCatalogs.componentStatusColor(c.status);
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final stackStatus = screenWidth < 430 * textScale;
+
+    final stBadgeColor = _componentStatusBadgeColor(c.status, isDark);
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final cardBorder =
+        isDark ? const Color(0xFF364159) : const Color(0xFFCBD5E1);
+    final faultyBorder =
+        isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    final metaChipBg =
+        isDark ? const Color(0xFF252D3F) : const Color(0xFFF1F5F9);
+    final metaChipBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1);
+    final amberTagInk =
+        isDark ? const Color(0xFFFCD34D) : const Color(0xFF92400E);
+    final redTagInk =
+        isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
+    final tealTagInk =
+        isDark ? const Color(0xFF5EEAD4) : const Color(0xFF115E59);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    final statusPill = IosStatusPill(
+      label: EquipmentCatalogs.componentStatusLabels[c.status] ?? c.status,
+      color: stBadgeColor,
+    );
+
+    final categoryLabel =
+        EquipmentCatalogs.componentCategoryLabels[c.category] ?? c.category;
+    final manufacturerStr = c.manufacturer?.trim() ?? '';
+    final modelStr = c.model?.trim() ?? '';
+    final skuStr = c.articleSku?.trim() ?? '';
+
+    final hasTags = c.failuresCount1y > 0 ||
+        c.isVerificationOverdue ||
+        c.isVerificationDueSoon ||
+        c.hasSchematicPin;
 
     return Card(
       elevation: 0,
+      color: cs.surface,
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
-          color: c.status == 'faulty'
-              ? const Color(0xFFDC2626).withValues(alpha: 0.6)
-              : AppTheme.glassBorder(context),
+          color: c.status == 'faulty' ? faultyBorder : cardBorder,
+          width: c.status == 'faulty' ? 1.2 : 0.9,
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.all(isNarrow ? 11 : 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  EquipmentCatalogs.componentCategoryIcon(c.category),
-                  size: 19,
-                  color: stColor,
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(
+                    EquipmentCatalogs.componentCategoryIcon(c.category),
+                    size: 19,
+                    color: stBadgeColor,
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     c.slotName,
-                    style: const TextStyle(
+                    softWrap: true,
+                    style: baseLabel.copyWith(
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
+                      height: 1.28,
+                      color: titleInk,
                     ),
                   ),
                 ),
-                IosStatusPill(
-                  label: EquipmentCatalogs.componentStatusLabels[c.status] ?? c.status,
-                  color: stColor,
-                ),
+                if (!stackStatus) ...[
+                  const SizedBox(width: 8),
+                  statusPill,
+                ],
               ],
             ),
-            const SizedBox(height: 4),
-            Text(
-              [
-                EquipmentCatalogs.componentCategoryLabels[c.category] ?? c.category,
-                if (c.manufacturer != null && c.manufacturer!.isNotEmpty)
-                  c.manufacturer!,
-                if (c.model != null && c.model!.isNotEmpty) c.model!,
-                if (c.articleSku != null && c.articleSku!.isNotEmpty)
-                  'SKU: ${c.articleSku}',
-              ].join(' • '),
-              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
-            ),
-            if (c.specsSummaryLine.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                c.specsSummaryLine,
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-              ),
+            if (stackStatus) ...[
+              const SizedBox(height: 6),
+              statusPill,
             ],
             const SizedBox(height: 6),
             Wrap(
-              spacing: 6,
+              spacing: 10,
               runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (c.failuresCount1y > 0)
-                  _SmallTag(
-                    label: 'Отказов за год: ${c.failuresCount1y}',
-                    color: const Color(0xFFD97706),
+                Text(
+                  categoryLabel,
+                  softWrap: true,
+                  style: baseBodySmall.copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                    color: secondaryInk,
                   ),
-                if (c.isVerificationOverdue)
-                  const _SmallTag(
-                    label: 'Поверка просрочена',
-                    color: Color(0xFFDC2626),
-                  )
-                else if (c.isVerificationDueSoon)
-                  const _SmallTag(
-                    label: 'Скоро поверка (≤30д)',
-                    color: Color(0xFFD97706),
+                ),
+                if (manufacturerStr.isNotEmpty)
+                  Text(
+                    manufacturerStr,
+                    softWrap: true,
+                    style: baseBodySmall.copyWith(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      height: 1.3,
+                      color: secondaryInk,
+                    ),
                   ),
-                if (c.hasSchematicPin)
-                  const _SmallTag(
-                    label: 'Есть пин на схеме',
-                    color: Color(0xFF0D9488),
+                if (modelStr.isNotEmpty)
+                  Text(
+                    modelStr,
+                    softWrap: true,
+                    style: baseBodySmall.copyWith(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                      color: secondaryInk,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                if (skuStr.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: metaChipBg,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: metaChipBorder,
+                        width: 0.7,
+                      ),
+                    ),
+                    child: Text(
+                      'SKU: $skuStr',
+                      softWrap: true,
+                      style: baseBodySmall.copyWith(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.25,
+                        color: secondaryInk,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ),
               ],
             ),
+            if (c.specsSummaryLine.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                c.specsSummaryLine,
+                softWrap: true,
+                style: baseBodySmall.copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.3,
+                  color: titleInk,
+                ),
+              ),
+            ],
+            if (hasTags) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  if (c.failuresCount1y > 0)
+                    _SmallTag(
+                      label: 'Отказов за год: ${c.failuresCount1y}',
+                      color: amberTagInk,
+                    ),
+                  if (c.isVerificationOverdue)
+                    _SmallTag(
+                      label: 'Поверка просрочена',
+                      color: redTagInk,
+                    )
+                  else if (c.isVerificationDueSoon)
+                    _SmallTag(
+                      label: 'Скоро поверка (≤30д)',
+                      color: amberTagInk,
+                    ),
+                  if (c.hasSchematicPin)
+                    _SmallTag(
+                      label: 'Есть пин на схеме',
+                      color: tealTagInk,
+                    ),
+                ],
+              ),
+            ],
             if (canWrite && !c.isArchived) ...[
               const SizedBox(height: 8),
               Wrap(
@@ -1172,10 +1913,10 @@ class _EquipmentUnitDetailSheetState
                   if (canDelete && c.id != null)
                     IconButton(
                       tooltip: 'Удалить',
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.delete_outline_rounded,
                         size: 18,
-                        color: Color(0xFFDC2626),
+                        color: redTagInk,
                       ),
                       onPressed: () async {
                         await ref
@@ -1194,70 +1935,177 @@ class _EquipmentUnitDetailSheetState
     );
   }
 
+  Color _eventTypeBadgeColor(String eventType, bool isDark) {
+    switch (eventType) {
+      case 'upgraded':
+        return isDark ? const Color(0xFF4ADE80) : const Color(0xFF166534);
+      case 'downgraded':
+        return isDark ? const Color(0xFFFCD34D) : const Color(0xFF92400E);
+      case 'replaced':
+        return isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
+      case 'maintenance':
+      case 'verified':
+        return isDark ? const Color(0xFF5EEAD4) : const Color(0xFF115E59);
+      case 'specs_updated':
+        return isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9);
+      default:
+        return isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    }
+  }
+
   Widget _buildHistoryTab(
     BuildContext context,
     List<EquipmentChangeLogModel> logs,
   ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final isNarrow = media.size.width < 380;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final cardBorder =
+        isDark ? const Color(0xFF364159) : const Color(0xFFCBD5E1);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
     if (logs.isEmpty) {
-      return const Center(child: Text('История замен и модернизаций пуста.'));
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            'История замен и модернизаций пуста.',
+            textAlign: TextAlign.center,
+            style: baseBody.copyWith(
+              fontSize: 13.5,
+              color: secondaryInk,
+            ),
+          ),
+        ),
+      );
     }
     return ListView.separated(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(
+        hPad,
+        12,
+        hPad,
+        16 + media.padding.bottom,
+      ),
       itemCount: logs.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, i) {
         final l = logs[i];
-        final col = EquipmentCatalogs.eventTypeColor(l.eventType);
+        final col = _eventTypeBadgeColor(l.eventType, isDark);
         final dt = DateTime.tryParse(l.performedAt)?.toLocal();
         final dateStr = dt != null
             ? '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year} '
                 '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}'
             : l.performedAt;
 
+        final metaItems = <String>[
+          if (l.reason != null)
+            'Причина: ${EquipmentCatalogs.changeReasonLabels[l.reason!] ?? l.reason}',
+          if (l.oldPartDisposition != null)
+            'Старая: ${EquipmentCatalogs.dispositionLabels[l.oldPartDisposition!] ?? l.oldPartDisposition}',
+          if (l.incidentId != null) 'Инцидент #${l.incidentId}',
+          if (l.performedByName != null && l.performedByName!.isNotEmpty)
+            l.performedByName!,
+        ];
+
+        final diffBg = Color.alphaBlend(
+          col.withAlpha(isDark ? 34 : 20),
+          cs.surface,
+        );
+        final diffBorder = col.withAlpha(isDark ? 95 : 75);
+
         return Card(
+          margin: EdgeInsets.zero,
           elevation: 0,
+          color: cs.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: AppTheme.glassBorder(context)),
+            side: BorderSide(color: cardBorder),
           ),
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.all(isNarrow ? 11 : 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    IosStatusPill(
-                      label: EquipmentCatalogs.changeEventLabels[l.eventType] ??
-                          l.eventType,
-                      color: col,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        l.componentSlotName ?? l.equipmentUnitName ?? 'Событие',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      IosStatusPill(
+                        label: EquipmentCatalogs.changeEventLabels[l.eventType] ??
+                            l.eventType,
+                        color: col,
                       ),
-                    ),
-                    Text(
-                      dateStr,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
+                      Text(
+                        dateStr,
+                        style: baseBodySmall.copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          height: 1.25,
+                          color: secondaryInk,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 7),
+                Text(
+                  l.componentSlotName ?? l.equipmentUnitName ?? 'Событие',
+                  softWrap: true,
+                  style: baseLabel.copyWith(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    height: 1.28,
+                    color: titleInk,
+                  ),
                 ),
                 if (l.changesDiff.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
-                    children: l.changesDiff
-                        .map(
-                          (d) => _SmallTag(
-                            label: d.formatText(),
-                            color: col,
+                    children: [
+                      for (final d in l.changesDiff)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
                           ),
-                        )
-                        .toList(),
+                          decoration: BoxDecoration(
+                            color: diffBg,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: diffBorder, width: 0.8),
+                          ),
+                          child: Text(
+                            d.formatText(),
+                            softWrap: true,
+                            style: baseBodySmall.copyWith(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              height: 1.3,
+                              color: col,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ],
                 if (l.powerImpactSummary != null &&
@@ -1265,29 +2113,48 @@ class _EquipmentUnitDetailSheetState
                   const SizedBox(height: 6),
                   Text(
                     l.powerImpactSummary!,
-                    style: TextStyle(
-                      fontSize: 12,
+                    softWrap: true,
+                    style: baseBodySmall.copyWith(
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w700,
+                      height: 1.3,
                       color: col,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ],
                 if (l.notes != null && l.notes!.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(l.notes!, style: const TextStyle(fontSize: 12.5)),
+                  const SizedBox(height: 6),
+                  Text(
+                    l.notes!,
+                    softWrap: true,
+                    style: baseBody.copyWith(
+                      fontSize: 13,
+                      height: 1.35,
+                      color: titleInk,
+                    ),
+                  ),
                 ],
-                const SizedBox(height: 4),
-                Text(
-                  [
-                    if (l.reason != null)
-                      'Причина: ${EquipmentCatalogs.changeReasonLabels[l.reason!] ?? l.reason}',
-                    if (l.oldPartDisposition != null)
-                      'Старая: ${EquipmentCatalogs.dispositionLabels[l.oldPartDisposition!] ?? l.oldPartDisposition}',
-                    if (l.incidentId != null) 'Инцидент #${l.incidentId}',
-                    if (l.performedByName != null) l.performedByName!,
-                  ].join(' • '),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
+                if (metaItems.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 3,
+                    children: [
+                      for (final item in metaItems)
+                        Text(
+                          item,
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            height: 1.3,
+                            color: secondaryInk,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -1383,101 +2250,318 @@ class _CreateEquipmentUnitDialogState
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Новый котёл / группа оборудования'),
-      content: SizedBox(
-        width: 420,
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final stackButtons = screenWidth < 230 * textScale;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final hintInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final dividerInk =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFE2E8F0);
+    final actionInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final primaryBtnBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+    final baseTitle = theme.textTheme.titleLarge ?? baseLabel;
+
+    final fieldTextStyle = baseBody.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w500,
+      height: 1.25,
+      color: titleInk,
+    );
+
+    InputDecoration fieldDecoration({String? hintText}) {
+      return InputDecoration(
+        isDense: true,
+        filled: true,
+        fillColor: fieldFill,
+        hintText: hintText,
+        hintStyle: baseBody.copyWith(
+          fontSize: 13.5,
+          color: hintInk,
+        ),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 10 : 12,
+          vertical: isNarrow ? 10 : 11,
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: fieldBorder),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: fieldBorder),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: actionInk, width: 1.5),
+        ),
+      );
+    }
+
+    Widget labeledField(String label, Widget field) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            softWrap: true,
+            style: baseBodySmall.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: labelInk,
+            ),
+          ),
+          const SizedBox(height: 4),
+          field,
+        ],
+      );
+    }
+
+    Widget buildDropdown({
+      required String label,
+      required String value,
+      required Map<String, String> entries,
+      required ValueChanged<String?> onChanged,
+    }) {
+      final list = entries.entries.toList();
+      return labeledField(
+        label,
+        DropdownButtonFormField<String>(
+          initialValue: value,
+          isExpanded: true,
+          dropdownColor: cs.surface,
+          iconEnabledColor: labelInk,
+          style: fieldTextStyle,
+          decoration: fieldDecoration(),
+          selectedItemBuilder: (_) => list
+              .map(
+                (e) => Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    e.value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: fieldTextStyle,
+                  ),
+                ),
+              )
+              .toList(),
+          items: list
+              .map(
+                (e) => DropdownMenuItem<String>(
+                  value: e.key,
+                  child: Text(
+                    e.value,
+                    softWrap: true,
+                    style: fieldTextStyle,
+                  ),
+                ),
+              )
+              .toList(),
+          onChanged: onChanged,
+        ),
+      );
+    }
+
+    final cancelBtn = OutlinedButton(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: actionInk,
+        side: BorderSide(color: fieldBorder),
+        minimumSize: const Size(0, 44),
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 10 : 14,
+          vertical: 10,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      onPressed: _saving ? null : () => Navigator.of(context).pop(),
+      child: const Text('Отмена'),
+    );
+
+    final createBtn = FilledButton(
+      style: FilledButton.styleFrom(
+        backgroundColor: primaryBtnBg,
+        foregroundColor: Colors.white,
+        minimumSize: const Size(0, 44),
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 10 : 16,
+          vertical: 10,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      onPressed: _saving ? null : _save,
+      child: const Text('Создать'),
+    );
+
+    final hPad = isNarrow ? 16.0 : 22.0;
+
+    return Dialog(
+      backgroundColor: cs.surface,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 12 : 24,
+        vertical: isNarrow ? 12 : 24,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: dividerInk),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            DropdownButtonFormField<String>(
-              initialValue: _unitType,
-              decoration: const InputDecoration(
-                labelText: 'Тип агрегата',
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-              items: EquipmentCatalogs.unitTypeLabels.entries
-                  .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) setState(() => _unitType = v);
-              },
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _nameCtrl,
-              decoration: InputDecoration(
-                labelText: 'Название *',
-                hintText: _unitType == 'boiler' ? 'Котёл №3' : 'Насосная группа',
-                isDense: true,
-                border: const OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _modelCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Марка / модель',
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<String>(
-              initialValue: _status,
-              decoration: const InputDecoration(
-                labelText: 'Статус',
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-              items: EquipmentCatalogs.unitStatusLabels.entries
-                  .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) setState(() => _status = v);
-              },
-            ),
-            if (_unitType == 'boiler') ...[
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: _fuelType,
-                decoration: const InputDecoration(
-                  labelText: 'Вид топлива',
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                ),
-                items: EquipmentCatalogs.fuelTypeLabels.entries
-                    .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setState(() => _fuelType = v);
-                },
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _ratedMwCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  labelText: 'Тепловая мощность (МВт)',
-                  isDense: true,
-                  border: OutlineInputBorder(),
+            Padding(
+              padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 12),
+              child: Text(
+                'Новый котёл / группа оборудования',
+                softWrap: true,
+                style: baseTitle.copyWith(
+                  fontSize: isNarrow ? 16.5 : 18.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.25,
+                  color: titleInk,
                 ),
               ),
-            ],
+            ),
+            Divider(height: 1, color: dividerInk),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    buildDropdown(
+                      label: 'Тип агрегата',
+                      value: _unitType,
+                      entries: EquipmentCatalogs.unitTypeLabels,
+                      onChanged: (v) {
+                        if (v != null) setState(() => _unitType = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    labeledField(
+                      'Название *',
+                      TextField(
+                        controller: _nameCtrl,
+                        style: fieldTextStyle,
+                        decoration: fieldDecoration(
+                          hintText: _unitType == 'boiler'
+                              ? 'Котёл №3'
+                              : 'Насосная группа',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    labeledField(
+                      'Марка / модель',
+                      TextField(
+                        controller: _modelCtrl,
+                        style: fieldTextStyle,
+                        decoration: fieldDecoration(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    buildDropdown(
+                      label: 'Статус',
+                      value: _status,
+                      entries: EquipmentCatalogs.unitStatusLabels,
+                      onChanged: (v) {
+                        if (v != null) setState(() => _status = v);
+                      },
+                    ),
+                    if (_unitType == 'boiler') ...[
+                      const SizedBox(height: 12),
+                      buildDropdown(
+                        label: 'Вид топлива',
+                        value: _fuelType,
+                        entries: EquipmentCatalogs.fuelTypeLabels,
+                        onChanged: (v) {
+                          if (v != null) setState(() => _fuelType = v);
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      labeledField(
+                        'Тепловая мощность (МВт)',
+                        TextField(
+                          controller: _ratedMwCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          style: fieldTextStyle.copyWith(
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            Divider(height: 1, color: dividerInk),
+            Padding(
+              padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 14),
+              child: stackButtons
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        cancelBtn,
+                        const SizedBox(height: 8),
+                        createBtn,
+                      ],
+                    )
+                  : isNarrow
+                      ? Row(
+                          children: [
+                            Expanded(child: cancelBtn),
+                            const SizedBox(width: 10),
+                            Expanded(child: createBtn),
+                          ],
+                        )
+                      : Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            cancelBtn,
+                            const SizedBox(width: 10),
+                            createBtn,
+                          ],
+                        ),
+            ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          child: const Text('Отмена'),
-        ),
-        FilledButton(
-          onPressed: _saving ? null : _save,
-          child: const Text('Создать'),
-        ),
-      ],
     );
   }
 }

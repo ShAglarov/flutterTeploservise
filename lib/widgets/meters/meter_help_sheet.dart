@@ -1090,6 +1090,10 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
       );
     }
 
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final countInk = dark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+
     return ListView(
       controller: _scrollCtrl,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -1098,16 +1102,16 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
           padding: const EdgeInsets.only(bottom: 10),
           child: Text(
             'Найдено разделов и ответов: $total',
-            style: TextStyle(
-              fontSize: 12.5,
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
+              color: countInk,
             ),
           ),
         ),
         for (final role in matchingRoles) _buildRoleCard(context, role),
         for (final topic in matchingTopics)
-          _buildTopicCard(context, topic, showSectionTag: true),
+          _buildReadableTopicCard(context, topic, showSectionTag: true),
         for (final faq in matchingFaq)
           _buildFaqCard(context, faq, initiallyExpanded: true),
       ],
@@ -1220,12 +1224,16 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
               : _buildTopicCard(context, topic),
 
         if (sec == MeterHelpSection.faq)
-          for (final faq in _kFaqEntries) _buildFaqSectionCard(context, faq),
+          for (final faq in _kFaqEntries) _buildFaqCard(context, faq),
       ],
     );
   }
 
-  Widget _buildReadableTopicCard(BuildContext context, _HelpTopic topic) {
+  Widget _buildReadableTopicCard(
+    BuildContext context,
+    _HelpTopic topic, {
+    bool showSectionTag = false,
+  }) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
@@ -1248,6 +1256,15 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
     final badgeFg = topic.criticalWarning
         ? (dark ? const Color(0xFFFEE2E2) : const Color(0xFF991B1B))
         : (dark ? const Color(0xFF93C5FD) : const Color(0xFF004B9A));
+    final sectionTagBg = dark
+        ? const Color(0xFF232D42)
+        : const Color(0xFFEEF2F6);
+    final sectionTagBorder = dark
+        ? Colors.white.withAlpha(42)
+        : const Color(0xFFCBD5E1);
+    final sectionTagFg = dark
+        ? const Color(0xFFE2E8F0)
+        : const Color(0xFF334155);
     final numBg = dark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
     final dividerColor = dark
         ? Colors.white.withAlpha(24)
@@ -1308,6 +1325,27 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
                         fontWeight: FontWeight.w700,
                         height: 1.2,
                         color: badgeFg,
+                      ),
+                    ),
+                  ),
+                if (showSectionTag)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: sectionTagBg,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: sectionTagBorder),
+                    ),
+                    child: Text(
+                      topic.section.shortTitle,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        height: 1.2,
+                        color: sectionTagFg,
                       ),
                     ),
                   ),
@@ -1686,7 +1724,11 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
     );
   }
 
-  Widget _buildFaqSectionCard(BuildContext context, _FaqEntry faq) {
+  Widget _buildFaqCard(
+    BuildContext context,
+    _FaqEntry faq, {
+    bool initiallyExpanded = false,
+  }) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
@@ -1713,6 +1755,7 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
       child: IosGlassCard(
         padding: EdgeInsets.zero,
         child: ExpansionTile(
+          initiallyExpanded: initiallyExpanded,
           shape: const Border(),
           collapsedShape: const Border(),
           iconColor: stepAccent,
@@ -1797,61 +1840,6 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
                 ),
               ),
             ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFaqCard(
-    BuildContext context,
-    _FaqEntry faq, {
-    bool initiallyExpanded = false,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    final green = AppTheme.green(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: IosGlassCard(
-        padding: EdgeInsets.zero,
-        child: ExpansionTile(
-          initiallyExpanded: initiallyExpanded,
-          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-          title: Text(
-            faq.question,
-            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-          ),
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Причина: ${faq.cause}',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  height: 1.35,
-                  color: cs.onSurface.withAlpha(175),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            for (final step in faq.solution)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.check_circle_outline_rounded, size: 16, color: green),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        step,
-                        style: const TextStyle(fontSize: 12.5, height: 1.35),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
           ],
         ),
       ),

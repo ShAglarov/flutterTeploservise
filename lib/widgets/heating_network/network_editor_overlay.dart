@@ -2345,70 +2345,130 @@ class _VisualDrawStepper extends StatelessWidget {
   }
 }
 
-/// Открывает простую и наглядную памятку инженера в стиле iOS Liquid Glass (4 карточки).
+/// Открывает простую и наглядную памятку инженера в стиле iOS Liquid Glass (6 карточек).
 Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (ctx) {
-      final theme = Theme.of(ctx);
-      final cs = theme.colorScheme;
-      return Container(
-        key: const ValueKey('network_drawing_help_sheet'),
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(ctx).height * 0.84,
+    builder: (ctx) => const _NetworkDrawingHelpSheet(),
+  );
+}
+
+class _NetworkDrawingHelpSheet extends StatefulWidget {
+  const _NetworkDrawingHelpSheet();
+
+  @override
+  State<_NetworkDrawingHelpSheet> createState() =>
+      _NetworkDrawingHelpSheetState();
+}
+
+class _NetworkDrawingHelpSheetState extends State<_NetworkDrawingHelpSheet> {
+  final ScrollController _scrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final handleInk =
+        isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
+    final dividerColor =
+        isDark ? const Color(0xFF28324A) : const Color(0xFFE2E8F0);
+    final closeBg =
+        isDark ? const Color(0xFF253047) : const Color(0xFFE2E8F0);
+    final closeInk =
+        isDark ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B);
+    final primaryBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF0052B4);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    return Container(
+      key: const ValueKey('network_drawing_help_sheet'),
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.84,
+      ),
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor,
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
         ),
-        decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 10, bottom: 6),
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: cs.onSurface.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 10, bottom: 6),
+              child: Container(
+                width: 38,
+                height: 4.5,
+                decoration: BoxDecoration(
+                  color: handleInk,
+                  borderRadius: BorderRadius.circular(3),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 10, 10),
-                child: Row(
-                  children: [
-                    IosSquircleIcon(
-                      icon: Icons.route_rounded,
-                      color: AppTheme.accent(ctx),
-                      size: 34,
-                    ),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Text(
-                        'Как легко проложить теплотрассу',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.2,
-                        ),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(hPad, 4, isNarrow ? 10 : 12, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  IosSquircleIcon(
+                    icon: Icons.route_rounded,
+                    color: primaryBg,
+                    size: 34,
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Text(
+                      'Как легко проложить теплотрассу',
+                      softWrap: true,
+                      style: (theme.textTheme.titleMedium ?? baseBody).copyWith(
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
+                        height: 1.25,
+                        color: titleInk,
                       ),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded, size: 20),
-                      onPressed: () => Navigator.pop(ctx),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: 'Закрыть',
+                    style: IconButton.styleFrom(
+                      backgroundColor: closeBg,
+                      foregroundColor: closeInk,
+                      minimumSize: const Size(38, 38),
+                      padding: EdgeInsets.zero,
                     ),
-                  ],
-                ),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
               ),
-              Flexible(
+            ),
+            Divider(height: 1, thickness: 1, color: dividerColor),
+            Flexible(
+              child: Scrollbar(
+                controller: _scrollCtrl,
+                thumbVisibility: true,
                 child: ListView(
+                  controller: _scrollCtrl,
                   shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  padding: EdgeInsets.fromLTRB(hPad, 12, hPad + 4, 14),
                   children: const [
                     _HelpStepCard(
                       color: HeatingNetworkPalette.steelPpuPe,
@@ -2462,33 +2522,44 @@ Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 46,
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppTheme.accent(ctx),
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
+            ),
+            Divider(height: 1, thickness: 1, color: dividerColor),
+            Padding(
+              padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 14),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: primaryBg,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(double.infinity, 48),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 11,
                     ),
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text(
-                      'Понятно, начать работу',
-                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
                     ),
+                    textStyle: baseLabel.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 15,
+                      height: 1.25,
+                    ),
+                  ),
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text(
+                    'Понятно, начать работу',
+                    softWrap: true,
+                    textAlign: TextAlign.center,
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
 }
 
 class _HelpStepCard extends StatelessWidget {
@@ -2506,14 +2577,39 @@ class _HelpStepCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final bodyInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final iconInk = isDark
+        ? Color.lerp(color, Colors.white, 0.45)!
+        : Color.lerp(color, Colors.black, 0.30)!;
+    final iconBg = isDark
+        ? Color.lerp(color, const Color(0xFF171E2E), 0.72)!
+        : Color.lerp(color, Colors.white, 0.86)!;
+    final iconBorder = isDark
+        ? Color.lerp(color, Colors.white, 0.20)!.withValues(alpha: 0.45)
+        : color.withValues(alpha: 0.35);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+
     return IosGlassCard(
       padding: const EdgeInsets.all(13),
       borderRadius: 16,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          IosSquircleIcon(icon: icon, color: color, size: 32, soft: true),
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: iconBg,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: iconBorder),
+            ),
+            child: Icon(icon, color: iconInk, size: 18),
+          ),
           const SizedBox(width: 11),
           Expanded(
             child: Column(
@@ -2521,20 +2617,23 @@ class _HelpStepCard extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: TextStyle(
+                  softWrap: true,
+                  style: baseBody.copyWith(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
-                    color: onSurface,
+                    height: 1.3,
+                    color: titleInk,
                     letterSpacing: -0.15,
                   ),
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 4),
                 Text(
                   body,
-                  style: TextStyle(
-                    fontSize: 12.2,
-                    height: 1.35,
-                    color: onSurface.withValues(alpha: 0.72),
+                  softWrap: true,
+                  style: baseBody.copyWith(
+                    fontSize: 12.8,
+                    height: 1.4,
+                    color: bodyInk,
                   ),
                 ),
               ],

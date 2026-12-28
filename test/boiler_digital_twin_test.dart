@@ -267,7 +267,10 @@ void main() {
     await tester.pump();
     expect(trendRequestedFor, 'boiler_3');
 
-    await tester.tap(find.byKey(const ValueKey('twin_popover_passport_boiler_3')));
+    final boilerPassport = find.byKey(const ValueKey('twin_popover_passport_boiler_3'));
+    await tester.ensureVisible(boilerPassport);
+    await tester.pump();
+    await tester.tap(boilerPassport);
     await tester.pump();
     expect(passportUnitId, 103);
 
@@ -484,7 +487,10 @@ void main() {
     expect(find.byKey(const ValueKey('twin_popover_passport_boiler_3')), findsOneWidget);
 
     // Шаг 2: клик «Карточка объекта» -> открывается подробная карточка «Цифровой паспорт | Текущие параметры | Диагностика»
-    await tester.tap(find.byKey(const ValueKey('twin_popover_passport_boiler_3')));
+    final boilerPassport = find.byKey(const ValueKey('twin_popover_passport_boiler_3'));
+    await tester.ensureVisible(boilerPassport);
+    await tester.pump();
+    await tester.tap(boilerPassport);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey('twin_object_detail_dialog_boiler_3')), findsOneWidget);
     expect(find.byKey(const ValueKey('twin_object_passport_card')), findsOneWidget);
@@ -504,7 +510,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('twin_pin_pump_h1')));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.byKey(const ValueKey('twin_popover_passport_pump_h1')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('twin_popover_passport_pump_h1')));
+    final pumpPassport = find.byKey(const ValueKey('twin_popover_passport_pump_h1'));
+    await tester.ensureVisible(pumpPassport);
+    await tester.pump();
+    await tester.tap(pumpPassport);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey('twin_object_detail_dialog_pump_h1')), findsOneWidget);
     expect(find.text('Частота ПЧ'), findsWidgets);

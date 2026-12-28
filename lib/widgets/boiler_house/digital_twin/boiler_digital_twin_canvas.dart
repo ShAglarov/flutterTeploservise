@@ -656,6 +656,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                                       child: ConstrainedBox(
                                         constraints: BoxConstraints(
                                           maxWidth: math.min(382.0, size.width - 24),
+                                          maxHeight: math.max(0.0, size.height - 24),
                                         ),
                                         child: TwinNodePopoverCard(
                                           unit: _selectedUnit!,
@@ -688,6 +689,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                                       child: ConstrainedBox(
                                         constraints: BoxConstraints(
                                           maxWidth: math.min(360.0, size.width - 24),
+                                          maxHeight: math.max(0.0, size.height - 28),
                                         ),
                                         child: TwinPipePopoverCard(
                                           pipe: _selectedPipe!,

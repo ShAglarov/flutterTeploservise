@@ -1084,6 +1084,7 @@ class OrgPeriodShiftDialog extends ConsumerStatefulWidget {
 class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog>
     with RealtimeScreenMixin<OrgPeriodShiftDialog> {
   int _previewRequest = 0;
+  final ScrollController _scrollCtrl = ScrollController();
   late final TextEditingController _fromCtrl;
   late final TextEditingController _toCtrl;
   bool _deactivateBundledTariffs = true;
@@ -1118,6 +1119,7 @@ class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog>
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _fromCtrl.dispose();
     _toCtrl.dispose();
     super.dispose();
@@ -1209,230 +1211,655 @@ class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog>
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isCompact = screenWidth < 460;
+    final stackActions = screenWidth < 500 * textScale;
+
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
+    final titleInk = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final sectionBg =
+        isDark ? const Color(0xFF23293A) : const Color(0xFFF4F6FA);
+    final sectionBorder =
+        isDark ? const Color(0xFF3B4660) : const Color(0xFFCBD5E1);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final accentInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final stepBadgeBg =
+        isDark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+    final destructiveBg =
+        isDark ? const Color(0xFFDC2626) : const Color(0xFFB91C1C);
+    final disabledBtnBg =
+        isDark ? const Color(0xFF2A3142) : const Color(0xFFE2E8F0);
+    final disabledBtnFg =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
     final preview = _preview;
     final result = _result;
+    final formEditable = !_loadingPreview && !_applying && result == null;
+    final canApply = preview != null &&
+        preview.canApply &&
+        (preview.confirmToken ?? '').isNotEmpty &&
+        !_applying;
+
+    Widget buildStepRow({
+      required String number,
+      required String heading,
+      required String detail,
+    }) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ExcludeSemantics(
+            child: Container(
+              width: 22,
+              height: 22,
+              margin: const EdgeInsets.only(top: 1),
+              decoration: BoxDecoration(
+                color: stepBadgeBg,
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                number,
+                style: baseLabel.copyWith(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  height: 1.0,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  heading,
+                  softWrap: true,
+                  style: baseLabel.copyWith(
+                    color: titleInk,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.28,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  detail,
+                  softWrap: true,
+                  style: baseBodySmall.copyWith(
+                    color: secondaryInk,
+                    fontSize: 12.5,
+                    height: 1.38,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    Widget buildPeriodField({
+      required Key fieldKey,
+      required String label,
+      required TextEditingController controller,
+    }) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ExcludeSemantics(
+            child: Text(
+              label,
+              softWrap: true,
+              style: baseLabel.copyWith(
+                color: titleInk,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                height: 1.28,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Semantics(
+            label: label,
+            child: TextField(
+              key: fieldKey,
+              controller: controller,
+              enabled: formEditable,
+              onChanged: (_) => setState(() => _preview = null),
+              style: baseBody.copyWith(
+                color: titleInk,
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                height: 1.3,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: fieldFill,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: fieldBorder),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: fieldBorder),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: accentInk, width: 1.6),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    Widget buildOptionSwitch({
+      required bool compactSwitch,
+      required Key switchKey,
+      required String title,
+      required String subtitle,
+      required bool value,
+      required ValueChanged<bool>? onChanged,
+    }) {
+      final shape = RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: sectionBorder),
+      );
+      final titleStyle = baseLabel.copyWith(
+        color: titleInk,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
+        height: 1.3,
+      );
+      final subtitleStyle = baseBodySmall.copyWith(
+        color: secondaryInk,
+        fontSize: 12.5,
+        height: 1.38,
+      );
+      if (!compactSwitch) {
+        return Material(
+          color: sectionBg,
+          shape: shape,
+          clipBehavior: Clip.antiAlias,
+          child: SwitchListTile.adaptive(
+            key: switchKey,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 6,
+            ),
+            title: Text(title, softWrap: true, style: titleStyle),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(subtitle, softWrap: true, style: subtitleStyle),
+            ),
+            value: value,
+            onChanged: onChanged,
+          ),
+        );
+      }
+      return Semantics(
+        container: true,
+        toggled: value,
+        enabled: onChanged != null,
+        child: Material(
+          color: sectionBg,
+          shape: shape,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: switchKey,
+            onTap: onChanged != null ? () => onChanged(!value) : null,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Text(title, softWrap: true, style: titleStyle),
+                      ),
+                      const SizedBox(width: 8),
+                      ExcludeSemantics(
+                        child: Switch.adaptive(
+                          value: value,
+                          onChanged: onChanged,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(subtitle, softWrap: true, style: subtitleStyle),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final closeButton = TextButton(
+      onPressed:
+          _applying ? null : () => Navigator.of(context).pop(result != null),
+      style: TextButton.styleFrom(
+        foregroundColor: accentInk,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: stackActions ? BorderSide(color: sectionBorder) : BorderSide.none,
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      child: Text(result != null ? 'Готово' : 'Закрыть'),
+    );
+
+    final previewButton = OutlinedButton.icon(
+      key: const Key('org_shift_preview_btn'),
+      onPressed: (_loadingPreview || _applying) ? null : _runPreview,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: accentInk,
+        side: BorderSide(color: accentInk, width: 1.2),
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      icon: _loadingPreview
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.preview_rounded, size: 17),
+      label: const Text('Предпросмотр'),
+    );
+
+    final applyButton = FilledButton.icon(
+      key: const Key('org_shift_apply_btn'),
+      style: FilledButton.styleFrom(
+        backgroundColor: destructiveBg,
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: disabledBtnBg,
+        disabledForegroundColor: disabledBtnFg,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      onPressed: canApply ? _confirmAndApply : null,
+      icon: _applying
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.check_rounded, size: 17),
+      label: const Text('Применить сдвиг'),
+    );
 
     return AlertDialog(
       key: const Key('org_period_shift_dialog'),
-      title: const Text('Исправить сдвиг периода организации'),
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isCompact ? 12 : 24,
+        vertical: isCompact ? 12 : 24,
+      ),
+      titlePadding: EdgeInsets.fromLTRB(
+        isCompact ? 16 : 24,
+        isCompact ? 16 : 20,
+        isCompact ? 16 : 24,
+        8,
+      ),
+      contentPadding: EdgeInsets.fromLTRB(
+        isCompact ? 16 : 24,
+        4,
+        isCompact ? 12 : 20,
+        10,
+      ),
+      actionsPadding: EdgeInsets.fromLTRB(
+        isCompact ? 16 : 24,
+        0,
+        isCompact ? 16 : 24,
+        14,
+      ),
+      title: Text(
+        'Исправить сдвиг периода организации',
+        softWrap: true,
+        style: (theme.textTheme.titleLarge ?? baseLabel).copyWith(
+          color: titleInk,
+          fontSize: isCompact ? 18 : 20,
+          fontWeight: FontWeight.w700,
+          height: 1.24,
+        ),
+      ),
       content: SizedBox(
         width: 520,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Шаг 1: выполните Dry-Run предпросмотр и проверьте объём переноса. '
-                'Шаг 2: подтвердите применение с одноразовым серверным confirm_token.',
-                style: TextStyle(fontSize: 12.5),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const Key('org_shift_from_field'),
-                      controller: _fromCtrl,
-                      enabled: !_loadingPreview && !_applying && result == null,
-                      onChanged: (_) => setState(() => _preview = null),
-                      decoration: const InputDecoration(
-                        labelText: 'Из периода (YYYY-MM-01)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final contentWidth = constraints.maxWidth;
+            final stackDates = contentWidth < 360 * textScale;
+            final compactSwitch = contentWidth < 360 * textScale;
+
+            final fromField = buildPeriodField(
+              fieldKey: const Key('org_shift_from_field'),
+              label: 'Из периода (YYYY-MM-01)',
+              controller: _fromCtrl,
+            );
+            final toField = buildPeriodField(
+              fieldKey: const Key('org_shift_to_field'),
+              label: 'В период (YYYY-MM-01)',
+              controller: _toCtrl,
+            );
+
+            return Scrollbar(
+              controller: _scrollCtrl,
+              thumbVisibility: isCompact,
+              child: SingleChildScrollView(
+                controller: _scrollCtrl,
+                padding: EdgeInsets.only(
+                  top: 4,
+                  right: isCompact ? 8 : 6,
+                  bottom: 4,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: sectionBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: sectionBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          buildStepRow(
+                            number: '1',
+                            heading: 'Шаг 1: предпросмотр (Dry-Run)',
+                            detail:
+                                'Пробный расчёт без изменений в базе — проверьте объём переноса и предупреждения.',
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Divider(height: 1, color: sectionBorder),
+                          ),
+                          buildStepRow(
+                            number: '2',
+                            heading: 'Шаг 2: подтверждение и применение',
+                            detail:
+                                'Если по итогам предпросмотра перенос разрешён, подтвердите его кнопкой — одноразовый токен сервера передастся автоматически.',
+                          ),
+                        ],
                       ),
                     ),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 8),
-                    child: Icon(Icons.arrow_forward_rounded, size: 18),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      key: const Key('org_shift_to_field'),
-                      controller: _toCtrl,
-                      enabled: !_loadingPreview && !_applying && result == null,
-                      onChanged: (_) => setState(() => _preview = null),
-                      decoration: const InputDecoration(
-                        labelText: 'В период (YYYY-MM-01)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile.adaptive(
-                key: const Key('org_shift_deactivate_bundled_switch'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Деактивировать тарифы-матрёшки',
-                  style: TextStyle(fontSize: 13),
-                ),
-                value: _deactivateBundledTariffs,
-                onChanged: (!_loadingPreview && !_applying && result == null)
-                    ? (v) => setState(() {
-                          _deactivateBundledTariffs = v;
-                          _preview = null;
-                        })
-                    : null,
-              ),
-              SwitchListTile.adaptive(
-                key: const Key('org_shift_rebuild_backfill_switch'),
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Пересобрать расчётные ПД входящего долга (debt_backfill)',
-                  style: TextStyle(fontSize: 13),
-                ),
-                value: _rebuildBackfill,
-                onChanged: (!_loadingPreview && !_applying && result == null)
-                    ? (v) => setState(() {
-                          _rebuildBackfill = v;
-                          _preview = null;
-                        })
-                    : null,
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: red.withAlpha(24),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(fontSize: 12.5, color: red),
-                  ),
-                ),
-              ],
-              if (preview != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  key: const Key('org_shift_preview_card'),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .surfaceContainerHighest
-                        .withAlpha(110),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Dry-Run: ${preview.fromPeriodLabel} → ${preview.toPeriodLabel}',
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
+                    const SizedBox(height: 14),
+                    if (stackDates) ...[
+                      fromField,
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.arrow_downward_rounded,
+                              size: 18,
+                              color: secondaryInk,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Перенести в целевой период',
+                              style: baseBodySmall.copyWith(
+                                color: secondaryInk,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Text('• Документов к переносу: ${preview.sourceDocsCount}'),
-                      Text('• Затронуто лицевых счетов: ${preview.affectedAccountsCount}'),
-                      Text('• XLS-оплат к сдвигу: ${preview.xlsDetailsToShiftCount}'),
-                      Text('• Кассовых операций на документах: ${preview.cashierOpsCount}'),
-                      Text('• Старых debt_backfill к удалению: ${preview.backfillDocsToRemoveCount}'),
-                      Text('• Конфликтов на целевом периоде: ${preview.conflictsCount}'),
-                      if (preview.bundledTariffs.isNotEmpty)
-                        Text(
-                          '• Тарифов-матрёшек найдено: ${preview.bundledTariffs.length}',
-                        ),
-                      for (final w in preview.warnings)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            '⚠ ${w.message}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: w.isError ? red : AppTheme.orange(context),
+                      toField,
+                    ] else
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Expanded(child: fromField),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 0, 10, 13),
+                            child: Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 20,
+                              color: secondaryInk,
                             ),
                           ),
+                          Expanded(child: toField),
+                        ],
+                      ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Формат даты ISO: YYYY-MM-01 (первое число расчётного месяца).',
+                      softWrap: true,
+                      style: baseBodySmall.copyWith(
+                        color: secondaryInk,
+                        fontSize: 12.5,
+                        height: 1.36,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    buildOptionSwitch(
+                      compactSwitch: compactSwitch,
+                      switchKey:
+                          const Key('org_shift_deactivate_bundled_switch'),
+                      title: 'Деактивировать тарифы-матрёшки',
+                      subtitle:
+                          'Отключит составные тарифы, объединяющие несколько услуг в одной строке, чтобы избежать дублирования начислений.',
+                      value: _deactivateBundledTariffs,
+                      onChanged: formEditable
+                          ? (v) => setState(() {
+                                _deactivateBundledTariffs = v;
+                                _preview = null;
+                              })
+                          : null,
+                    ),
+                    const SizedBox(height: 10),
+                    buildOptionSwitch(
+                      compactSwitch: compactSwitch,
+                      switchKey: const Key('org_shift_rebuild_backfill_switch'),
+                      title:
+                          'Пересобрать расчётные ПД входящего долга (debt_backfill)',
+                      subtitle:
+                          'Удалит прежние расчётные платёжные документы по входящему долгу и соберёт их заново для целевого периода.',
+                      value: _rebuildBackfill,
+                      onChanged: formEditable
+                          ? (v) => setState(() {
+                                _rebuildBackfill = v;
+                                _preview = null;
+                              })
+                          : null,
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: red.withAlpha(24),
+                          borderRadius: BorderRadius.circular(10),
                         ),
-                    ],
-                  ),
-                ),
-              ],
-              if (result != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  key: const Key('org_shift_result_card'),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: green.withAlpha(24),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: green.withAlpha(110)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Сдвиг периода выполнен успешно',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: green,
+                        child: Text(
+                          _error!,
+                          style: TextStyle(fontSize: 12.5, color: red),
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text('• Перенесено ПД: ${result.shiftedDocsCount}'),
-                      Text('• Затронуто ЛС: ${result.affectedAccountsCount}'),
-                      Text('• Сдвинуто XLS-записей: ${result.xlsShiftedCount}'),
-                      Text(
-                        '• Деактивировано тарифов-матрёшек: ${result.deactivatedTariffIds.length}',
+                    ],
+                    if (preview != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        key: const Key('org_shift_preview_card'),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest
+                              .withAlpha(110),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Dry-Run: ${preview.fromPeriodLabel} → ${preview.toPeriodLabel}',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                                '• Документов к переносу: ${preview.sourceDocsCount}'),
+                            Text(
+                                '• Затронуто лицевых счетов: ${preview.affectedAccountsCount}'),
+                            Text(
+                                '• XLS-оплат к сдвигу: ${preview.xlsDetailsToShiftCount}'),
+                            Text(
+                                '• Кассовых операций на документах: ${preview.cashierOpsCount}'),
+                            Text(
+                                '• Старых debt_backfill к удалению: ${preview.backfillDocsToRemoveCount}'),
+                            Text(
+                                '• Конфликтов на целевом периоде: ${preview.conflictsCount}'),
+                            if (preview.bundledTariffs.isNotEmpty)
+                              Text(
+                                '• Тарифов-матрёшек найдено: ${preview.bundledTariffs.length}',
+                              ),
+                            for (final w in preview.warnings)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  '⚠ ${w.message}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: w.isError
+                                        ? red
+                                        : AppTheme.orange(context),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ],
-                  ),
+                    if (result != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        key: const Key('org_shift_result_card'),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: green.withAlpha(24),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: green.withAlpha(110)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Сдвиг периода выполнен успешно',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: green,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text('• Перенесено ПД: ${result.shiftedDocsCount}'),
+                            Text(
+                                '• Затронуто ЛС: ${result.affectedAccountsCount}'),
+                            Text(
+                                '• Сдвинуто XLS-записей: ${result.xlsShiftedCount}'),
+                            Text(
+                              '• Деактивировано тарифов-матрёшек: ${result.deactivatedTariffIds.length}',
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-            ],
-          ),
+              ),
+            );
+          },
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: _applying ? null : () => Navigator.of(context).pop(result != null),
-          child: Text(result != null ? 'Готово' : 'Закрыть'),
+        SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Divider(height: 1, color: sectionBorder),
+              const SizedBox(height: 10),
+              if (stackActions) ...[
+                closeButton,
+                if (result == null) ...[
+                  const SizedBox(height: 8),
+                  previewButton,
+                  const SizedBox(height: 8),
+                  applyButton,
+                ],
+              ] else
+                Row(
+                  children: [
+                    closeButton,
+                    const Spacer(),
+                    if (result == null) ...[
+                      previewButton,
+                      const SizedBox(width: 10),
+                      applyButton,
+                    ],
+                  ],
+                ),
+            ],
+          ),
         ),
-        if (result == null) ...[
-          OutlinedButton.icon(
-            key: const Key('org_shift_preview_btn'),
-            onPressed: (_loadingPreview || _applying) ? null : _runPreview,
-            icon: _loadingPreview
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.preview_rounded, size: 16),
-            label: const Text('Предпросмотр'),
-          ),
-          FilledButton.icon(
-            key: const Key('org_shift_apply_btn'),
-            style: FilledButton.styleFrom(backgroundColor: red),
-            onPressed: (preview != null &&
-                    preview.canApply &&
-                    (preview.confirmToken ?? '').isNotEmpty &&
-                    !_applying)
-                ? _confirmAndApply
-                : null,
-            icon: _applying
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const Icon(Icons.check_rounded, size: 16),
-            label: const Text('Применить сдвиг'),
-          ),
-        ],
       ],
     );
   }

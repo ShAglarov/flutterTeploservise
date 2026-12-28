@@ -909,8 +909,30 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final indigoText =
-        isDark ? const Color(0xFF9391FF) : const Color(0xFF4745C8);
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
+    final hPad = isNarrow ? 12.0 : 16.0;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final subtitleInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final handleInk =
+        isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
+    final dividerColor =
+        isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+    final headerIconBg =
+        isDark ? const Color(0xFF4F46E5) : const Color(0xFF4338CA);
+    final uploadBg =
+        isDark ? const Color(0xFF2B2A5A) : const Color(0xFFEEF2FF);
+    final uploadBorder =
+        isDark ? const Color(0xFF818CF8) : const Color(0xFF6366F1);
+    final uploadInk =
+        isDark ? const Color(0xFFC7D2FE) : const Color(0xFF3730A3);
+    final closeBg =
+        isDark ? const Color(0xFF253047) : const Color(0xFFE2E8F0);
+    final closeInk =
+        isDark ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
 
     return DraggableScrollableSheet(
       initialChildSize: 0.72,
@@ -934,36 +956,112 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
             top: false,
             child: Column(
               children: [
-                IosSheetHeader(
-                  title: 'Документы',
-                  subtitle: widget.houseName,
-                  subtitleMaxLines: 6,
-                  icon: Icons.folder_rounded,
-                  iconColor: AppTheme.systemIndigo,
-                  actions: [
-                    if (_uploading)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 6),
-                        child: SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: AppTheme.systemIndigo,
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    hPad,
+                    10,
+                    isNarrow ? 10 : 14,
+                    10,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 38,
+                          height: 4.5,
+                          decoration: BoxDecoration(
+                            color: handleInk,
+                            borderRadius: BorderRadius.circular(3),
                           ),
                         ),
-                      )
-                    else
-                      IosCircleIconButton(
-                        icon: Icons.upload_file_rounded,
-                        iconColor: indigoText,
-                        tooltip: 'Загрузить документ',
-                        size: 32,
-                        iconSize: 18,
-                        onPressed: _uploadDocument,
                       ),
-                  ],
+                      const SizedBox(height: 8),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.folder_rounded,
+                            color: headerIconBg,
+                            size: 36,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Документы',
+                              softWrap: true,
+                              style: (theme.textTheme.titleMedium ?? baseBody)
+                                  .copyWith(
+                                    fontSize: isNarrow ? 17 : 18,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.25,
+                                    color: titleInk,
+                                  ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          if (_uploading)
+                            const SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Center(
+                                child: SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppTheme.systemIndigo,
+                                  ),
+                                ),
+                              ),
+                            )
+                          else
+                            IconButton(
+                              tooltip: 'Загрузить документ',
+                              onPressed: _uploadDocument,
+                              style: IconButton.styleFrom(
+                                backgroundColor: uploadBg,
+                                foregroundColor: uploadInk,
+                                side: BorderSide(color: uploadBorder),
+                                minimumSize: const Size(44, 44),
+                                padding: EdgeInsets.zero,
+                              ),
+                              icon: const Icon(
+                                Icons.upload_file_rounded,
+                                size: 20,
+                              ),
+                            ),
+                          const SizedBox(width: 8),
+                          IconButton(
+                            tooltip: 'Закрыть',
+                            onPressed: () => Navigator.pop(ctx),
+                            style: IconButton.styleFrom(
+                              backgroundColor: closeBg,
+                              foregroundColor: closeInk,
+                              minimumSize: const Size(44, 44),
+                              padding: EdgeInsets.zero,
+                            ),
+                            icon: const Icon(Icons.close_rounded, size: 20),
+                          ),
+                        ],
+                      ),
+                      if (widget.houseName.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          widget.houseName,
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 13,
+                            height: 1.35,
+                            color: subtitleInk,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
+                Divider(height: 1, thickness: 1, color: dividerColor),
                 Expanded(
                   child: _loading
                       ? const Center(
@@ -974,16 +1072,15 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                       : _documents.isEmpty
                           ? IosEmptyState(
                               icon: Icons.folder_open_rounded,
-                              iconColor: AppTheme.systemIndigo,
+                              iconColor: headerIconBg,
                               title: 'Нет документов',
                               subtitle:
                                   'Загрузите техпаспорт, акты, договоры или другие файлы по дому',
                               action: FilledButton.tonalIcon(
                                 onPressed: _uploading ? null : _uploadDocument,
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: AppTheme.systemIndigo
-                                      .withAlpha(isDark ? 48 : 24),
-                                  foregroundColor: indigoText,
+                                  backgroundColor: uploadBg,
+                                  foregroundColor: uploadInk,
                                   elevation: 0,
                                   minimumSize: const Size(0, 44),
                                   padding: const EdgeInsets.symmetric(
@@ -992,11 +1089,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                                   ),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12),
-                                    side: BorderSide(
-                                      color: AppTheme.systemIndigo
-                                          .withAlpha(isDark ? 88 : 56),
-                                      width: 0.75,
-                                    ),
+                                    side: BorderSide(color: uploadBorder),
                                   ),
                                   textStyle:
                                       theme.textTheme.labelLarge?.copyWith(
@@ -1011,38 +1104,46 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                                 label: const Text('Загрузить документ'),
                               ),
                             )
-                          : ListView(
+                          : Scrollbar(
                               controller: scrollController,
-                              padding:
-                                  const EdgeInsets.fromLTRB(16, 14, 16, 24),
-                              children: [
-                                IosGlassCard(
-                                  child: Material(
-                                    type: MaterialType.transparency,
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        for (int i = 0;
-                                            i < _documents.length;
-                                            i++) ...[
-                                          _buildDocumentRow(
-                                            ctx,
-                                            _documents[i],
-                                          ),
-                                          if (i < _documents.length - 1)
-                                            Divider(
-                                              height: 0.75,
-                                              thickness: 0.75,
-                                              color: AppTheme.glassBorder(ctx),
-                                              indent: 64,
-                                              endIndent: 16,
+                              thumbVisibility: true,
+                              child: ListView(
+                                controller: scrollController,
+                                padding: EdgeInsets.fromLTRB(
+                                  hPad,
+                                  12,
+                                  hPad + 4,
+                                  24,
+                                ),
+                                children: [
+                                  IosGlassCard(
+                                    child: Material(
+                                      type: MaterialType.transparency,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          for (int i = 0;
+                                              i < _documents.length;
+                                              i++) ...[
+                                            _buildDocumentRow(
+                                              ctx,
+                                              _documents[i],
                                             ),
+                                            if (i < _documents.length - 1)
+                                              Divider(
+                                                height: 1,
+                                                thickness: 1,
+                                                color: dividerColor,
+                                                indent: 14,
+                                                endIndent: 14,
+                                              ),
+                                          ],
                                         ],
-                                      ],
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                 ),
               ],
@@ -1054,10 +1155,29 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
   }
 
   Widget _buildDocumentRow(BuildContext context, Map<String, dynamic> doc) {
-    final cs = Theme.of(context).colorScheme;
-    final onSurface = cs.onSurface;
-    final accent = AppTheme.accent(context);
-    final red = AppTheme.red(context);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final filenameInk =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B);
+    final bodyInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final dlBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFEFF6FF);
+    final dlBorder =
+        isDark ? const Color(0xFF3B82F6) : const Color(0xFF93C5FD);
+    final dlInk =
+        isDark ? const Color(0xFFBFDBFE) : const Color(0xFF0052B4);
+    final delBg =
+        isDark ? const Color(0xFF3A1A20) : const Color(0xFFFEF2F2);
+    final delBorder =
+        isDark ? const Color(0xFFEF4444) : const Color(0xFFF87171);
+    final delInk =
+        isDark ? const Color(0xFFFECACA) : const Color(0xFFB91C1C);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
 
     final docId = (doc['id'] as num?)?.toInt();
     final contentType = doc['content_type'] as String? ?? '';
@@ -1088,89 +1208,108 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
     return InkWell(
       onTap: isBusy ? null : () => _showDocumentPreviewDialog(doc),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 12 : 14,
+          vertical: 12,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 IosSquircleIcon(
                   icon: icon,
                   color: iconColor,
-                  size: 38,
-                  iconSize: 20,
+                  size: 36,
+                  iconSize: 19,
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     metaLine,
-                    style: TextStyle(
-                      color: cs.onSurfaceVariant,
-                      fontSize: 12,
+                    softWrap: true,
+                    style: baseBody.copyWith(
+                      color: bodyInk,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
                 if (isDownloading)
                   SizedBox(
-                    width: 32,
-                    height: 32,
+                    width: 44,
+                    height: 44,
                     child: Center(
                       child: SizedBox(
-                        width: 16,
-                        height: 16,
+                        width: 18,
+                        height: 18,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: accent,
+                          color: dlInk,
                         ),
                       ),
                     ),
                   )
                 else if (downloadUrl.isNotEmpty)
-                  IosCircleIconButton(
-                    icon: Icons.download_rounded,
-                    iconColor: accent,
+                  IconButton(
                     tooltip: 'Скачать ${filename.isEmpty ? title : filename}',
-                    size: 32,
-                    iconSize: 17,
                     onPressed: isBusy ? null : () => _downloadDocument(doc),
+                    style: IconButton.styleFrom(
+                      backgroundColor: dlBg,
+                      foregroundColor: dlInk,
+                      side: BorderSide(color: dlBorder),
+                      minimumSize: const Size(44, 44),
+                      padding: EdgeInsets.zero,
+                    ),
+                    icon: const Icon(Icons.download_rounded, size: 19),
                   ),
                 if (docId != null) ...[
-                  const SizedBox(width: 6),
+                  if (downloadUrl.isNotEmpty || isDownloading)
+                    const SizedBox(width: 6),
                   if (isDeleting)
                     SizedBox(
-                      width: 32,
-                      height: 32,
+                      width: 44,
+                      height: 44,
                       child: Center(
                         child: SizedBox(
-                          width: 16,
-                          height: 16,
+                          width: 18,
+                          height: 18,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: red,
+                            color: delInk,
                           ),
                         ),
                       ),
                     )
                   else
-                    IosCircleIconButton(
-                      icon: Icons.delete_outline_rounded,
-                      iconColor: red,
+                    IconButton(
                       tooltip: 'Удалить ${filename.isEmpty ? title : filename}',
-                      size: 32,
-                      iconSize: 17,
                       onPressed: isBusy ? null : () => _deleteDocument(doc),
+                      style: IconButton.styleFrom(
+                        backgroundColor: delBg,
+                        foregroundColor: delInk,
+                        side: BorderSide(color: delBorder),
+                        minimumSize: const Size(44, 44),
+                        padding: EdgeInsets.zero,
+                      ),
+                      icon: const Icon(Icons.delete_outline_rounded, size: 19),
                     ),
                 ],
               ],
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Text(
               title,
-              style: TextStyle(
-                color: onSurface,
+              softWrap: true,
+              style: baseBody.copyWith(
+                color: titleInk,
                 fontSize: 14.5,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
+                height: 1.3,
                 letterSpacing: -0.1,
               ),
             ),
@@ -1178,14 +1317,25 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
               const SizedBox(height: 3),
               Text(
                 filename,
-                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5),
+                softWrap: true,
+                style: baseBody.copyWith(
+                  color: filenameInk,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  height: 1.32,
+                ),
               ),
             ],
             if (description.isNotEmpty) ...[
               const SizedBox(height: 4),
               Text(
                 description,
-                style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12.5),
+                softWrap: true,
+                style: baseBody.copyWith(
+                  color: bodyInk,
+                  fontSize: 13,
+                  height: 1.38,
+                ),
               ),
             ],
           ],

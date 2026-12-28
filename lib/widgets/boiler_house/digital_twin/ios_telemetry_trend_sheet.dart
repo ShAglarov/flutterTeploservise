@@ -523,6 +523,90 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
         ? _formatDateTime(activeSample.recordedAt)
         : (latest != null ? _formatDateTime(latest.measuredAt) : null);
 
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final stackHeaderMeta = !widget.embedded && screenWidth < 460 * textScale;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final headerAccentInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF0052B4);
+    final badgeBg =
+        isDark ? const Color(0xFF1A2F4F) : const Color(0xFFDBEAFE);
+    final badgeBorder =
+        isDark ? const Color(0xFF3B649B) : const Color(0xFF93C5FD);
+    final badgeTextInk =
+        isDark ? const Color(0xFFE0F2FE) : const Color(0xFF0C4A6E);
+    final headerDividerInk =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFE2E8F0);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+    final baseHeaderTitle = (widget.embedded
+            ? theme.textTheme.titleLarge
+            : theme.textTheme.titleMedium) ??
+        baseLabel;
+
+    final headerMetaItems = <Widget>[
+      if (widget.title != address && !widget.embedded)
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: badgeBg,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: badgeBorder, width: 0.8),
+          ),
+          child: Text(
+            widget.title,
+            softWrap: true,
+            style: baseLabel.copyWith(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: badgeTextInk,
+            ),
+          ),
+        ),
+      if (latest != null)
+        Text(
+          latest.sourceLabel,
+          style: baseBodySmall.copyWith(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: latest.source == 'simulator' ? orange : secondaryInk,
+          ),
+        ),
+      if (headerTime != null)
+        Text(
+          isScrubbingHistory ? 'Срез: $headerTime' : headerTime,
+          style: baseBodySmall.copyWith(
+            fontSize: 12,
+            color: isScrubbingHistory ? headerAccentInk : secondaryInk,
+            fontWeight: isScrubbingHistory ? FontWeight.w700 : FontWeight.w500,
+            height: 1.25,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      if (_resolution != 'raw' && _samples.isNotEmpty)
+        IosStatusPill(
+          label: 'шаг $_resolution · ${_samples.length} т.',
+          color: headerAccentInk,
+        ),
+    ];
+
+    final headerMetaWrap = headerMetaItems.isEmpty
+        ? null
+        : Wrap(
+            spacing: 8,
+            runSpacing: 5,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: headerMetaItems,
+          );
+
     return Container(
       key: const ValueKey('ios_telemetry_trend_sheet'),
       decoration: widget.embedded
@@ -545,9 +629,9 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
             // Ручка шторки + верхняя панель заголовка (в embedded-режиме компактная шапка без ×)
             Padding(
               padding: EdgeInsets.fromLTRB(
-                widget.embedded ? 0 : 18,
+                widget.embedded ? 0 : (isNarrow ? 12 : 18),
                 widget.embedded ? 4 : 10,
-                widget.embedded ? 0 : 14,
+                widget.embedded ? 0 : (isNarrow ? 10 : 14),
                 10,
               ),
               child: Column(
@@ -559,7 +643,7 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
                         width: 38,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: onSurface.withValues(alpha: 0.2),
+                          color: onSurface.withValues(alpha: 0.25),
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
@@ -567,15 +651,18 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
                     const SizedBox(height: 10),
                   ],
                   Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (!widget.embedded) ...[
-                        IosSquircleIcon(
-                          icon: Icons.analytics_rounded,
-                          color: accent,
-                          size: 36,
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: IosSquircleIcon(
+                            icon: Icons.analytics_rounded,
+                            color: accent,
+                            size: isNarrow ? 34 : 36,
+                          ),
                         ),
-                        const SizedBox(width: 11),
+                        SizedBox(width: isNarrow ? 10 : 11),
                       ],
                       Expanded(
                         child: Column(
@@ -585,78 +672,34 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
                               widget.embedded
                                   ? 'Параметры и тренды'
                                   : 'Параметры и тренды · $address',
-                              maxLines: 2,
+                              softWrap: true,
+                              maxLines: widget.embedded ? 2 : 4,
                               overflow: TextOverflow.ellipsis,
-                              style: (widget.embedded
-                                      ? theme.textTheme.titleLarge
-                                      : theme.textTheme.titleMedium)
-                                  ?.copyWith(
+                              style: baseHeaderTitle.copyWith(
+                                fontSize: widget.embedded
+                                    ? null
+                                    : (isNarrow ? 15.5 : 16.5),
                                 fontWeight: FontWeight.w800,
-                                letterSpacing: -0.3,
+                                height: 1.24,
+                                letterSpacing: -0.25,
+                                color: titleInk,
                               ),
                             ),
-                            const SizedBox(height: 2),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                if (widget.title != address && !widget.embedded)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: accent.withValues(alpha: isDark ? 0.22 : 0.12),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      widget.title,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: isDark ? Colors.white : accent,
-                                      ),
-                                    ),
-                                  ),
-                                if (latest != null)
-                                  Text(
-                                    latest.sourceLabel,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: latest.source == 'simulator'
-                                          ? orange
-                                          : onSurface.withValues(alpha: 0.62),
-                                    ),
-                                  ),
-                                if (headerTime != null)
-                                  Text(
-                                    isScrubbingHistory ? 'Срез: $headerTime' : headerTime,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: isScrubbingHistory
-                                          ? accent
-                                          : onSurface.withValues(alpha: 0.56),
-                                      fontWeight:
-                                          isScrubbingHistory ? FontWeight.w700 : FontWeight.w500,
-                                      fontFeatures: const [FontFeature.tabularFigures()],
-                                    ),
-                                  ),
-                                if (_resolution != 'raw' && _samples.isNotEmpty)
-                                  IosStatusPill(
-                                    label: 'шаг $_resolution · ${_samples.length} т.',
-                                    color: accent,
-                                  ),
-                              ],
-                            ),
+                            if (!stackHeaderMeta && headerMetaWrap != null) ...[
+                              const SizedBox(height: 4),
+                              headerMetaWrap,
+                            ],
                           ],
                         ),
                       ),
-                      if (widget.initialSamples == null)
+                      if (widget.initialSamples == null) ...[
+                        const SizedBox(width: 6),
                         IosCircleIconButton(
                           icon: Icons.refresh_rounded,
                           tooltip: 'Обновить тренды',
                           onPressed: _load,
                         ),
+                      ],
                       if (!widget.embedded) ...[
                         const SizedBox(width: 6),
                         IosCircleIconButton(
@@ -667,10 +710,14 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
                       ],
                     ],
                   ),
+                  if (stackHeaderMeta && headerMetaWrap != null) ...[
+                    const SizedBox(height: 8),
+                    headerMetaWrap,
+                  ],
                 ],
               ),
             ),
-            if (!widget.embedded) Divider(height: 1, color: onSurface.withValues(alpha: 0.08)),
+            if (!widget.embedded) Divider(height: 1, color: headerDividerInk),
 
             // Основное прокручиваемое тело дашборда
             Flexible(
@@ -683,9 +730,9 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
 
                   return SingleChildScrollView(
                     padding: EdgeInsets.fromLTRB(
-                      widget.embedded ? 0 : 18,
+                      widget.embedded ? 0 : (isNarrow ? 12 : 18),
                       widget.embedded ? 6 : 14,
-                      widget.embedded ? 0 : 18,
+                      widget.embedded ? 0 : (isNarrow ? 12 : 18),
                       24,
                     ),
                     child: Column(
@@ -1520,14 +1567,20 @@ class _SectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final baseTitle = theme.textTheme.titleSmall ?? const TextStyle();
     return Text(
       title,
-      style: TextStyle(
-        fontSize: 14,
+      softWrap: true,
+      style: baseTitle.copyWith(
+        fontSize: 14.5,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.2,
-        color: onSurface.withValues(alpha: 0.9),
+        height: 1.25,
+        color: titleInk,
       ),
     );
   }
@@ -1593,11 +1646,29 @@ class _ParamCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isNarrow = MediaQuery.sizeOf(context).width < 380;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final placeholderInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final dividerInk =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFE2E8F0);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
 
     return _SurfaceCard(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      padding: EdgeInsets.fromLTRB(
+        isNarrow ? 12 : 14,
+        12,
+        isNarrow ? 12 : 14,
+        10,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1609,12 +1680,14 @@ class _ParamCard extends StatelessWidget {
             children: [
               Text(
                 title,
+                softWrap: true,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
+                style: baseLabel.copyWith(
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w800,
-                  color: onSurface,
+                  height: 1.25,
+                  color: titleInk,
                   letterSpacing: -0.15,
                 ),
               ),
@@ -1622,15 +1695,16 @@ class _ParamCard extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
-                    color: (badgeColor ?? onSurface).withValues(alpha: isDark ? 0.2 : 0.11),
+                    color: (badgeColor ?? titleInk)
+                        .withValues(alpha: isDark ? 0.2 : 0.11),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
                     badge!,
-                    style: TextStyle(
-                      fontSize: 10.5,
+                    style: baseBodySmall.copyWith(
+                      fontSize: 11,
                       fontWeight: FontWeight.w700,
-                      color: badgeColor ?? onSurface,
+                      color: badgeColor ?? titleInk,
                     ),
                   ),
                 ),
@@ -1638,45 +1712,61 @@ class _ParamCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           for (int i = 0; i < rows.length; i++) ...[
-            if (i > 0)
-              Divider(
-                height: 1,
-                color: onSurface.withValues(alpha: isDark ? 0.08 : 0.06),
-              ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 7),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Flexible(
-                    flex: 5,
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 12),
-                      child: Text(
-                        rows[i].label,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: onSurface.withValues(alpha: 0.64),
+            if (i > 0) Divider(height: 1, thickness: 1, color: dividerInk),
+            Semantics(
+              container: true,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Flexible(
+                      flex: 5,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: Text(
+                          rows[i].label,
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.3,
+                            color: labelInk,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Flexible(
-                    flex: 4,
-                    child: Text(
-                      rows[i].value,
-                      textAlign: TextAlign.right,
-                      style: TextStyle(
-                        fontSize: 12.6,
-                        fontWeight: FontWeight.w800,
-                        color: rows[i].valueColor ?? onSurface,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                    Flexible(
+                      flex: 5,
+                      child: Builder(
+                        builder: (_) {
+                          final isPlaceholder = rows[i].value.trim() == '—';
+                          return Text(
+                            rows[i].value,
+                            textAlign: TextAlign.right,
+                            softWrap: true,
+                            style: (isPlaceholder ? baseBodySmall : baseLabel)
+                                .copyWith(
+                              fontSize: isPlaceholder ? 12.5 : 13.5,
+                              fontWeight: isPlaceholder
+                                  ? FontWeight.w400
+                                  : FontWeight.w800,
+                              height: 1.25,
+                              color: isPlaceholder
+                                  ? placeholderInk
+                                  : (rows[i].valueColor ?? titleInk),
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          );
+                        },
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],

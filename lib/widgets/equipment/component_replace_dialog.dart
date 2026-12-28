@@ -280,372 +280,633 @@ class _ComponentReplaceDialogState
     }
   }
 
+  Color _previewPillBg(String eventType) {
+    switch (eventType) {
+      case 'upgraded':
+        return const Color(0xFF15803D);
+      case 'downgraded':
+        return const Color(0xFFB45309);
+      case 'replaced':
+        return const Color(0xFF1D4ED8);
+      default:
+        return const Color(0xFF334155);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = _current;
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = screenWidth < 380;
+    final singleColumn = screenWidth < 500 * textScale;
+    final stackActions = screenWidth < 460 * textScale;
+
     final preview = computeReplacePreviewDelta(
       oldComp: c,
       newThermalKw: _parseDouble(_thermalKwCtrl),
       newElectricKw: _parseDouble(_electricKwCtrl),
       newFlowM3H: _parseDouble(_flowCtrl),
     );
-    final badgeColor = EquipmentCatalogs.eventTypeColor(preview.eventType);
+    final pillBg = _previewPillBg(preview.eventType);
+    final previewSurface = Color.alphaBlend(
+      pillBg.withAlpha(isDark ? 34 : 18),
+      cs.surface,
+    );
+    final previewBorder = pillBg.withAlpha(isDark ? 120 : 90);
 
-    return AlertDialog(
-      title: Row(
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final dividerInk =
+        isDark ? const Color(0xFF2D364A) : const Color(0xFFE2E8F0);
+    final actionInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    final headerIconInk =
+        isDark ? const Color(0xFF5EEAD4) : const Color(0xFF0F766E);
+    const confirmBtnBg = Color(0xFF0F766E);
+    final errorInk =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB91C1C);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+    final baseTitle = theme.textTheme.titleMedium ?? baseLabel;
+
+    final fieldTextStyle = baseBody.copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w500,
+      height: 1.25,
+      color: titleInk,
+    );
+    final numericTextStyle = fieldTextStyle.copyWith(
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
+    InputDecoration fieldDecoration() {
+      return InputDecoration(
+        isDense: true,
+        filled: true,
+        fillColor: fieldFill,
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 10 : 12,
+          vertical: isNarrow ? 10 : 11,
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: fieldBorder),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: fieldBorder),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: actionInk, width: 1.5),
+        ),
+      );
+    }
+
+    Widget labeledField(String label, Widget field) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.swap_horiz_rounded, color: Color(0xFF0D9488)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Замена / модернизация',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                ),
-                Text(
-                  c.slotName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
+          Text(
+            label,
+            softWrap: true,
+            style: baseBodySmall.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: labelInk,
             ),
           ),
+          const SizedBox(height: 4),
+          field,
         ],
-      ),
-      content: SizedBox(
-        width: 480,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_checking) const LinearProgressIndicator(),
-              if (_removed)
-                const Text('Замена недоступна. Заново откройте карточку оборудования.')
-              else if (_failed)
-                TextButton(onPressed: _refreshSource, child: const Text('Повторить проверку детали'))
-              else if (_review) ...[
-                const Text('Деталь изменена на другом устройстве. Проверьте исходные параметры и свой ввод.'),
-                TextButton(onPressed: () => setState(() => _review = false),
-                    child: const Text('Параметры проверены')),
-              ],
-              // Живое превью «Было → Стало»
-              Container(
-                key: const ValueKey('replace_delta_preview_box'),
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: badgeColor.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: badgeColor.withValues(alpha: 0.45)),
+      );
+    }
+
+    Widget buildDropdown({
+      required String label,
+      required String value,
+      required Map<String, String> entries,
+      required ValueChanged<String?> onChanged,
+    }) {
+      final list = entries.entries.toList();
+      return labeledField(
+        label,
+        DropdownButtonFormField<String>(
+          initialValue: value,
+          isExpanded: true,
+          dropdownColor: cs.surface,
+          iconEnabledColor: labelInk,
+          style: fieldTextStyle,
+          decoration: fieldDecoration(),
+          selectedItemBuilder: (_) => list
+              .map(
+                (e) => Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    e.value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: fieldTextStyle,
+                  ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              )
+              .toList(),
+          items: list
+              .map(
+                (e) => DropdownMenuItem<String>(
+                  value: e.key,
+                  child: Text(
+                    e.value,
+                    softWrap: true,
+                    style: fieldTextStyle,
+                  ),
+                ),
+              )
+              .toList(),
+          onChanged: onChanged,
+        ),
+      );
+    }
+
+    Widget fieldPair(Widget left, Widget right) {
+      if (singleColumn) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            left,
+            const SizedBox(height: 10),
+            right,
+          ],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: left),
+          const SizedBox(width: 10),
+          Expanded(child: right),
+        ],
+      );
+    }
+
+    final cancelBtn = OutlinedButton(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: actionInk,
+        side: BorderSide(color: fieldBorder),
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+      child: const Text('Отмена'),
+    );
+
+    final confirmBtn = FilledButton.icon(
+      key: const ValueKey('replace_confirm_btn'),
+      style: FilledButton.styleFrom(
+        backgroundColor: confirmBtnBg,
+        foregroundColor: Colors.white,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+          height: 1.25,
+        ),
+      ),
+      onPressed: _canReplace ? _submit : null,
+      icon: _submitting
+          ? const SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.check_rounded, size: 18),
+      label: const Text(
+        'Заменить и записать в журнал',
+        softWrap: true,
+        textAlign: TextAlign.center,
+      ),
+    );
+
+    final hPad = isNarrow ? 14.0 : 20.0;
+
+    return Dialog(
+      backgroundColor: cs.surface,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 12 : 24,
+        vertical: isNarrow ? 12 : 24,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: dividerInk),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 500),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Icon(
+                      Icons.swap_horiz_rounded,
+                      color: headerIconInk,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: badgeColor,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            preview.label,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+                        Text(
+                          'Замена / модернизация',
+                          softWrap: true,
+                          style: baseTitle.copyWith(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            height: 1.25,
+                            color: titleInk,
                           ),
                         ),
-                        if (widget.incidentId != null) ...[
-                          const SizedBox(width: 8),
+                        const SizedBox(height: 2),
+                        Text(
+                          c.slotName,
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.3,
+                            color: labelInk,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: dividerInk),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_checking) ...[
+                      const LinearProgressIndicator(),
+                      const SizedBox(height: 8),
+                    ],
+                    if (_removed) ...[
+                      Text(
+                        'Замена недоступна. Заново откройте карточку оборудования.',
+                        style: baseBodySmall.copyWith(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: errorInk,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ] else if (_failed) ...[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          onPressed: _refreshSource,
+                          child: const Text('Повторить проверку детали'),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                    ] else if (_review) ...[
+                      Text(
+                        'Деталь изменена на другом устройстве. Проверьте исходные параметры и свой ввод.',
+                        style: baseBodySmall.copyWith(
+                          fontSize: 12.5,
+                          color: labelInk,
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          onPressed: () => setState(() => _review = false),
+                          child: const Text('Параметры проверены'),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    // Живое превью «Было → Стало»
+                    Container(
+                      key: const ValueKey('replace_delta_preview_box'),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: previewSurface,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: previewBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: pillBg,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  preview.label,
+                                  style: baseLabel.copyWith(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              if (widget.incidentId != null)
+                                Text(
+                                  'По инциденту #${widget.incidentId}',
+                                  style: baseBodySmall.copyWith(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: labelInk,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
                           Text(
-                            'По инциденту #${widget.incidentId}',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: theme.colorScheme.onSurfaceVariant,
+                            'Было: ${c.manufacturer ?? ''} ${c.model ?? '—'}'
+                            '${c.specsSummaryLine.isNotEmpty ? ' (${c.specsSummaryLine})' : ''}',
+                            softWrap: true,
+                            style: baseBodySmall.copyWith(
+                              fontSize: 12.5,
+                              height: 1.35,
+                              color: titleInk,
                             ),
                           ),
                         ],
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Было: ${c.manufacturer ?? ''} ${c.model ?? '—'}'
-                      '${c.specsSummaryLine.isNotEmpty ? ' (${c.specsSummaryLine})' : ''}',
-                      style: theme.textTheme.bodySmall,
+                    const SizedBox(height: 12),
+
+                    fieldPair(
+                      buildDropdown(
+                        label: 'Причина замены',
+                        value: _reason,
+                        entries: EquipmentCatalogs.changeReasonLabels,
+                        onChanged: (v) {
+                          if (v != null) setState(() => _reason = v);
+                        },
+                      ),
+                      buildDropdown(
+                        label: 'Судьба старой детали',
+                        value: _disposition,
+                        entries: EquipmentCatalogs.dispositionLabels,
+                        onChanged: (v) {
+                          if (v != null) setState(() => _disposition = v);
+                        },
+                      ),
                     ),
+                    const SizedBox(height: 10),
+
+                    fieldPair(
+                      labeledField(
+                        'Производитель',
+                        TextField(
+                          controller: _manufacturerCtrl,
+                          style: fieldTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                      labeledField(
+                        'Новая модель',
+                        TextField(
+                          controller: _modelCtrl,
+                          style: fieldTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    fieldPair(
+                      labeledField(
+                        'Артикул (SKU)',
+                        TextField(
+                          controller: _skuCtrl,
+                          style: numericTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                      labeledField(
+                        'Серийный № новой',
+                        TextField(
+                          controller: _serialCtrl,
+                          style: numericTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    fieldPair(
+                      labeledField(
+                        'Тепл. мощность (кВт)',
+                        TextField(
+                          key: const ValueKey('replace_thermal_kw_field'),
+                          controller: _thermalKwCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                          style: numericTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                      labeledField(
+                        'Эл. мощность (кВт)',
+                        TextField(
+                          controller: _electricKwCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                          style: numericTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    fieldPair(
+                      labeledField(
+                        'Подача (м³/ч)',
+                        TextField(
+                          controller: _flowCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                          style: numericTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                      labeledField(
+                        'Напор (м)',
+                        TextField(
+                          controller: _headCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          style: numericTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    fieldPair(
+                      labeledField(
+                        'Ду (мм)',
+                        TextField(
+                          controller: _dnCtrl,
+                          keyboardType: TextInputType.number,
+                          style: numericTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                      labeledField(
+                        'Давление (МПа)',
+                        TextField(
+                          controller: _pressureCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          style: numericTextStyle,
+                          decoration: fieldDecoration(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        'Пересчитать фактическую мощность котла',
+                        softWrap: true,
+                        style: baseLabel.copyWith(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          height: 1.25,
+                          color: titleInk,
+                        ),
+                      ),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          'Старая деталь уйдёт в архив, пин со схемы перенесётся на новую',
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12,
+                            height: 1.3,
+                            color: labelInk,
+                          ),
+                        ),
+                      ),
+                      value: _recalculatePower,
+                      onChanged: (v) => setState(() => _recalculatePower = v),
+                    ),
+                    const SizedBox(height: 8),
+
+                    labeledField(
+                      'Комментарий к замене',
+                      TextField(
+                        controller: _notesCtrl,
+                        maxLines: 2,
+                        style: fieldTextStyle,
+                        decoration: fieldDecoration(),
+                      ),
+                    ),
+
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _error!,
+                        softWrap: true,
+                        style: baseBodySmall.copyWith(
+                          color: errorInk,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(height: 12),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _reason,
-                      decoration: const InputDecoration(
-                        labelText: 'Причина замены',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                      items: EquipmentCatalogs.changeReasonLabels.entries
-                          .map(
-                            (e) => DropdownMenuItem(
-                              value: e.key,
-                              child: Text(e.value, overflow: TextOverflow.ellipsis),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _reason = v);
-                      },
+            ),
+            Divider(height: 1, color: dividerInk),
+            Padding(
+              padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 12),
+              child: stackActions
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        cancelBtn,
+                        const SizedBox(height: 8),
+                        confirmBtn,
+                      ],
+                    )
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        cancelBtn,
+                        const SizedBox(width: 10),
+                        confirmBtn,
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _disposition,
-                      decoration: const InputDecoration(
-                        labelText: 'Судьба старой детали',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                      items: EquipmentCatalogs.dispositionLabels.entries
-                          .map(
-                            (e) => DropdownMenuItem(
-                              value: e.key,
-                              child: Text(e.value, overflow: TextOverflow.ellipsis),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _disposition = v);
-                      },
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _manufacturerCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Производитель',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _modelCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Новая модель',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _skuCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Артикул (SKU)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _serialCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Серийный № новой',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey('replace_thermal_kw_field'),
-                      controller: _thermalKwCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'Тепл. мощность (кВт)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _electricKwCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'Эл. мощность (кВт)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _flowCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'Подача (м³/ч)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _headCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'Напор (м)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _dnCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Ду (мм)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _pressureCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'Давление (МПа)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text(
-                  'Пересчитать фактическую мощность котла',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                ),
-                subtitle: const Text(
-                  'Старая деталь уйдёт в архив, пин со схемы перенесётся на новую',
-                  style: TextStyle(fontSize: 11.5),
-                ),
-                value: _recalculatePower,
-                onChanged: (v) => setState(() => _recalculatePower = v),
-              ),
-
-              TextField(
-                controller: _notesCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Комментарий к замене',
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                ),
-              ),
-
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: const TextStyle(color: Color(0xFFDC2626), fontSize: 12),
-                ),
-              ],
-            ],
-          ),
+            ),
+          ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: _submitting ? null : () => Navigator.of(context).pop(),
-          child: const Text('Отмена'),
-        ),
-        FilledButton.icon(
-          key: const ValueKey('replace_confirm_btn'),
-          style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0D9488)),
-          onPressed: _canReplace ? _submit : null,
-          icon: _submitting
-              ? const SizedBox(
-                  width: 15,
-                  height: 15,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Icon(Icons.check_rounded, size: 18),
-          label: const Text('Заменить и записать в журнал'),
-        ),
-      ],
     );
   }
 }

@@ -649,7 +649,8 @@ void main() {
       });
       expect(find.text('Готовые ЛС проведены'), findsOneWidget);
       await tap(t, find.text('Отчёт о пропусках (1)'));
-      expect(find.text('Дом №3 · ЛС 345'), findsOneWidget);
+      expect(find.text('Дом №3'), findsOneWidget);
+      expect(find.text('ЛС 345'), findsOneWidget);
       expect(find.text('Общий баланс требует проверки'), findsOneWidget);
     },
   );

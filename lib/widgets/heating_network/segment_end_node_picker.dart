@@ -91,20 +91,55 @@ Future<NetworkNodeType?> showSegmentEndNodePicker(BuildContext context) {
   );
 }
 
-class SegmentEndNodePickerSheet extends StatelessWidget {
+class SegmentEndNodePickerSheet extends StatefulWidget {
   const SegmentEndNodePickerSheet({super.key});
+
+  @override
+  State<SegmentEndNodePickerSheet> createState() =>
+      _SegmentEndNodePickerSheetState();
+}
+
+class _SegmentEndNodePickerSheetState extends State<SegmentEndNodePickerSheet> {
+  final ScrollController _scrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final maxH = MediaQuery.sizeOf(context).height * 0.86;
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final isNarrow = media.size.width < 380;
+    final maxH = media.size.height * 0.86;
+
+    final sheetBg = theme.scaffoldBackgroundColor;
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final subtitleInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+    final handleInk =
+        isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
+    final dividerColor =
+        isDark ? const Color(0xFF28324A) : const Color(0xFFDCE1EA);
+    final cancelBg =
+        isDark ? const Color(0xFF171E2E) : Colors.white;
+    final cancelFg =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF0052B4);
+    final cancelBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxH),
       child: Material(
         key: const ValueKey('segment_end_picker_sheet'),
-        color: theme.scaffoldBackgroundColor,
+        color: sheetBg,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
         clipBehavior: Clip.antiAlias,
         child: SafeArea(
@@ -119,46 +154,94 @@ class SegmentEndNodePickerSheet extends StatelessWidget {
                   width: 38,
                   height: 4.5,
                   decoration: BoxDecoration(
-                    color: cs.onSurface.withAlpha(55),
+                    color: handleInk,
                     borderRadius: BorderRadius.circular(3),
                   ),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
+                padding: EdgeInsets.fromLTRB(
+                  isNarrow ? 14 : 18,
+                  12,
+                  isNarrow ? 14 : 18,
+                  4,
+                ),
                 child: Text(
                   'Чем заканчивается этот участок?',
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  softWrap: true,
+                  style: (theme.textTheme.titleMedium ?? baseBody).copyWith(
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                    color: titleInk,
+                  ),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+                padding: EdgeInsets.fromLTRB(
+                  isNarrow ? 14 : 18,
+                  0,
+                  isNarrow ? 14 : 18,
+                  10,
+                ),
                 child: Text(
                   'Выберите тип конечного узла — дальше откроется карточка участка',
-                  style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(150)),
-                ),
-              ),
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
-                  itemCount: kSegmentEndNodeOptions.length,
-                  separatorBuilder: (_, _) => Divider(
-                    height: 1,
-                    indent: 58,
-                    color: AppTheme.glassBorder(context),
+                  softWrap: true,
+                  style: baseBody.copyWith(
+                    fontSize: 12.5,
+                    height: 1.35,
+                    color: subtitleInk,
                   ),
-                  itemBuilder: (ctx, i) => _OptionRow(option: kSegmentEndNodeOptions[i]),
                 ),
               ),
+              Divider(height: 1, color: dividerColor),
+              Flexible(
+                child: Scrollbar(
+                  controller: _scrollCtrl,
+                  child: ListView.separated(
+                    controller: _scrollCtrl,
+                    shrinkWrap: true,
+                    padding: EdgeInsets.fromLTRB(
+                      isNarrow ? 6 : 10,
+                      4,
+                      isNarrow ? 6 : 10,
+                      8,
+                    ),
+                    itemCount: kSegmentEndNodeOptions.length,
+                    separatorBuilder: (_, _) => Divider(
+                      height: 1,
+                      indent: isNarrow ? 54 : 58,
+                      color: dividerColor,
+                    ),
+                    itemBuilder: (ctx, i) => _OptionRow(
+                      option: kSegmentEndNodeOptions[i],
+                      isNarrow: isNarrow,
+                    ),
+                  ),
+                ),
+              ),
+              Divider(height: 1, color: dividerColor),
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+                padding: EdgeInsets.fromLTRB(
+                  isNarrow ? 12 : 14,
+                  8,
+                  isNarrow ? 12 : 14,
+                  12,
+                ),
                 child: OutlinedButton(
                   key: const ValueKey('segment_end_picker_cancel'),
                   onPressed: () => Navigator.pop(context),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(44),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    backgroundColor: cancelBg,
+                    foregroundColor: cancelFg,
+                    side: BorderSide(color: cancelBorder),
+                    minimumSize: const Size.fromHeight(46),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    textStyle: baseLabel.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                   child: const Text('Отмена'),
                 ),
@@ -173,14 +256,47 @@ class SegmentEndNodePickerSheet extends StatelessWidget {
 
 class _OptionRow extends StatelessWidget {
   final SegmentEndNodeOption option;
+  final bool isNarrow;
 
-  const _OptionRow({required this.option});
+  const _OptionRow({
+    required this.option,
+    required this.isNarrow,
+  });
+
+  (Color fg, Color bg) _resolveIconPalette(bool isDark) {
+    return switch (option.type) {
+      NetworkNodeType.ctp => isDark
+          ? (const Color(0xFF5EEAD4), const Color(0xFF133A3B))
+          : (const Color(0xFF0F766E), const Color(0xFFCCFBF1)),
+      NetworkNodeType.pns => isDark
+          ? (const Color(0xFFA5B4FC), const Color(0xFF252452))
+          : (const Color(0xFF3730A3), const Color(0xFFE0E7FF)),
+      NetworkNodeType.fixedSupport => isDark
+          ? (const Color(0xFFCBD5E1), const Color(0xFF273247))
+          : (const Color(0xFF334155), const Color(0xFFE2E8F0)),
+      NetworkNodeType.compensator => isDark
+          ? (const Color(0xFF67E8F9), const Color(0xFF113545))
+          : (const Color(0xFF0E7490), const Color(0xFFCFFAFE)),
+      _ => isDark
+          ? (const Color(0xFFE2E8F0), const Color(0xFF253047))
+          : (const Color(0xFF1E293B), const Color(0xFFE2E8F0)),
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
-    final iconColor = option.iconColor ?? cs.onSurface.withAlpha(190);
+    final (iconFg, iconBg) = _resolveIconPalette(isDark);
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final subtitleInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+    final chevronInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
 
     return InkWell(
       key: ValueKey('segment_end_option_${option.type.wire}'),
@@ -193,19 +309,26 @@ class _OptionRow extends StatelessWidget {
         Navigator.pop(context, option.type);
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 6 : 8,
+          vertical: 10,
+        ),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Container(
-              width: 36,
-              height: 36,
+              width: 38,
+              height: 38,
               decoration: BoxDecoration(
-                color: iconColor.withValues(alpha: 0.12),
+                color: iconBg,
                 borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: iconFg.withValues(alpha: isDark ? 0.32 : 0.22),
+                ),
               ),
-              child: Icon(option.icon, size: 19, color: iconColor),
+              child: Icon(option.icon, size: 20, color: iconFg),
             ),
-            const SizedBox(width: 12),
+            SizedBox(width: isNarrow ? 10 : 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -213,27 +336,28 @@ class _OptionRow extends StatelessWidget {
                   Text(
                     option.title,
                     softWrap: true,
-                    style: TextStyle(
+                    style: baseBody.copyWith(
                       fontSize: 14,
-                      height: 1.2,
+                      height: 1.25,
                       fontWeight: FontWeight.w600,
-                      color: cs.onSurface,
+                      color: titleInk,
                     ),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(
                     option.subtitle,
                     softWrap: true,
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.2,
-                      color: cs.onSurface.withAlpha(150),
+                    style: baseBody.copyWith(
+                      fontSize: 12.5,
+                      height: 1.3,
+                      color: subtitleInk,
                     ),
                   ),
                 ],
               ),
             ),
-            Icon(Icons.chevron_right_rounded, size: 20, color: cs.onSurface.withAlpha(90)),
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right_rounded, size: 20, color: chevronInk),
           ],
         ),
       ),

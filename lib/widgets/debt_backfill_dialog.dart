@@ -94,6 +94,7 @@ class DebtBackfillDialog extends ConsumerStatefulWidget {
 }
 
 class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
+  final ScrollController _scrollCtrl = ScrollController();
   late DateTime _anchorPeriod;
   String _rateSource = 'tariff_then_anchor';
   int _maxMonths = 120;
@@ -136,6 +137,12 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
     super.initState();
     _anchorPeriod = DateTime(widget.anchorPeriod.year, widget.anchorPeriod.month, 1);
     _runPreview();
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
   }
 
   String get _anchorIso =>
@@ -271,11 +278,55 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final screenWidth = media.size.width;
+    final isCompact = screenWidth < 480;
+
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final indigo = AppTheme.systemIndigo;
+
+    final titleInk = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final bodyInk = isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B);
+    final secondaryInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final infoBg = isDark ? const Color(0xFF202744) : const Color(0xFFEEF2FF);
+    final infoBorder =
+        isDark ? const Color(0xFF4F5D95) : const Color(0xFFC7D2FE);
+    final infoIcon = isDark ? const Color(0xFFA5B4FC) : const Color(0xFF3730A3);
+    final fieldFill =
+        isDark ? const Color(0xFF252B3B) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final selectedBg =
+        isDark ? const Color(0xFF24294A) : const Color(0xFFEEF2FF);
+    final selectedBorder =
+        isDark ? const Color(0xFF818CF8) : const Color(0xFF4338CA);
+    final selectedInk =
+        isDark ? const Color(0xFFC7D2FE) : const Color(0xFF312E81);
+    final selectedWhenInk =
+        isDark ? const Color(0xFFA5B4FC) : const Color(0xFF3730A3);
+    final cardBg = isDark ? const Color(0xFF212736) : const Color(0xFFF8FAFC);
+    final cardBorder =
+        isDark ? const Color(0xFF364159) : const Color(0xFFCBD5E1);
+    final recBg = isDark ? const Color(0xFF14532D) : const Color(0xFFDCFCE7);
+    final recBorder =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D);
+    final recInk = isDark ? const Color(0xFFBBF7D0) : const Color(0xFF14532D);
+    final actionInk =
+        isDark ? const Color(0xFF81C9FF) : const Color(0xFF005FCC);
+    const primaryBtnBg = Color(0xFF4338CA);
+    final disabledBtnBg =
+        isDark ? const Color(0xFF2A3142) : const Color(0xFFE2E8F0);
+    final disabledBtnFg =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseBodySmall = theme.textTheme.bodySmall ?? baseBody;
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
 
     final p = _preview;
     final accountsProcessed = (p?['accounts_processed'] as num?)?.toInt() ?? 0;
@@ -284,34 +335,169 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
     ref.listen<bool>(isOfflineProvider, (previous, next) {
       if (previous != next && !_applying) _runPreview();
     });
-    final canApply = !offline && p?['offline_estimate'] != true && !_loadingPreview && !_applying && accountsProcessed > 0 && monthsCreated > 0;
+    final canApply = !offline &&
+        p?['offline_estimate'] != true &&
+        !_loadingPreview &&
+        !_applying &&
+        accountsProcessed > 0 &&
+        monthsCreated > 0;
+
+    final scopeSummary = 'Опорный период: $_anchorLabel · ${_scopeText()}';
+
+    final cancelButton = TextButton(
+      onPressed: _applying ? null : () => Navigator.of(context).pop(null),
+      style: TextButton.styleFrom(
+        foregroundColor: actionInk,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: isCompact ? BorderSide(color: cardBorder) : BorderSide.none,
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      child: const Text('Отмена'),
+    );
+
+    final applyButton = FilledButton.icon(
+      key: const Key('backfill_apply_btn'),
+      onPressed: canApply ? _applyBackfill : null,
+      icon: _applying
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.auto_fix_high_rounded, size: 17),
+      label: Text(
+        _applying
+            ? 'Распределение...'
+            : offline
+                ? 'Оценка без сети ($monthsCreated ПД)'
+                : 'Распределить по месяцам ($monthsCreated ПД)',
+        softWrap: true,
+        textAlign: TextAlign.center,
+      ),
+      style: FilledButton.styleFrom(
+        backgroundColor: primaryBtnBg,
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: disabledBtnBg,
+        disabledForegroundColor: disabledBtnFg,
+        minimumSize: const Size(0, 44),
+        padding: EdgeInsets.symmetric(
+          horizontal: isCompact ? 8 : 16,
+          vertical: 10,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+        textStyle: baseLabel.copyWith(
+          fontSize: isCompact ? 13.5 : 14,
+          fontWeight: FontWeight.w600,
+          height: 1.25,
+        ),
+      ),
+    );
+
+    final depthChips = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: _depthOptions.map((m) {
+        final selected = _maxMonths == m;
+        return ChoiceChip(
+          key: ValueKey('backfill_depth_$m'),
+          label: Text(
+            m == 120 ? 'До 10 лет (120)' : '$m мес.',
+            style: baseBodySmall.copyWith(
+              fontSize: 12.5,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? selectedInk : titleInk,
+            ),
+          ),
+          selected: selected,
+          selectedColor: selectedBg,
+          side: BorderSide(
+            color: selected ? selectedBorder : cardBorder,
+            width: selected ? 1.4 : 1.0,
+          ),
+          visualDensity: VisualDensity.compact,
+          onSelected: (_applying || _loadingPreview)
+              ? null
+              : (sel) {
+                  if (!sel || _maxMonths == m) return;
+                  setState(() => _maxMonths = m);
+                  _runPreview();
+                },
+        );
+      }).toList(),
+    );
 
     return AlertDialog(
       key: const Key('debt_backfill_dialog'),
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isCompact ? 10 : 24,
+        vertical: isCompact ? 10 : 24,
+      ),
+      titlePadding: EdgeInsets.fromLTRB(
+        isCompact ? 14 : 24,
+        isCompact ? 12 : 20,
+        isCompact ? 14 : 24,
+        isCompact ? 6 : 10,
+      ),
+      contentPadding: EdgeInsets.fromLTRB(
+        isCompact ? 14 : 24,
+        4,
+        isCompact ? 10 : 20,
+        8,
+      ),
+      actionsPadding: EdgeInsets.fromLTRB(
+        isCompact ? 14 : 24,
+        0,
+        isCompact ? 14 : 24,
+        isCompact ? 12 : 16,
+      ),
       title: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           IosSquircleIcon(
             icon: Icons.auto_fix_high_rounded,
             color: indigo,
-            size: 38,
+            size: isCompact ? 32 : 38,
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: isCompact ? 10 : 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Распределение долга по месяцам',
-                  style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
-                ),
                 Text(
-                  'Опорный период: $_anchorLabel · ${_scopeText()}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w400,
-                    color: cs.onSurface.withAlpha(155),
+                  'Распределение долга по месяцам',
+                  softWrap: true,
+                  style: (theme.textTheme.titleMedium ?? baseLabel).copyWith(
+                    fontSize: isCompact ? 16 : 17.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.22,
+                    color: titleInk,
                   ),
                 ),
+                if (!isCompact) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    scopeSummary,
+                    softWrap: true,
+                    style: baseBodySmall.copyWith(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      height: 1.3,
+                      color: secondaryInk,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -319,342 +505,454 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
       ),
       content: SizedBox(
         width: 660,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Описание принципа
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: indigo.withAlpha(20),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: indigo.withAlpha(70), width: 0.8),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.info_outline_rounded, size: 17, color: indigo),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        offline
-                            ? 'Оценка по начислению опорного месяца без сверки тарифов. '
-                              'Документы не изменятся. После подключения расчёт проверит сервер.'
-                            : 'Раскладывает входящую задолженность ($_anchorLabel) назад по '
-                        'месяцам с учётом тарифов. Опорный документ $_anchorLabel и '
-                        'кассовые операции не изменяются; разбивку можно отменить.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          height: 1.35,
-                          color: cs.onSurface.withAlpha(220),
+        child: Scrollbar(
+          controller: _scrollCtrl,
+          thumbVisibility: isCompact,
+          child: SingleChildScrollView(
+            controller: _scrollCtrl,
+            padding: EdgeInsets.only(
+              top: 2,
+              right: isCompact ? 8 : 6,
+              bottom: 4,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (isCompact) ...[
+                  Text(
+                    scopeSummary,
+                    softWrap: true,
+                    style: baseBodySmall.copyWith(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      height: 1.32,
+                      color: secondaryInk,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                // Описание принципа
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: infoBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: infoBorder, width: 1.0),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(
+                          Icons.info_outline_rounded,
+                          size: 17,
+                          color: infoIcon,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-
-              // Выбор опорного периода (когда открыто не для фиксированного одного ЛС)
-              if (widget.accountId == null) ...[
-                InkWell(
-                  key: const Key('backfill_period_picker_btn'),
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: (_applying || _loadingPreview) ? null : _pickAnchorPeriod,
-                  child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Опорный период импорта',
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.calendar_month_rounded, size: 19),
-                      suffixIcon: Icon(Icons.chevron_right_rounded, size: 19),
-                    ),
-                    child: Text(
-                      _anchorLabel,
-                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                    ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          offline
+                              ? 'Оценка по начислению опорного месяца без сверки тарифов. '
+                                'Документы не изменятся. После подключения расчёт проверит сервер.'
+                              : 'Раскладывает входящую задолженность ($_anchorLabel) назад по '
+                                'месяцам с учётом тарифов. Опорный документ $_anchorLabel и '
+                                'кассовые операции не изменяются; разбивку можно отменить.',
+                          softWrap: true,
+                          style: baseBodySmall.copyWith(
+                            fontSize: 12.5,
+                            height: 1.38,
+                            color: bodyInk,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 12),
-              ],
 
-              // Настройки алгоритма: понятные карточки с подробным объяснением каждого режима
-              Text(
-                'Как считать ежемесячное начисление:',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: cs.onSurface.withAlpha(210),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Column(
-                key: const Key('backfill_rate_source_options'),
-                children: _rateOptions.where((o) => !offline || o.$1 == 'anchor_charge_only').map((o) {
-                  final value = o.$1;
-                  final title = o.$2;
-                  final how = o.$3;
-                  final when = o.$4;
-                  final recommended = o.$5;
-                  final selected = _rateSource == value;
-                  final disabled = _applying || _loadingPreview;
-
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: InkWell(
-                      key: ValueKey('backfill_rate_$value'),
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: disabled
-                          ? null
-                          : () {
-                              if (_rateSource == value) return;
-                              setState(() => _rateSource = value);
-                              _runPreview();
-                            },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 140),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(10),
-                          color: selected
-                              ? indigo.withAlpha(24)
-                              : cs.surfaceContainerHighest.withAlpha(55),
-                          border: Border.all(
-                            color: selected
-                                ? indigo
-                                : cs.outlineVariant.withAlpha(120),
-                            width: selected ? 1.4 : 0.8,
+                // Выбор опорного периода (когда открыто не для фиксированного одного ЛС)
+                if (widget.accountId == null) ...[
+                  ExcludeSemantics(
+                    child: Text(
+                      'Опорный период импорта',
+                      softWrap: true,
+                      style: baseLabel.copyWith(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        height: 1.28,
+                        color: titleInk,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Semantics(
+                    button: true,
+                    enabled: !(_applying || _loadingPreview),
+                    label: 'Опорный период импорта: $_anchorLabel',
+                    child: Material(
+                      color: fieldFill,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(color: fieldBorder),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const Key('backfill_period_picker_btn'),
+                        onTap: (_applying || _loadingPreview)
+                            ? null
+                            : _pickAnchorPeriod,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 11,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.calendar_month_rounded,
+                                size: 19,
+                                color: secondaryInk,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  _anchorLabel,
+                                  softWrap: true,
+                                  style: baseBody.copyWith(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: titleInk,
+                                    height: 1.25,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 20,
+                                color: secondaryInk,
+                              ),
+                            ],
                           ),
                         ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(top: 1),
-                              child: Icon(
-                                selected
-                                    ? Icons.radio_button_checked_rounded
-                                    : Icons.radio_button_unchecked_rounded,
-                                size: 18,
-                                color: selected
-                                    ? indigo
-                                    : cs.onSurface.withAlpha(130),
-                              ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+
+                // Настройки алгоритма: понятные карточки с подробным объяснением каждого режима
+                Text(
+                  'Как считать ежемесячное начисление:',
+                  softWrap: true,
+                  style: baseLabel.copyWith(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.28,
+                    color: titleInk,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Column(
+                  key: const Key('backfill_rate_source_options'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _rateOptions
+                      .where((o) => !offline || o.$1 == 'anchor_charge_only')
+                      .map((o) {
+                    final value = o.$1;
+                    final title = o.$2;
+                    final how = o.$3;
+                    final when = o.$4;
+                    final recommended = o.$5;
+                    final selected = _rateSource == value;
+                    final disabled = _applying || _loadingPreview;
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Semantics(
+                        inMutuallyExclusiveGroup: true,
+                        selected: selected,
+                        button: true,
+                        enabled: !disabled,
+                        child: Material(
+                          color: selected ? selectedBg : cardBg,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: BorderSide(
+                              color: selected ? selectedBorder : cardBorder,
+                              width: selected ? 1.5 : 1.0,
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            key: ValueKey('backfill_rate_$value'),
+                            onTap: disabled
+                                ? null
+                                : () {
+                                    if (_rateSource == value) return;
+                                    setState(() => _rateSource = value);
+                                    _runPreview();
+                                  },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 10,
+                              ),
+                              child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Wrap(
-                                    spacing: 6,
-                                    runSpacing: 4,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      Text(
-                                        title,
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: selected
-                                              ? indigo
-                                              : cs.onSurface,
-                                        ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 1),
+                                    child: ExcludeSemantics(
+                                      child: Icon(
+                                        selected
+                                            ? Icons.radio_button_checked_rounded
+                                            : Icons
+                                                .radio_button_unchecked_rounded,
+                                        size: 19,
+                                        color: selected
+                                            ? selectedBorder
+                                            : secondaryInk,
                                       ),
-                                      if (recommended)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 1.5,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: green.withAlpha(28),
-                                            borderRadius:
-                                                BorderRadius.circular(6),
-                                            border: Border.all(
-                                              color: green.withAlpha(110),
-                                              width: 0.7,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            'Рекомендуется',
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w700,
-                                              color: green,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    how,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      height: 1.32,
-                                      color: cs.onSurface.withAlpha(195),
                                     ),
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Когда выбирать: $when',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      height: 1.3,
-                                      fontWeight: FontWeight.w600,
-                                      color: selected
-                                          ? indigo.withAlpha(220)
-                                          : cs.onSurface.withAlpha(145),
+                                  const SizedBox(width: 9),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 4,
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
+                                          children: [
+                                            Text(
+                                              title,
+                                              softWrap: true,
+                                              style: baseLabel.copyWith(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w700,
+                                                height: 1.28,
+                                                color: selected
+                                                    ? selectedInk
+                                                    : titleInk,
+                                              ),
+                                            ),
+                                            if (recommended)
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: recBg,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                  border: Border.all(
+                                                    color: recBorder,
+                                                    width: 1.0,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  'Рекомендуется',
+                                                  style: baseLabel.copyWith(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    height: 1.15,
+                                                    color: recInk,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 5),
+                                        Text(
+                                          how,
+                                          softWrap: true,
+                                          style: baseBodySmall.copyWith(
+                                            fontSize: 12.5,
+                                            height: 1.38,
+                                            color: bodyInk,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'Когда выбирать: $when',
+                                          softWrap: true,
+                                          style: baseBodySmall.copyWith(
+                                            fontSize: 12,
+                                            height: 1.35,
+                                            fontWeight: FontWeight.w600,
+                                            color: selected
+                                                ? selectedWhenInk
+                                                : secondaryInk,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                          ],
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 6),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 4),
 
-              // Глубина разбивки
-              Row(
-                children: [
+                // Глубина разбивки
+                if (isCompact) ...[
                   Text(
                     'Макс. глубина:',
-                    style: TextStyle(
-                      fontSize: 12.5,
+                    softWrap: true,
+                    style: baseLabel.copyWith(
+                      fontSize: 13,
                       fontWeight: FontWeight.w600,
-                      color: cs.onSurface.withAlpha(200),
+                      color: titleInk,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: _depthOptions.map((m) {
-                        final selected = _maxMonths == m;
-                        return ChoiceChip(
-                          key: ValueKey('backfill_depth_$m'),
-                          label: Text(
-                            m == 120 ? 'До 10 лет (120)' : '$m мес.',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          selected: selected,
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (_applying || _loadingPreview)
-                              ? null
-                              : (sel) {
-                                  if (!sel || _maxMonths == m) return;
-                                  setState(() => _maxMonths = m);
-                                  _runPreview();
-                                },
-                        );
-                      }).toList(),
+                  const SizedBox(height: 6),
+                  depthChips,
+                ] else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Text(
+                        'Макс. глубина:',
+                        style: baseLabel.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: titleInk,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(child: depthChips),
+                    ],
+                  ),
+                const SizedBox(height: 5),
+                Text(
+                  'Сколько прошлых месяцев создать максимум: «До 10 лет (120)» разложит весь долг без остатка; «36 мес.» — только за последние 3 года (остаток старше 3 лет останется входящим).',
+                  softWrap: true,
+                  style: baseBodySmall.copyWith(
+                    fontSize: 12,
+                    height: 1.36,
+                    color: secondaryInk,
+                  ),
+                ),
+
+                if (_showHeatingToggle) ...[
+                  const SizedBox(height: 10),
+                  Material(
+                    color: cardBg,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(color: cardBorder),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: SwitchListTile.adaptive(
+                      key: const Key('backfill_heating_season_switch'),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 2,
+                      ),
+                      dense: true,
+                      title: Text(
+                        'Отопление только в отопительный сезон (окт–апр)',
+                        softWrap: true,
+                        style: baseLabel.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          height: 1.3,
+                          color: titleInk,
+                        ),
+                      ),
+                      value: _heatingSeasonOnly,
+                      onChanged: (_applying || _loadingPreview)
+                          ? null
+                          : (v) {
+                              setState(() => _heatingSeasonOnly = v);
+                              _runPreview();
+                            },
                     ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 3),
-              Text(
-                'Сколько прошлых месяцев создать максимум: «До 10 лет (120)» разложит весь долг без остатка; «36 мес.» — только за последние 3 года (остаток старше 3 лет останется входящим).',
-                style: TextStyle(fontSize: 11, height: 1.3, color: cs.onSurface.withAlpha(145)),
-              ),
 
-              if (_showHeatingToggle) ...[
-                const SizedBox(height: 4),
-                SwitchListTile.adaptive(
-                  key: const Key('backfill_heating_season_switch'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text(
-                    'Отопление только в отопительный сезон (окт–апр)',
-                    style: TextStyle(fontSize: 12.5),
-                  ),
-                  value: _heatingSeasonOnly,
-                  onChanged: (_applying || _loadingPreview)
-                      ? null
-                      : (v) {
-                          setState(() => _heatingSeasonOnly = v);
-                          _runPreview();
-                        },
-                ),
-              ],
+                const Divider(height: 20),
 
-              const Divider(height: 20),
-
-              if (_loadingPreview)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 28),
-                  child: Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+                if (_loadingPreview)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 28),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(),
+                          SizedBox(height: 10),
+                          Text('Расчёт предпросмотра и сверка тарифов...'),
+                        ],
+                      ),
+                    ),
+                  )
+                else if (_error != null)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: red.withAlpha(24),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: red.withAlpha(90)),
+                    ),
+                    child: Row(
                       children: [
-                        CircularProgressIndicator(),
-                        SizedBox(height: 10),
-                        Text('Расчёт предпросмотра и сверка тарифов...'),
+                        Icon(Icons.error_outline_rounded, color: red, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _error!,
+                            style: TextStyle(fontSize: 12.5, color: red),
+                          ),
+                        ),
                       ],
                     ),
-                  ),
-                )
-              else if (_error != null)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: red.withAlpha(24),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: red.withAlpha(90)),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.error_outline_rounded, color: red, size: 18),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _error!,
-                          style: TextStyle(fontSize: 12.5, color: red),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else if (p != null)
-                _buildPreviewSummary(context, p, green, orange, red, indigo),
-            ],
+                  )
+                else if (p != null)
+                  _buildPreviewSummary(context, p, green, orange, red, indigo),
+              ],
+            ),
           ),
         ),
       ),
       actions: [
-        TextButton(
-          onPressed: _applying ? null : () => Navigator.of(context).pop(null),
-          child: const Text('Отмена'),
-        ),
-        FilledButton.icon(
-          key: const Key('backfill_apply_btn'),
-          onPressed: canApply ? _applyBackfill : null,
-          icon: _applying
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                )
-              : const Icon(Icons.auto_fix_high_rounded, size: 18),
-          label: Text(
-            _applying
-                ? 'Распределение...'
-                : offline ? 'Оценка без сети ($monthsCreated ПД)' : 'Распределить по месяцам ($monthsCreated ПД)',
+        SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Divider(height: 1, color: cardBorder),
+              const SizedBox(height: 10),
+              if (isCompact) ...[
+                cancelButton,
+                const SizedBox(height: 8),
+                applyButton,
+              ] else
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    cancelButton,
+                    const SizedBox(width: 10),
+                    applyButton,
+                  ],
+                ),
+            ],
           ),
-          style: FilledButton.styleFrom(backgroundColor: indigo),
         ),
       ],
     );

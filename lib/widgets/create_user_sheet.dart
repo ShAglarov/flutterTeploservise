@@ -1590,47 +1590,516 @@ class _AdminChangePasswordSheetState extends State<AdminChangePasswordSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final orange = AppTheme.orange(context);
-    return IosFormSheetShell(
-      title: 'Сменить пароль',
-      subtitle: widget.subtitle,
-      icon: Icons.vpn_key_rounded,
-      iconColor: orange,
-      isSaving: _isSaving,
-      submitLabel: 'Сменить пароль',
-      savingLabel: 'Сохранение...',
-      submitColor: orange,
-      onSubmit: _submit,
-      body: Form(
-        key: _formKey,
-        autovalidateMode: _submittedOnce
-            ? AutovalidateMode.onUserInteraction
-            : AutovalidateMode.disabled,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (_errorMessage != null)
-                IosFormErrorBanner(message: _errorMessage!),
-              const IosFormSectionLabel('НОВЫЙ ПАРОЛЬ'),
-              const SizedBox(height: 6),
-              IosFormGroupCard(
-                children: [
-                  IosPasswordFieldBlock(
-                    controller: _passwordCtrl,
-                    label: 'Новый пароль *',
-                    obscure: _obscure,
-                    isSaving: _isSaving,
-                    textInputAction: TextInputAction.done,
-                    onToggleObscure: () =>
-                        setState(() => _obscure = !_obscure),
-                    onGenerate: _generate,
-                    onCopy: _copy,
-                  ),
-                ],
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final isNarrow = media.size.width < 380;
+    final bottomInset = media.viewInsets.bottom;
+
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final labelInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final hintInk =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+    final handleInk =
+        isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
+    final dividerColor =
+        isDark ? const Color(0xFF28324A) : const Color(0xFFE2E8F0);
+    final closeBg =
+        isDark ? const Color(0xFF253047) : const Color(0xFFE2E8F0);
+    final closeInk =
+        isDark ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B);
+    final cardBg =
+        isDark ? AppTheme.tertiaryDarkBackground : Colors.white;
+    final cardBorder =
+        isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+    final fieldFill =
+        isDark ? const Color(0xFF1B2335) : const Color(0xFFF8FAFC);
+    final fieldBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+    final focusBorder =
+        isDark ? const Color(0xFFFBBF24) : const Color(0xFFB84208);
+
+    // Доступный оранжевый акцент с высоким контрастом в обеих темах
+    final submitBg =
+        isDark ? const Color(0xFFF59E0B) : const Color(0xFFB84208);
+    final submitFg =
+        isDark ? const Color(0xFF0F172A) : Colors.white;
+    final disabledBg =
+        isDark ? const Color(0xFF2D374B) : const Color(0xFFE2E8F0);
+    final disabledFg =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+
+    final reqMetInk =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF146C2E);
+    final reqIdleInk =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final genBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final genBorder =
+        isDark ? const Color(0xFF3B82F6) : const Color(0xFF93C5FD);
+    final genInk =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF0052B4);
+    final errBg =
+        isDark ? const Color(0xFF3F181B) : const Color(0xFFFEE2E2);
+    final errBorder =
+        isDark ? const Color(0xFFEF4444) : const Color(0xFFF87171);
+    final errInk =
+        isDark ? const Color(0xFFFCA5A5) : const Color(0xFF991B1B);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    final text = _passwordCtrl.text;
+    final passMinLen = text.length >= 8;
+    final passHasLatin = RegExp(r'[a-zA-Z]').hasMatch(text);
+    final passHasDigit = RegExp(r'\d').hasMatch(text);
+
+    Widget reqItem(String label, bool ok) {
+      final color = ok ? reqMetInk : reqIdleInk;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            ok ? Icons.check_circle : Icons.radio_button_unchecked,
+            size: 14,
+            color: color,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: baseBody.copyWith(
+              fontSize: 12,
+              fontWeight: ok ? FontWeight.w700 : FontWeight.w500,
+              height: 1.25,
+              color: color,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 640,
+          maxHeight: media.size.height * 0.92,
+        ),
+        child: Material(
+          color: theme.scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(AppTheme.sheetCornerRadius),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(
+                  color: AppTheme.glassBorder(context),
+                  width: 0.9,
+                ),
               ),
-            ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    isNarrow ? 12 : 16,
+                    10,
+                    isNarrow ? 10 : 14,
+                    10,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 4.5,
+                        decoration: BoxDecoration(
+                          color: handleInk,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: submitBg,
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: Icon(
+                              Icons.vpn_key_rounded,
+                              size: 20,
+                              color: submitFg,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Сменить пароль',
+                                  softWrap: true,
+                                  style: (theme.textTheme.titleMedium ??
+                                          baseBody)
+                                      .copyWith(
+                                        fontSize: isNarrow ? 16.5 : 18,
+                                        fontWeight: FontWeight.w700,
+                                        height: 1.25,
+                                        color: titleInk,
+                                      ),
+                                ),
+                                if (widget.subtitle.isNotEmpty) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    widget.subtitle,
+                                    softWrap: true,
+                                    style: baseBody.copyWith(
+                                      fontSize: 13,
+                                      height: 1.35,
+                                      color: labelInk,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            tooltip: _isSaving
+                                ? 'Подождите завершения'
+                                : 'Закрыть',
+                            onPressed:
+                                _isSaving ? null : () => Navigator.pop(context),
+                            style: IconButton.styleFrom(
+                              backgroundColor: closeBg,
+                              foregroundColor: closeInk,
+                              minimumSize: const Size(36, 36),
+                              padding: EdgeInsets.zero,
+                            ),
+                            icon: const Icon(Icons.close_rounded, size: 19),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: dividerColor),
+                Flexible(
+                  child: Form(
+                    key: _formKey,
+                    autovalidateMode: _submittedOnce
+                        ? AutovalidateMode.onUserInteraction
+                        : AutovalidateMode.disabled,
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        isNarrow ? 12 : 16,
+                        14,
+                        isNarrow ? 12 : 16,
+                        16,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_errorMessage != null)
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              margin: const EdgeInsets.only(bottom: 12),
+                              decoration: BoxDecoration(
+                                color: errBg,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: errBorder),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    Icons.error_outline,
+                                    color: errInk,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _errorMessage!,
+                                      softWrap: true,
+                                      style: baseBody.copyWith(
+                                        color: errInk,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
+                            child: Text(
+                              'НОВЫЙ ПАРОЛЬ',
+                              softWrap: true,
+                              style: baseBody.copyWith(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.4,
+                                color: labelInk,
+                              ),
+                            ),
+                          ),
+                          Container(
+                            width: double.infinity,
+                            padding: EdgeInsets.all(isNarrow ? 12 : 14),
+                            decoration: BoxDecoration(
+                              color: cardBg,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: cardBorder),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Новый пароль *',
+                                  softWrap: true,
+                                  style: baseBody.copyWith(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.3,
+                                    color: labelInk,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                TextFormField(
+                                  controller: _passwordCtrl,
+                                  obscureText: _obscure,
+                                  keyboardType: TextInputType.visiblePassword,
+                                  textInputAction: TextInputAction.done,
+                                  autocorrect: false,
+                                  textCapitalization: TextCapitalization.none,
+                                  style: baseBody.copyWith(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.3,
+                                    color: titleInk,
+                                  ),
+                                  decoration: InputDecoration(
+                                    hintText:
+                                        'Минимум 8 символов (латиница + цифра)',
+                                    hintMaxLines: 3,
+                                    hintStyle: baseBody.copyWith(
+                                      fontSize: 13,
+                                      height: 1.3,
+                                      color: hintInk,
+                                    ),
+                                    prefixIcon: Icon(
+                                      Icons.lock_outline,
+                                      size: 20,
+                                      color: labelInk,
+                                    ),
+                                    suffixIcon: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (text.isNotEmpty)
+                                          IconButton(
+                                            icon: Icon(
+                                              Icons.copy_rounded,
+                                              size: 18,
+                                              color: labelInk,
+                                            ),
+                                            tooltip: 'Скопировать пароль',
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            onPressed: _copy,
+                                          ),
+                                        IconButton(
+                                          icon: Icon(
+                                            _obscure
+                                                ? Icons.visibility_outlined
+                                                : Icons.visibility_off_outlined,
+                                            size: 19,
+                                            color: labelInk,
+                                          ),
+                                          tooltip:
+                                              _obscure ? 'Показать' : 'Скрыть',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () => setState(
+                                            () => _obscure = !_obscure,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    filled: true,
+                                    fillColor: fieldFill,
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 12,
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide(
+                                        color: fieldBorder,
+                                      ),
+                                    ),
+                                    enabledBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide(
+                                        color: fieldBorder,
+                                      ),
+                                    ),
+                                    focusedBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide(
+                                        color: focusBorder,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    errorStyle: baseBody.copyWith(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: errInk,
+                                    ),
+                                  ),
+                                  validator: (v) {
+                                    final p = v ?? '';
+                                    if (p.isEmpty) return 'Укажите пароль';
+                                    if (p.length < 8) {
+                                      return 'Минимум 8 символов';
+                                    }
+                                    if (!RegExp(r'[a-zA-Z]').hasMatch(p)) {
+                                      return 'Добавьте хотя бы одну латинскую букву';
+                                    }
+                                    if (!RegExp(r'\d').hasMatch(p)) {
+                                      return 'Добавьте хотя бы одну цифру';
+                                    }
+                                    return null;
+                                  },
+                                ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    reqItem('≥ 8 симв.', passMinLen),
+                                    reqItem('Латиница', passHasLatin),
+                                    reqItem('Цифра', passHasDigit),
+                                    Semantics(
+                                      button: true,
+                                      enabled: !_isSaving,
+                                      child: InkWell(
+                                        onTap: _isSaving ? null : _generate,
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 6,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: genBg,
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            border: Border.all(
+                                              color: genBorder,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.auto_fix_high,
+                                                size: 14,
+                                                color: genInk,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              Text(
+                                                'Сгенерировать',
+                                                style: baseLabel.copyWith(
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: genInk,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Container(
+                  padding: EdgeInsets.fromLTRB(
+                    isNarrow ? 12 : 16,
+                    12,
+                    isNarrow ? 12 : 16,
+                    14 + bottomInset,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.scaffoldBackgroundColor,
+                    border: Border(top: BorderSide(color: dividerColor)),
+                  ),
+                  child: SafeArea(
+                    top: false,
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _isSaving ? null : _submit,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: submitBg,
+                          foregroundColor: submitFg,
+                          disabledBackgroundColor: disabledBg,
+                          disabledForegroundColor: disabledFg,
+                          minimumSize: const Size(double.infinity, 50),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 12,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          textStyle: baseLabel.copyWith(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.25,
+                          ),
+                        ),
+                        icon: _isSaving
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: submitFg,
+                                ),
+                              )
+                            : const Icon(Icons.check_rounded, size: 20),
+                        label: Text(
+                          _isSaving ? 'Сохранение...' : 'Сменить пароль',
+                          softWrap: true,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
