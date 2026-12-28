@@ -746,6 +746,17 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
     );
   }
 
+  void _setQuery(String raw) {
+    final next = raw.trim().toLowerCase();
+    final returnedChips = _query.isNotEmpty && next.isEmpty;
+    setState(() => _query = next);
+    if (returnedChips) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _revealActiveChip(animate: false);
+      });
+    }
+  }
+
   void _selectSection(MeterHelpSection next) {
     setState(() {
       _section = next;
@@ -888,7 +899,7 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
           child: TextField(
             key: const Key('meter_help_search_field'),
             controller: _searchCtrl,
-            onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+            onChanged: _setQuery,
             style: theme.textTheme.bodyMedium?.copyWith(
               fontSize: 14,
               color: titleInk,
@@ -919,7 +930,7 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
                       icon: const Icon(Icons.clear_rounded, size: 18),
                       onPressed: () {
                         _searchCtrl.clear();
-                        setState(() => _query = '');
+                        _setQuery('');
                       },
                     )
                   : null,
