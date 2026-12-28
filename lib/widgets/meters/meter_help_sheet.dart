@@ -1116,31 +1116,80 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
 
   Widget _buildSectionBody(BuildContext context, MeterHelpSection sec) {
     final topics = _kTopics.where((t) => t.section == sec).toList();
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final copyBtnBg = dark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+
+    Widget buildChecklistCopyBtn({required bool fullWidth}) =>
+        FilledButton.tonalIcon(
+          key: const Key('meter_help_copy_checklist_btn'),
+          style: FilledButton.styleFrom(
+            backgroundColor: copyBtnBg,
+            foregroundColor: Colors.white,
+            minimumSize: Size(fullWidth ? double.infinity : 0, 42),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            textStyle: theme.textTheme.labelLarge?.copyWith(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          onPressed: _copyChecklist,
+          icon: const Icon(Icons.copy_rounded, size: 16),
+          label: const Text(
+            'Скопировать чеклист',
+            textAlign: TextAlign.center,
+          ),
+        );
+
     return ListView(
       key: Key('meter_help_section_${sec.name}'),
       controller: _scrollCtrl,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
+        if (sec == MeterHelpSection.checklist)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final textScale = MediaQuery.textScalerOf(context).scale(1);
+              final stackHeader = constraints.maxWidth < 480 * textScale;
+              final titleWidget = Text(
                 sec.fullTitle,
-                style: const TextStyle(
+                style: theme.textTheme.titleMedium?.copyWith(
                   fontSize: 16.5,
                   fontWeight: FontWeight.w800,
+                  height: 1.25,
                 ),
-              ),
+              );
+              if (stackHeader) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    titleWidget,
+                    const SizedBox(height: 10),
+                    buildChecklistCopyBtn(fullWidth: true),
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(child: titleWidget),
+                  const SizedBox(width: 12),
+                  buildChecklistCopyBtn(fullWidth: false),
+                ],
+              );
+            },
+          )
+        else
+          Text(
+            sec.fullTitle,
+            style: const TextStyle(
+              fontSize: 16.5,
+              fontWeight: FontWeight.w800,
             ),
-            if (sec == MeterHelpSection.checklist)
-              FilledButton.tonalIcon(
-                key: const Key('meter_help_copy_checklist_btn'),
-                onPressed: _copyChecklist,
-                icon: const Icon(Icons.copy_rounded, size: 16),
-                label: const Text('Скопировать чеклист'),
-              ),
-          ],
-        ),
+          ),
         const SizedBox(height: 12),
 
         if (sec == MeterHelpSection.overview) ...[
@@ -1164,12 +1213,14 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
         for (final topic in topics)
           (sec == MeterHelpSection.setup ||
                   sec == MeterHelpSection.meters ||
-                  sec == MeterHelpSection.readings)
+                  sec == MeterHelpSection.readings ||
+                  sec == MeterHelpSection.gis ||
+                  sec == MeterHelpSection.checklist)
               ? _buildReadableTopicCard(context, topic)
               : _buildTopicCard(context, topic),
 
         if (sec == MeterHelpSection.faq)
-          for (final faq in _kFaqEntries) _buildFaqCard(context, faq),
+          for (final faq in _kFaqEntries) _buildFaqSectionCard(context, faq),
       ],
     );
   }
@@ -1184,11 +1235,19 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
     final introBorder = dark
         ? Colors.white.withAlpha(26)
         : const Color(0xFFE2E8F0);
-    final badgeBg = dark ? const Color(0xFF1B2D4B) : const Color(0xFFE6F0FF);
-    final badgeBorder = dark
-        ? const Color(0xFF60A5FA).withAlpha(115)
-        : const Color(0xFF93C5FD);
-    final badgeFg = dark ? const Color(0xFF93C5FD) : const Color(0xFF004B9A);
+    final badgeBg = topic.criticalWarning
+        ? (dark ? const Color(0xFF3B1A1F) : const Color(0xFFFEF2F2))
+        : (dark ? const Color(0xFF1B2D4B) : const Color(0xFFE6F0FF));
+    final badgeBorder = topic.criticalWarning
+        ? (dark
+              ? const Color(0xFFF87171).withAlpha(150)
+              : const Color(0xFFFCA5A5))
+        : (dark
+              ? const Color(0xFF60A5FA).withAlpha(115)
+              : const Color(0xFF93C5FD));
+    final badgeFg = topic.criticalWarning
+        ? (dark ? const Color(0xFFFEE2E2) : const Color(0xFF991B1B))
+        : (dark ? const Color(0xFF93C5FD) : const Color(0xFF004B9A));
     final numBg = dark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
     final dividerColor = dark
         ? Colors.white.withAlpha(24)
@@ -1198,13 +1257,16 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
         : (dark ? const Color(0xFF332414) : const Color(0xFFFFF7ED));
     final warnBorder = topic.criticalWarning
         ? (dark
-              ? const Color(0xFFF87171).withAlpha(140)
+              ? const Color(0xFFF87171).withAlpha(155)
               : const Color(0xFFFCA5A5))
         : (dark
               ? const Color(0xFFF59E0B).withAlpha(135)
               : const Color(0xFFFDBA74));
+    final warnIconFg = topic.criticalWarning
+        ? (dark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C))
+        : (dark ? const Color(0xFFFDE68A) : const Color(0xFF9A3412));
     final warnFg = topic.criticalWarning
-        ? (dark ? const Color(0xFFFECACA) : const Color(0xFF991B1B))
+        ? (dark ? const Color(0xFFFEE2E2) : const Color(0xFF7F1D1D))
         : (dark ? const Color(0xFFFDE68A) : const Color(0xFF9A3412));
 
     return Padding(
@@ -1358,7 +1420,7 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
             if (topic.warningText != null) ...[
               const SizedBox(height: 12),
               Container(
-                padding: const EdgeInsets.all(11),
+                padding: EdgeInsets.all(topic.criticalWarning ? 12 : 11),
                 decoration: BoxDecoration(
                   color: warnBg,
                   borderRadius: BorderRadius.circular(12),
@@ -1373,7 +1435,7 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
                         topic.criticalWarning
                             ? Icons.report_problem_rounded
                             : Icons.warning_amber_rounded,
-                        color: warnFg,
+                        color: warnIconFg,
                         size: 19,
                       ),
                     ),
@@ -1382,9 +1444,11 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
                       child: Text(
                         topic.warningText!,
                         style: theme.textTheme.bodyMedium?.copyWith(
-                          fontSize: 13,
-                          height: 1.4,
-                          fontWeight: FontWeight.w600,
+                          fontSize: topic.criticalWarning ? 13.5 : 13,
+                          height: topic.criticalWarning ? 1.45 : 1.4,
+                          fontWeight: topic.criticalWarning
+                              ? FontWeight.w500
+                              : FontWeight.w600,
                           color: warnFg,
                         ),
                       ),
@@ -1609,6 +1673,123 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
                           height: 1.38,
                           fontWeight: FontWeight.w600,
                           color: warnColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFaqSectionCard(BuildContext context, _FaqEntry faq) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final bodyInk = dark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final causeBg = dark ? const Color(0xFF1D273B) : const Color(0xFFF4F7FB);
+    final causeBorder = dark
+        ? Colors.white.withAlpha(28)
+        : const Color(0xFFE2E8F0);
+    final stepAccent = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+    final stepBadgeBg = dark
+        ? const Color(0xFF1B2D4B)
+        : const Color(0xFFE6F0FF);
+    final dividerColor = dark
+        ? Colors.white.withAlpha(24)
+        : const Color(0xFFE2E8F0);
+    final iconMuted = dark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF475569);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: IosGlassCard(
+        padding: EdgeInsets.zero,
+        child: ExpansionTile(
+          shape: const Border(),
+          collapsedShape: const Border(),
+          iconColor: stepAccent,
+          collapsedIconColor: iconMuted,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+          title: Text(
+            faq.question,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              height: 1.32,
+              color: titleInk,
+            ),
+          ),
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+              decoration: BoxDecoration(
+                color: causeBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: causeBorder),
+              ),
+              child: Text.rich(
+                TextSpan(
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontSize: 13.5,
+                    height: 1.44,
+                    color: bodyInk,
+                  ),
+                  children: [
+                    TextSpan(
+                      text: 'Причина: ',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: titleInk,
+                      ),
+                    ),
+                    TextSpan(text: faq.cause),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (int i = 0; i < faq.solution.length; i++) ...[
+              if (i > 0) Divider(height: 1, color: dividerColor),
+              Padding(
+                padding: EdgeInsets.only(
+                  top: i == 0 ? 0 : 9,
+                  bottom: i == faq.solution.length - 1 ? 0 : 9,
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 22,
+                      height: 22,
+                      margin: const EdgeInsets.only(top: 1, right: 9),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: stepBadgeBg,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 14,
+                        color: stepAccent,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        faq.solution[i],
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 13.5,
+                          height: 1.44,
+                          color: bodyInk,
                         ),
                       ),
                     ),
