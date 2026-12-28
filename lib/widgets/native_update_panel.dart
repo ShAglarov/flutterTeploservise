@@ -18,6 +18,55 @@ export '../providers/app_update_provider.dart'
 
 final installActionProvider = Provider((_) => native.installUpdate);
 
+const _androidTransition =
+    'Если на телефоне Pulse ниже $androidSignatureVersion, подпись APK изменилась. '
+    'Без синхронизации при удалении пропадут все неотправленные данные.\n\n'
+    '1. В старом приложении откройте «Настройки» → «Синхронизация и сеть» → '
+    '«Очередь синхронизации».\n'
+    '2. В каждом профиле синхронизируйте обе очереди — правки, платежи и сообщения. '
+    'Нажмите «Отправить сейчас» и дождитесь статуса «Очередь отправки пуста» '
+    'без ошибок.\n'
+    '3. Только после этого удалите старый Pulse и установите новый APK.';
+
+/// Сайт не может определить версию, установленную на телефоне.
+void downloadAndroidApk(
+  BuildContext context,
+  InstallerDownload file,
+  ValueChanged<Uri> onDownload,
+) {
+  final uri = file.uri;
+  if (uri == null) return;
+  if (!needsAndroidSignatureChange(target: file.version)) {
+    onDownload(uri);
+    return;
+  }
+  showDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      scrollable: true,
+      title: const Text('Установка Pulse на Android'),
+      content: const Text(
+        'Устанавливаете впервые или у вас версия $androidSignatureVersion и выше? '
+        'Просто установите APK. Удалять приложение не нужно.\n\n'
+        '$_androidTransition',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialog),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: () {
+            Navigator.pop(dialog);
+            if (context.mounted) onDownload(uri);
+          },
+          child: const Text('Скачать APK'),
+        ),
+      ],
+    ),
+  );
+}
+
 class NativeUpdatePanel extends ConsumerWidget {
   const NativeUpdatePanel({super.key, this.onlyWhenAvailable = false});
   final bool onlyWhenAvailable;
@@ -85,6 +134,11 @@ class NativeUpdatePanel extends ConsumerWidget {
             Text(
               AppPlatform.isWindows
                   ? 'Сохраните изменения. После установки Pulse перезапустится.'
+                  : needsAndroidSignatureChange(
+                      installed: installed,
+                      target: version,
+                    )
+                  ? _androidTransition
                   : 'Подтвердите установку обновления в окне Android.',
               style: Theme.of(context).textTheme.bodySmall,
             ),

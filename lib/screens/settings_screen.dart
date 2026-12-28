@@ -2171,21 +2171,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   SettingsCategory _webDownloads(BuildContext hostContext, WidgetRef r) {
     final downloads = r.watch(installerDownloadsProvider);
-    final windows = downloads.windows;
+    final choices = downloads.windowsChoices(r.watch(windowsStoreIdProvider));
+    final windows = choices.primary;
     final android = downloads.android;
     // Ссылка принадлежит тому же снимку, что и видимый номер версии.
     VoidCallback? download(Uri? uri) =>
         uri == null ? null : () => _downloadApp(hostContext, uri);
     final versions = [
+      if (windows.isStore) 'Windows · Microsoft Store',
       if (windows.version != null) 'Windows ${windows.version}',
       if (android.version != null) 'Android ${android.version}',
     ];
     return settingsDownloadsCategory(
       summary: versions.isEmpty ? null : versions.join(' · '),
-      windowsStatus: windows.label,
+      windowsStatus: windows.withExtension('exe'),
       androidStatus: android.label,
+      msixStatus: choices.msix?.withExtension('msix'),
+      hint: choices.hint,
       onWindows: download(windows.uri),
-      onAndroid: download(android.uri),
+      onAndroid: android.uri == null
+          ? null
+          : () => downloadAndroidApk(
+                hostContext,
+                android,
+                (url) => _downloadApp(hostContext, url),
+              ),
+      onMsix: download(choices.msix?.uri),
+      onStore: download(choices.store?.uri),
       onRetry: downloads.hasError && !downloads.isLoading
           ? () => r.invalidate(installerDownloadsProvider)
           : null,

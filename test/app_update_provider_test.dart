@@ -38,7 +38,7 @@ void main() {
                     : {
                         'windows': null,
                         'android': version,
-                        'artifacts': {'android': artifact},
+                        'artifacts': {'android_v2': artifact},
                       },
               ),
             );
@@ -156,7 +156,11 @@ void main() {
                 return InstallerDownloads.fromJson({
                   target: version,
                   other: '2000.0.0',
-                  'artifacts': {if (valid) target: artifact, other: artifact},
+                  'artifacts': {
+                    if (valid)
+                      (target == 'android' ? 'android_v2' : target): artifact,
+                    other: artifact,
+                  },
                 });
               }),
             ],

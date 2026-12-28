@@ -17,6 +17,17 @@ import 'package:teploservice_flutter/widgets/native_update_panel.dart';
 const _versions = InstallerDownloads(windows: '6.10.5', android: '6.9.4');
 const _windows = Key('login_download_windows_button');
 const _android = Key('login_download_android_button');
+const _msix = Key('login_download_msix_button');
+
+Future<void> _approveApk(WidgetTester tester) async {
+  await tester.pumpAndSettle();
+  expect(find.textContaining('обе очереди'), findsOneWidget);
+  expect(find.textContaining('5.1.151 и выше'), findsOneWidget);
+  expect(find.textContaining('Удалять приложение не нужно'), findsOneWidget);
+  expect(find.textContaining('пропадут все неотправленные данные'), findsOneWidget);
+  await tester.tap(find.text('Скачать APK'));
+  await tester.pumpAndSettle();
+}
 
 class _NoSavedAccounts extends SavedCredentialsService {
   @override
@@ -26,12 +37,16 @@ class _NoSavedAccounts extends SavedCredentialsService {
 Future<void> _show(
   WidgetTester tester,
   Future<InstallerDownloads> Function() load,
-  List<Uri> opened,
-) async {
+  List<Uri> opened, {
+  String storeId = '',
+}) async {
   await tester.pumpWidget(
     ProviderScope(
       retry: (_, _) => null,
-      overrides: [installerDownloadsProvider.overrideWith((_) => load())],
+      overrides: [
+        windowsStoreIdProvider.overrideWithValue(storeId),
+        installerDownloadsProvider.overrideWith((_) => load()),
+      ],
       child: MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
@@ -75,6 +90,7 @@ Future<void> _openLogin(WidgetTester tester, InstallerDownloads data) async {
         serverManagerProvider.overrideWithValue(server),
         savedCredentialsServiceProvider.overrideWithValue(_NoSavedAccounts()),
         installerSupportedProvider.overrideWith((_) async => true),
+        windowsStoreIdProvider.overrideWithValue(''),
         installerDownloadsProvider.overrideWith((_) async => data),
       ],
       child: const MaterialApp(home: LoginScreen()),
@@ -113,6 +129,7 @@ void main() {
     (tester) async {
       final opened = <Uri>[];
       await _show(tester, () async => _versions, opened);
+      expect(find.byKey(_msix), findsNothing);
       expect(
         tester.getTopLeft(find.byKey(_android)).dy,
         greaterThan(tester.getTopLeft(find.byKey(_windows)).dy),
@@ -128,6 +145,7 @@ void main() {
           findsOneWidget,
         );
         await tester.tap(button);
+        if (suffix == 'apk') await _approveApk(tester);
         final row = find.widgetWithText(IosNavTile, 'Скачать для $label');
         expect(
           find.descendant(
@@ -137,6 +155,7 @@ void main() {
           findsOneWidget,
         );
         await tester.tap(row);
+        if (suffix == 'apk') await _approveApk(tester);
         expect(opened, hasLength(2));
         for (final uri in opened) {
           expect(uri.path, path);
@@ -147,6 +166,74 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'EXE, APK, MSIX и Store открываются независимо на узком экране',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final opened = <Uri>[];
+      var includeMsix = true;
+      await _show(
+        tester,
+        () async => InstallerDownloads(
+          windows: '6.10.5',
+          android: '6.9.4',
+          msix: includeMsix ? '6.10.3' : null,
+        ),
+        opened,
+        storeId: '9TEST1234567',
+      );
+      expect(find.textContaining('доверенная подпись'), findsNWidgets(2));
+      expect(find.text('Версия 6.10.5 · .exe'), findsNWidgets(2));
+      expect(find.text('Версия 6.9.4 · .apk'), findsNWidgets(2));
+      expect(find.text('Версия 6.10.3 · .msix'), findsOneWidget);
+      final store = find.text('Microsoft Store');
+      expect(store, findsNWidgets(2));
+      for (final (button, target) in [
+        (find.byKey(_windows), 'windows/latest?version=6.10.5'),
+        (find.byKey(_android), 'android/latest?version=6.9.4'),
+        (find.byKey(_msix), 'msix/latest?version=6.10.3'),
+        (find.text('Скачать для Windows (MSIX)'), 'msix/latest?version=6.10.3'),
+        (store.first, 'apps.microsoft.com/detail/9TEST1234567'),
+        (store.last, 'apps.microsoft.com/detail/9TEST1234567'),
+      ]) {
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        if (target.startsWith('android/')) await _approveApk(tester);
+        expect(opened.single.toString(), endsWith(target));
+        opened.clear();
+      }
+      includeMsix = false;
+      ProviderScope.containerOf(
+        tester.element(find.byKey(_windows)),
+        listen: false,
+      ).invalidate(installerDownloadsProvider);
+      await tester.pumpAndSettle();
+      expect(find.byKey(_msix), findsNothing);
+      expect(find.textContaining('6.10.3'), findsNothing);
+      expect(find.textContaining('доверенная подпись'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Вход и поддержка открывают Store, Android скачивается по версии', (tester) async {
+    final opened = <Uri>[];
+    await _show(tester, () async => _versions, opened, storeId: '9TEST1234567');
+    expect(find.text('Microsoft Store'), findsNWidgets(2));
+    expect(find.textContaining('.exe'), findsNothing);
+    expect(find.textContaining('6.10.5'), findsNothing);
+    await tester.tap(find.byKey(_windows));
+    await tester.tap(find.text('Скачать для Windows'));
+    await tester.tap(find.byKey(_android));
+    await _approveApk(tester);
+    final store = Uri.parse('https://apps.microsoft.com/detail/9TEST1234567');
+    expect(opened, [store, store, opened.last]);
+    expect(opened.last.path, '/api/v1/downloads/android/latest');
+    expect(opened.last.queryParameters, {'version': '6.9.4'});
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'Во время проверки и при отсутствии файла нельзя открыть загрузку',
@@ -180,6 +267,7 @@ void main() {
       }, opened);
       expect(find.textContaining('Версия неизвестна'), findsNWidgets(4));
       await tester.tap(find.byKey(_android));
+      await _approveApk(tester);
       await tester.tap(find.text('Скачать для Windows'));
       expect(opened.map((uri) => uri.path), [
         '/api/v1/downloads/android/latest',

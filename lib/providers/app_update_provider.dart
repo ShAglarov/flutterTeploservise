@@ -8,22 +8,9 @@ import '../services/native_installer_stub.dart'
 import '../utils/app_legal_config.dart';
 import '../utils/platform_info.dart';
 
-final _version = RegExp(r'^\d+\.\d+\.\d+$');
+export '../services/installer_downloads.dart' show isNewerVersion;
 
-bool isNewerVersion(String available, String installed) {
-  if (!_version.hasMatch(available) || !_version.hasMatch(installed)) {
-    return false;
-  }
-  final candidate = available.split('.');
-  final current = installed.split('.');
-  for (var i = 0; i < 3; i++) {
-    final a = int.tryParse(candidate[i]);
-    final b = int.tryParse(current[i]);
-    if (a == null || b == null) return false;
-    if (a != b) return a > b;
-  }
-  return false;
-}
+final _version = RegExp(r'^\d+\.\d+\.\d+$');
 
 final installerSupportedProvider = FutureProvider.autoDispose<bool>(
   (_) => native.canInstall(),

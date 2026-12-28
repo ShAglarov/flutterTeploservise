@@ -179,6 +179,15 @@ void main() {
     expect(ids('APK'), ['download_android_app']);
     expect(ids('установить windows'), ['download_windows_app']);
     expect(ids('установка андроид'), ['download_android_app']);
+    expect(ids('MSIX'), isEmpty);
+    catalog[0] = settingsDownloadsCategory(
+      onWindows: () {},
+      onAndroid: () {},
+      onMsix: () {},
+      msixStatus: 'Версия 6.10.3 · .msix',
+    );
+    expect(ids('MSIX'), ['download_windows_msix']);
+    expect(ids('EXE'), ['download_windows_app']);
   });
 
   group('SettingsScreen iOS UX', () {
@@ -188,6 +197,7 @@ void main() {
       String? standaloneCategoryId,
       Future<InstallerDownloads> Function()? downloads,
       String webVersion = AppLegalConfig.appVersion,
+      String storeId = '',
       Future<bool> Function(Uri)? openWebUpdate,
     }) {
       return ProviderScope(
@@ -201,6 +211,7 @@ void main() {
           pendingCountsProvider.overrideWith((ref) => Stream.value(counts)),
           themeControllerProvider.overrideWith(_FixedThemeController.new),
           installerSupportedProvider.overrideWith((_) async => true),
+          windowsStoreIdProvider.overrideWithValue(storeId),
           webVersionProvider.overrideWith((_) async => webVersion),
           if (openWebUpdate != null)
             openWebUpdateProvider.overrideWithValue(openWebUpdate),
@@ -276,6 +287,40 @@ void main() {
     }
 
     if (kIsWeb) {
+      testWidgets('В загрузках есть отдельный MSIX с предупреждением о подписи', (tester) async {
+        await tester.pumpWidget(buildSettingsApp(
+          standaloneCategoryId: 'downloads',
+          downloads: () async => const InstallerDownloads(
+            windows: '6.10.5',
+            android: '6.9.4',
+            msix: '6.10.3',
+          ),
+        ));
+        await tester.pumpAndSettle();
+        final row = tester.widget<SettingsNavTile>(
+          find.widgetWithText(SettingsNavTile, 'Скачать для Windows (MSIX)'),
+        );
+        expect(row.subtitle, 'Версия 6.10.3 · .msix');
+        expect(row.onTap, isNotNull);
+        expect(find.text('Версия 6.10.5 · .exe'), findsOneWidget);
+        expect(find.textContaining('доверенная подпись'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('Настройки открывают Store даже при недоступности EXE', (tester) async {
+        await tester.pumpWidget(buildSettingsApp(
+          standaloneCategoryId: 'downloads',
+          storeId: '9TEST1234567',
+        ));
+        await tester.pumpAndSettle();
+        final row = tester.widget<SettingsNavTile>(
+          find.widgetWithText(SettingsNavTile, 'Скачать для Windows'),
+        );
+        expect(row.subtitle, 'Microsoft Store');
+        expect(row.onTap, isNotNull);
+        expect(find.textContaining('.exe'), findsNothing);
+      });
+
       testWidgets('Переход к обновлению сайта только после подтверждения', (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1;

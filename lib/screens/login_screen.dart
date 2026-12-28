@@ -983,6 +983,7 @@ class LoginInstallerButtons extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final downloads = ref.watch(installerDownloadsProvider);
+    final windows = downloads.windowsChoices(ref.watch(windowsStoreIdProvider));
     final style = OutlinedButton.styleFrom(
       foregroundColor: accent,
       minimumSize: const Size(0, 48),
@@ -992,11 +993,24 @@ class LoginInstallerButtons extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
     );
 
-    Widget button(InstallerDownload file, String platform, IconData icon) {
+    Widget button(
+      InstallerDownload file,
+      String platform,
+      IconData icon,
+      String extension,
+    ) {
       final uri = file.uri;
       return OutlinedButton.icon(
         key: ValueKey('login_download_${platform.toLowerCase()}_button'),
-        onPressed: uri == null ? null : () => onDownload(uri, platform),
+        onPressed: uri == null
+            ? null
+            : () {
+                if (extension == 'apk') {
+                  downloadAndroidApk(context, file, (url) => onDownload(url, platform));
+                } else {
+                  onDownload(uri, platform);
+                }
+              },
         style: style,
         icon: Icon(icon, size: 18),
         label: Column(
@@ -1008,7 +1022,7 @@ class LoginInstallerButtons extends ConsumerWidget {
               style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
             ),
             Text(
-              file.label,
+              windows.msix == null ? file.label : file.withExtension(extension),
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
             ),
@@ -1033,13 +1047,40 @@ class LoginInstallerButtons extends ConsumerWidget {
             SizedBox(
               width: width,
               child: button(
-                downloads.windows, 'Windows', Icons.desktop_windows_rounded,
+                windows.primary,
+                'Windows',
+                Icons.desktop_windows_rounded,
+                'exe',
               ),
             ),
             SizedBox(
               width: width,
-              child: button(downloads.android, 'Android', Icons.android_rounded),
+              child: button(downloads.android, 'Android', Icons.android_rounded, 'apk'),
             ),
+            if (windows.msix case final package?) ...[
+              TextButton.icon(
+                key: const ValueKey('login_download_msix_button'),
+                onPressed: () => onDownload(package.uri!, 'Windows MSIX'),
+                icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                label: Text(
+                  'Скачать MSIX · ${package.version}',
+                  textAlign: TextAlign.center,
+                ),
+                style: TextButton.styleFrom(foregroundColor: accent),
+              ),
+              if (windows.store case final store?)
+                TextButton.icon(
+                  onPressed: () => onDownload(store.uri!, 'Windows'),
+                  icon: const Icon(Icons.storefront_outlined, size: 18),
+                  label: Text(store.label),
+                  style: TextButton.styleFrom(foregroundColor: accent),
+                ),
+              Text(
+                windows.hint!,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: accent),
+              ),
+            ],
             if (downloads.hasError)
               TextButton.icon(
                 onPressed: () => ref.invalidate(installerDownloadsProvider),

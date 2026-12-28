@@ -135,8 +135,12 @@ SettingsCategory settingsDownloadsCategory({
   required VoidCallback? onWindows,
   required VoidCallback? onAndroid,
   String? summary,
-  String windowsStatus = 'Версия неизвестна',
+  String windowsStatus = 'Версия неизвестна · .exe',
   String androidStatus = 'Версия неизвестна',
+  String? msixStatus,
+  String? hint,
+  VoidCallback? onMsix,
+  VoidCallback? onStore,
   VoidCallback? onRetry,
 }) {
   const installation = ['скачать', 'установить', 'установка', 'установщик', 'приложение', 'релиз'];
@@ -144,7 +148,7 @@ SettingsCategory settingsDownloadsCategory({
     id: 'downloads',
     title: 'Скачать приложение',
     shortSummary: summary ?? 'Последние версии для ваших устройств',
-    introDescription: 'Выберите установочный файл для вашего устройства.',
+    introDescription: hint ?? 'Выберите платформу для установки приложения.',
     icon: Icons.download_rounded,
     color: Colors.blue,
     groupIndex: 2,
@@ -155,7 +159,7 @@ SettingsCategory settingsDownloadsCategory({
           SettingsEntry(
             id: 'download_windows_app',
             title: 'Скачать для Windows',
-            subtitle: '$windowsStatus · .exe',
+            subtitle: windowsStatus,
             icon: Icons.desktop_windows_rounded,
             iconColor: Colors.blue,
             keywords: const [...installation, 'windows', 'виндовс', 'exe', 'десктоп', 'компьютер'],
@@ -172,6 +176,26 @@ SettingsCategory settingsDownloadsCategory({
             showChevron: onAndroid != null,
             onTap: onAndroid,
           ),
+          if (msixStatus != null && onMsix != null)
+            SettingsEntry(
+              id: 'download_windows_msix',
+              title: 'Скачать для Windows (MSIX)',
+              subtitle: msixStatus,
+              icon: Icons.inventory_2_outlined,
+              iconColor: Colors.indigo,
+              keywords: const [...installation, 'windows', 'виндовс', 'msix', 'пакет'],
+              onTap: onMsix,
+            ),
+          if (onStore != null)
+            SettingsEntry(
+              id: 'download_windows_store',
+              title: 'Microsoft Store',
+              subtitle: 'Открыть в магазине Windows',
+              icon: Icons.storefront_outlined,
+              iconColor: Colors.blue,
+              keywords: const [...installation, 'windows', 'виндовс', 'store', 'магазин'],
+              onTap: onStore,
+            ),
           if (onRetry != null)
             SettingsEntry(
               id: 'check_installer_versions',

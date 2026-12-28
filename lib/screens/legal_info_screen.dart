@@ -559,6 +559,7 @@ class SupportInstallerDownloads extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final downloads = ref.watch(installerDownloadsProvider);
+    final windows = downloads.windowsChoices(ref.watch(windowsStoreIdProvider));
 
     IosNavTile tile(
       InstallerDownload file,
@@ -572,22 +573,50 @@ class SupportInstallerDownloads extends ConsumerWidget {
         icon: icon,
         iconColor: uri == null ? Colors.grey : color,
         title: 'Скачать для $platform',
-        subtitle: '${file.label} · .$extension',
+        subtitle: file.withExtension(extension),
         showChevron: uri != null,
-        onTap: uri == null ? null : () => onDownload(uri),
+        onTap: uri == null
+            ? null
+            : () {
+                if (extension == 'apk') {
+                  downloadAndroidApk(context, file, onDownload);
+                } else {
+                  onDownload(uri);
+                }
+              },
       );
     }
 
     return IosGroupedSection(
       header: 'Скачать приложение',
+      footer: windows.hint,
       dividerIndent: 52,
       children: [
         tile(
-          downloads.windows, 'Windows', 'exe', Icons.desktop_windows_rounded, Colors.blue,
+          windows.primary,
+          'Windows',
+          'exe',
+          Icons.desktop_windows_rounded,
+          Colors.blue,
         ),
         tile(
           downloads.android, 'Android', 'apk', Icons.android_rounded, Colors.green,
         ),
+        if (windows.msix case final package?)
+          tile(
+            package,
+            'Windows (MSIX)',
+            'msix',
+            Icons.inventory_2_outlined,
+            Colors.indigo,
+          ),
+        if (windows.store case final store?)
+          IosNavTile(
+            icon: Icons.storefront_outlined,
+            iconColor: Colors.blue,
+            title: store.label,
+            onTap: () => onDownload(store.uri!),
+          ),
         if (downloads.hasError)
           TextButton.icon(
             onPressed: () => ref.invalidate(installerDownloadsProvider),
