@@ -286,9 +286,13 @@ void main() {
     });
   }
 
-  for (final wasOffline in [false, true]) {
+  for (final (wasOffline, emptyFirstPage) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
     test(
-      'immediate logout/login publishes only the new owner and rights (wasOffline=$wasOffline)',
+      'immediate logout/login publishes only the new owner and rights (wasOffline=$wasOffline, emptyFirstPage=$emptyFirstPage)',
       () async {
         SharedPreferences.setMockInitialValues({});
         await TenantService.clear();
@@ -375,9 +379,23 @@ void main() {
           '/api/v1/boiler-houses/',
           (_) => const FakeReply(200, []),
         );
+        adapter.on(
+          'GET',
+          '/api/v1/heating-network/full',
+          (_) => const FakeReply(200, {'nodes': [], 'segments': []}),
+        );
+        var secondHouseRequests = 0;
+        var secondIncidentRequests = 0;
         for (final section in ['locations', 'incidents']) {
           adapter.on('GET', '/api/v1/$section/', (request) {
             expect(request.headers['Authorization'], 'Bearer ${_token(id)}');
+            if (id == 2 && section == 'locations') {
+              secondHouseRequests++;
+              if (emptyFirstPage && secondHouseRequests == 1) {
+                return const FakeReply(200, []);
+              }
+            }
+            if (id == 2 && section == 'incidents') secondIncidentRequests++;
             return FakeReply(200, [
               {
                 'id': id,
@@ -446,6 +464,8 @@ void main() {
         expect((await container.read(currentUserProvider.future)).id, 2);
         await container.read(permissionStateProvider.notifier).ensureLoaded();
         await checkData(2);
+        expect(secondHouseRequests, emptyFirstPage ? 2 : 1);
+        expect(secondIncidentRequests, 1);
         expect(container.read(permissionStateProvider).version, 2);
         expect(container.read(currentOrganizationProvider), 20);
         expect(

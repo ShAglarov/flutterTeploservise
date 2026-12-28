@@ -57,6 +57,42 @@ void _directoryTests() {
     await db.close();
   });
 
+  test('Неполный ответ сохраняет старые дома, подтверждённый пустой список очищает их', () async {
+    final service = LocationService(dio, repo);
+    await repo.upsertSavedLocations([SavedLocationResponse.fromJson(_house(42))]);
+    reply = (r) => r.path == '/locations/count' ? {'count': 2} : [_house(1)];
+    await expectLater(service.refreshMapLocations(), throwsA(isA<SnapshotSuperseded>()));
+    expect((await repo.watchAllLocations().first).single.id, 42);
+    expect(repo.hasInstalledSnapshot('saved_location'), isFalse);
+
+    reply = (r) => r.path == '/locations/count' ? {'count': 0} : [];
+    await service.refreshMapLocations();
+    expect(await repo.watchAllLocations().first, isEmpty);
+    expect(repo.hasInstalledSnapshot('saved_location'), isTrue);
+  });
+
+  test('Дом без координат появляется, когда его инцидент пришёл позже', () async {
+    await repo.saveMapDirectory(const LocationDirectory(6000, {}));
+    await repo.upsertSavedLocations([SavedLocationResponse.fromJson(_house(42))]);
+    final houses = <int>[];
+    final sub = repo.watchAllLocations(forMap: true).listen((rows) {
+      houses
+        ..clear()
+        ..addAll(rows.map((h) => h.id));
+    });
+    addTearDown(sub.cancel);
+    await pumpEventQueue();
+    expect(houses, isEmpty);
+    await db.into(db.affectedHouses).insert(
+      AffectedHousesCompanion.insert(incidentId: 1, savedLocationId: 42),
+    );
+    await pumpEventQueue();
+    expect(houses, [42]);
+    await db.delete(db.affectedHouses).go();
+    await pumpEventQueue();
+    expect(houses, isEmpty);
+  });
+
   test('92 715 домов с одной точкой импорта не материализуются на карте', () async {
     await db.customStatement('''
       WITH RECURSIVE seq(id) AS (

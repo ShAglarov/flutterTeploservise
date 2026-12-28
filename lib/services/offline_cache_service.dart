@@ -465,8 +465,10 @@ class OfflineCacheService {
   int _locationCancellation = 0;
 
   Future<_LocationManifest> _locationManifest({bool legacy = false}) async {
-    final response = await _dio.get(
+    final response = await readSnapshotPage(
+      _dio,
       '/locations/count',
+      timeout: housePageTimeout,
       queryParameters: {
         'off_balance': 'all',
         'with_revision': true,
@@ -767,8 +769,10 @@ class OfflineCacheService {
     try {
       while (true) {
         checkCurrent();
-        final response = await _dio.get(
+        final response = await readSnapshotPage(
+          _dio,
           delta ? '/locations/changes' : '/locations/',
+          timeout: delta ? housePageTimeout : null,
           queryParameters: delta
               ? {'since': since, 'until': manifest.revision, 'after_id': after, 'limit': _locationPageSize}
               : {...cursor.parameters, 'off_balance': 'all', 'compact': true},

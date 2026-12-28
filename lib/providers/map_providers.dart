@@ -263,6 +263,18 @@ class MapData extends _$MapData {
       netSegsSub.cancel();
     });
 
+    // Сеть и права новой учётной записи могут появиться после открытия карты.
+    // Догружаем пропущенные данные, не сбрасывая уже показанные инциденты.
+    if (identity.user != null) {
+      ref.listen(canFetchHousesProvider, (_, ready) async {
+        if (!ready) return;
+        await _fetching;
+        if (owner.mounted && !syncRepo.hasInstalledSnapshot('saved_location')) {
+          await _fetchInitialData(missingOnly: true);
+        }
+      });
+    }
+
     // При выходе ещё смонтированная карта может перестроиться на гостевой БД.
     // Защищённые запросы разрешены только после активации новой учётной записи.
     if (identity.user != null && !_isOfflineSafe()) {

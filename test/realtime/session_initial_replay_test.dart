@@ -9,10 +9,12 @@ import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/sync_service.dart';
@@ -22,6 +24,20 @@ class _Device extends DeviceIdService {
 
   @override
   Future<String> getDeviceId() async => 'test-device';
+}
+
+class _Permissions extends PermissionStateNotifier {
+  @override
+  PermissionSnapshot build() => const PermissionSnapshot(
+    isLoaded: true,
+    permissions: {'saved_location.read': true, 'incident.read': true},
+  );
+
+  void allowHouses(bool allowed) {
+    state = state.copyWith(
+      permissions: {...state.permissions, 'saved_location.read': allowed},
+    );
+  }
 }
 
 Map<String, dynamic> _record(int id, {int? version}) => {
@@ -36,6 +52,123 @@ Map<String, dynamic> _record(int id, {int? version}) => {
 };
 
 void main() {
+  test('Карта догружает только дома после восстановления доступа', () async {
+    final permissions = _Permissions();
+    final dio = Dio();
+    final container = _session(dio, permissions);
+    var houses = 0;
+    var incidents = 0;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          final data = switch (request.path) {
+            '/locations/count' => {'count': 1},
+            '/locations/' => [_record(++houses)],
+            '/incidents/' => [_record(++incidents)],
+            _ => fail('Unexpected GET ${request.path}'),
+          };
+          handler.resolve(Response(requestOptions: request, data: data));
+        },
+      ),
+    );
+    container.listen(mapDataProvider, (_, _) {});
+    final repo = container.read(syncRepositoryProvider);
+    await repo.openingMap;
+    await pumpEventQueue();
+    expect(container.read(mapDataProvider).locations.single.id, 1);
+    permissions.allowHouses(false);
+    await container
+        .read(dataSyncServiceProvider)
+        .applyCommittedScopes(
+          {'saved_location'},
+          recovery: true,
+          actionHead: 10,
+        );
+    await pumpEventQueue();
+    expect(container.read(mapDataProvider).locations, isEmpty);
+    expect(houses, 1);
+    expect(repo.hasInstalledSnapshot('saved_location'), isFalse);
+    permissions.allowHouses(true);
+    await pumpEventQueue();
+    expect(container.read(mapDataProvider).locations.single.id, 2);
+    expect(repo.hasInstalledSnapshot('saved_location'), isTrue);
+    expect(houses, 2);
+    expect(incidents, 1);
+  });
+
+  for (final blockedPath in [
+    '/locations/count',
+    '/locations/',
+    '/locations/changes',
+  ]) {
+    testWidgets('Повтор загрузки домов не ждёт зависший GET $blockedPath', (
+      t,
+    ) async {
+      final dio = Dio();
+      final scope = _session(dio, _Permissions());
+      final cached = blockedPath == '/locations/changes';
+      if (cached) {
+        scope.read(canReadOfflineProvider);
+        final cache = scope.read(offlineCacheServiceProvider);
+        expect(
+          await cache.recordSmallLocationSnapshot(
+            revision: 'old',
+            count: 0,
+            ids: 0,
+          ),
+          isTrue,
+        );
+      }
+      final release = Completer<void>();
+      var attempts = 0;
+      var incidents = 0;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) async {
+            final stale = request.path == blockedPath && ++attempts == 1;
+            if (stale) await release.future;
+            final data = switch (request.path) {
+              '/locations/count' => {
+                'count': 1,
+                if (cached) ...{
+                  'supports_delta': true,
+                  'revision': 'new',
+                  'ids': 2,
+                },
+              },
+              '/locations/changes' => {
+                'revision': 'new',
+                'items': [_record(2)],
+                'deleted_ids': [],
+                'next_after_id': 2,
+                'has_more': false,
+              },
+              '/locations/' => [_record(stale ? 1 : 2)],
+              '/incidents/' => [_record(++incidents)],
+              _ => fail('Unexpected GET ${request.path}'),
+            };
+            handler.resolve(Response(requestOptions: request, data: data));
+          },
+        ),
+      );
+      scope.listen(mapDataProvider, (_, _) {});
+      await t.pump(Duration.zero);
+      await t.pump(Duration.zero);
+      expect(attempts, 1);
+      await t.pump(const Duration(seconds: 12));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(Duration.zero);
+      expect(attempts, 2);
+      expect(scope.read(mapDataProvider).locations.single.id, 2);
+      release.complete();
+      await t.pump(const Duration(seconds: 30));
+      expect(attempts, 2);
+      expect(incidents, 1);
+      expect(scope.read(mapDataProvider).locations.single.id, 2);
+      expect(scope.read(mapDataProvider).error, isNull);
+    });
+  }
+
   test(
     'История новой организации не вытесняет первые снимки домов и инцидентов',
     () => _checkInitialLoad(committedScopes: false),
@@ -46,21 +179,16 @@ void main() {
   );
 }
 
-Future<void> _checkInitialLoad({required bool committedScopes}) async {
+ProviderContainer _session(Dio dio, _Permissions permissions) {
   SharedPreferences.setMockInitialValues({});
   final db = AppDatabase.forTesting(NativeDatabase.memory());
-  final dio = Dio();
   final container = ProviderContainer(
     overrides: [
       offlineIdentityProvider.overrideWithBuild(
         (_, _) => (org: 2, user: 7, suffix: '_b', folder: 'b'),
       ),
-      permissionStateProvider.overrideWithBuild(
-        (_, _) => const PermissionSnapshot(
-          isLoaded: true,
-          permissions: {'saved_location.read': true, 'incident.read': true},
-        ),
-      ),
+      permissionStateProvider.overrideWith(() => permissions),
+      canReadOfflineProvider.overrideWithValue(true),
       isOfflineProvider.overrideWithValue(false),
       databaseProvider.overrideWithValue(db),
       deviceIdServiceProvider.overrideWithValue(_Device()),
@@ -73,6 +201,12 @@ Future<void> _checkInitialLoad({required bool committedScopes}) async {
     await db.close();
   });
 
+  return container;
+}
+
+Future<void> _checkInitialLoad({required bool committedScopes}) async {
+  final dio = Dio();
+  final container = _session(dio, _Permissions());
   final started = Completer<void>();
   final pages = List.generate(3, (_) => Completer<void>());
   final snapshots = List.generate(3, (_) => Completer<void>());

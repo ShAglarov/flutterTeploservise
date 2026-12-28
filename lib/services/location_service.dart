@@ -205,7 +205,7 @@ class LocationService {
     query: query, houseKind: houseKind, cancelToken: cancelToken,
   )).directory;
 
-  Future<({LocationDirectory? directory, _HouseVersion? version})> _directoryState({
+  Future<({LocationDirectory? directory, int? expectedRows, _HouseVersion? version})> _directoryState({
     String? query,
     HouseBuildingKind? houseKind,
     bool requireServer = false,
@@ -214,18 +214,25 @@ class LocationService {
     CancelToken? cancelToken,
   }) async {
     final session = TenantService.sessionGeneration;
-    const none = (directory: null, version: null);
+    const none = (directory: null, expectedRows: null, version: null);
     try {
-      final response = await _dio.get('/locations/count', queryParameters: {
-        'off_balance': 'all',
-        if (totals) 'with_boiler_counts': true,
-        if (withVersion) ...{'with_revision': true, 'with_delta': true},
-        if (query != null && query.isNotEmpty) 'q': query,
-        'gis_house_kind': ?houseKind?.filterCode,
-      }, cancelToken: cancelToken, options: requireServer ? Options(
-        extra: const {offlineNoStoreExtraKey: true},
-        headers: const {'Cache-Control': 'no-store, no-cache'},
-      ) : null);
+      final response = await readSnapshotPage(
+        _dio,
+        '/locations/count',
+        timeout: requireServer ? housePageTimeout : null,
+        cancelToken: cancelToken,
+        queryParameters: {
+          'off_balance': 'all',
+          if (totals) 'with_boiler_counts': true,
+          if (withVersion) ...{'with_revision': true, 'with_delta': true},
+          if (query != null && query.isNotEmpty) 'q': query,
+          'gis_house_kind': ?houseKind?.filterCode,
+        },
+        options: requireServer ? Options(
+          extra: const {offlineNoStoreExtraKey: true},
+          headers: const {'Cache-Control': 'no-store, no-cache'},
+        ) : null,
+      );
       if (session != TenantService.sessionGeneration) {
         throw StateError('Session changed during location count');
       }
@@ -233,12 +240,14 @@ class LocationService {
         throw StateError('Offline counts are not an authoritative snapshot');
       }
       final data = response.data;
+      if (data is int) return (directory: null, expectedRows: parseApiCount(data), version: null);
       if (data is! Map) return none;
       // The threshold applies to the whole directory, never to the number
       // of matches. A search can return a single house or no houses at all.
       if (totals && data['supports_map_only'] == true &&
           (query != null || houseKind != null || parseApiCount(data) > LocationDirectory.pageThreshold)) {
-        return (directory: LocationDirectory.fromApi(data), version: null);
+        // map_only returns only geocoded houses, not the entire directory.
+        return (directory: LocationDirectory.fromApi(data), expectedRows: null, version: null);
       }
       if (withVersion && data['supports_delta'] == true) {
         final count = parseApiCount(data);
@@ -248,13 +257,15 @@ class LocationService {
             ids is! int || ids < 0) {
           throw const SnapshotSuperseded('saved_location');
         }
-        return (directory: null, version: (count: count, ids: ids, revision: revision));
+        return (directory: null, expectedRows: count, version: (count: count, ids: ids, revision: revision));
       }
-      return none;
+      return (directory: null, expectedRows: data.containsKey('count') ? parseApiCount(data) : null, version: null);
     } on DioException catch (error) {
       final status = error.response?.statusCode;
       if (status == 409 && withVersion) throw const SnapshotSuperseded('saved_location');
-      if (status == 422 && withVersion && totals) return _directoryState(requireServer: requireServer);
+      if (status == 422 && withVersion && totals) {
+        return _directoryState(requireServer: requireServer, cancelToken: cancelToken);
+      }
       if (status == 404 || status == 422) return none;
       rethrow;
     }
@@ -285,13 +296,14 @@ class LocationService {
           return (directory: null, rows: null, version: null, cache: null);
         }
         checkCurrent();
-        final (directory: directory, version: version) =
+        final (:directory, :expectedRows, :version) =
             await _directoryState(requireServer: true, withVersion: cache != null);
         checkCurrent();
         final rows = await readServerSnapshot(
           _dio,
           '/locations/',
           checkCurrent: checkCurrent,
+          pageTimeout: housePageTimeout,
           decode: SavedLocationResponse.fromJson,
           query: {
             'off_balance': 'all', 'compact': true,
@@ -299,11 +311,14 @@ class LocationService {
             if (directory == null && forceRefresh) 'force_refresh': true,
           },
         );
-        // The small map is a complete directory. Check both ends of the
-        // download before persisting a cursor, including for an empty list.
+        // A fresh login may not have a cached profile or a delta cursor
+        // yet. Never reconcile a partial response as a complete directory.
+        if (expectedRows != null && rows.length != expectedRows) {
+          throw const SnapshotSuperseded('saved_location');
+        }
         if (version != null) {
           checkCurrent();
-          if (rows.length != version.count || rows.fold<int>(0, (n, h) => n + h.id) != version.ids ||
+          if (rows.fold<int>(0, (n, h) => n + h.id) != version.ids ||
               (await _directoryState(requireServer: true, withVersion: true, totals: false)).version != version) {
             throw const SnapshotSuperseded('saved_location');
           }

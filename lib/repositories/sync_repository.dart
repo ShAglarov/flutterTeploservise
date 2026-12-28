@@ -158,7 +158,8 @@ class SyncRepository {
   /// Полная коллекция уже установлена в этой сессии, включая пустой список.
   bool hasInstalledSnapshot(String scope) => !_retired && _installedSnapshots.contains(scope);
 
-  void _forgetSnapshot(String scope) {
+  /// Cleared data must be fetched again, unlike an installed empty response.
+  void forgetSnapshot(String scope) {
     _installedSnapshots.remove(scope);
     invalidateSnapshot(scope);
   }
@@ -1995,7 +1996,7 @@ class SyncRepository {
   /// непривязанные к котельным, их бывают тысячи, и список приходит с
   /// сервера заново при первом же запросе.
   Future<void> clearSavedLocations() async {
-    _forgetSnapshot('saved_location');
+    forgetSnapshot('saved_location');
     await _db.transaction(() async {
       await (_db.delete(_db.affectedHouses)).go();
       await (_db.delete(_db.housePhotos)).go();
@@ -2007,8 +2008,8 @@ class SyncRepository {
 
   /// Полная очистка кэша домов и котельных для принудительной пересинхронизации
   Future<void> clearAllCachedData() async {
-    _forgetSnapshot('saved_location');
-    _forgetSnapshot('boiler_house');
+    forgetSnapshot('saved_location');
+    forgetSnapshot('boiler_house');
     await _db.transaction(() async {
       await saveMapDirectory(null);
       await _db.delete(_db.savedLocations).go();
@@ -2024,7 +2025,7 @@ class SyncRepository {
     final normalized = scopes.map((s) => s.toLowerCase()).toSet();
     final isFull = normalized.isEmpty || normalized.contains('all');
     for (final scope in const ['saved_location', 'boiler_house', 'incident']) {
-      if (isFull || normalized.contains(scope)) _forgetSnapshot(scope);
+      if (isFull || normalized.contains(scope)) forgetSnapshot(scope);
     }
 
     await _db.transaction(() async {
@@ -2409,10 +2410,12 @@ class SyncRepository {
       leftOuterJoin(_db.housePhotos, _db.housePhotos.houseId.equalsExp(_db.savedLocations.backendId)),
     ]);
     if (forMap) {
-      query.where(const CustomExpression<bool>(
+      query.where(CustomExpression<bool>(
         "(NOT $_largeCache AND NOT EXISTS (SELECT 1 FROM sync_metadata WHERE sync_key = '$_directoryKey')) "
         "OR ($_hasCoordinates) OR saved_locations.backend_id IN "
         "(SELECT saved_location_id FROM affected_houses)",
+        // The incident list can arrive after the houses on a new login.
+        watchedTables: [_db.affectedHouses],
       ));
     }
 

@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/widgets/paged_house_list.dart';
 
 class _LocationPages extends Fake implements LocationService {
@@ -44,6 +46,53 @@ class _LocationPages extends Fake implements LocationService {
 }
 
 void main() {
+  testWidgets('Пустая локальная страница заменяется при появлении сети', (
+    t,
+  ) async {
+    final service = _LocationPages()..blockNext = true;
+    var offline = true;
+    final container = ProviderContainer(
+      overrides: [
+        locationServiceProvider.overrideWithValue(service),
+        isOfflineProvider.overrideWith((_) => offline),
+        permissionStateProvider.overrideWithBuild(
+          (_, _) => const PermissionSnapshot(
+            isLoaded: true,
+            permissions: {'saved_location.read': true},
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                PagedHouseList(
+                  boilerHouseId: null,
+                  query: '',
+                  itemBuilder: (_, house) => ListTile(title: Text(house.name)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pump(Duration.zero);
+    service.blocked.single.$2.complete([]);
+    await t.pumpAndSettle();
+    expect(find.text('Дома не найдены'), findsOneWidget);
+    offline = false;
+    container.invalidate(isOfflineProvider);
+    await t.pumpAndSettle();
+    expect(find.text('Дом 1'), findsOneWidget);
+    expect(service.calls, hasLength(2));
+  });
+
   for (final scenario in ['новый адрес', 'ручной повтор', 'тайм-аут']) {
     testWidgets('Зависшая выдача домов — $scenario', (t) async {
       final service = _LocationPages()..blockNext = true;

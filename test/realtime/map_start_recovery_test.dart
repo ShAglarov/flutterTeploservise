@@ -95,14 +95,14 @@ class _Services extends Fake
   }
 }
 
-ProviderContainer _start(_Repository repo, {bool offline = false}) {
+ProviderContainer _start(_Repository repo, {bool Function()? offline}) {
   final services = _Services(repo);
   final scope = ProviderContainer(
     overrides: [
       offlineIdentityProvider.overrideWithBuild(
         (_, _) => (org: 16, user: 7, suffix: '_u7', folder: '16_7'),
       ),
-      isOfflineProvider.overrideWithValue(offline),
+      isOfflineProvider.overrideWith((_) => offline?.call() ?? false),
       permissionStateProvider.overrideWithBuild(
         (_, _) => const PermissionSnapshot(
           isLoaded: true,
@@ -272,10 +272,30 @@ void main() {
     t,
   ) async {
     final repo = _Repository();
-    final scope = _start(repo, offline: true);
+    final scope = _start(repo, offline: () => true);
     await t.pump(const Duration(seconds: 8));
     expect(scope.read(mapDataProvider).isLoading, isFalse);
     expect(scope.read(mapDataProvider).error, contains('устройстве'));
     expect(repo.calls, isEmpty);
   });
+
+  testWidgets(
+    'Сеть появилась после входа — пропущенная загрузка запускается один раз',
+    (t) async {
+      final repo = _Repository();
+      var offline = true;
+      final scope = _start(repo, offline: () => offline);
+      await t.pump();
+      expect(repo.calls, isEmpty);
+      for (final next in [false, true, false]) {
+        offline = next;
+        scope.invalidate(isOfflineProvider);
+        await t.pump(Duration.zero);
+      }
+      await t.pump(const Duration(seconds: 8));
+      expect(scope.read(mapDataProvider).error, isNull);
+      expect(repo.calls['saved_location'], 1);
+      expect(repo.calls['incident'], 1);
+    },
+  );
 }

@@ -1483,6 +1483,7 @@ class DataSyncService {
   static bool _unavailable(DioException error) => const {403, 404, 410}.contains(error.response?.statusCode);
 
   Future<void> _dropMapScope(String type) async {
+    _syncRepo.forgetSnapshot(type);
     switch (type) {
       case 'incident':
         await _syncRepo.reconcileIncidents(const []);

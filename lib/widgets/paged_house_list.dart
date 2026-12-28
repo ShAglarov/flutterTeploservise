@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../management_registry/map_registry.dart';
 import '../models/location_models.dart';
+import '../providers/house_directory_providers.dart';
 import '../services/location_service.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'map_house_rows.dart';
@@ -157,6 +158,9 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   @override
   Widget build(BuildContext context) {
     ref.listen(locationServiceProvider, (_, _) => setState(_reset));
+    ref.listen(canFetchHousesProvider, (_, ready) {
+      if (ready && _houses.isEmpty) setState(_reset);
+    });
     // Keep every raw row for skip, afterId and repeated-page checks.
     final visible = MapHouseRows(_houses, widget.registry);
     return SliverList.builder(

@@ -1,8 +1,37 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 
 import '../models/location_models.dart';
 import 'offline_cache_interceptor.dart';
 import 'tenant_service.dart';
+
+const housePageTimeout = Duration(seconds: 12);
+
+/// Bound each network read separately. A slow page must release the shared
+/// load for the next attempt, even if the HTTP adapter is still waiting.
+Future<Response<dynamic>> readSnapshotPage(
+  Dio dio,
+  String path, {
+  required Map<String, dynamic> queryParameters,
+  required Options? options,
+  CancelToken? cancelToken,
+  Duration? timeout,
+}) {
+  final token = cancelToken ?? (timeout == null ? null : CancelToken());
+  final request = dio.get(
+    path,
+    queryParameters: queryParameters,
+    options: options,
+    cancelToken: token,
+  );
+  if (timeout == null) return request;
+  return request.timeout(timeout, onTimeout: () {
+    // The caller's token can be shared by unrelated offline downloads.
+    if (cancelToken == null) token?.cancel('Snapshot page timed out');
+    throw TimeoutException(path, timeout);
+  });
+}
 
 /// after_id has priority on current servers. Older servers ignore it and
 /// honour skip, so fallback does not require a duplicate first-page request.
@@ -49,6 +78,7 @@ Future<List<T>> readServerSnapshot<T>(
   String path, {
   required void Function() checkCurrent,
   required T Function(Map<String, dynamic>) decode,
+  Duration? pageTimeout,
   Map<String, dynamic> query = const {},
   int limit = 500,
 }) async {
@@ -56,8 +86,10 @@ Future<List<T>> readServerSnapshot<T>(
   final cursor = SnapshotCursor(limit: limit);
   final result = <T>[];
   while (true) {
-    final response = await dio.get(
+    final response = await readSnapshotPage(
+      dio,
       path,
+      timeout: pageTimeout,
       queryParameters: {...query, ...cursor.parameters},
       // A local page cannot authorize reconciliation (including deletes).
       // Use the normal network deadline, not the short interactive fallback.

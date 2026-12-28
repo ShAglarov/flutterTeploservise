@@ -1,9 +1,20 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../services/location_service.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import 'connectivity_provider.dart';
+
+/// Retry a missed read when both the new account's rights and the network
+/// are ready. The initial local display does not have to wait for either.
+final canFetchHousesProvider = Provider.autoDispose<bool>((ref) {
+  final permissions = ref.watch(permissionStateProvider);
+  return permissions.isLoaded &&
+      permissions.hasPermission(PermissionKey.savedLocationRead) &&
+      !ref.watch(isOfflineProvider);
+});
 
 /// The total per boiler can stay unchanged when a house is reclassified.
 /// Recheck both the type choices and the active search counts in that case.

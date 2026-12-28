@@ -40,7 +40,7 @@ final class MapDataProvider extends $NotifierProvider<MapData, MapDataState> {
   }
 }
 
-String _$mapDataHash() => r'101fc081da627d6208f7df55b51932e09e0a1723';
+String _$mapDataHash() => r'9c4a337fe76aa13c9ea77ce0064ca01eaf7bd1af';
 
 abstract class _$MapData extends $Notifier<MapDataState> {
   MapDataState build();
