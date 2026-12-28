@@ -288,6 +288,65 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  for (final detail in [false, true]) {
+    testWidgets(
+      'Новое сообщение видно сразу без прокрутки после отправки, карточка = $detail',
+      (tester) async {
+        final rows = List.generate(40, (i) => _message(i + 1));
+        await open(tester, const Size(420, 912), rows, detail: detail);
+        final send = find.byKey(
+          Key(detail ? 'chat_card_send_btn' : 'chat_send_btn'),
+        );
+        final input = detail
+            ? find.descendant(
+                of: find.byType(IncidentChatCard),
+                matching: find.byType(TextField),
+              )
+            : find.byKey(const Key('chat_message_input'));
+        await tester.ensureVisible(send);
+        await tester.enterText(input, 'Отправка 1');
+        tester.view.viewInsets = const FakeViewPadding(bottom: 345);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(send);
+        await tester.pumpAndSettle();
+        final scroll = history(tester);
+        final composer = tester.getRect(input);
+        for (var n = 1; n <= 3; n++) {
+          final caption = 'Отправка $n';
+          if (n > 1) {
+            await tester.enterText(input, caption);
+            await tester.pump();
+          }
+          await tester.tap(send);
+          expect(chat.sent, hasLength(n));
+          final pending = _message(-n, text: caption, status: 'pending');
+          chat.stream.add([...rows, pending]);
+          await tester.pump();
+          await tester.pump();
+          expect(scroll.extentAfter, lessThan(1));
+          expect(scroll.isScrollingNotifier.value, isFalse);
+          final bubble = tester.getRect(find.text(caption));
+          final previous = tester.getRect(find.text(rows.last.text));
+          rows.add(_message(40 + n, text: caption));
+          for (var frame = 0; frame < 20; frame++) {
+            if (frame == n * 3) chat.stream.add([...rows]);
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(tester.getRect(find.text(caption)), bubble);
+            expect(
+              tester.getRect(find.text(rows[rows.length - 2].text)),
+              previous,
+            );
+            expect(tester.getRect(input), composer);
+            expect(scroll.extentAfter, lessThan(1));
+            expect(tester.testTextInput.isVisible, isTrue);
+          }
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets('Ошибка не стирает ни исходный, ни новый текст', (tester) async {
     await open(tester, const Size(420, 912), [_message(1)]);
     final input = find.byKey(const Key('chat_message_input'));

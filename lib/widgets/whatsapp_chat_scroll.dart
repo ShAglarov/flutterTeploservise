@@ -1,35 +1,5 @@
 import 'package:flutter/widgets.dart';
 
-/// Сохраняет конец переписки в кадре при изменении высоты клавиатуры или
-/// поля ввода. Прокрутка вверх для чтения истории остаётся под контролем человека.
-class WhatsappChatScrollPhysics extends ScrollPhysics {
-  const WhatsappChatScrollPhysics({super.parent});
-
-  @override
-  WhatsappChatScrollPhysics applyTo(ScrollPhysics? ancestor) =>
-      WhatsappChatScrollPhysics(parent: buildParent(ancestor));
-
-  @override
-  double adjustPositionForNewDimensions({
-    required ScrollMetrics oldPosition,
-    required ScrollMetrics newPosition,
-    required bool isScrolling,
-    required double velocity,
-  }) {
-    if (!isScrolling &&
-        !oldPosition.outOfRange &&
-        oldPosition.extentAfter < 1) {
-      return newPosition.maxScrollExtent;
-    }
-    return super.adjustPositionForNewDimensions(
-      oldPosition: oldPosition,
-      newPosition: newPosition,
-      isScrolling: isScrolling,
-      velocity: velocity,
-    );
-  }
-}
-
 class WhatsappChatScrollController extends ScrollController {
   void showLatestMessage() {
     WidgetsBinding.instance.addPostFrameCallback((_) {

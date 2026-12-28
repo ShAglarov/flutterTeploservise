@@ -13,6 +13,7 @@ import '../utils/pulse_ai.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 import 'whatsapp_audio.dart';
+import 'chat_scroll_physics.dart';
 import 'whatsapp_chat_scroll.dart';
 import '../widgets/house_selection_dialog.dart';
 
@@ -1249,7 +1250,7 @@ class _WhatsappGroupActivitySheetState
                             )
                           : ListView(
                               controller: _scrollCtrl,
-                              physics: const WhatsappChatScrollPhysics(),
+                              physics: const ChatScrollPhysics(),
                               padding: const EdgeInsets.fromLTRB(
                                 14,
                                 12,

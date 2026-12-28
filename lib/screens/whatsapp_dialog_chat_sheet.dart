@@ -14,6 +14,7 @@ import '../services/realtime_transport.dart';
 import '../utils/network_errors.dart';
 import '../widgets/incident_ai_reply.dart';
 import '../widgets/whatsapp_audio.dart';
+import '../widgets/chat_scroll_physics.dart';
 import '../widgets/whatsapp_chat_scroll.dart';
 import 'resident_dossier_screen.dart';
 
@@ -1063,7 +1064,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                   Flexible(
                     child: CustomScrollView(
                       controller: _scrollCtrl,
-                      physics: const WhatsappChatScrollPhysics(),
+                      physics: const ChatScrollPhysics(),
                       slivers: [
                         if (scrollExtras && hasExtras)
                           SliverToBoxAdapter(

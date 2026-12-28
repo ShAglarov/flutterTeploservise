@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart' show InterceptorsWrapper;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -97,6 +100,46 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'При добавлении сообщения отметка у соседней реплики не исчезает до ответа сервера',
+    (tester) async {
+      final rows = [_comment(3)];
+      reply = const FakeReply(200, {
+        'items': [
+          {'comment_id': 3, 'sent': 1},
+        ],
+      });
+      await open(tester, rows);
+      expect(find.text('0:0,1,0'), findsOneWidget);
+      final previous = tester.element(find.byType(Consumer).last);
+      final client = ProviderScope.containerOf(
+        previous,
+        listen: false,
+      ).read(dioProvider);
+      final allowed = Completer<void>();
+      client.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) async {
+            await allowed.future;
+            handler.next(options);
+          },
+        ),
+      );
+      reply = const FakeReply(200, {
+        'items': [
+          {'comment_id': 3, 'read': 1},
+        ],
+      });
+      rows.add(_comment(4));
+      previous.markNeedsBuild();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.text('0:0,1,0'), findsOneWidget);
+      allowed.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('0:0,0,1'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'Один запрос на видимые реплики, без локальных сообщений и без офлайн-кэша',

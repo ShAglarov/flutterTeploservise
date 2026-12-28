@@ -19,6 +19,7 @@ import '../utils/chat_resilience.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/offline_write.dart';
 import '../widgets/chat_report_dialog.dart';
+import '../widgets/chat_scroll_physics.dart';
 import '../widgets/incident_ai_reply.dart';
 import '../widgets/incident_detail/chat_attachment.dart';
 import '../widgets/incident_detail/chat_attachment_picker.dart';
@@ -2354,7 +2355,7 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
     final added = widget.itemCount - oldWidget.itemCount;
     if (added > 0) {
       if (_nearEnd) {
-        _toEnd();
+        _toEnd(animated: false);
       } else {
         _pending += added;
       }
@@ -2368,7 +2369,13 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
     final request = ++_scrollRequest;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || !_scroll.hasClients || request != _scrollRequest) return;
-      final target = _scroll.position.maxScrollExtent;
+      // Обычно ChatScrollPhysics уже выставил нижнюю границу при раскладке.
+      // Доводка нужна только при неточной оценке высоты ленивого списка.
+      final position = _scroll.position;
+      if (!animated && (position.extentAfter < 1 || position.isScrollingNotifier.value)) {
+        return;
+      }
+      final target = position.maxScrollExtent;
       if (animated) {
         await _scroll.animateTo(
           target,
@@ -2419,6 +2426,7 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
               },
               child: ListView.builder(
                 controller: _scroll,
+                physics: const ChatScrollPhysics(),
                 shrinkWrap: widget.shrinkWrap,
                 padding: widget.padding,
                 itemCount: totalCount,

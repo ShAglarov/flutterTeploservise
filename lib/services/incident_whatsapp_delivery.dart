@@ -88,6 +88,12 @@ class WhatsappDeliverySummary {
 typedef _Page = ({IncidentWhatsappScope scope, String ids});
 typedef _Summaries = Map<int, WhatsappDeliverySummary>;
 
+// При подтверждении нового сообщения меняется список ID запроса. Пока
+// новая страница загружается, не убираем отметки у соседних реплик.
+// Данные живут только в открытом чате текущей организации и сессии.
+final _lastDeliveries = Provider.autoDispose
+    .family<_Summaries, IncidentWhatsappScope>((ref, scope) => {});
+
 /// Короткий опрос только для видимой части истории. Не трогаем Drift,
 /// счётчик непрочитанных в Pulse и очередь повторной отправки комментариев.
 final _deliveryPage = StreamProvider.autoDispose.family<_Summaries, _Page>((
@@ -95,6 +101,7 @@ final _deliveryPage = StreamProvider.autoDispose.family<_Summaries, _Page>((
   page,
 ) {
   final dio = ref.watch(dioProvider);
+  final previous = ref.watch(_lastDeliveries(page.scope));
   final stream = StreamController<_Summaries>();
   final token = CancelToken();
   final ids = page.ids.split(',').map(int.parse).toSet();
@@ -137,6 +144,8 @@ final _deliveryPage = StreamProvider.autoDispose.family<_Summaries, _Page>((
         final value = WhatsappDeliverySummary.fromJson(item);
         if (value.total > 0) next[id] = value;
       }
+      previous.removeWhere((id, _) => ids.contains(id));
+      previous.addAll(next);
       stream.add(next);
       final pending = next.values.any((s) => s.queued + s.sending > 0);
       finished = !pending && !next.values.any((s) => s.sent + s.delivered > 0);
@@ -156,10 +165,13 @@ final _deliveryPage = StreamProvider.autoDispose.family<_Summaries, _Page>((
         422,
       }.contains(error.response?.statusCode)) {
         finished = true;
+        previous.removeWhere((id, _) => ids.contains(id));
         stream.add(const {});
       }
     } on FormatException {
       finished = true;
+      previous.removeWhere((id, _) => ids.contains(id));
+      stream.add(const {});
     } finally {
       loading = false;
       if (getActive()) timer = Timer(delay, refresh);
@@ -218,10 +230,12 @@ WhatsappDeliverySummary? watchWhatsappDelivery(
       .where(eligible)
       .map((c) => c.id)
       .join(',');
+  final previous = ref.watch(_lastDeliveries(scope));
   return ref.watch(
-    _deliveryPage((
-      scope: scope,
-      ids: ids,
-    )).select((result) => result.value?[comment.id]),
+    _deliveryPage((scope: scope, ids: ids)).select(
+      (result) => result.hasValue
+          ? result.requireValue[comment.id]
+          : previous[comment.id],
+    ),
   );
 }
