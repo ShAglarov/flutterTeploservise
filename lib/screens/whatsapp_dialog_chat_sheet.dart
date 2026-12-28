@@ -546,8 +546,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                     Expanded(
                       child: Text(
                         d.botPaused
-                            ? 'Диалог закрыт вручную (бот на паузе).'
-                            : 'Диалог закрыт после уведомления. Если жилец задаст вопрос — бот автоматически ответит и поднимет чат вверх.',
+                            ? 'Диалог закрыт. Бот на паузе.'
+                            : 'Диалог закрыт. Новое сообщение жильца вернёт его в активные диалоги.',
                         style: TextStyle(
                           fontSize: 12,
                           color: cs.onSurface.withAlpha(isDark ? 210 : 185),

@@ -1513,6 +1513,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('wa_bot_toggle_card')), findsOneWidget);
+      expect(find.byKey(const Key('wa_director_settings')), findsOneWidget);
+      expect(adapter.requests.where((r) => r.path.endsWith('/bot/director')), isEmpty);
+      expect(find.textContaining('Ручной ответ не отключает бота.'), findsOneWidget);
+      expect(find.textContaining('«Пауза бота». Жилец может написать «СТОП»'), findsOneWidget);
       expect(find.byKey(const Key('wa_pulse_dm_switch')), findsNothing);
       expect(find.byKey(const Key('wa_dialog_501')), findsOneWidget);
       expect(find.byKey(const Key('wa_quick_apply_owner_501')), findsOneWidget);
@@ -1545,6 +1549,7 @@ void main() {
       await tester.tap(find.byKey(const Key('wa_apply_owner_phone_btn')));
       await tester.pumpAndSettle();
       expect(ownerApplied, isTrue);
+      expect(find.text('Диалог закрыт. Бот на паузе.'), findsOneWidget);
     },
   );
 
@@ -1610,7 +1615,8 @@ void main() {
       expect(find.textContaining('Маскировка может пропустить'), findsOneWidget);
       expect(find.textContaining('суммы, номера счетов или личные данные'), findsOneWidget);
       expect(find.textContaining('без проверки оператором'), findsOneWidget);
-      expect(find.textContaining('При сбое ответит встроенный бот'), findsOneWidget);
+      expect(find.textContaining('Сложный вопрос попадёт в очередь на проверку'), findsOneWidget);
+      expect(find.textContaining('Бот продолжит отвечать на новые сообщения в этом чате'), findsOneWidget);
       await tester.tap(find.text('Отмена'));
       await tester.pumpAndSettle();
       expect(writes, isEmpty);

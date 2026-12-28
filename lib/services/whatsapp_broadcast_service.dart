@@ -557,6 +557,49 @@ class WhatsappBroadcastService {
 
   // ── Встроенный WhatsApp-бот и вкладка «Диалоги» ──
 
+  // Внутренний номер доступен только в открытом администратором диалоге.
+  Options _directorOptions() => Options(
+    headers: const {'Cache-Control': 'no-store'},
+    extra: const {
+      httpOnlyExtraKey: true,
+      offlineBypassExtraKey: true,
+      offlineNoStoreExtraKey: true,
+      offlineSkipFallbackExtraKey: true,
+      retrySkipExtraKey: true,
+    },
+  );
+
+  String? _directorPhone(Object? data) {
+    if (data case {'phone': final String? phone}) {
+      if (phone == null || RegExp(r'^\+79[0-9]{9}$').hasMatch(phone)) {
+        return phone;
+      }
+    }
+    throw const FormatException('Не удалось проверить номер директора.');
+  }
+
+  Future<String?> getDirectorPhone() async {
+    final response = await _dio.get(
+      '/whatsapp/bot/director',
+      options: _directorOptions(),
+    );
+    return _directorPhone(response.data);
+  }
+
+  Future<void> updateDirectorPhone({
+    required String? phone,
+    required String? expectedPhone,
+  }) async {
+    final response = await _dio.patch(
+      '/whatsapp/bot/director',
+      data: {'phone': phone, 'expected_phone': expectedPhone},
+      options: _directorOptions(),
+    );
+    if (_directorPhone(response.data) != phone) {
+      throw const FormatException('Сервер не подтвердил изменение номера.');
+    }
+  }
+
   Future<WhatsappBotSummary> getBotSettings({
     bool residentsOnly = false,
   }) async {

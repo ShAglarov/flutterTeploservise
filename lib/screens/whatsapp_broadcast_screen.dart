@@ -26,6 +26,7 @@ import '../utils/pulse_ai.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/whatsapp_director_settings.dart';
 import '../widgets/whatsapp_groups_widgets.dart';
 import '../widgets/whatsapp_subscription_link.dart';
 import 'whatsapp_dialog_chat_sheet.dart';
@@ -167,6 +168,7 @@ class _WhatsappBroadcastScreenState
   final _sessionGeneration = TenantService.sessionGeneration;
   final _gisPolicy = ValueNotifier<_GisPolicy>((enabled: false, version: null));
   PulseReviewSummary? _pulseReviewSummary;
+  bool _pulseReviewQueueOpen = false;
   int _versionPulseSummary = 0;
 
   // GET настроек и список диалогов могут прийти уже после успешного PATCH.
@@ -326,7 +328,9 @@ class _WhatsappBroadcastScreenState
   }
 
   Future<void> _loadPulseReviewSummarySilent() async {
-    if (!mounted ||
+    // The queue refreshes its own counters. Read the badge once on return,
+    // not once per review event while processing a batch.
+    if (!mounted || _pulseReviewQueueOpen ||
         _sessionGeneration != TenantService.sessionGeneration ||
         ref.read(isOfflineProvider)) {
       return;
@@ -354,6 +358,8 @@ class _WhatsappBroadcastScreenState
   }
 
   Future<void> _openPulseReviewQueue() async {
+    if (_pulseReviewQueueOpen) return;
+    _pulseReviewQueueOpen = true;
     int? openConversationId;
     int? openGroupChatId;
     await Navigator.of(context).push<void>(
@@ -369,7 +375,7 @@ class _WhatsappBroadcastScreenState
           },
         ),
       ),
-    );
+    ).whenComplete(() => _pulseReviewQueueOpen = false);
     if (!mounted || _sessionGeneration != TenantService.sessionGeneration) {
       return;
     }
@@ -584,7 +590,8 @@ class _WhatsappBroadcastScreenState
             'Маскировка может пропустить личные данные в тексте.\n\n'
             'ИИ не должен раскрывать в ответе суммы, номера счетов или личные данные. '
             'Ответ уйдёт автоматически без проверки оператором. ИИ может ошибаться. '
-            'При сбое ответит встроенный бот. Ручные черновики работают отдельно.\n\n'
+            'Сложный вопрос попадёт в очередь на проверку. Бот продолжит отвечать на новые сообщения в этом чате. '
+            'Ручные черновики работают отдельно.\n\n'
             'Нужно разрешение на передачу переписки во внешний сервис и автоматическую отправку ответов.',
           ),
           actions: [
@@ -1074,28 +1081,282 @@ class _WhatsappBroadcastScreenState
   Future<void> _disconnectWhatsapp() async {
     final choice = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Отключить WhatsApp?'),
-        content: const Text(
-          'Можно временно остановить сессию (авторизация сохранится) или полностью выйти с удалением привязки.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Отмена'),
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final cs = theme.colorScheme;
+        final isDark = theme.brightness == Brightness.dark;
+        final screenW = MediaQuery.sizeOf(ctx).width;
+        final isCompact = screenW < 460;
+        final textScale =
+            (MediaQuery.textScalerOf(ctx).scale(14) / 14).clamp(1.0, 2.0);
+
+        final cancelFg =
+            isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+        final cancelBorder =
+            cs.outline.withAlpha(isDark ? 145 : 130);
+        final pauseBtnBg =
+            isDark ? const Color(0xFF1A64CC) : const Color(0xFF005FCC);
+        final pauseCardBg =
+            isDark ? const Color(0xFF162338) : const Color(0xFFEFF6FF);
+        final pauseCardBorder = isDark
+            ? const Color(0xFF60A5FA).withAlpha(90)
+            : const Color(0xFFBFDBFE);
+        final pauseTitleColor =
+            isDark ? const Color(0xFF93C5FD) : const Color(0xFF0B3D91);
+        final logoutFg =
+            isDark ? const Color(0xFFFF8A80) : const Color(0xFFB71C1C);
+        final logoutBg =
+            isDark ? const Color(0xFF361D22) : const Color(0xFFFEF2F2);
+        final logoutBorder = isDark
+            ? const Color(0xFFFF8A80).withAlpha(135)
+            : const Color(0xFFF87171);
+        final bodyTextColor =
+            isDark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+
+        final titleStyle =
+            (theme.textTheme.titleLarge ?? const TextStyle()).copyWith(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          height: 1.25,
+          color: cs.onSurface,
+        );
+        final optionLeadStyle =
+            (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w700,
+          height: 1.35,
+        );
+        final optionBodyStyle =
+            (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w400,
+          height: 1.35,
+          color: bodyTextColor,
+        );
+        final btnTextStyle =
+            (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          height: 1.2,
+        );
+        const btnPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 11);
+        final btnShape = RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        );
+
+        final cancelBtn = OutlinedButton(
+          onPressed: () => Navigator.pop(ctx),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: cancelFg,
+            side: BorderSide(color: cancelBorder),
+            padding: btnPadding,
+            minimumSize: const Size(0, 44),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: btnTextStyle,
+            shape: btnShape,
           ),
-          OutlinedButton(
-            onPressed: () => Navigator.pop(ctx, 'pause'),
-            child: const Text('Приостановить'),
+          child: const Text('Отмена'),
+        );
+        final pauseBtn = FilledButton(
+          onPressed: () => Navigator.pop(ctx, 'pause'),
+          style: FilledButton.styleFrom(
+            backgroundColor: pauseBtnBg,
+            foregroundColor: Colors.white,
+            padding: btnPadding,
+            minimumSize: const Size(0, 44),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: btnTextStyle,
+            shape: btnShape,
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-            onPressed: () => Navigator.pop(ctx, 'logout'),
-            child: const Text('Выйти полностью'),
+          child: const Text('Приостановить'),
+        );
+        final logoutBtn = OutlinedButton(
+          onPressed: () => Navigator.pop(ctx, 'logout'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: logoutFg,
+            backgroundColor: logoutBg,
+            side: BorderSide(color: logoutBorder, width: 1.0),
+            padding: btnPadding,
+            minimumSize: const Size(0, 44),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: btnTextStyle,
+            shape: btnShape,
           ),
-        ],
-      ),
+          child: const Text('Выйти полностью'),
+        );
+
+        return Dialog(
+          insetPadding: EdgeInsets.symmetric(
+            horizontal: isCompact ? 16 : 24,
+            vertical: 24,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: isCompact ? 340 : 456),
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(isCompact ? 18 : 22),
+              child: LayoutBuilder(
+                builder: (_, constraints) {
+                  final stackActions = constraints.maxWidth < 392 * textScale;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: pauseCardBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: pauseCardBorder,
+                                width: 0.8,
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.link_off_rounded,
+                              size: 18,
+                              color: pauseTitleColor,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Отключить WhatsApp?',
+                              style: titleStyle,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: pauseCardBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: pauseCardBorder,
+                            width: 0.8,
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1.5),
+                              child: Icon(
+                                Icons.pause_circle_outline_rounded,
+                                size: 17,
+                                color: pauseTitleColor,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: 'Приостановить — ',
+                                      style: optionLeadStyle.copyWith(
+                                        color: pauseTitleColor,
+                                      ),
+                                    ),
+                                    TextSpan(
+                                      text:
+                                          'временно остановить сессию (авторизация сохранится).',
+                                      style: optionBodyStyle,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: logoutBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: logoutBorder.withAlpha(isDark ? 105 : 130),
+                            width: 0.8,
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1.5),
+                              child: Icon(
+                                Icons.logout_rounded,
+                                size: 17,
+                                color: logoutFg,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: 'Выйти полностью — ',
+                                      style: optionLeadStyle.copyWith(
+                                        color: logoutFg,
+                                      ),
+                                    ),
+                                    TextSpan(
+                                      text: 'выйти с удалением привязки.',
+                                      style: optionBodyStyle,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      if (stackActions)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            cancelBtn,
+                            const SizedBox(height: 8),
+                            pauseBtn,
+                            const SizedBox(height: 8),
+                            logoutBtn,
+                          ],
+                        )
+                      else
+                        Row(
+                          children: [
+                            cancelBtn,
+                            const Spacer(),
+                            pauseBtn,
+                            const SizedBox(width: 8),
+                            logoutBtn,
+                          ],
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+      },
     );
     if (choice == null) return;
     try {
@@ -1286,66 +1547,420 @@ class _WhatsappBroadcastScreenState
     final checked = selected.keys.toSet();
     final hidden = _hiddenSelection;
     final page = _recipientsPage;
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
-          title: Text('Выбрано: ${checked.length}'),
-          content: SizedBox(
-            width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+    final listScrollCtrl = ScrollController();
+    final bool? accepted;
+    try {
+      accepted = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, update) {
+            final theme = Theme.of(ctx);
+            final cs = theme.colorScheme;
+            final isDark = theme.brightness == Brightness.dark;
+            final screenW = MediaQuery.sizeOf(ctx).width;
+            final isCompact = screenW < 460;
+
+            final actionBlue =
+                isDark ? const Color(0xFF60A5FA) : const Color(0xFF005FCC);
+            final primaryBtnBg =
+                isDark ? const Color(0xFF1D6FE2) : const Color(0xFF005FCC);
+            final secondaryTextColor =
+                isDark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+            final phoneTextColor =
+                isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+            final warnTextColor =
+                isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700);
+            final warnBgColor =
+                isDark ? const Color(0xFF2E2114) : const Color(0xFFFFF7ED);
+            final warnBorderColor = isDark
+                ? const Color(0xFFFDBA74).withAlpha(95)
+                : const Color(0xFFFDBA74);
+            final itemBgColor =
+                isDark ? const Color(0xFF1E2534) : const Color(0xFFF8FAFC);
+            final itemBorderColor =
+                cs.outline.withAlpha(isDark ? 95 : 85);
+            final dividerColor =
+                cs.onSurface.withAlpha(isDark ? 32 : 24);
+            final badgeBgColor =
+                actionBlue.withAlpha(isDark ? 36 : 24);
+
+            final headerStyle =
+                (theme.textTheme.titleLarge ?? const TextStyle()).copyWith(
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: cs.onSurface,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            );
+            final accountLabelStyle =
+                (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+              fontSize: isCompact ? 12 : 13.5,
+              fontWeight: FontWeight.w600,
+              height: 1.25,
+              color: actionBlue,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            );
+            final nameStyle =
+                (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              height: 1.28,
+              color: cs.onSurface,
+            );
+            final addressStyle =
+                (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+              fontSize: 12.5,
+              height: 1.32,
+              color: secondaryTextColor,
+            );
+            final phoneStyle =
+                (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+              color: phoneTextColor,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            );
+            final hiddenRowStyle =
+                (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+              color: warnTextColor,
+            );
+            final actionLabelStyle =
+                (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            );
+
+            return AlertDialog(
+              insetPadding: EdgeInsets.symmetric(
+                horizontal: isCompact ? 12 : 20,
+                vertical: 20,
+              ),
+              titlePadding: EdgeInsets.fromLTRB(
+                isCompact ? 16 : 20,
+                16,
+                isCompact ? 16 : 20,
+                0,
+              ),
+              contentPadding: EdgeInsets.fromLTRB(
+                isCompact ? 14 : 20,
+                12,
+                isCompact ? 14 : 20,
+                12,
+              ),
+              actionsPadding: EdgeInsets.fromLTRB(
+                isCompact ? 14 : 20,
+                4,
+                isCompact ? 14 : 20,
+                14,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              title: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: badgeBgColor,
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Icon(
+                          Icons.checklist_rounded,
+                          size: 18,
+                          color: actionBlue,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Выбрано: ${checked.length}',
+                          style: headerStyle,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Divider(height: 1, color: dividerColor),
+                ],
+              ),
+              content: SizedBox(
+                width: 440,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (hidden.isNotEmpty) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: warnBgColor,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: warnBorderColor,
+                            width: 0.8,
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1.5),
+                              child: Icon(
+                                Icons.info_outline_rounded,
+                                size: 15,
+                                color: warnTextColor,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${_hiddenLabel(checked.intersection(hidden).length)}. '
+                                'Отмеченные ЛС войдут в рассылку независимо от фильтра.',
+                                style: hiddenRowStyle,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    Flexible(
+                      child: Scrollbar(
+                        controller: listScrollCtrl,
+                        thumbVisibility: selected.length > 3,
+                        child: ListView.separated(
+                          controller: listScrollCtrl,
+                          shrinkWrap: true,
+                          itemCount: selected.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(height: 8),
+                          itemBuilder: (_, index) {
+                            final id = ids[index];
+                            final row = selected[id];
+                            final accountText =
+                                'ЛС ${row?.accountNumber ?? '#$id'}';
+                            final fioText = row?.fio ?? 'Нет данных';
+                            final addressText = row?.address?.trim() ?? '';
+                            final phoneText = row?.phoneDisplay?.trim() ?? '';
+                            final isHiddenRow = hidden.contains(id);
+                            final hasSubtitle = isHiddenRow ||
+                                addressText.isNotEmpty ||
+                                phoneText.isNotEmpty;
+
+                            return Container(
+                              decoration: BoxDecoration(
+                                color: itemBgColor,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: isHiddenRow
+                                      ? warnBorderColor
+                                      : itemBorderColor,
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: CheckboxListTile(
+                                contentPadding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  6,
+                                  4,
+                                  6,
+                                ),
+                                titleAlignment: ListTileTitleAlignment.top,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                activeColor: primaryBtnBg,
+                                checkColor: Colors.white,
+                                side: BorderSide(
+                                  color: secondaryTextColor,
+                                  width: 1.6,
+                                ),
+                                value: checked.contains(id),
+                                title: isCompact
+                                    ? Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: badgeBgColor,
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              accountText,
+                                              style: accountLabelStyle,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(fioText, style: nameStyle),
+                                        ],
+                                      )
+                                    : Text.rich(
+                                        TextSpan(
+                                          children: [
+                                            TextSpan(
+                                              text: accountText,
+                                              style: accountLabelStyle,
+                                            ),
+                                            TextSpan(
+                                              text: ' · ',
+                                              style: accountLabelStyle.copyWith(
+                                                color: secondaryTextColor,
+                                              ),
+                                            ),
+                                            TextSpan(
+                                              text: fioText,
+                                              style: nameStyle,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                subtitle: hasSubtitle
+                                    ? Padding(
+                                        padding: const EdgeInsets.only(top: 5),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            if (isHiddenRow) ...[
+                                              Row(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      top: 1.5,
+                                                    ),
+                                                    child: Icon(
+                                                      Icons
+                                                          .visibility_off_outlined,
+                                                      size: 13.5,
+                                                      color: warnTextColor,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 5),
+                                                  Expanded(
+                                                    child: Text(
+                                                      'Не отображается в текущем списке',
+                                                      style: hiddenRowStyle,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              if (addressText.isNotEmpty ||
+                                                  phoneText.isNotEmpty)
+                                                const SizedBox(height: 4),
+                                            ],
+                                            if (addressText.isNotEmpty)
+                                              Text(
+                                                addressText,
+                                                style: addressStyle,
+                                              ),
+                                            if (phoneText.isNotEmpty) ...[
+                                              if (addressText.isNotEmpty)
+                                                const SizedBox(height: 3),
+                                              Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons.phone_outlined,
+                                                    size: 13.5,
+                                                    color: secondaryTextColor,
+                                                  ),
+                                                  const SizedBox(width: 5),
+                                                  Flexible(
+                                                    child: Text(
+                                                      phoneText,
+                                                      style: phoneStyle,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      )
+                                    : null,
+                                onChanged: (value) => update(() {
+                                  if (value == true) {
+                                    checked.add(id);
+                                  } else {
+                                    checked.remove(id);
+                                  }
+                                }),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  style: TextButton.styleFrom(
+                    foregroundColor: actionBlue,
+                    textStyle: actionLabelStyle,
+                  ),
+                  child: const Text('Отмена'),
+                ),
                 if (hidden.isNotEmpty)
-                  Text('${_hiddenLabel(checked.intersection(hidden).length)}. '
-                      'Отмеченные ЛС войдут в рассылку независимо от фильтра.',
-                      style: TextStyle(color: AppTheme.orange(ctx))),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: selected.length,
-                    itemBuilder: (_, index) {
-                      final id = ids[index];
-                      final row = selected[id];
-                      return CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: checked.contains(id),
-                        title: Text('ЛС ${row?.accountNumber ?? '#$id'} · ${row?.fio ?? 'Нет данных'}'),
-                        subtitle: Text([
-                          if (hidden.contains(id)) 'Не отображается в текущем списке',
-                          if (row?.address != null) row!.address!,
-                          if (row?.phoneDisplay != null) row!.phoneDisplay!,
-                        ].join('\n')),
-                        onChanged: (value) => update(() {
-                          if (value == true) {
-                            checked.add(id);
-                          } else {
-                            checked.remove(id);
-                          }
-                        }),
-                      );
-                    },
+                  TextButton(
+                    onPressed: () => update(() => checked.removeAll(hidden)),
+                    style: TextButton.styleFrom(
+                      foregroundColor: warnTextColor,
+                      textStyle: actionLabelStyle,
+                    ),
+                    child: const Text('Снять скрытых'),
+                  ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: primaryBtnBg,
+                    foregroundColor: Colors.white,
+                    textStyle: actionLabelStyle,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 11,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: Text(
+                    beforePreview && checked.isNotEmpty
+                        ? 'К предпросмотру'
+                        : 'Применить',
                   ),
                 ),
               ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-            if (hidden.isNotEmpty)
-              TextButton(
-                onPressed: () => update(() => checked.removeAll(hidden)),
-                child: const Text('Снять скрытых'),
-              ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(beforePreview && checked.isNotEmpty ? 'К предпросмотру' : 'Применить'),
-            ),
-          ],
+            );
+          },
         ),
-      ),
-    );
+      );
+    } finally {
+      listScrollCtrl.dispose();
+    }
     if (!mounted || accepted != true || _selectAllFiltered) return false;
     if (!identical(page, _recipientsPage)) {
       _toast('Список обновился. Проверьте получателей ещё раз.', AppTheme.orange(context));
@@ -1369,20 +1984,223 @@ class _WhatsappBroadcastScreenState
       if (unseen > 0) {
         final confirm = await showDialog<bool>(
           context: context,
-          builder: (ctx) => AlertDialog(
-            scrollable: true,
-            title: const Text('Перейти к ручному выбору?'),
-            content: Text(_uncertainCount
-                ? 'Снимем отметку с этого ЛС и всех ЛС за пределами страницы. '
-                    'Останется ${loaded.length} ЛС. Точное число получателей покажет предпросмотр.'
-                : 'Отметка будет снята с этого ЛС и со всех ЛС за пределами страницы ($unseen). '
-                    'Останется ${loaded.length} из $_eligibleCount ЛС.'
-                    '${_needsPhonePreview ? " Точное число получателей покажет предпросмотр." : ""}'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Оставить ${loaded.length}')),
-            ],
-          ),
+          builder: (ctx) {
+            final theme = Theme.of(ctx);
+            final cs = theme.colorScheme;
+            final isDark = theme.brightness == Brightness.dark;
+            final screenW = MediaQuery.sizeOf(ctx).width;
+            final isCompact = screenW < 460;
+            final textScale =
+                (MediaQuery.textScalerOf(ctx).scale(14) / 14).clamp(1.0, 2.0);
+
+            final secondaryTextColor =
+                isDark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+            final warnFg =
+                isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700);
+            final warnBg =
+                isDark ? const Color(0xFF2E2114) : const Color(0xFFFFF7ED);
+            final warnBorder = isDark
+                ? const Color(0xFFFDBA74).withAlpha(110)
+                : const Color(0xFFFDBA74);
+            final cancelFg =
+                isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+            final cancelBorder = cs.outline.withAlpha(isDark ? 145 : 130);
+            final confirmBg =
+                isDark ? const Color(0xFF1A64CC) : const Color(0xFF005FCC);
+
+            final titleStyle =
+                (theme.textTheme.titleLarge ?? const TextStyle()).copyWith(
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              height: 1.25,
+              color: cs.onSurface,
+            );
+            final bodyStyle =
+                (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+              fontSize: 14,
+              height: 1.4,
+              color: cs.onSurface,
+            );
+            final consequenceStyle =
+                (theme.textTheme.titleSmall ?? const TextStyle()).copyWith(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              height: 1.32,
+              color: warnFg,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            );
+            final noteStyle =
+                (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+              fontSize: 12.5,
+              height: 1.35,
+              color: secondaryTextColor,
+            );
+            final btnTextStyle =
+                (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              height: 1.2,
+            );
+            const btnPadding =
+                EdgeInsets.symmetric(horizontal: 16, vertical: 11);
+            final btnShape = RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            );
+
+            final leadText = _uncertainCount
+                ? 'Снимем отметку с этого ЛС и всех ЛС за пределами страницы.'
+                : 'Отметка будет снята с этого ЛС и со всех ЛС за пределами страницы ($unseen).';
+            final consequenceText = _uncertainCount
+                ? 'Останется ${loaded.length} ЛС.'
+                : 'Останется ${loaded.length} из $_eligibleCount ЛС.';
+            final showPreviewNote = _uncertainCount || _needsPhonePreview;
+
+            final cancelBtn = OutlinedButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: cancelFg,
+                side: BorderSide(color: cancelBorder),
+                padding: btnPadding,
+                minimumSize: const Size(0, 44),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: btnTextStyle,
+                shape: btnShape,
+              ),
+              child: const Text('Отмена'),
+            );
+            final confirmBtn = FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: confirmBg,
+                foregroundColor: Colors.white,
+                padding: btnPadding,
+                minimumSize: const Size(0, 44),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: btnTextStyle,
+                shape: btnShape,
+              ),
+              child: Text('Оставить ${loaded.length}'),
+            );
+
+            return Dialog(
+              insetPadding: EdgeInsets.symmetric(
+                horizontal: isCompact ? 16 : 24,
+                vertical: 24,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: isCompact ? 340 : 440),
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(isCompact ? 18 : 22),
+                  child: LayoutBuilder(
+                    builder: (_, constraints) {
+                      final stackActions =
+                          constraints.maxWidth < 310 * textScale;
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  color: warnBg,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: warnBorder,
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 19,
+                                  color: warnFg,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Перейти к ручному выбору?',
+                                  style: titleStyle,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          Text(leadText, style: bodyStyle),
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: warnBg,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: warnBorder,
+                                width: 0.9,
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 17,
+                                  color: warnFg,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    consequenceText,
+                                    style: consequenceStyle,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (showPreviewNote) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              'Точное число получателей покажет предпросмотр.',
+                              style: noteStyle,
+                            ),
+                          ],
+                          const SizedBox(height: 18),
+                          if (stackActions)
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                cancelBtn,
+                                const SizedBox(height: 8),
+                                confirmBtn,
+                              ],
+                            )
+                          else
+                            SizedBox(
+                              width: double.infinity,
+                              child: Wrap(
+                                alignment: WrapAlignment.end,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 10,
+                                runSpacing: 8,
+                                children: [cancelBtn, confirmBtn],
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
         );
         if (!mounted || confirm != true || !identical(page, _recipientsPage)) return;
       }
@@ -4070,21 +4888,39 @@ class _WhatsappBroadcastScreenState
     WhatsappCampaignItem c, {
     required bool canCreate,
   }) {
-    final cs = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final successClr = _waSuccessColor(context);
-    final infoClr = _waInfoColor(context);
     final cyanClr = _waCyanColor(context);
+    final actionBlue =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF005FCC);
+    final dangerClr =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB71C1C);
+    final warnClr =
+        isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700);
+    final neutralClr =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4B5565);
+    final optedInClr =
+        isDark ? const Color(0xFF4ADE80) : const Color(0xFF146C2E);
+    final secondaryTextColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+    final primaryMetaColor =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final quoteBgColor =
+        isDark ? cs.onSurface.withAlpha(16) : const Color(0xFFF3F5F8);
+    final quoteTextColor =
+        isDark ? const Color(0xFFE5EAF3) : const Color(0xFF1F2937);
 
     final (statusLabel, statusColor, statusIcon) = switch (c.status) {
-      'running' => ('Отправка...', infoClr, Icons.send_rounded),
-      'queued' => ('В очереди', AppTheme.orange(context), Icons.schedule_send_rounded),
+      'running' => ('Отправка...', actionBlue, Icons.send_rounded),
+      'queued' => ('В очереди', warnClr, Icons.schedule_send_rounded),
       'waiting_replies' => ('Ждёт ответы', cyanClr, Icons.forum_rounded),
-      'paused' => ('На паузе', AppTheme.red(context), Icons.pause_circle_rounded),
+      'paused' => ('На паузе', dangerClr, Icons.pause_circle_rounded),
       'completed' => ('Завершена', successClr, Icons.check_circle_rounded),
-      'cancelled' => ('Остановлена', AppTheme.orange(context), Icons.cancel_rounded),
-      'failed' => ('Ошибка', AppTheme.red(context), Icons.error_rounded),
-      _ => (c.status, Colors.grey, Icons.campaign_rounded),
+      'cancelled' => ('Остановлена', warnClr, Icons.cancel_rounded),
+      'failed' => ('Ошибка', dangerClr, Icons.error_rounded),
+      _ => (c.status, neutralClr, Icons.campaign_rounded),
     };
 
     final modeLabel = switch (c.sendMode) {
@@ -4093,10 +4929,163 @@ class _WhatsappBroadcastScreenState
       _ => 'Безопасная · 2 шага',
     };
 
+    final displayTitle = c.title.replaceAllMapped(
+      RegExp(r'№\s+'),
+      (_) => '№\u00A0',
+    );
+    final dailyLimitLabel = '${c.dailyLimit}/сут';
+    final hoursLabel =
+        '${c.workStartHour.toString().padLeft(2, '0')}:00–${c.workEndHour.toString().padLeft(2, '0')}:00';
     final createdStr = _formatShortDateTime(c.createdAt);
     final pct = (c.progress.clamp(0.0, 1.0) * 100).round();
     final processedCount =
         c.sentCount + c.failedCount + c.skippedCount + c.unsubscribedCount;
+
+    final titleStyle =
+        (theme.textTheme.titleSmall ?? const TextStyle()).copyWith(
+      fontWeight: FontWeight.w700,
+      fontSize: 15,
+      height: 1.28,
+      color: cs.onSurface,
+    );
+    final modeMetaStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      height: 1.3,
+      color: primaryMetaColor,
+    );
+    final paramMetaStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+      height: 1.3,
+      color: secondaryTextColor,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final quoteTextStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 13,
+      height: 1.35,
+      color: quoteTextColor,
+    );
+    final progressLabelStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      color: secondaryTextColor,
+    );
+    final actionTextStyle =
+        (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 13.5,
+      fontWeight: FontWeight.w600,
+      height: 1.2,
+    );
+    const actionPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
+    final actionShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(11),
+    );
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
+
+    Widget buildMetaWrap() => Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(modeLabel, style: modeMetaStyle),
+            Text(dailyLimitLabel, style: paramMetaStyle),
+            Text(hoursLabel, style: paramMetaStyle),
+            if (createdStr.isNotEmpty) Text(createdStr, style: paramMetaStyle),
+          ],
+        );
+
+    final primaryActions = <Widget>[
+      if (c.isActive)
+        OutlinedButton.icon(
+          key: Key('wa_pause_campaign_${c.id}'),
+          onPressed: () => _pauseCampaign(c),
+          icon: const Icon(Icons.pause_circle_outline_rounded, size: 16),
+          label: const Text('Пауза'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: warnClr,
+            side: BorderSide(color: warnClr.withAlpha(135)),
+            padding: actionPadding,
+            minimumSize: const Size(0, 40),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: actionTextStyle,
+            shape: actionShape,
+          ),
+        ),
+      if (c.isPaused)
+        FilledButton.tonalIcon(
+          key: Key('wa_resume_campaign_${c.id}'),
+          onPressed: () => _resumeCampaign(c),
+          icon: const Icon(Icons.play_arrow_rounded, size: 17),
+          label: const Text('Продолжить'),
+          style: FilledButton.styleFrom(
+            backgroundColor: successClr.withAlpha(isDark ? 42 : 28),
+            foregroundColor: successClr,
+            padding: actionPadding,
+            minimumSize: const Size(0, 40),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: actionTextStyle,
+            shape: actionShape,
+          ),
+        ),
+      if (c.isActive || c.isPaused)
+        OutlinedButton.icon(
+          key: Key('wa_cancel_campaign_${c.id}'),
+          onPressed: () => _cancelCampaign(c),
+          icon: const Icon(Icons.stop_circle_outlined, size: 16),
+          label: const Text('Остановить'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: dangerClr,
+            side: BorderSide(color: dangerClr.withAlpha(135)),
+            padding: actionPadding,
+            minimumSize: const Size(0, 40),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: actionTextStyle,
+            shape: actionShape,
+          ),
+        ),
+      if (c.status != 'running' && !c.isPaused && c.failedCount > 0)
+        FilledButton.tonalIcon(
+          key: Key('wa_retry_campaign_${c.id}'),
+          onPressed: () => _retryCampaign(c),
+          icon: const Icon(Icons.replay_rounded, size: 16),
+          label: const Text('Повторить ошибки'),
+          style: FilledButton.styleFrom(
+            backgroundColor:
+                isDark ? const Color(0xFF1D6FE2) : const Color(0xFF005FCC),
+            foregroundColor: Colors.white,
+            padding: actionPadding,
+            minimumSize: const Size(0, 40),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: actionTextStyle,
+            shape: actionShape,
+          ),
+        ),
+    ];
+
+    final journalButton = FilledButton.tonalIcon(
+      onPressed: () => _openCampaignDetailSheet(c),
+      icon: const Icon(Icons.list_alt_rounded, size: 16),
+      label: const Text('Журнал'),
+      style: FilledButton.styleFrom(
+        foregroundColor: actionBlue,
+        backgroundColor: actionBlue.withAlpha(isDark ? 34 : 22),
+        side: BorderSide(
+          color: actionBlue.withAlpha(isDark ? 95 : 70),
+          width: 0.8,
+        ),
+        padding: actionPadding,
+        minimumSize: const Size(0, 40),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: actionTextStyle,
+        shape: actionShape,
+      ),
+    );
 
     return Material(
       key: Key('wa_campaign_${c.id}'),
@@ -4107,10 +5096,10 @@ class _WhatsappBroadcastScreenState
         borderRadius: BorderRadius.circular(18),
         side: BorderSide(
           color: c.isPaused
-              ? AppTheme.red(context).withAlpha(120)
+              ? dangerClr.withAlpha(120)
               : (c.isActive
-                  ? infoClr.withAlpha(115)
-                  : cs.onSurface.withAlpha(isDark ? 24 : 20)),
+                  ? actionBlue.withAlpha(115)
+                  : cs.onSurface.withAlpha(isDark ? 28 : 22)),
           width: (c.isActive || c.isPaused) ? 1.1 : 0.8,
         ),
       ),
@@ -4119,385 +5108,343 @@ class _WhatsappBroadcastScreenState
         onTap: () => _openCampaignDetailSheet(c),
         child: Padding(
           padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // ── Шапка карточки: иконка статуса + название + дата + бейдж ──
-              Row(
+          child: LayoutBuilder(
+            builder: (layoutCtx, constraints) {
+              final innerWidth = constraints.maxWidth;
+              final isCompact = innerWidth < 400;
+              final stackActions = innerWidth < 380 * textScale;
+              final allActions = [...primaryActions, journalButton];
+
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: statusColor.withAlpha(28),
-                      borderRadius: BorderRadius.circular(11),
+                  // ── Шапка карточки: иконка статуса + название + параметры + бейдж ──
+                  if (isCompact) ...[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: statusColor.withAlpha(28),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(statusIcon, size: 18, color: statusColor),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              IosStatusPill(
+                                label: statusLabel,
+                                color: statusColor,
+                              ),
+                              if (c.dryRun)
+                                IosStatusPill(
+                                  label: 'DRY-RUN',
+                                  color: warnClr,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                    child: Icon(statusIcon, size: 19, color: statusColor),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
+                    const SizedBox(height: 8),
+                    Text(displayTitle, style: titleStyle),
+                    const SizedBox(height: 6),
+                    buildMetaWrap(),
+                  ] else
+                    Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          c.title,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 15,
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: statusColor.withAlpha(28),
+                            borderRadius: BorderRadius.circular(11),
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          child: Icon(statusIcon, size: 19, color: statusColor),
                         ),
-                        const SizedBox(height: 3),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(displayTitle, style: titleStyle),
+                              const SizedBox(height: 4),
+                              buildMetaWrap(),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            Text(
-                              modeLabel,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: cs.onSurface.withAlpha(165),
-                              ),
+                            IosStatusPill(
+                              label: statusLabel,
+                              color: statusColor,
                             ),
-                            Text(
-                              '· ${c.dailyLimit}/сут · ${c.workStartHour.toString().padLeft(2, '0')}:00–${c.workEndHour.toString().padLeft(2, '0')}:00',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: cs.onSurface.withAlpha(140),
+                            if (c.dryRun) ...[
+                              const SizedBox(height: 4),
+                              IosStatusPill(
+                                label: 'DRY-RUN',
+                                color: warnClr,
                               ),
-                            ),
-                            if (createdStr.isNotEmpty)
-                              Text(
-                                '· $createdStr',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: cs.onSurface.withAlpha(135),
-                                ),
-                              ),
+                            ],
                           ],
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      IosStatusPill(label: statusLabel, color: statusColor),
-                      if (c.dryRun) ...[
-                        const SizedBox(height: 4),
-                        IosStatusPill(
-                          label: 'DRY-RUN',
-                          color: AppTheme.orange(context),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
+                  const SizedBox(height: 10),
 
-              // ── Аккуратная цитата текста рассылки ──
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: cs.onSurface.withAlpha(isDark ? 14 : 9),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border(
-                    left: BorderSide(
-                      color: statusColor.withAlpha(150),
-                      width: 3,
+                  // ── Аккуратная цитата текста рассылки ──
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
                     ),
-                  ),
-                ),
-                child: Text(
-                  _prettifyTemplatePreview(c.messageTemplate),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    height: 1.35,
-                    color: cs.onSurface.withAlpha(195),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-
-              // ── Прогресс-бар с % и счётчиком ──
-              Row(
-                children: [
-                  Text(
-                    'Обработано $processedCount из ${c.totalCount}',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: cs.onSurface.withAlpha(160),
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    '$pct%',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: c.isPaused ? AppTheme.red(context) : statusColor,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 5),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: c.progress.clamp(0.0, 1.0),
-                  minHeight: 7,
-                  backgroundColor: cs.onSurface.withAlpha(24),
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    c.isPaused || (c.failedCount > 0 && c.sentCount == 0)
-                        ? AppTheme.red(context)
-                        : _kWaGreen,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 9),
-
-              // ── Пилюли счётчиков ──
-              Wrap(
-                spacing: 6,
-                runSpacing: 5,
-                children: [
-                  _buildCampaignStatPill(
-                    label: 'Отправлено: ${c.sentCount}',
-                    color: successClr,
-                    bold: true,
-                  ),
-                  if (c.queuedCount > 0)
-                    _buildCampaignStatPill(
-                      label: 'В очереди: ${c.queuedCount}',
-                      color: cs.onSurface.withAlpha(180),
-                    ),
-                  if (c.greetingSentCount > 0)
-                    _buildCampaignStatPill(
-                      label: 'Ждут ответ: ${c.greetingSentCount}',
-                      color: cyanClr,
-                    ),
-                  if (c.optedInCount > 0)
-                    _buildCampaignStatPill(
-                      label: 'Подтвердили: ${c.optedInCount}',
-                      color: _kWaGreen,
-                      bold: true,
-                    ),
-                  if (c.unsubscribedCount > 0)
-                    _buildCampaignStatPill(
-                      label: 'Отписались: ${c.unsubscribedCount}',
-                      color: AppTheme.orange(context),
-                    ),
-                  if (c.failedCount > 0)
-                    _buildCampaignStatPill(
-                      label: 'Ошибок: ${c.failedCount}',
-                      color: AppTheme.red(context),
-                      bold: true,
-                    ),
-                  if (c.skippedCount > 0)
-                    _buildCampaignStatPill(
-                      label: 'Пропущено: ${c.skippedCount}',
-                      color: Colors.grey,
-                    ),
-                ],
-              ),
-
-              // ── Время следующей отправки (высокий контраст) ──
-              if (c.isActive &&
-                  c.nextSendAt != null &&
-                  c.nextSendAt!.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: cyanClr.withAlpha(22),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: cyanClr.withAlpha(75), width: 0.7),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.schedule_rounded, size: 14, color: cyanClr),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          'Следующая отправка: ${_formatShortDateTime(c.nextSendAt)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: cyanClr,
-                          ),
+                    decoration: BoxDecoration(
+                      color: quoteBgColor,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border(
+                        left: BorderSide(
+                          color: statusColor.withAlpha(isDark ? 185 : 175),
+                          width: 3,
                         ),
                       ),
-                    ],
-                  ),
-                ),
-              ],
-
-              if (c.isPaused &&
-                  c.pauseReason != null &&
-                  c.pauseReason!.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Container(
-                  key: Key('wa_campaign_pause_banner_${c.id}'),
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: AppTheme.red(context).withAlpha(24),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: AppTheme.red(context).withAlpha(105),
-                      width: 0.9,
+                    ),
+                    child: Text(
+                      _prettifyTemplatePreview(c.messageTemplate),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: quoteTextStyle,
                     ),
                   ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(height: 10),
+
+                  // ── Прогресс-бар с % и счётчиком ──
+                  Row(
                     children: [
-                      Icon(
-                        Icons.warning_amber_rounded,
-                        size: 18,
-                        color: AppTheme.red(context),
-                      ),
-                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          c.pauseReason!,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.red(context),
-                          ),
+                          'Обработано $processedCount из ${c.totalCount}',
+                          style: progressLabelStyle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '$pct%',
+                        style: (theme.textTheme.bodySmall ?? const TextStyle())
+                            .copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: c.isPaused ? dangerClr : statusColor,
                         ),
                       ),
                     ],
                   ),
-                ),
-              ] else if (c.lastError != null && c.lastError!.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  c.lastError!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.red(context),
-                    fontWeight: FontWeight.w500,
+                  const SizedBox(height: 5),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      value: c.progress.clamp(0.0, 1.0),
+                      minHeight: 7,
+                      backgroundColor: cs.onSurface.withAlpha(24),
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        c.isPaused || (c.failedCount > 0 && c.sentCount == 0)
+                            ? dangerClr
+                            : _kWaGreen,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 9),
 
-              if (canCreate) ...[
-                const SizedBox(height: 10),
-                Divider(height: 1, color: cs.onSurface.withAlpha(20)),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+                  // ── Пилюли счётчиков ──
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 5,
+                    children: [
+                      _buildCampaignStatPill(
+                        label: 'Отправлено: ${c.sentCount}',
+                        color: successClr,
+                        bold: true,
+                      ),
+                      if (c.queuedCount > 0)
+                        _buildCampaignStatPill(
+                          label: 'В очереди: ${c.queuedCount}',
+                          color: neutralClr,
+                        ),
+                      if (c.greetingSentCount > 0)
+                        _buildCampaignStatPill(
+                          label: 'Ждут ответ: ${c.greetingSentCount}',
+                          color: cyanClr,
+                        ),
+                      if (c.optedInCount > 0)
+                        _buildCampaignStatPill(
+                          label: 'Подтвердили: ${c.optedInCount}',
+                          color: optedInClr,
+                          bold: true,
+                        ),
+                      if (c.unsubscribedCount > 0)
+                        _buildCampaignStatPill(
+                          label: 'Отписались: ${c.unsubscribedCount}',
+                          color: warnClr,
+                        ),
+                      if (c.failedCount > 0)
+                        _buildCampaignStatPill(
+                          label: 'Ошибок: ${c.failedCount}',
+                          color: dangerClr,
+                          bold: true,
+                        ),
+                      if (c.skippedCount > 0)
+                        _buildCampaignStatPill(
+                          label: 'Пропущено: ${c.skippedCount}',
+                          color: neutralClr,
+                        ),
+                    ],
+                  ),
+
+                  // ── Время следующей отправки (высокий контраст) ──
+                  if (c.isActive &&
+                      c.nextSendAt != null &&
+                      c.nextSendAt!.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cyanClr.withAlpha(22),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: cyanClr.withAlpha(75),
+                          width: 0.7,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (c.isActive)
-                            OutlinedButton.icon(
-                              key: Key('wa_pause_campaign_${c.id}'),
-                              onPressed: () => _pauseCampaign(c),
-                              icon: const Icon(
-                                Icons.pause_circle_outline_rounded,
-                                size: 16,
-                              ),
-                              label: const Text('Пауза'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppTheme.orange(context),
-                                side: BorderSide(
-                                  color: AppTheme.orange(context).withAlpha(120),
-                                ),
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
-                            ),
-                          if (c.isPaused)
-                            FilledButton.tonalIcon(
-                              key: Key('wa_resume_campaign_${c.id}'),
-                              onPressed: () => _resumeCampaign(c),
-                              icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                              label: const Text('Продолжить'),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: _kWaGreen.withAlpha(35),
-                                foregroundColor: successClr,
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
+                          Icon(
+                            Icons.schedule_rounded,
+                            size: 14,
+                            color: cyanClr,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Следующая отправка: ${_formatShortDateTime(c.nextSendAt)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: (theme.textTheme.bodySmall ??
+                                      const TextStyle())
+                                  .copyWith(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: cyanClr,
                               ),
                             ),
-                          if (c.isActive || c.isPaused)
-                            OutlinedButton.icon(
-                              key: Key('wa_cancel_campaign_${c.id}'),
-                              onPressed: () => _cancelCampaign(c),
-                              icon: const Icon(
-                                Icons.stop_circle_outlined,
-                                size: 16,
-                              ),
-                              label: const Text('Остановить'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppTheme.red(context),
-                                side: BorderSide(
-                                  color: AppTheme.red(context).withAlpha(120),
-                                ),
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
-                            ),
-                          if (c.status != 'running' &&
-                              !c.isPaused &&
-                              c.failedCount > 0)
-                            FilledButton.tonalIcon(
-                              key: Key('wa_retry_campaign_${c.id}'),
-                              onPressed: () => _retryCampaign(c),
-                              icon: const Icon(Icons.replay_rounded, size: 16),
-                              label: const Text('Повторить ошибки'),
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
-                            ),
+                          ),
                         ],
                       ),
                     ),
-                    FilledButton.tonalIcon(
-                      onPressed: () => _openCampaignDetailSheet(c),
-                      icon: const Icon(Icons.list_alt_rounded, size: 16),
-                      label: const Text('Журнал'),
-                      style: FilledButton.styleFrom(
-                        foregroundColor: infoClr,
-                        backgroundColor: infoClr.withAlpha(24),
-                        visualDensity: VisualDensity.compact,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                  ],
+
+                  if (c.isPaused &&
+                      c.pauseReason != null &&
+                      c.pauseReason!.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      key: Key('wa_campaign_pause_banner_${c.id}'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: dangerClr.withAlpha(24),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: dangerClr.withAlpha(105),
+                          width: 0.9,
                         ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 18,
+                            color: dangerClr,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              c.pauseReason!,
+                              style: (theme.textTheme.bodySmall ??
+                                      const TextStyle())
+                                  .copyWith(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: dangerClr,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ] else if (c.lastError != null &&
+                      c.lastError!.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      c.lastError!,
+                      style: (theme.textTheme.bodySmall ?? const TextStyle())
+                          .copyWith(
+                        fontSize: 12,
+                        color: dangerClr,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ],
-                ),
-              ],
-            ],
+
+                  if (canCreate) ...[
+                    const SizedBox(height: 10),
+                    Divider(height: 1, color: cs.onSurface.withAlpha(20)),
+                    const SizedBox(height: 8),
+                    if (stackActions)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var i = 0; i < allActions.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 8),
+                            allActions[i],
+                          ],
+                        ],
+                      )
+                    else
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: primaryActions,
+                            ),
+                          ),
+                          if (primaryActions.isNotEmpty)
+                            const SizedBox(width: 10),
+                          journalButton,
+                        ],
+                      ),
+                  ],
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -5179,7 +6126,7 @@ class _WhatsappBroadcastScreenState
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Ведёт диалог с жильцами: отправляет долг после любого ответа на Шаг 1, отвечает по начислениям, оплате, адресу офиса и ФИО директора из БД.',
+                            'Ручной ответ не отключает бота. Чтобы остановить автоответы в чате, нажмите «Пауза бота». Жилец может написать «СТОП».',
                             style: TextStyle(
                               fontSize: 11.5,
                               color: cs.onSurface.withAlpha(155),
@@ -5222,6 +6169,7 @@ class _WhatsappBroadcastScreenState
                     style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
                   ),
                 ],
+                WhatsappDirectorSettings(sessionGeneration: _sessionGeneration),
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 6,
@@ -8122,9 +9070,225 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final isCompact = screenW < 460;
     final totalRecipients = _preview?.activeRecipients ?? 0;
     final isWaReady = _session?.isReady == true;
+
+    final secondaryTextColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+    final sectionTitleColor =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final tokenTextColor =
+        isDark ? const Color(0xFF93C5FD) : const Color(0xFF005FCC);
+    final dividerColor = cs.onSurface.withAlpha(isDark ? 30 : 22);
+    final selectedChipBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final selectedChipFg =
+        isDark ? const Color(0xFFE0F2FE) : const Color(0xFF0B3D91);
+    final selectedChipBorder = isDark
+        ? const Color(0xFF60A5FA).withAlpha(160)
+        : const Color(0xFF3B82F6).withAlpha(150);
+    final unselectedChipBg =
+        isDark ? const Color(0xFF1C2331) : cs.surface;
+    final unselectedChipFg =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final unselectedChipBorder =
+        cs.outline.withAlpha(isDark ? 120 : 105);
+    final varsPanelBg =
+        isDark ? const Color(0xFF151C29) : const Color(0xFFF8FAFC);
+    final varsPanelBorder = cs.outline.withAlpha(isDark ? 85 : 75);
+
+    final headerTitleStyle =
+        (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
+      fontSize: isCompact ? 15.5 : 17,
+      fontWeight: FontWeight.w700,
+      height: 1.22,
+      color: cs.onSurface,
+    );
+    final headerSubStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w500,
+      height: 1.3,
+      color: secondaryTextColor,
+    );
+    final sectionLabelStyle =
+        (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w700,
+      height: 1.25,
+      color: sectionTitleColor,
+    );
+    final chipLabelStyle =
+        (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+      fontSize: isCompact ? 11.5 : 12,
+      fontWeight: FontWeight.w500,
+    );
+    final varCaptionStyle =
+        (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+      fontSize: isCompact ? 11.5 : 12,
+      fontWeight: FontWeight.w600,
+      color: unselectedChipFg,
+    );
+    final varTokenStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: isCompact ? 10.5 : 11,
+      fontWeight: FontWeight.w500,
+      color: tokenTextColor,
+    );
+    final helperTextStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12,
+      color: secondaryTextColor,
+    );
+    final headerBtnStyle = IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+    );
+    final chipShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(18),
+    );
+    const compactChipDensity = VisualDensity(horizontal: -2, vertical: -2);
+
+    Widget buildPurposeChip({
+      required Key key,
+      required IconData icon,
+      required String label,
+      required String purpose,
+      bool fillWidth = false,
+    }) {
+      final selected = _campaignPurpose == purpose;
+      final fg = selected ? selectedChipFg : unselectedChipFg;
+      final ic = selected ? selectedChipFg : tokenTextColor;
+      if (isCompact) {
+        return Semantics(
+          button: true,
+          selected: selected,
+          child: Material(
+            key: key,
+            color: selected ? selectedChipBg : unselectedChipBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(
+                color: selected ? selectedChipBorder : unselectedChipBorder,
+                width: selected ? 1.1 : 0.8,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _switchPurpose(purpose),
+              child: Container(
+                width: fillWidth ? double.infinity : null,
+                constraints: const BoxConstraints(minHeight: 36),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 7,
+                  vertical: 7,
+                ),
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisSize:
+                      fillWidth ? MainAxisSize.max : MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      selected ? Icons.check_rounded : icon,
+                      size: 14,
+                      color: ic,
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        style: chipLabelStyle.copyWith(
+                          color: fg,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w500,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      return ChoiceChip(
+        key: key,
+        showCheckmark: false,
+        label: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              selected ? Icons.check_rounded : icon,
+              size: 15,
+              color: ic,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: chipLabelStyle.copyWith(
+                color: fg,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+        selected: selected,
+        selectedColor: selectedChipBg,
+        backgroundColor: unselectedChipBg,
+        visualDensity: compactChipDensity,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+        shape: chipShape,
+        side: BorderSide(
+          color: selected ? selectedChipBorder : unselectedChipBorder,
+        ),
+        onSelected: (_) => _switchPurpose(purpose),
+      );
+    }
+
+    Widget buildCompactTemplateTile((String, String) tpl) {
+      final (name, body) = tpl;
+      final disabled = _campaignPurpose == 'collect_dossier';
+      return Material(
+        color: unselectedChipBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: unselectedChipBorder, width: 0.8),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: disabled
+              ? null
+              : () {
+                  _msgCtrl.text = body;
+                  _loadPreview();
+                },
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 38),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            alignment: Alignment.center,
+            child: Text(
+              name,
+              textAlign: TextAlign.center,
+              style: chipLabelStyle.copyWith(
+                color: disabled ? secondaryTextColor : unselectedChipFg,
+                fontWeight: FontWeight.w500,
+                height: 1.22,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return DraggableScrollableSheet(
       initialChildSize: 0.9,
@@ -8133,7 +9297,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       expand: false,
       builder: (ctx, scrollCtrl) => Container(
         decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
+          color: theme.scaffoldBackgroundColor,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
         ),
         child: SafeArea(
@@ -8141,15 +9305,21 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 12, 6),
+                padding: EdgeInsets.fromLTRB(
+                  isCompact ? 16 : 20,
+                  10,
+                  8,
+                  8,
+                ),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    const IosSquircleIcon(
+                    IosSquircleIcon(
                       icon: Icons.chat_rounded,
                       color: _kWaGreen,
-                      size: 38,
+                      size: isCompact ? 34 : 38,
                     ),
-                    const SizedBox(width: 12),
+                    SizedBox(width: isCompact ? 10 : 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -8158,22 +9328,18 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                             _instantMode
                                 ? 'Мгновенная отправка в WhatsApp'
                                 : 'Безопасная рассылка в WhatsApp',
-                            style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                            ),
+                            style: headerTitleStyle,
                           ),
+                          const SizedBox(height: 2),
                           Text(
                             _preview == null
                                 ? widget.expectedRecipientsCount == null
                                     ? 'Число получателей покажет предпросмотр'
                                     : '${widget.expectedRecipientsCount} Л/С · ${widget.filterDescription}'
                                 : 'Получателей: $totalRecipients · ${widget.filterDescription}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurface.withAlpha(160),
-                            ),
-                            maxLines: MediaQuery.sizeOf(context).height < 460 ? 1 : 2,
+                            style: headerSubStyle,
+                            maxLines:
+                                MediaQuery.sizeOf(context).height < 460 ? 1 : 2,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ],
@@ -8183,286 +9349,734 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       IconButton(
                         tooltip: 'Сохранить текст как черновик',
                         onPressed: _sending ? null : _saveDraft,
+                        style: headerBtnStyle,
+                        constraints: const BoxConstraints(
+                          minWidth: 40,
+                          minHeight: 40,
+                        ),
                         icon: const Icon(Icons.save_outlined),
                       ),
                     IconButton(
+                      tooltip: 'Закрыть',
                       onPressed: () => Navigator.pop(context),
+                      style: headerBtnStyle,
+                      constraints: const BoxConstraints(
+                        minWidth: 40,
+                        minHeight: 40,
+                      ),
                       icon: const Icon(Icons.close_rounded),
                     ),
                   ],
                 ),
               ),
+              Divider(height: 1, color: dividerColor),
               Expanded(
-                child: ListView(
+                child: Scrollbar(
                   controller: scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
-                  children: [
-                    if (!isWaReady && !_dryRun) ...[
-                      IosGlassCard(
-                        tintColor: AppTheme.orange(context),
-                        padding: const EdgeInsets.all(12),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.qr_code_2_rounded,
-                              color: AppTheme.orange(context),
-                            ),
-                            const SizedBox(width: 10),
-                            const Expanded(
-                              child: Text(
-                                'WhatsApp не подключён — отсканируйте QR-код или включите тестовый режим Dry-run.',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
+                  child: ListView(
+                    controller: scrollCtrl,
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      10,
+                      16,
+                      20 + MediaQuery.viewInsetsOf(context).bottom,
+                    ),
+                    children: [
+                      if (!isWaReady && !_dryRun) ...[
+                        IosGlassCard(
+                          tintColor: AppTheme.orange(context),
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.qr_code_2_rounded,
+                                color: AppTheme.orange(context),
+                              ),
+                              const SizedBox(width: 10),
+                              const Expanded(
+                                child: Text(
+                                  'WhatsApp не подключён — отсканируйте QR-код или включите тестовый режим Dry-run.',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
+                              FilledButton.tonal(
+                                onPressed: () async {
+                                  await widget.onRequestConnectQr();
+                                  final fresh = await widget.ref
+                                      .read(whatsappBroadcastServiceProvider)
+                                      .getSessionStatus();
+                                  if (mounted) setState(() => _session = fresh);
+                                },
+                                child: const Text('Подключить'),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+
+                      // ── Задание для бота (Долги / Сбор данных / Объявление) ──
+                      Text('Задание для бота', style: sectionLabelStyle),
+                      const SizedBox(height: 6),
+                      if (isCompact) ...[
+                        buildPurposeChip(
+                          key: const Key('wa_purpose_debt'),
+                          icon: Icons.payments_outlined,
+                          label: 'Долги / уведомления',
+                          purpose: 'debt',
+                          fillWidth: true,
+                        ),
+                        const SizedBox(height: 6),
+                        IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: buildPurposeChip(
+                                  key: const Key('wa_purpose_collect_dossier'),
+                                  icon: Icons.badge_outlined,
+                                  label: 'Сбор данных (досье)',
+                                  purpose: 'collect_dossier',
+                                  fillWidth: true,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: buildPurposeChip(
+                                  key: const Key('wa_purpose_announcement'),
+                                  icon: Icons.campaign_outlined,
+                                  label: 'Объявление',
+                                  purpose: 'announcement',
+                                  fillWidth: true,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 5,
+                          children: [
+                            buildPurposeChip(
+                              key: const Key('wa_purpose_debt'),
+                              icon: Icons.payments_outlined,
+                              label: 'Долги / уведомления',
+                              purpose: 'debt',
                             ),
-                            FilledButton.tonal(
-                              onPressed: () async {
-                                await widget.onRequestConnectQr();
-                                final fresh = await widget.ref
-                                    .read(whatsappBroadcastServiceProvider)
-                                    .getSessionStatus();
-                                if (mounted) setState(() => _session = fresh);
-                              },
-                              child: const Text('Подключить'),
+                            buildPurposeChip(
+                              key: const Key('wa_purpose_collect_dossier'),
+                              icon: Icons.badge_outlined,
+                              label: 'Сбор данных (досье)',
+                              purpose: 'collect_dossier',
+                            ),
+                            buildPurposeChip(
+                              key: const Key('wa_purpose_announcement'),
+                              icon: Icons.campaign_outlined,
+                              label: 'Объявление',
+                              purpose: 'announcement',
                             ),
                           ],
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
+                      if (_campaignPurpose == 'collect_dossier') ...[
+                        const SizedBox(height: 10),
+                        IosGlassCard(
+                          tintColor: AppTheme.accent(context),
+                          padding: const EdgeInsets.all(12),
+                          child: Builder(
+                            builder: (context) {
+                              final isMinSelected = _collectFields.length <= 1;
+                              final infoTextColor = isDark
+                                  ? const Color(0xFFE2E8F0)
+                                  : const Color(0xFF27303F);
+                              final minRuleColor = isDark
+                                  ? const Color(0xFFFDBA74)
+                                  : const Color(0xFF9A4700);
+                              final titleStyle =
+                                  (theme.textTheme.titleSmall ??
+                                          const TextStyle())
+                                      .copyWith(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.25,
+                                color: sectionTitleColor,
+                              );
+                              final warningStyle =
+                                  (theme.textTheme.bodySmall ??
+                                          const TextStyle())
+                                      .copyWith(
+                                fontSize: 12.5,
+                                height: 1.38,
+                                color: infoTextColor,
+                              );
+                              final ruleStyle =
+                                  (theme.textTheme.bodySmall ??
+                                          const TextStyle())
+                                      .copyWith(
+                                fontSize: 12,
+                                height: 1.32,
+                                fontWeight: isMinSelected
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: isMinSelected
+                                    ? minRuleColor
+                                    : secondaryTextColor,
+                              );
+                              final countPillStyle =
+                                  (theme.textTheme.labelSmall ??
+                                          const TextStyle())
+                                      .copyWith(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.2,
+                                color: selectedChipFg,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              );
 
-                    // ── Задание для бота (Долги / Сбор данных / Объявление) ──
-                    Text(
-                      'Задание для бота',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: cs.onSurface.withAlpha(160),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        ChoiceChip(
-                          key: const Key('wa_purpose_debt'),
-                          avatar: const Icon(Icons.payments_outlined, size: 15),
-                          label: const Text(
-                            'Долги / уведомления',
-                            style: TextStyle(fontSize: 12),
+                              void toggleField(String key, bool sel) {
+                                setState(() {
+                                  if (sel) {
+                                    _collectFields.add(key);
+                                  } else if (_collectFields.length > 1) {
+                                    _collectFields.remove(key);
+                                  }
+                                });
+                                _loadPreview();
+                              }
+
+                              int fieldWeight(String lbl) {
+                                var units = 0.0;
+                                for (final r in lbl.runes) {
+                                  final ch = String.fromCharCode(r);
+                                  final isUpper = ch == ch.toUpperCase() &&
+                                      ch != ch.toLowerCase();
+                                  units += isUpper ? 1.28 : 1.0;
+                                }
+                                return units.ceil() + 4;
+                              }
+
+                              final compactRows =
+                                  <List<(String, String)>>[];
+                              if (isCompact) {
+                                var current = <(String, String)>[];
+                                var currentWeight = 0;
+                                for (final option in _collectFieldOptions) {
+                                  final w = fieldWeight(option.$2);
+                                  if (current.isNotEmpty &&
+                                      (currentWeight + w > 38 ||
+                                          current.length >= 3)) {
+                                    compactRows.add(current);
+                                    current = <(String, String)>[];
+                                    currentWeight = 0;
+                                  }
+                                  current.add(option);
+                                  currentWeight += w;
+                                }
+                                if (current.isNotEmpty) {
+                                  compactRows.add(current);
+                                }
+                              }
+
+                              Widget buildCompactFieldTile(
+                                String key,
+                                String lbl,
+                              ) {
+                                final selected = _collectFields.contains(key);
+                                final isOnlySelected =
+                                    selected && isMinSelected;
+                                final fg = selected
+                                    ? selectedChipFg
+                                    : unselectedChipFg;
+                                final iconColor = selected
+                                    ? selectedChipFg
+                                    : secondaryTextColor;
+                                return Semantics(
+                                  button: true,
+                                  selected: selected,
+                                  checked: selected,
+                                  hint: isOnlySelected
+                                      ? 'Минимум одно поле должно остаться выбранным'
+                                      : null,
+                                  child: Material(
+                                    key: Key('wa_collect_field_$key'),
+                                    color: selected
+                                        ? selectedChipBg
+                                        : unselectedChipBg,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(11),
+                                      side: BorderSide(
+                                        color: selected
+                                            ? selectedChipBorder
+                                            : unselectedChipBorder,
+                                        width: selected ? 1.1 : 0.85,
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: InkWell(
+                                      onTap: () => toggleField(key, !selected),
+                                      child: Container(
+                                        constraints: const BoxConstraints(
+                                          minHeight: 36,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 6,
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              selected
+                                                  ? Icons.check_box_rounded
+                                                  : Icons
+                                                      .check_box_outline_blank_rounded,
+                                              size: 13.5,
+                                              color: iconColor,
+                                            ),
+                                            const SizedBox(width: 3),
+                                            Flexible(
+                                              child: Text(
+                                                lbl,
+                                                textAlign: TextAlign.center,
+                                                style: chipLabelStyle.copyWith(
+                                                  fontSize: 11.5,
+                                                  color: fg,
+                                                  fontWeight: selected
+                                                      ? FontWeight.w600
+                                                      : FontWeight.w500,
+                                                  height: 1.18,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 1),
+                                        child: Icon(
+                                          Icons.privacy_tip_outlined,
+                                          size: 17,
+                                          color: tokenTextColor,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Сверка данных в офисе УК',
+                                          style: titleStyle,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    'Рассылка направляет жильцов в офис управляющей компании. В WhatsApp бот не просит присылать документы или персональные данные.',
+                                    style: warningStyle,
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        'Поля для сверки',
+                                        style: sectionLabelStyle,
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: selectedChipBg,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: selectedChipBorder,
+                                            width: 0.8,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          'Выбрано ${_collectFields.length} из ${_collectFieldOptions.length}',
+                                          style: countPillStyle,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    isMinSelected
+                                        ? 'Должно остаться минимум 1 поле. Выберите другое, чтобы снять текущее.'
+                                        : 'Можно выбрать несколько полей. Минимум одно должно остаться.',
+                                    style: ruleStyle,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  if (isCompact)
+                                    Column(
+                                      children: [
+                                        for (var r = 0;
+                                            r < compactRows.length;
+                                            r++) ...[
+                                          if (r > 0) const SizedBox(height: 6),
+                                          IntrinsicHeight(
+                                            child: Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.stretch,
+                                              children: [
+                                                for (var c = 0;
+                                                    c < compactRows[r].length;
+                                                    c++) ...[
+                                                  if (c > 0)
+                                                    const SizedBox(width: 6),
+                                                  Expanded(
+                                                    flex: fieldWeight(
+                                                      compactRows[r][c].$2,
+                                                    ),
+                                                    child:
+                                                        buildCompactFieldTile(
+                                                      compactRows[r][c].$1,
+                                                      compactRows[r][c].$2,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    )
+                                  else
+                                    Wrap(
+                                      spacing: 7,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final (key, lbl)
+                                            in _collectFieldOptions)
+                                          FilterChip(
+                                            key: Key('wa_collect_field_$key'),
+                                            showCheckmark: false,
+                                            label: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  _collectFields.contains(key)
+                                                      ? Icons.check_box_rounded
+                                                      : Icons
+                                                          .check_box_outline_blank_rounded,
+                                                  size: 16,
+                                                  color: _collectFields
+                                                          .contains(key)
+                                                      ? selectedChipFg
+                                                      : secondaryTextColor,
+                                                ),
+                                                const SizedBox(width: 5),
+                                                Text(
+                                                  lbl,
+                                                  style:
+                                                      chipLabelStyle.copyWith(
+                                                    color: _collectFields
+                                                            .contains(key)
+                                                        ? selectedChipFg
+                                                        : unselectedChipFg,
+                                                    fontWeight: _collectFields
+                                                            .contains(key)
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w500,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            selected:
+                                                _collectFields.contains(key),
+                                            selectedColor: selectedChipBg,
+                                            backgroundColor: unselectedChipBg,
+                                            visualDensity: compactChipDensity,
+                                            materialTapTargetSize:
+                                                MaterialTapTargetSize
+                                                    .shrinkWrap,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 5,
+                                            ),
+                                            labelPadding:
+                                                const EdgeInsets.symmetric(
+                                              horizontal: 2,
+                                            ),
+                                            shape: chipShape,
+                                            side: BorderSide(
+                                              color:
+                                                  _collectFields.contains(key)
+                                                      ? selectedChipBorder
+                                                      : unselectedChipBorder,
+                                            ),
+                                            onSelected: (sel) =>
+                                                toggleField(key, sel),
+                                          ),
+                                      ],
+                                    ),
+                                ],
+                              );
+                            },
                           ),
-                          selected: _campaignPurpose == 'debt',
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (_) => _switchPurpose('debt'),
-                        ),
-                        ChoiceChip(
-                          key: const Key('wa_purpose_collect_dossier'),
-                          avatar: const Icon(Icons.badge_outlined, size: 15),
-                          label: const Text(
-                            'Сбор данных (досье)',
-                            style: TextStyle(fontSize: 12),
-                          ),
-                          selected: _campaignPurpose == 'collect_dossier',
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (_) => _switchPurpose('collect_dossier'),
-                        ),
-                        ChoiceChip(
-                          key: const Key('wa_purpose_announcement'),
-                          avatar: const Icon(Icons.campaign_outlined, size: 15),
-                          label: const Text(
-                            'Объявление',
-                            style: TextStyle(fontSize: 12),
-                          ),
-                          selected: _campaignPurpose == 'announcement',
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (_) => _switchPurpose('announcement'),
                         ),
                       ],
-                    ),
-                    if (_campaignPurpose == 'collect_dossier') ...[
+                      if (_campaignPurpose == 'collect_dossier' &&
+                          (_hasForbiddenCourtWords ||
+                              _hasActiveServerCollectWarnings)) ...[
+                        const SizedBox(height: 8),
+                        IosGlassCard(
+                          key: const Key('wa_collect_court_warning_banner'),
+                          tintColor: AppTheme.red(context),
+                          padding: const EdgeInsets.all(10),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.gpp_bad_rounded,
+                                size: 18,
+                                color: AppTheme.red(context),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _hasActiveServerCollectWarnings
+                                      ? _preview!.collectWarnings.first
+                                      : 'В тексте найдено упоминание суда/взыскания — уберите его перед запуском сбора данных!',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTheme.red(context),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
-                      IosGlassCard(
-                        tintColor: AppTheme.accent(context),
-                        padding: const EdgeInsets.all(11),
+
+                      Text('Название рассылки', style: sectionLabelStyle),
+                      const SizedBox(height: 5),
+                      TextField(
+                        key: const Key('wa_campaign_title_input'),
+                        controller: _titleCtrl,
+                        minLines: 1,
+                        maxLines: 2,
+                        keyboardType: TextInputType.text,
+                        textInputAction: TextInputAction.next,
+                        decoration: InputDecoration(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Быстрые шаблоны
+                      Text('Быстрые шаблоны', style: sectionLabelStyle),
+                      const SizedBox(height: 6),
+                      if (isCompact)
+                        Column(
+                          children: [
+                            for (var i = 0; i < _templates.length; i += 2) ...[
+                              if (i > 0) const SizedBox(height: 6),
+                              IntrinsicHeight(
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      child: buildCompactTemplateTile(
+                                        _templates[i],
+                                      ),
+                                    ),
+                                    if (i + 1 < _templates.length) ...[
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: buildCompactTemplateTile(
+                                          _templates[i + 1],
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
+                        )
+                      else
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 5,
+                          children: [
+                            for (final (name, body) in _templates)
+                              ActionChip(
+                                visualDensity: compactChipDensity,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                labelPadding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                ),
+                                backgroundColor: unselectedChipBg,
+                                shape: chipShape,
+                                side: BorderSide(color: unselectedChipBorder),
+                                label: Text(
+                                  name,
+                                  style: chipLabelStyle.copyWith(
+                                    color: _campaignPurpose == 'collect_dossier'
+                                        ? secondaryTextColor
+                                        : unselectedChipFg,
+                                  ),
+                                ),
+                                onPressed: _campaignPurpose == 'collect_dossier'
+                                    ? null
+                                    : () {
+                                        _msgCtrl.text = body;
+                                        _loadPreview();
+                                      },
+                              ),
+                          ],
+                        ),
+                      const SizedBox(height: 10),
+
+                      Text('Основное сообщение', style: sectionLabelStyle),
+                      const SizedBox(height: 5),
+                      TextField(
+                        key: const Key('wa_campaign_message_input'),
+                        controller: _msgCtrl,
+                        readOnly: _campaignPurpose == 'collect_dossier',
+                        maxLines: 10,
+                        minLines: 4,
+                        onChanged: (_) => _onTemplateChanged(),
+                        decoration: InputDecoration(
+                          helperText: _campaignPurpose == 'collect_dossier'
+                              ? 'Стандартный текст для сверки в офисе'
+                              : '*жирный*, {Вариант 1|Вариант 2}',
+                          helperStyle: helperTextStyle,
+                          helperMaxLines: 3,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 11,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Вставка переменных
+                      Container(
+                        padding: EdgeInsets.all(isCompact ? 9 : 11),
+                        decoration: BoxDecoration(
+                          color: varsPanelBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: varsPanelBorder,
+                            width: 0.8,
+                          ),
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              children: [
-                                Icon(
-                                  Icons.privacy_tip_outlined,
-                                  size: 16,
-                                  color: AppTheme.accent(context),
-                                ),
-                                const SizedBox(width: 6),
-                                const Expanded(
-                                  child: Text(
-                                    'Сверка данных в офисе УК',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
                             Text(
-                              'Рассылка направляет жильцов в офис управляющей компании. В WhatsApp бот не просит присылать документы или персональные данные.',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: cs.onSurface.withAlpha(170),
-                                height: 1.3,
+                              'Подстановки',
+                              style: sectionLabelStyle.copyWith(
+                                fontSize: 12,
+                                color: secondaryTextColor,
                               ),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 7),
                             Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
+                              spacing: isCompact ? 6 : 8,
+                              runSpacing: isCompact ? 6 : 8,
                               children: [
-                                for (final (key, lbl) in _collectFieldOptions)
-                                  FilterChip(
-                                    key: Key('wa_collect_field_$key'),
-                                    label: Text(
-                                      lbl,
-                                      style: const TextStyle(fontSize: 11.5),
+                                for (final (token, caption) in _variables)
+                                  ActionChip(
+                                    visualDensity: compactChipDensity,
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: isCompact ? 6 : 8,
+                                      vertical: 4,
                                     ),
-                                    selected: _collectFields.contains(key),
-                                    visualDensity: VisualDensity.compact,
-                                    onSelected: (sel) {
-                                      setState(() {
-                                        if (sel) {
-                                          _collectFields.add(key);
-                                        } else if (_collectFields.length > 1) {
-                                          _collectFields.remove(key);
-                                        }
-                                      });
-                                      _loadPreview();
-                                    },
+                                    labelPadding: const EdgeInsets.symmetric(
+                                      horizontal: 3,
+                                    ),
+                                    backgroundColor: unselectedChipBg,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    side: BorderSide(
+                                      color: unselectedChipBorder,
+                                      width: 0.8,
+                                    ),
+                                    label: Text.rich(
+                                      TextSpan(
+                                        children: [
+                                          TextSpan(
+                                            text: caption,
+                                            style: varCaptionStyle.copyWith(
+                                              color: _campaignPurpose ==
+                                                      'collect_dossier'
+                                                  ? secondaryTextColor
+                                                  : unselectedChipFg,
+                                            ),
+                                          ),
+                                          TextSpan(
+                                            text: ' $token',
+                                            style: varTokenStyle.copyWith(
+                                              color: _campaignPurpose ==
+                                                      'collect_dossier'
+                                                  ? secondaryTextColor
+                                                  : tokenTextColor,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      softWrap: true,
+                                    ),
+                                    onPressed:
+                                        _campaignPurpose == 'collect_dossier'
+                                            ? null
+                                            : () => _insertVar(token),
                                   ),
                               ],
                             ),
                           ],
                         ),
                       ),
-                    ],
-                    if (_campaignPurpose == 'collect_dossier' &&
-                        (_hasForbiddenCourtWords ||
-                            _hasActiveServerCollectWarnings)) ...[
-                      const SizedBox(height: 8),
-                      IosGlassCard(
-                        key: const Key('wa_collect_court_warning_banner'),
-                        tintColor: AppTheme.red(context),
-                        padding: const EdgeInsets.all(10),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.gpp_bad_rounded,
-                              size: 18,
-                              color: AppTheme.red(context),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                _hasActiveServerCollectWarnings
-                                    ? _preview!.collectWarnings.first
-                                    : 'В тексте найдено упоминание суда/взыскания — уберите его перед запуском сбора данных!',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppTheme.red(context),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-
-                    TextField(
-                      key: const Key('wa_campaign_title_input'),
-                      controller: _titleCtrl,
-                      decoration: InputDecoration(
-                        labelText: 'Название рассылки',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Быстрые шаблоны
-                    Text(
-                      'Быстрые шаблоны',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: cs.onSurface.withAlpha(160),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final (name, body) in _templates)
-                          ActionChip(
-                            label: Text(name, style: const TextStyle(fontSize: 12)),
-                            onPressed: _campaignPurpose == 'collect_dossier'
-                                ? null
-                                : () {
-                                    _msgCtrl.text = body;
-                                    _loadPreview();
-                                  },
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    TextField(
-                      key: const Key('wa_campaign_message_input'),
-                      controller: _msgCtrl,
-                      readOnly: _campaignPurpose == 'collect_dossier',
-                      maxLines: 10,
-                      minLines: 4,
-                      onChanged: (_) => _onTemplateChanged(),
-                      decoration: InputDecoration(
-                        labelText: 'Основное сообщение',
-                        helperText: _campaignPurpose == 'collect_dossier'
-                            ? 'Стандартный текст для сверки в офисе'
-                            : '*жирный*, {Вариант 1|Вариант 2}',
-                        helperMaxLines: 3,
-                        alignLabelWithHint: true,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-
-                    // Вставка переменных
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final (token, caption) in _variables)
-                          ActionChip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text(
-                              '$caption $token',
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                            onPressed: _campaignPurpose == 'collect_dossier'
-                                ? null
-                                : () => _insertVar(token),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
+                      const SizedBox(height: 14),
 
                     // ── Блок режима и безопасных настроек рассылки (антибан) ──
                     IosGlassCard(
@@ -8470,665 +10084,1111 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                           ? AppTheme.orange(context)
                           : _kWaGreen,
                       padding: const EdgeInsets.all(12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                _instantMode
-                                    ? Icons.bolt_rounded
-                                    : Icons.shield_rounded,
-                                size: 18,
-                                color: _instantMode
-                                    ? AppTheme.orange(context)
-                                    : _kWaDarkGreen,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  _instantMode
-                                      ? 'Мгновенный режим отправки'
-                                      : 'Безопасный режим и расписание (антибан)',
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w700,
+                      child: Builder(
+                        builder: (context) {
+                          final safeAccentColor = isDark
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFF0B6B60);
+                          final warnTextColor = isDark
+                              ? const Color(0xFFFDBA74)
+                              : const Color(0xFF9A4700);
+                          final errorBg = isDark
+                              ? const Color(0xFF361D22)
+                              : const Color(0xFFFEF2F2);
+                          final errorBorder = isDark
+                              ? const Color(0xFFEF9A9A).withAlpha(140)
+                              : const Color(0xFFDC2626).withAlpha(110);
+                          final errorFg = isDark
+                              ? const Color(0xFFFFB4AB)
+                              : const Color(0xFFB71C1C);
+                          final noteBoxBg = isDark
+                              ? const Color(0xFF13222A)
+                              : Colors.white.withAlpha(220);
+                          final noteBoxBorder = isDark
+                              ? Colors.white.withAlpha(30)
+                              : const Color(0xFF0B6B60).withAlpha(50);
+                          final noteTextStyle =
+                              (theme.textTheme.bodySmall ?? const TextStyle())
+                                  .copyWith(
+                            fontSize: 12.5,
+                            height: 1.4,
+                            color: isDark
+                                ? const Color(0xFFE2E8F0)
+                                : const Color(0xFF27303F),
+                          );
+                          final cardTitleStyle =
+                              (theme.textTheme.titleSmall ?? const TextStyle())
+                                  .copyWith(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            height: 1.25,
+                            color: sectionTitleColor,
+                          );
+                          final fieldLabelStyle =
+                              (theme.textTheme.labelMedium ?? const TextStyle())
+                                  .copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                            color: sectionTitleColor,
+                          );
+                          final dropdownTextStyle =
+                              (theme.textTheme.bodyMedium ?? const TextStyle())
+                                  .copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          );
+                          final switchTitleStyle =
+                              (theme.textTheme.bodyMedium ?? const TextStyle())
+                                  .copyWith(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                            color: cs.onSurface,
+                          );
+                          final switchPlainTitleStyle =
+                              switchTitleStyle.copyWith(
+                            fontWeight: FontWeight.w500,
+                          );
+                          final switchSubStyle =
+                              (theme.textTheme.bodySmall ?? const TextStyle())
+                                  .copyWith(
+                            fontSize: 12,
+                            height: 1.38,
+                            color: secondaryTextColor,
+                          );
+                          final dropdownBorder = OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: unselectedChipBorder),
+                          );
+
+                          InputDecoration buildDropdownDecoration() =>
+                              InputDecoration(
+                                isDense: true,
+                                filled: true,
+                                fillColor: unselectedChipBg,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 10,
+                                ),
+                                border: dropdownBorder,
+                                enabledBorder: dropdownBorder,
+                              );
+
+                          Widget buildLabeledField(String label, Widget field) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(label, style: fieldLabelStyle),
+                                const SizedBox(height: 5),
+                                field,
+                              ],
+                            );
+                          }
+
+                          Widget buildCompactPauseTile(
+                            int minM,
+                            int maxM,
+                            String lbl,
+                          ) {
+                            final selected =
+                                _delayMinMin == minM && _delayMaxMin == maxM;
+                            final fg =
+                                selected ? selectedChipFg : unselectedChipFg;
+                            return Semantics(
+                              button: true,
+                              selected: selected,
+                              child: Material(
+                                color: selected
+                                    ? selectedChipBg
+                                    : unselectedChipBg,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  side: BorderSide(
+                                    color: selected
+                                        ? selectedChipBorder
+                                        : unselectedChipBorder,
+                                    width: selected ? 1.1 : 0.8,
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          if (_instantMode) ...[
-                            const SizedBox(height: 8),
-                            Container(
-                              key: const Key('wa_instant_mode_banner'),
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: AppTheme.orange(context).withAlpha(22),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: AppTheme.orange(context).withAlpha(110),
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Сообщения уйдут сразу всем выбранным ($totalRecipients адр.) без пауз 25–65 мин, без рабочего окна и без двухшагового приветствия. Отписанные контакты всё равно исключаются.',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: cs.onSurface.withAlpha(215),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  onTap: () {
+                                    setState(() {
+                                      _delayMinMin = minM;
+                                      _delayMaxMin = maxM;
+                                    });
+                                    _loadPreview();
+                                  },
+                                  child: Container(
+                                    constraints:
+                                        const BoxConstraints(minHeight: 40),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5,
+                                      vertical: 6,
                                     ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  TextButton.icon(
-                                    key: const Key('wa_switch_to_safe_btn'),
-                                    onPressed: () {
-                                      setState(() => _instantMode = false);
-                                      _loadPreview();
-                                    },
-                                    icon: const Icon(
-                                      Icons.shield_rounded,
-                                      size: 16,
-                                      color: _kWaDarkGreen,
-                                    ),
-                                    label: const Text(
-                                      'Переключить на безопасную рассылку',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: _kWaDarkGreen,
-                                        fontWeight: FontWeight.w700,
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      lbl,
+                                      textAlign: TextAlign.center,
+                                      style: chipLabelStyle.copyWith(
+                                        fontSize: 11.5,
+                                        color: fg,
+                                        fontWeight: selected
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                        height: 1.2,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
                                       ),
                                     ),
-                                    style: TextButton.styleFrom(
-                                      padding: EdgeInsets.zero,
-                                      minimumSize: Size.zero,
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+
+                          final startHourField = buildLabeledField(
+                            'С часа',
+                            DropdownButtonFormField<int>(
+                              initialValue: _workStartHour,
+                              isExpanded: true,
+                              isDense: true,
+                              style: dropdownTextStyle,
+                              iconEnabledColor: secondaryTextColor,
+                              decoration: buildDropdownDecoration(),
+                              items: [
+                                for (int h = 6; h <= 14; h++)
+                                  DropdownMenuItem(
+                                    value: h,
+                                    child: Text(
+                                      '${h.toString().padLeft(2, '0')}:00',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                              ],
+                              onChanged: (v) {
+                                if (v == null || v >= _workEndHour) return;
+                                setState(() => _workStartHour = v);
+                                _loadPreview();
+                              },
+                            ),
+                          );
+
+                          final endHourField = buildLabeledField(
+                            'До часа',
+                            DropdownButtonFormField<int>(
+                              initialValue: _workEndHour,
+                              isExpanded: true,
+                              isDense: true,
+                              style: dropdownTextStyle,
+                              iconEnabledColor: secondaryTextColor,
+                              decoration: buildDropdownDecoration(),
+                              items: [
+                                for (int h = 15; h <= 22; h++)
+                                  DropdownMenuItem(
+                                    value: h,
+                                    child: Text(
+                                      '${h.toString().padLeft(2, '0')}:00',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                              ],
+                              onChanged: (v) {
+                                if (v == null || v <= _workStartHour) {
+                                  return;
+                                }
+                                setState(() => _workEndHour = v);
+                                _loadPreview();
+                              },
+                            ),
+                          );
+
+                          final dailyLimitField = buildLabeledField(
+                            'Лимит / сутки',
+                            DropdownButtonFormField<int>(
+                              initialValue: _dailyLimit,
+                              isExpanded: true,
+                              isDense: true,
+                              style: dropdownTextStyle,
+                              iconEnabledColor: secondaryTextColor,
+                              decoration: buildDropdownDecoration(),
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 10,
+                                  child: Text(
+                                    '10 / сут',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: 15,
+                                  child: Text(
+                                    '15 / сут',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: 20,
+                                  child: Text(
+                                    '20 / сут (рек.)',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: 35,
+                                  child: Text(
+                                    '35 / сут',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                DropdownMenuItem(
+                                  value: 50,
+                                  child: Text(
+                                    '50 / сут',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                              onChanged: (v) {
+                                if (v == null) return;
+                                setState(() => _dailyLimit = v);
+                                _loadPreview();
+                              },
+                            ),
+                          );
+
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 1),
+                                    child: Icon(
+                                      _instantMode
+                                          ? Icons.bolt_rounded
+                                          : Icons.shield_rounded,
+                                      size: 18,
+                                      color: _instantMode
+                                          ? warnTextColor
+                                          : safeAccentColor,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      _instantMode
+                                          ? 'Мгновенный режим отправки'
+                                          : 'Безопасный режим и расписание (антибан)',
+                                      style: cardTitleStyle,
                                     ),
                                   ),
                                 ],
                               ),
-                            ),
-                          ] else ...[
-                            const SizedBox(height: 10),
-                            IosSegmentedControl<String>(
-                              segments: {
-                                'two_step': '2 шага',
-                                'opted_in_only': _allowGisOwnerMatchWithoutConsent
-                                    ? 'Согласие или ГИС'
-                                    : 'Только с согласием',
-                              },
-                              selected: _safeMode,
-                              onChanged: (val) {
-                                setState(() {
-                                  _safeMode = val;
-                                  if (val != 'two_step') _forceGreeting = false;
-                                });
-                                _loadPreview();
-                              },
-                            ),
-                            const SizedBox(height: 10),
-                            if (_allowGisOwnerMatchWithoutConsent)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 10),
-                                child: Text(
-                                  _useGreeting
-                                      ? 'Номерам ГИС без согласия сначала уйдёт приветствие. Совпадение квартиры и ФИО не подтверждает принадлежность номера.'
-                                      : 'При совпадении квартиры и ФИО номера ГИС получат основное сообщение без согласия и ответа. Совпадение не подтверждает принадлежность номера.',
-                                  style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
-                                ),
-                              ),
-                            if (_safeMode == 'two_step') ...[
-                              TextField(
-                                key: const Key('wa_greeting_input'),
-                                controller: _greetingCtrl,
-                                readOnly: _campaignPurpose == 'collect_dossier',
-                                maxLines: 5,
-                                minLines: 3,
-                                onChanged: (_) => _onTemplateChanged(),
-                                decoration: InputDecoration(
-                                  labelText: 'Шаг 1. Приветствие',
-                                  helperText: 'Для новых контактов. Не добавляйте ссылки.',
-                                  helperMaxLines: 3,
-                                  alignLabelWithHint: true,
-                                  isDense: true,
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                'Если ответит, что квартирант / снимает — запросим номер собственника (долг не отправим). '
-                                'На короткое «Нет» — уточним, снимает или ошибочный номер. '
-                                'На «продал / ошиблись / не живу» — извинение и передача оператору. '
-                                'На любой другой ответ уйдёт основное сообщение без повторного приветствия.',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: cs.onSurface.withAlpha(165),
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              SwitchListTile.adaptive(
-                                key: const Key('wa_force_greeting_switch'),
-                                contentPadding: EdgeInsets.zero,
-                                dense: true,
-                                value: _forceGreeting,
-                                onChanged: (v) {
-                                  setState(() => _forceGreeting = v);
-                                  _loadPreview();
-                                },
-                                title: const Text(
-                                  'Отправлять Шаг 1 даже подтверждённым',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  'Подтверждённые контакты обычно получают сразу Шаг 2 с «Здравствуйте!». Включите, чтобы сначала снова уточнить собственника.',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: cs.onSurface.withAlpha(155),
-                                  ),
-                                ),
-                              ),
-                              if (_activeGreetingWarnings.isNotEmpty) ...[
+                              if (_instantMode) ...[
                                 const SizedBox(height: 8),
                                 Container(
-                                  key: const Key('wa_greeting_warning_box'),
+                                  key: const Key('wa_instant_mode_banner'),
                                   padding: const EdgeInsets.all(10),
                                   decoration: BoxDecoration(
-                                    color: AppTheme.red(context).withAlpha(20),
+                                    color:
+                                        AppTheme.orange(context).withAlpha(22),
                                     borderRadius: BorderRadius.circular(10),
                                     border: Border.all(
-                                      color: AppTheme.red(context).withAlpha(90),
+                                      color: AppTheme.orange(context)
+                                          .withAlpha(110),
                                     ),
                                   ),
-                                  child: Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      Icon(
-                                        Icons.warning_amber_rounded,
-                                        size: 17,
-                                        color: AppTheme.red(context),
+                                      Text(
+                                        'Сообщения уйдут сразу всем выбранным ($totalRecipients адр.) без пауз 25–65 мин, без рабочего окна и без двухшагового приветствия. Отписанные контакты всё равно исключаются.',
+                                        style: noteTextStyle.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                       ),
-                                      const SizedBox(width: 6),
-                                      Expanded(
-                                        child: Text(
-                                          _activeGreetingWarnings.join('\n'),
+                                      const SizedBox(height: 6),
+                                      TextButton.icon(
+                                        key: const Key('wa_switch_to_safe_btn'),
+                                        onPressed: () {
+                                          setState(() => _instantMode = false);
+                                          _loadPreview();
+                                        },
+                                        icon: Icon(
+                                          Icons.shield_rounded,
+                                          size: 16,
+                                          color: safeAccentColor,
+                                        ),
+                                        label: Text(
+                                          'Переключить на безопасную рассылку',
                                           style: TextStyle(
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: AppTheme.red(context),
+                                            fontSize: 12.5,
+                                            color: safeAccentColor,
+                                            fontWeight: FontWeight.w700,
                                           ),
+                                        ),
+                                        style: TextButton.styleFrom(
+                                          padding: EdgeInsets.zero,
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
-                              ],
-                              const SizedBox(height: 10),
-                            ],
-
-                            // Случайная пауза (мин–макс)
-                            Text(
-                              'Случайная пауза между сообщениями:',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: cs.onSurface.withAlpha(175),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                for (final (minM, maxM, lbl) in const [
-                                  (15, 35, '15–35 мин'),
-                                  (25, 65, '25–65 мин (рек.)'),
-                                  (45, 90, '45–90 мин'),
-                                ])
-                                  ChoiceChip(
-                                    label: Text(
-                                      lbl,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    selected: _delayMinMin == minM &&
-                                        _delayMaxMin == maxM,
-                                    onSelected: (_) {
-                                      setState(() {
-                                        _delayMinMin = minM;
-                                        _delayMaxMin = maxM;
-                                      });
-                                      _loadPreview();
-                                    },
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-
-                            // Рабочее окно и дневной лимит
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 8,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                SizedBox(
-                                  width: 126,
-                                  child: DropdownButtonFormField<int>(
-                                    initialValue: _workStartHour,
-                                    isExpanded: true,
-                                    isDense: true,
-                                    decoration: InputDecoration(
-                                      labelText: 'С часа',
-                                      isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 8,
-                                      ),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                    ),
-                                    items: [
-                                      for (int h = 6; h <= 14; h++)
-                                        DropdownMenuItem(
-                                          value: h,
-                                          child: Text(
-                                            '${h.toString().padLeft(2, '0')}:00',
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                    ],
-                                    onChanged: (v) {
-                                      if (v == null || v >= _workEndHour) return;
-                                      setState(() => _workStartHour = v);
-                                      _loadPreview();
-                                    },
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: 126,
-                                  child: DropdownButtonFormField<int>(
-                                    initialValue: _workEndHour,
-                                    isExpanded: true,
-                                    isDense: true,
-                                    decoration: InputDecoration(
-                                      labelText: 'До часа',
-                                      isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 8,
-                                      ),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                    ),
-                                    items: [
-                                      for (int h = 15; h <= 22; h++)
-                                        DropdownMenuItem(
-                                          value: h,
-                                          child: Text(
-                                            '${h.toString().padLeft(2, '0')}:00',
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                    ],
-                                    onChanged: (v) {
-                                      if (v == null || v <= _workStartHour) {
-                                        return;
+                              ] else ...[
+                                const SizedBox(height: 10),
+                                IosSegmentedControl<String>(
+                                  segments: {
+                                    'two_step': '2 шага',
+                                    'opted_in_only':
+                                        _allowGisOwnerMatchWithoutConsent
+                                            ? 'Согласие или ГИС'
+                                            : 'Только с согласием',
+                                  },
+                                  selected: _safeMode,
+                                  columns: isCompact ? 1 : null,
+                                  unselectedTextColor: secondaryTextColor,
+                                  onChanged: (val) {
+                                    setState(() {
+                                      _safeMode = val;
+                                      if (val != 'two_step') {
+                                        _forceGreeting = false;
                                       }
-                                      setState(() => _workEndHour = v);
-                                      _loadPreview();
-                                    },
-                                  ),
+                                    });
+                                    _loadPreview();
+                                  },
                                 ),
-                                SizedBox(
-                                  width: 165,
-                                  child: DropdownButtonFormField<int>(
-                                    initialValue: _dailyLimit,
-                                    isExpanded: true,
-                                    isDense: true,
-                                    decoration: InputDecoration(
-                                      labelText: 'Лимит / сутки',
-                                      isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 8,
-                                      ),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                    ),
-                                    items: const [
-                                      DropdownMenuItem(
-                                        value: 10,
-                                        child: Text(
-                                          '10 / сут',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 15,
-                                        child: Text(
-                                          '15 / сут',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 20,
-                                        child: Text(
-                                          '20 / сут (рек.)',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 35,
-                                        child: Text(
-                                          '35 / сут',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 50,
-                                        child: Text(
-                                          '50 / сут',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ],
-                                    onChanged: (v) {
-                                      if (v == null) return;
-                                      setState(() => _dailyLimit = v);
-                                      _loadPreview();
-                                    },
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'Пакетная передышка: каждые 5–8 сообщ. пауза 40–90 мин · Ответы абонентам (Шаг 2) уходят через 15–60 сек сразу.',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: cs.onSurface.withAlpha(150),
-                              ),
-                            ),
-                            SwitchListTile.adaptive(
-                              contentPadding: EdgeInsets.zero,
-                              dense: true,
-                              title: const Text(
-                                'Пропускать выходные (Сб–Вс)',
-                                style: TextStyle(fontSize: 12.5),
-                              ),
-                              value: _skipWeekends,
-                              onChanged: (v) {
-                                setState(() => _skipWeekends = v);
-                                _loadPreview();
-                              },
-                            ),
-                            SwitchListTile.adaptive(
-                              contentPadding: EdgeInsets.zero,
-                              dense: true,
-                              title: const Text(
-                                'Отправлять подтверждение при «стоп»',
-                                style: TextStyle(fontSize: 12.5),
-                              ),
-                              value: _sendStopConfirmation,
-                              onChanged: (v) =>
-                                  setState(() => _sendStopConfirmation = v),
-                            ),
-                          ],
-
-                          // Дополнительные контакты лицевого счёта.
-                          SwitchListTile.adaptive(
-                            key: const Key('wa_include_extra_phones_switch'),
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            title: const Text(
-                              'Включать дополнительные номера',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            subtitle: const Text(
-                              'В том числе из ГИС ЖКХ при совпадении адреса и ФИО. Если прямая отправка ниже выключена, нужно согласие на конкретный номер в этой организации. Отписанные номера исключаются. '
-                              'Если основного номера нет, один подходящий дополнительный контакт может быть выбран и при выключенной опции.',
-                              style: TextStyle(fontSize: 11),
-                            ),
-                            value: _includeExtraPhones,
-                            onChanged: (v) {
-                              setState(() => _includeExtraPhones = v);
-                              _loadPreview();
-                            },
-                          ),
-
-                          SwitchListTile.adaptive(
-                            key: const Key('wa_allow_gis_direct_switch'),
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            title: const Text(
-                              'Без согласия по совпадению ГИС (адрес + ФИО) в этой рассылке',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            subtitle: Text(
-                              '${_gisOverride == null ? 'Применяется настройка организации.' : 'Выбор только для этой рассылки.'} '
-                              'Совпадение не подтверждает принадлежность номера. Отписанные исключаются.',
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                            value: _allowGisOwnerMatchWithoutConsent,
-                            onChanged: (v) {
-                              setState(() => _gisOverride = v);
-                              _loadPreview();
-                            },
-                          ),
-
-                          // Dry-run switch
-                          SwitchListTile.adaptive(
-                            key: const Key('wa_dry_run_switch'),
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            title: const Text(
-                              'Dry-run (тестовый режим без реальной отправки)',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            subtitle: const Text(
-                              'Очередь, паузы и Spintax работают полностью, события пишутся в журнал',
-                              style: TextStyle(fontSize: 11),
-                            ),
-                            value: _dryRun,
-                            onChanged: (v) => setState(() => _dryRun = v),
-                          ),
-
-                          if (_preview != null) ...[
-                            const Divider(height: 14),
-                            Container(
-                              key: const Key('wa_schedule_estimate_card'),
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppTheme.accent(context).withAlpha(18),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (_preview!.scheduleEstimate != null)
-                                    Text(
-                                      'Прогноз завершения: ${_formatEstimateFinish(_preview!.scheduleEstimate!)}',
+                                const SizedBox(height: 10),
+                                if (_allowGisOwnerMatchWithoutConsent)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 10),
+                                    child: Text(
+                                      _useGreeting
+                                          ? 'Номерам ГИС без согласия сначала уйдёт приветствие. Совпадение квартиры и ФИО не подтверждает принадлежность номера.'
+                                          : 'При совпадении квартиры и ФИО номера ГИС получат основное сообщение без согласия и ответа. Совпадение не подтверждает принадлежность номера.',
                                       style: TextStyle(
                                         fontSize: 12.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppTheme.accent(context),
+                                        height: 1.38,
+                                        fontWeight: FontWeight.w500,
+                                        color: warnTextColor,
                                       ),
                                     ),
-                                  const SizedBox(height: 2),
+                                  ),
+                                if (_safeMode == 'two_step') ...[
                                   Text(
-                                    'Новых: ${_preview!.coldCount} · С согласием: ${_preview!.optedInCount}'
-                                    '${_preview!.gisOwnerMatchCount > 0 ? ' · По ГИС (адрес+ФИО): ${_preview!.gisOwnerMatchCount}' : ''}'
-                                    '${_preview!.unsubscribedCount > 0 ? ' · Отписаны (исключены): ${_preview!.unsubscribedCount}' : ''}',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: cs.onSurface.withAlpha(165),
+                                    'Шаг 1. Приветствие',
+                                    style: sectionLabelStyle,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  TextField(
+                                    key: const Key('wa_greeting_input'),
+                                    controller: _greetingCtrl,
+                                    readOnly:
+                                        _campaignPurpose == 'collect_dossier',
+                                    maxLines: 5,
+                                    minLines: 3,
+                                    onChanged: (_) => _onTemplateChanged(),
+                                    decoration: InputDecoration(
+                                      helperText:
+                                          'Для новых контактов. Не добавляйте ссылки.',
+                                      helperStyle: helperTextStyle,
+                                      helperMaxLines: 3,
+                                      isDense: true,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
                                     ),
                                   ),
+                                  const SizedBox(height: 8),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 9,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: noteBoxBg,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: noteBoxBorder),
+                                    ),
+                                    child: Text(
+                                      'Если ответит, что квартирант / снимает — запросим номер собственника (долг не отправим). '
+                                      'На короткое «Нет» — уточним, снимает или ошибочный номер. '
+                                      'На «продал / ошиблись / не живу» — извинение и передача оператору. '
+                                      'На любой другой ответ уйдёт основное сообщение без повторного приветствия.',
+                                      style: noteTextStyle,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SwitchListTile.adaptive(
+                                    key: const Key('wa_force_greeting_switch'),
+                                    contentPadding: EdgeInsets.zero,
+                                    dense: true,
+                                    value: _forceGreeting,
+                                    onChanged: (v) {
+                                      setState(() => _forceGreeting = v);
+                                      _loadPreview();
+                                    },
+                                    title: Text(
+                                      'Отправлять Шаг 1 даже подтверждённым',
+                                      style: switchTitleStyle,
+                                    ),
+                                    subtitle: Text(
+                                      'Подтверждённые контакты обычно получают сразу Шаг 2 с «Здравствуйте!». Включите, чтобы сначала снова уточнить собственника.',
+                                      style: switchSubStyle,
+                                    ),
+                                  ),
+                                  if (_activeGreetingWarnings.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Container(
+                                      key: const Key('wa_greeting_warning_box'),
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: errorBg,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: errorBorder),
+                                      ),
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Icon(
+                                            Icons.warning_amber_rounded,
+                                            size: 17,
+                                            color: errorFg,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              _activeGreetingWarnings
+                                                  .join('\n'),
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                height: 1.35,
+                                                fontWeight: FontWeight.w600,
+                                                color: errorFg,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 10),
                                 ],
+
+                                // Случайная пауза (мин–макс)
+                                Text(
+                                  'Случайная пауза между сообщениями:',
+                                  style: sectionLabelStyle,
+                                ),
+                                const SizedBox(height: 6),
+                                if (isCompact)
+                                  IntrinsicHeight(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Expanded(
+                                          flex: 10,
+                                          child: buildCompactPauseTile(
+                                            15,
+                                            35,
+                                            '15–35 мин',
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          flex: 14,
+                                          child: buildCompactPauseTile(
+                                            25,
+                                            65,
+                                            '25–65 мин (рек.)',
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          flex: 10,
+                                          child: buildCompactPauseTile(
+                                            45,
+                                            90,
+                                            '45–90 мин',
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  )
+                                else
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      for (final (minM, maxM, lbl) in const [
+                                        (15, 35, '15–35 мин'),
+                                        (25, 65, '25–65 мин (рек.)'),
+                                        (45, 90, '45–90 мин'),
+                                      ])
+                                        ChoiceChip(
+                                          label: Text(
+                                            lbl,
+                                            style: chipLabelStyle.copyWith(
+                                              color: (_delayMinMin == minM &&
+                                                      _delayMaxMin == maxM)
+                                                  ? selectedChipFg
+                                                  : unselectedChipFg,
+                                              fontWeight:
+                                                  (_delayMinMin == minM &&
+                                                          _delayMaxMin == maxM)
+                                                      ? FontWeight.w600
+                                                      : FontWeight.w500,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                          selected: _delayMinMin == minM &&
+                                              _delayMaxMin == maxM,
+                                          selectedColor: selectedChipBg,
+                                          backgroundColor: unselectedChipBg,
+                                          checkmarkColor: selectedChipFg,
+                                          visualDensity: compactChipDensity,
+                                          materialTapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          shape: chipShape,
+                                          side: BorderSide(
+                                            color: (_delayMinMin == minM &&
+                                                    _delayMaxMin == maxM)
+                                                ? selectedChipBorder
+                                                : unselectedChipBorder,
+                                          ),
+                                          onSelected: (_) {
+                                            setState(() {
+                                              _delayMinMin = minM;
+                                              _delayMaxMin = maxM;
+                                            });
+                                            _loadPreview();
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                                const SizedBox(height: 12),
+
+                                // Рабочее окно и дневной лимит
+                                if (isCompact) ...[
+                                  Row(
+                                    children: [
+                                      Expanded(child: startHourField),
+                                      const SizedBox(width: 8),
+                                      Expanded(child: endHourField),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  dailyLimitField,
+                                ] else
+                                  Wrap(
+                                    spacing: 12,
+                                    runSpacing: 10,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.start,
+                                    children: [
+                                      SizedBox(
+                                        width: 142,
+                                        child: startHourField,
+                                      ),
+                                      SizedBox(
+                                        width: 142,
+                                        child: endHourField,
+                                      ),
+                                      SizedBox(
+                                        width: 186,
+                                        child: dailyLimitField,
+                                      ),
+                                    ],
+                                  ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Пакетная передышка: каждые 5–8 сообщ. пауза 40–90 мин · Ответы абонентам (Шаг 2) уходят через 15–60 сек сразу.',
+                                  style: switchSubStyle,
+                                ),
+                                const SizedBox(height: 4),
+                                SwitchListTile.adaptive(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  title: Text(
+                                    'Пропускать выходные (Сб–Вс)',
+                                    style: switchPlainTitleStyle,
+                                  ),
+                                  value: _skipWeekends,
+                                  onChanged: (v) {
+                                    setState(() => _skipWeekends = v);
+                                    _loadPreview();
+                                  },
+                                ),
+                                SwitchListTile.adaptive(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  title: Text(
+                                    'Отправлять подтверждение при «стоп»',
+                                    style: switchPlainTitleStyle,
+                                  ),
+                                  value: _sendStopConfirmation,
+                                  onChanged: (v) =>
+                                      setState(() => _sendStopConfirmation = v),
+                                ),
+                              ],
+
+                              // Дополнительные контакты лицевого счёта.
+                              SwitchListTile.adaptive(
+                                key:
+                                    const Key('wa_include_extra_phones_switch'),
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                title: Text(
+                                  'Включать дополнительные номера',
+                                  style: switchTitleStyle,
+                                ),
+                                subtitle: Text(
+                                  'В том числе из ГИС ЖКХ при совпадении адреса и ФИО. Если прямая отправка ниже выключена, нужно согласие на конкретный номер в этой организации. Отписанные номера исключаются. '
+                                  'Если основного номера нет, один подходящий дополнительный контакт может быть выбран и при выключенной опции.',
+                                  style: switchSubStyle,
+                                ),
+                                value: _includeExtraPhones,
+                                onChanged: (v) {
+                                  setState(() => _includeExtraPhones = v);
+                                  _loadPreview();
+                                },
                               ),
-                            ),
-                          ],
-                        ],
+
+                              SwitchListTile.adaptive(
+                                key: const Key('wa_allow_gis_direct_switch'),
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                title: Text(
+                                  'Без согласия по совпадению ГИС (адрес + ФИО) в этой рассылке',
+                                  style: switchTitleStyle,
+                                ),
+                                subtitle: Text(
+                                  '${_gisOverride == null ? 'Применяется настройка организации.' : 'Выбор только для этой рассылки.'} '
+                                  'Совпадение не подтверждает принадлежность номера. Отписанные исключаются.',
+                                  style: switchSubStyle,
+                                ),
+                                value: _allowGisOwnerMatchWithoutConsent,
+                                onChanged: (v) {
+                                  setState(() => _gisOverride = v);
+                                  _loadPreview();
+                                },
+                              ),
+
+                              // Dry-run switch
+                              SwitchListTile.adaptive(
+                                key: const Key('wa_dry_run_switch'),
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                title: Text(
+                                  'Dry-run (тестовый режим без реальной отправки)',
+                                  style: switchTitleStyle,
+                                ),
+                                subtitle: Text(
+                                  'Очередь, паузы и Spintax работают полностью, события пишутся в журнал',
+                                  style: switchSubStyle,
+                                ),
+                                value: _dryRun,
+                                onChanged: (v) => setState(() => _dryRun = v),
+                              ),
+
+                              if (_preview != null) ...[
+                                Divider(height: 14, color: dividerColor),
+                                Container(
+                                  key: const Key('wa_schedule_estimate_card'),
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.accent(context)
+                                        .withAlpha(isDark ? 24 : 16),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: AppTheme.accent(context)
+                                          .withAlpha(isDark ? 70 : 45),
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (_preview!.scheduleEstimate != null)
+                                        Text(
+                                          'Прогноз завершения: ${_formatEstimateFinish(_preview!.scheduleEstimate!)}',
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: tokenTextColor,
+                                          ),
+                                        ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Новых: ${_preview!.coldCount} · С согласием: ${_preview!.optedInCount}'
+                                        '${_preview!.gisOwnerMatchCount > 0 ? ' · По ГИС (адрес+ФИО): ${_preview!.gisOwnerMatchCount}' : ''}'
+                                        '${_preview!.unsubscribedCount > 0 ? ' · Отписаны (исключены): ${_preview!.unsubscribedCount}' : ''}',
+                                        style: switchSubStyle,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          );
+                        },
                       ),
                     ),
                     const SizedBox(height: 14),
 
                     // Живой предпросмотр
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Предпросмотр сообщений',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        TextButton.icon(
-                          key: const Key('wa_refresh_preview'),
-                          onPressed: _previewLoading || _sending ? null : _loadPreview,
-                          icon: const Icon(Icons.refresh_rounded, size: 16),
-                          label: const Text('Обновить'),
-                        ),
-                      ],
-                    ),
-                    if (_previewLoading)
-                      const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Center(child: CircularProgressIndicator()),
-                      )
-                    else if (_preview != null && _preview!.samples.isNotEmpty) ...[
-                      if (_preview!.samples.length < totalRecipients)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            'Показано ${_preview!.samples.length} из $totalRecipients получателей',
-                            style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(170)),
-                          ),
-                        ),
-                      ..._preview!.samples.map((s) {
-                        // Старые серверы присылали и исключённые номера.
-                        if (s.waUnsubscribed ||
-                            (_effectiveSendMode == 'opted_in_only' &&
-                                !s.waOptedIn && !s.gisOwnerMatchDirect)) {
-                          return Text(s.waUnsubscribed
-                              ? 'Отписка. Номер исключён из рассылки.'
-                              : 'Нет согласия. Номер исключён из рассылки.');
-                        }
-                        final isDark =
-                            Theme.of(context).brightness == Brightness.dark;
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF075E54).withAlpha(110)
-                                : const Color(0xFFDCF8C6),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: _kWaGreen.withAlpha(80),
-                              width: 0.7,
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${s.fio ?? 'Абонент'} · ${s.phoneDisplay ?? s.phone}',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: isDark ? Colors.white70 : _kWaDarkGreen,
-                                ),
-                              ),
-                              if (s.greetingMessage != null &&
-                                  s.greetingMessage!.trim().isNotEmpty) ...[
-                                if (s.gisOwnerMatchDirect && !s.waOptedIn)
-                                  Text(
-                                    'Совпадение ГИС без согласия. Сначала уйдёт приветствие.',
-                                    style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
-                                  ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'Шаг 1 (вопрос по адресу):',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppTheme.accent(context),
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  s.greetingMessage!,
-                                  style: const TextStyle(fontSize: 12.5, height: 1.3),
-                                ),
-                                const Divider(height: 12),
-                                Text(
-                                  'Шаг 2 (после ответа абонента):',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: isDark ? Colors.white70 : _kWaDarkGreen,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                              ] else if (_effectiveSendMode == 'two_step' &&
-                                  s.waOptedIn) ...[
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Уже подтверждённый контакт — уйдёт сразу основное сообщение:',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white60 : _kWaDarkGreen,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                              ] else if (s.gisOwnerMatchDirect && !s.waOptedIn) ...[
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Совпадение ГИС (адрес + ФИО) — уйдёт сразу основное сообщение без согласия и ответа:',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: isDark ? Colors.white60 : _kWaDarkGreen,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                              ] else
-                                const SizedBox(height: 4),
-                              Text(
-                                s.renderedMessage,
-                                style: const TextStyle(fontSize: 13, height: 1.35),
-                              ),
-                            ],
-                          ),
+                    Builder(
+                      builder: (context) {
+                        final previewCardBg = isDark
+                            ? const Color(0xFF0F352E)
+                            : const Color(0xFFE9F8DF);
+                        final previewCardBorder = isDark
+                            ? const Color(0xFF2A6B5C)
+                            : const Color(0xFF9FD88A);
+                        final previewHeaderFg = isDark
+                            ? const Color(0xFFD1FAE5)
+                            : const Color(0xFF0A4D43);
+                        final previewStep1Fg = isDark
+                            ? const Color(0xFF93C5FD)
+                            : const Color(0xFF0B4AA2);
+                        final previewStep2Fg = isDark
+                            ? const Color(0xFFA7F3D0)
+                            : const Color(0xFF0A4D43);
+                        final previewBodyFg = isDark
+                            ? const Color(0xFFF8FAFC)
+                            : const Color(0xFF111827);
+                        final previewDividerColor = isDark
+                            ? Colors.white.withAlpha(36)
+                            : const Color(0xFF0A4D43).withAlpha(46);
+
+                        final gisWarnBg = isDark
+                            ? const Color(0xFF332412)
+                            : const Color(0xFFFFF7E6);
+                        final gisWarnBorder = isDark
+                            ? const Color(0xFFF59E0B).withAlpha(140)
+                            : const Color(0xFFD97706).withAlpha(140);
+                        final gisWarnFg = isDark
+                            ? const Color(0xFFFDE68A)
+                            : const Color(0xFF8A3C00);
+
+                        final excludedBg = isDark
+                            ? const Color(0xFF1E2430)
+                            : const Color(0xFFF3F4F6);
+                        final excludedBorder = isDark
+                            ? const Color(0xFF475569)
+                            : const Color(0xFFCBD5E1);
+                        final excludedFg = isDark
+                            ? const Color(0xFFE2E8F0)
+                            : const Color(0xFF1F2937);
+                        final excludedUnsubIcon = isDark
+                            ? const Color(0xFFFCA5A5)
+                            : const Color(0xFF991B1B);
+
+                        final sectionTitle =
+                            (theme.textTheme.titleSmall ?? const TextStyle())
+                                .copyWith(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          height: 1.25,
+                          color: sectionTitleColor,
                         );
-                      }),
-                    ],
+                        final sampleHeaderStyle =
+                            (theme.textTheme.bodyMedium ?? const TextStyle())
+                                .copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          height: 1.32,
+                          color: previewHeaderFg,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        );
+                        final step1Style =
+                            (theme.textTheme.labelMedium ?? const TextStyle())
+                                .copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          height: 1.3,
+                          color: previewStep1Fg,
+                        );
+                        final step2Style =
+                            (theme.textTheme.labelMedium ?? const TextStyle())
+                                .copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          height: 1.3,
+                          color: previewStep2Fg,
+                        );
+                        final bodyStyle =
+                            (theme.textTheme.bodyMedium ?? const TextStyle())
+                                .copyWith(
+                          fontSize: 13,
+                          height: 1.38,
+                          color: previewBodyFg,
+                        );
+
+                        Widget buildGisNotice(String text) {
+                          return Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(top: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: gisWarnBg,
+                              borderRadius: BorderRadius.circular(9),
+                              border: Border.all(color: gisWarnBorder),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 1),
+                                  child: Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 15,
+                                    color: gisWarnFg,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    text,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.35,
+                                      color: gisWarnFg,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Предпросмотр сообщений',
+                                    style: sectionTitle,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton.icon(
+                                  key: const Key('wa_refresh_preview'),
+                                  onPressed: _previewLoading || _sending
+                                      ? null
+                                      : _loadPreview,
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: tokenTextColor,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    minimumSize: const Size(0, 36),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.refresh_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    'Обновить',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            if (_previewLoading)
+                              const Padding(
+                                padding: EdgeInsets.all(16),
+                                child: Center(
+                                  child: CircularProgressIndicator(),
+                                ),
+                              )
+                            else if (_preview != null &&
+                                _preview!.samples.isNotEmpty) ...[
+                              if (_preview!.samples.length < totalRecipients)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Text(
+                                    'Показано ${_preview!.samples.length} из $totalRecipients получателей',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: secondaryTextColor,
+                                    ),
+                                  ),
+                                ),
+                              ..._preview!.samples.map((s) {
+                                // Старые серверы присылали и исключённые номера.
+                                if (s.waUnsubscribed ||
+                                    (_effectiveSendMode == 'opted_in_only' &&
+                                        !s.waOptedIn &&
+                                        !s.gisOwnerMatchDirect)) {
+                                  return Container(
+                                    width: double.infinity,
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: excludedBg,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: excludedBorder),
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 1),
+                                          child: Icon(
+                                            Icons.block_rounded,
+                                            size: 16,
+                                            color: s.waUnsubscribed
+                                                ? excludedUnsubIcon
+                                                : secondaryTextColor,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            s.waUnsubscribed
+                                                ? 'Отписка. Номер исключён из рассылки.'
+                                                : 'Нет согласия. Номер исключён из рассылки.',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                              height: 1.32,
+                                              color: excludedFg,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }
+                                return Container(
+                                  width: double.infinity,
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: previewCardBg,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: previewCardBorder,
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${s.fio ?? 'Абонент'} · ${s.phoneDisplay ?? s.phone}',
+                                        style: sampleHeaderStyle,
+                                      ),
+                                      if (s.greetingMessage != null &&
+                                          s.greetingMessage!
+                                              .trim()
+                                              .isNotEmpty) ...[
+                                        if (s.gisOwnerMatchDirect &&
+                                            !s.waOptedIn)
+                                          buildGisNotice(
+                                            'Совпадение ГИС без согласия. Сначала уйдёт приветствие.',
+                                          ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          'Шаг 1 (вопрос по адресу):',
+                                          style: step1Style,
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          s.greetingMessage!,
+                                          style: bodyStyle,
+                                        ),
+                                        Divider(
+                                          height: 16,
+                                          color: previewDividerColor,
+                                        ),
+                                        Text(
+                                          'Шаг 2 (после ответа абонента):',
+                                          style: step2Style,
+                                        ),
+                                        const SizedBox(height: 3),
+                                      ] else if (_effectiveSendMode ==
+                                              'two_step' &&
+                                          s.waOptedIn) ...[
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          'Уже подтверждённый контакт — уйдёт сразу основное сообщение:',
+                                          style: step2Style.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                      ] else if (s.gisOwnerMatchDirect &&
+                                          !s.waOptedIn) ...[
+                                        buildGisNotice(
+                                          'Совпадение ГИС (адрес + ФИО) — уйдёт сразу основное сообщение без согласия и ответа:',
+                                        ),
+                                        const SizedBox(height: 6),
+                                      ] else
+                                        const SizedBox(height: 6),
+                                      Text(
+                                        s.renderedMessage,
+                                        style: bodyStyle,
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
 
                     if (_error != null) ...[
                       const SizedBox(height: 8),
@@ -9143,6 +11203,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                     ],
                   ],
                 ),
+              ),
               ),
               if ((_preview?.gisOwnerMatchCount ?? 0) > 0)
                 Padding(
@@ -9330,6 +11391,69 @@ class _WhatsappCampaignDetailSheetState
     };
   }
 
+  (String, Color) _eventPresentation(
+    BuildContext context,
+    String eventType,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final successColor =
+        isDark ? const Color(0xFF34D399) : const Color(0xFF0E6F63);
+    final errorColor =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB71C1C);
+    final warningColor =
+        isDark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700);
+    final infoColor =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF005FCC);
+    final neutralColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4B5565);
+
+    return switch (eventType) {
+      'completed' => ('Завершена', successColor),
+      'main_sent' => ('Сообщение отправлено', successColor),
+      'incoming_opt_in' => ('Подтверждение', successColor),
+      'owner_phone_applied' => ('Номер обновлён', successColor),
+      'resumed' => ('Возобновлена', successColor),
+      'circuit_breaker' => ('Автопауза по ошибкам', errorColor),
+      'send_error' => ('Ошибка отправки', errorColor),
+      'stuck_sending_failed' => ('Таймаут отправки', errorColor),
+      'incoming_stop' => ('Отписка', warningColor),
+      'paused' => ('Пауза', warningColor),
+      'daily_limit_reached' => ('Суточный лимит', warningColor),
+      'batch_pause' => ('Пауза между партиями', warningColor),
+      'greeting_expired' => ('Нет ответа', warningColor),
+      'incoming_wrong_address' => ('Неверный адрес', warningColor),
+      'incoming_tenant' => ('Ответ квартиранта', warningColor),
+      'incoming_tenant_followup' => ('Уточнение квартиранта', warningColor),
+      'incoming_bare_no' => ('Отказ абонента', warningColor),
+      'owner_phone_reverted' => ('Откат номера', warningColor),
+      'cancelled' => ('Отменена', neutralColor),
+      'skipped_unsubscribed' => ('Пропущен (отписан)', neutralColor),
+      'skipped_cold' => ('Пропущен (не подтв.)', neutralColor),
+      'skipped_contact' => ('Контакт пропущен', neutralColor),
+      'skipped_gis_contact' => ('Контакт ГИС пропущен', neutralColor),
+      'skipped_reactive_reply' => ('Ответ пропущен', neutralColor),
+      'created' => ('Создана', infoColor),
+      'waiting_replies' => ('Ожидание ответов', infoColor),
+      'greeting_sent' => ('Приветствие отправлено', infoColor),
+      'retry_failed' => ('Повтор ошибок', infoColor),
+      'step2_retry_scheduled' => ('Повтор шага 2', infoColor),
+      'wrong_address_apology_sent' => ('Отправлено извинение', infoColor),
+      'tenant_owner_phone_asked' => ('Запрос номера собств.', infoColor),
+      'dry_run_greeting_sent' => ('Тест: приветствие', infoColor),
+      'dry_run_main_sent' => ('Тест: сообщение', infoColor),
+      'dry_run_wrong_address_apology_sent' => ('Тест: извинение', infoColor),
+      'dry_run_tenant_owner_phone_asked' => ('Тест: запрос номера', infoColor),
+      _ => (eventType, infoColor),
+    };
+  }
+
+  String _formatEventTime(String raw) {
+    final dt = DateTime.tryParse(raw)?.toLocal();
+    if (dt == null) return raw;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(dt.day)}.${two(dt.month)} ${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+  }
+
   Widget _buildRecipientPhone(
     String phone,
     TextStyle phoneStyle,
@@ -9414,6 +11538,20 @@ class _WhatsappCampaignDetailSheetState
       fontWeight: FontWeight.w500,
       height: 1.32,
       color: errorTextColor,
+    );
+    final eventTimeStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+      height: 1.25,
+      color: secondaryTextColor,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final eventMessageStyle =
+        (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+      fontSize: 13,
+      height: 1.35,
+      color: cs.onSurface,
     );
     final headerBtnStyle = IconButton.styleFrom(
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -9596,80 +11734,74 @@ class _WhatsappCampaignDetailSheetState
                         ? (_loading
                             ? const Center(child: CircularProgressIndicator())
                             : (detail == null || detail.events.isEmpty)
-                                ? const Center(child: Text('Событий пока нет'))
-                                : ListView.separated(
-                                    controller: scrollCtrl,
-                                    padding: const EdgeInsets.fromLTRB(
-                                      16,
-                                      4,
-                                      16,
-                                      24,
+                                ? Center(
+                                    child: Text(
+                                      'Событий пока нет',
+                                      style: recipientMetaStyle,
                                     ),
-                                    itemCount: detail.events.length,
-                                    separatorBuilder: (_, _) =>
-                                        const SizedBox(height: 8),
-                                    itemBuilder: (_, idx) {
-                                      final ev = detail.events[idx];
-                                      final evColor = switch (ev.eventType) {
-                                        'circuit_breaker' ||
-                                        'send_error' ||
-                                        'stuck_sending_failed' =>
-                                          AppTheme.red(context),
-                                        'incoming_stop' || 'paused' =>
-                                          AppTheme.orange(context),
-                                        'incoming_opt_in' ||
-                                        'main_sent' ||
-                                        'completed' =>
-                                          _kWaDarkGreen,
-                                        _ => AppTheme.accent(context),
-                                      };
-                                      return IosGlassCard(
-                                        padding: const EdgeInsets.all(11),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Row(
-                                              children: [
-                                                IosStatusPill(
-                                                  label: ev.eventType,
-                                                  color: evColor,
-                                                ),
-                                                const Spacer(),
-                                                if (ev.createdAt != null)
-                                                  Text(
-                                                    () {
-                                                      final dt =
-                                                          DateTime.tryParse(
-                                                        ev.createdAt!,
-                                                      )?.toLocal();
-                                                      if (dt == null) {
-                                                        return ev.createdAt!;
-                                                      }
-                                                      String two(int n) => n
-                                                          .toString()
-                                                          .padLeft(2, '0');
-                                                      return '${two(dt.day)}.${two(dt.month)} ${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
-                                                    }(),
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      color: cs.onSurface
-                                                          .withAlpha(135),
+                                  )
+                                : Scrollbar(
+                                    controller: scrollCtrl,
+                                    child: ListView.separated(
+                                      controller: scrollCtrl,
+                                      padding: const EdgeInsets.fromLTRB(
+                                        16,
+                                        4,
+                                        16,
+                                        24,
+                                      ),
+                                      itemCount: detail.events.length,
+                                      separatorBuilder: (_, _) =>
+                                          const SizedBox(height: 8),
+                                      itemBuilder: (_, idx) {
+                                        final ev = detail.events[idx];
+                                        final (evLabel, evColor) =
+                                            _eventPresentation(
+                                          context,
+                                          ev.eventType,
+                                        );
+                                        final evTime = ev.createdAt != null
+                                            ? _formatEventTime(ev.createdAt!)
+                                            : null;
+                                        return IosGlassCard(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              SizedBox(
+                                                width: double.infinity,
+                                                child: Wrap(
+                                                  alignment: WrapAlignment
+                                                      .spaceBetween,
+                                                  crossAxisAlignment:
+                                                      WrapCrossAlignment.center,
+                                                  spacing: 8,
+                                                  runSpacing: 4,
+                                                  children: [
+                                                    IosStatusPill(
+                                                      label: evLabel,
+                                                      color: evColor,
+                                                      maxLines: null,
                                                     ),
-                                                  ),
-                                              ],
-                                            ),
-                                            const SizedBox(height: 6),
-                                            Text(
-                                              ev.message,
-                                              style: const TextStyle(
-                                                fontSize: 12.5,
+                                                    if (evTime != null)
+                                                      Text(
+                                                        evTime,
+                                                        style: eventTimeStyle,
+                                                      ),
+                                                  ],
+                                                ),
                                               ),
-                                            ),
-                                          ],
-                                        ),
-                                      );
-                                    },
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                ev.message,
+                                                style: eventMessageStyle,
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ),
                                   ))
                         : Scrollbar(
                             controller: scrollCtrl,
