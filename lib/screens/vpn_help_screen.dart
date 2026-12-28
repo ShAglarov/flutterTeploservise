@@ -130,16 +130,67 @@ class _VpnGuideState extends State<VpnGuide> {
             platform == TargetPlatform.macOS);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final tint = theme.brightness == Brightness.dark
-        ? const Color(0xFF81C9FF)
-        : const Color(0xFF005AA4);
-    final path = android
-        ? 'Настройки  ›  Настройки VPN  ›  Исключённые маршруты'
-        : 'Настройки  ›  Dev Settings  ›  Исключённые маршруты';
+    final dark = theme.brightness == Brightness.dark;
+    final tint = dark ? const Color(0xFF81C9FF) : const Color(0xFF005AA4);
+    final secondaryInk = dark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final cardBorder = dark
+        ? Colors.white.withAlpha(36)
+        : Colors.black.withAlpha(24);
+    final cardBg = dark
+        ? AppTheme.secondaryDarkBackground
+        : AppTheme.secondaryLightBackground;
+    final pathBg = dark ? const Color(0xFF13263B) : const Color(0xFFEEF6FF);
+    final pathBorder = dark
+        ? const Color(0xFF60A5FA).withAlpha(90)
+        : const Color(0xFF93C5FD);
+    final hostBg = dark
+        ? Colors.white.withAlpha(14)
+        : Colors.black.withAlpha(10);
+    final hostBorder = dark
+        ? Colors.white.withAlpha(30)
+        : Colors.black.withAlpha(20);
+    final pathSteps = android
+        ? const ['Настройки', 'Настройки VPN', 'Исключённые маршруты']
+        : const ['Настройки', 'Dev Settings', 'Исключённые маршруты'];
     final actionStyle = OutlinedButton.styleFrom(
       minimumSize: const Size(0, 48),
       foregroundColor: tint,
+      side: BorderSide(color: tint.withAlpha(dark ? 115 : 105)),
       padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+    );
+
+    Widget buildAccordionCard({
+      required String title,
+      required Widget child,
+    }) => Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
+        border: Border.all(color: cardBorder),
+        color: cardBg,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        dense: true,
+        title: Text(
+          title,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+            color: colors.onSurface,
+          ),
+        ),
+        iconColor: tint,
+        collapsedIconColor: secondaryInk,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+        expandedAlignment: Alignment.centerLeft,
+        children: [child],
+      ),
     );
     return Scaffold(
       appBar: AppBar(title: const Text('Исключение VPN')),
@@ -150,14 +201,14 @@ class _VpnGuideState extends State<VpnGuide> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 620),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
               children: [
                 Text(
                   'Pulse и сайт будут работать напрямую через Wi-Fi '
                   'или мобильную сеть. Остальные правила VPN сохранятся.',
                   style: theme.textTheme.bodyLarge?.copyWith(height: 1.35),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
                 _Step(
                   number: 1,
                   title: known
@@ -165,9 +216,29 @@ class _VpnGuideState extends State<VpnGuide> {
                       : 'Уточните адрес сервера',
                   children: [
                     if (host.isNotEmpty)
-                      Text(host, style: theme.textTheme.bodyMedium),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: hostBg,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: hostBorder),
+                          ),
+                          child: Text(
+                            host,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                        ),
+                      ),
                     if (known) ...[
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 6),
                       const SelectableText(
                         _pulseRoute,
                         style: TextStyle(
@@ -212,18 +283,59 @@ class _VpnGuideState extends State<VpnGuide> {
                   number: 2,
                   title: 'Добавьте адрес в Happ',
                   children: [
-                    Text(
-                      path,
-                      style: TextStyle(
-                        color: tint,
-                        fontWeight: FontWeight.w600,
-                        height: 1.4,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: pathBg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: pathBorder),
+                      ),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          for (var i = 0; i < pathSteps.length; i++)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (i > 0) ...[
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 1.5),
+                                    child: ExcludeSemantics(
+                                      child: Icon(
+                                        Icons.chevron_right_rounded,
+                                        size: 17,
+                                        color: tint.withAlpha(200),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                ],
+                                Flexible(
+                                  child: Text(
+                                    pathSteps[i],
+                                    style: TextStyle(
+                                      color: tint,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 8),
                     const Text(
                       'Вставьте адрес в поле «IP-адрес» и нажмите «+». '
                       'Сохраните прежние строки. Если адрес уже есть, перейдите к шагу 3.',
+                      style: TextStyle(height: 1.4),
                     ),
                     if (canOpen) ...[
                       const SizedBox(height: 12),
@@ -284,41 +396,39 @@ class _VpnGuideState extends State<VpnGuide> {
                       ),
                   ],
                 ),
-                ExpansionTile(
-                  title: const Text('Что изменится и как отменить'),
-                  tilePadding: const EdgeInsets.symmetric(horizontal: 4),
-                  childrenPadding: const EdgeInsets.fromLTRB(4, 0, 4, 14),
-                  expandedAlignment: Alignment.centerLeft,
-                  children: [
-                    Text(
-                      '${known ? 'Маска /32 обозначает один IP-адрес. ' : ''}'
-                      'Исключение действует для всех приложений на этом устройстве, '
-                      'когда они обращаются к этому IP. Сервер увидит обычный IP вашей сети. '
-                      '${uri?.scheme == 'https' ? 'HTTPS останется включённым. ' : ''}'
-                      'На других устройствах настройка выполняется отдельно.\n\n'
-                      'Чтобы отменить, удалите только добавленную строку в «Исключённых '
-                      'маршрутах» и переподключите VPN.',
-                    ),
-                  ],
+                buildAccordionCard(
+                  title: 'Что изменится и как отменить',
+                  child: Text(
+                    '${known ? 'Маска /32 обозначает один IP-адрес. ' : ''}'
+                    'Исключение действует для всех приложений на этом устройстве, '
+                    'когда они обращаются к этому IP. Сервер увидит обычный IP вашей сети. '
+                    '${uri?.scheme == 'https' ? 'HTTPS останется включённым. ' : ''}'
+                    'На других устройствах настройка выполняется отдельно.\n\n'
+                    'Чтобы отменить, удалите только добавленную строку в «Исключённых '
+                    'маршрутах» и переподключите VPN.',
+                    style: const TextStyle(height: 1.4),
+                  ),
                 ),
-                const ExpansionTile(
-                  title: Text('Если у меня другой VPN'),
-                  tilePadding: EdgeInsets.symmetric(horizontal: 4),
-                  childrenPadding: EdgeInsets.fromLTRB(4, 0, 4, 14),
-                  expandedAlignment: Alignment.centerLeft,
-                  children: [
-                    Text(
-                      'Найдите «Исключения» или «Раздельное туннелирование». '
-                      'Выберите прямое подключение для IP сервера Pulse. '
-                      'Если можно выбрать только приложение, правило для Pulse '
-                      'не охватит сайт в браузере.',
-                    ),
-                  ],
+                buildAccordionCard(
+                  title: 'Если у меня другой VPN',
+                  child: const Text(
+                    'Найдите «Исключения» или «Раздельное туннелирование». '
+                    'Выберите прямое подключение для IP сервера Pulse. '
+                    'Если можно выбрать только приложение, правило для Pulse '
+                    'не охватит сайт в браузере.',
+                    style: TextStyle(height: 1.4),
+                  ),
                 ),
-                Text(
-                  'Pulse не меняет настройки VPN самостоятельно.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
+                const SizedBox(height: 4),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    'Pulse не меняет настройки VPN самостоятельно.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 13,
+                      height: 1.35,
+                      color: secondaryInk,
+                    ),
                   ),
                 ),
               ],
@@ -336,30 +446,60 @@ class _Note extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    liveRegion: true,
-    child: Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            success == true
-                ? Icons.check_circle_outline_rounded
-                : Icons.info_outline,
-            size: 20,
-            color: success == true
-                ? AppTheme.green(context)
-                : AppTheme.orange(context),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(text, style: Theme.of(context).textTheme.bodyMedium),
-          ),
-        ],
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final ok = success == true;
+    final bg = ok
+        ? (dark ? const Color(0xFF102A20) : const Color(0xFFECFDF5))
+        : (dark ? const Color(0xFF2B2114) : const Color(0xFFFFF8EB));
+    final border = ok
+        ? (dark
+              ? const Color(0xFF34D399).withAlpha(110)
+              : const Color(0xFF10B981).withAlpha(125))
+        : (dark
+              ? const Color(0xFFF59E0B).withAlpha(115)
+              : const Color(0xFFD97706).withAlpha(125));
+    final iconColor = ok
+        ? (dark ? const Color(0xFF34D399) : const Color(0xFF0B6B60))
+        : (dark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700));
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(top: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(
+                ok ? Icons.check_circle_outline_rounded : Icons.info_outline,
+                size: 19,
+                color: iconColor,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                text,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  height: 1.38,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _Step extends StatelessWidget {
@@ -376,12 +516,15 @@ class _Step extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
+    final border = dark
+        ? Colors.white.withAlpha(36)
+        : Colors.black.withAlpha(24);
     return Container(
-      padding: const EdgeInsets.all(16),
-      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
-        border: Border.all(color: AppTheme.glassBorder(context)),
+        border: Border.all(color: border),
         color: dark
             ? AppTheme.secondaryDarkBackground
             : AppTheme.secondaryLightBackground,
@@ -411,7 +554,7 @@ class _Step extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           ...children,
         ],
       ),

@@ -699,12 +699,18 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
   late MeterHelpSection _section;
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
+  final Map<MeterHelpSection, GlobalKey> _chipKeys = {
+    for (final sec in MeterHelpSection.values) sec: GlobalKey(),
+  };
   String _query = '';
 
   @override
   void initState() {
     super.initState();
     _section = widget.initialSection;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealActiveChip(animate: false);
+    });
   }
 
   @override
@@ -712,6 +718,32 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
     _searchCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _revealActiveChip({required bool animate}) {
+    if (!mounted) return;
+    final ctx = _chipKeys[_section]?.currentContext;
+    if (ctx == null) return;
+    final scrollable = Scrollable.maybeOf(ctx);
+    final chipBox = ctx.findRenderObject() as RenderBox?;
+    final viewportBox = scrollable?.context.findRenderObject() as RenderBox?;
+    if (chipBox != null && viewportBox != null) {
+      final topLeft = chipBox.localToGlobal(
+        Offset.zero,
+        ancestor: viewportBox,
+      );
+      final right = topLeft.dx + chipBox.size.width;
+      if (topLeft.dx >= 8 && right <= viewportBox.size.width - 8) {
+        return;
+      }
+    }
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.5,
+      alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
+      duration: animate ? const Duration(milliseconds: 200) : Duration.zero,
+      curve: Curves.easeOutCubic,
+    );
   }
 
   void _selectSection(MeterHelpSection next) {
@@ -723,6 +755,9 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
     if (_scrollCtrl.hasClients) {
       _scrollCtrl.jumpTo(0);
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealActiveChip(animate: true);
+    });
   }
 
   Future<void> _copyChecklist() async {
@@ -740,51 +775,109 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 820;
+    final width = MediaQuery.sizeOf(context).width;
+    final wide = width >= 820;
+    final isCompact = width < 460;
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
-    final cs = Theme.of(context).colorScheme;
+    final cs = theme.colorScheme;
+
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final secondaryInk = dark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final chipSelectedBg = dark
+        ? const Color(0xFF1D4ED8)
+        : const Color(0xFF005FCC);
+    final chipSelectedBorder = dark
+        ? const Color(0xFF60A5FA)
+        : const Color(0xFF004BA3);
+    final chipUnselectedBg = dark ? const Color(0xFF1E2638) : Colors.white;
+    final chipUnselectedBorder = dark
+        ? Colors.white.withAlpha(38)
+        : const Color(0xFFCBD5E1);
+    final chipUnselectedIcon = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+    final chipUnselectedFg = dark
+        ? const Color(0xFFE2E8F0)
+        : const Color(0xFF1E293B);
+    final searchFill = dark
+        ? const Color(0xFF1E2638)
+        : const Color(0xFFF3F6FA);
+    final searchBorder = dark
+        ? const Color(0xFF475569)
+        : const Color(0xFFCBD5E1);
+
+    final subtitleText = Text(
+      'Пошаговое руководство для кассиров, инженеров и специалистов по ГИС',
+      style: theme.textTheme.bodySmall?.copyWith(
+        fontSize: 12.5,
+        height: 1.35,
+        color: secondaryInk,
+      ),
+    );
 
     return Column(
       key: const Key('meter_help_sheet'),
       children: [
         // ── Заголовок ──
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
-          child: Row(
+          padding: EdgeInsets.fromLTRB(isCompact ? 16 : 18, 12, 8, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              IosSquircleIcon(
-                icon: Icons.menu_book_rounded,
-                color: accent,
-                size: 34,
-                soft: true,
+              Row(
+                crossAxisAlignment: isCompact
+                    ? CrossAxisAlignment.start
+                    : CrossAxisAlignment.center,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.only(top: isCompact ? 2 : 0),
+                    child: IosSquircleIcon(
+                      icon: Icons.menu_book_rounded,
+                      color: accent,
+                      size: 34,
+                      soft: true,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Инструкция: приборы учёта и ГИС ЖКХ',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.25,
+                            color: titleInk,
+                          ),
+                        ),
+                        if (!isCompact) ...[
+                          const SizedBox(height: 2),
+                          subtitleText,
+                        ],
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    key: const Key('meter_help_close_btn'),
+                    tooltip: 'Закрыть',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
               ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Инструкция: приборы учёта и ГИС ЖКХ',
-                      style: TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      'Пошаговое руководство для кассиров, инженеров и специалистов по ГИС',
-                      style: TextStyle(fontSize: 12),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
+              if (isCompact) ...[
+                const SizedBox(height: 6),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: subtitleText,
                 ),
-              ),
-              IconButton(
-                key: const Key('meter_help_close_btn'),
-                tooltip: 'Закрыть',
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close_rounded),
-              ),
+              ],
             ],
           ),
         ),
@@ -796,9 +889,30 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
             key: const Key('meter_help_search_field'),
             controller: _searchCtrl,
             onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontSize: 14,
+              color: titleInk,
+            ),
             decoration: InputDecoration(
-              hintText: 'Поиск по инструкции (например: поверка, замена, архив, ОДПУ, 99999)…',
-              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              hintText:
+                  'Поиск по инструкции (например: поверка, замена, архив, ОДПУ, 99999)…',
+              hintMaxLines: isCompact ? 4 : 2,
+              hintStyle: theme.textTheme.bodyMedium?.copyWith(
+                fontSize: isCompact ? 13 : 13.5,
+                height: 1.32,
+                color: secondaryInk,
+              ),
+              filled: true,
+              fillColor: searchFill,
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: 40,
+                minHeight: 40,
+              ),
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                size: 20,
+                color: secondaryInk,
+              ),
               suffixIcon: _query.isNotEmpty
                   ? IconButton(
                       tooltip: 'Очистить поиск',
@@ -810,8 +924,17 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
                     )
                   : null,
               isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 11,
+              ),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: searchBorder),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: searchBorder),
               ),
             ),
           ),
@@ -821,21 +944,55 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
         if (!wide && _query.isEmpty)
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
             child: Row(
               children: [
                 for (int idx = 0; idx < MeterHelpSection.values.length; idx++) ...[
-                  if (idx > 0) const SizedBox(width: 6),
-                  ChoiceChip(
-                    key: Key('meter_help_nav_${MeterHelpSection.values[idx].name}'),
-                    selected: _section == MeterHelpSection.values[idx],
-                    avatar: Icon(MeterHelpSection.values[idx].icon, size: 16),
-                    label: Text(
-                      MeterHelpSection.values[idx].shortTitle,
-                      style: const TextStyle(fontSize: 12.5),
-                    ),
-                    onSelected: (_) =>
-                        _selectSection(MeterHelpSection.values[idx]),
+                  if (idx > 0) const SizedBox(width: 8),
+                  Builder(
+                    builder: (context) {
+                      final sec = MeterHelpSection.values[idx];
+                      final isSelected = _section == sec;
+                      return KeyedSubtree(
+                        key: _chipKeys[sec],
+                        child: ChoiceChip(
+                          key: Key('meter_help_nav_${sec.name}'),
+                          selected: isSelected,
+                          showCheckmark: false,
+                          selectedColor: chipSelectedBg,
+                          backgroundColor: chipUnselectedBg,
+                          side: BorderSide(
+                            color: isSelected
+                                ? chipSelectedBorder
+                                : chipUnselectedBorder,
+                            width: isSelected ? 1.2 : 1,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          avatar: Icon(
+                            sec.icon,
+                            size: 16,
+                            color: isSelected
+                                ? Colors.white
+                                : chipUnselectedIcon,
+                          ),
+                          label: Text(
+                            sec.shortTitle,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontSize: 13,
+                              fontWeight: isSelected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: isSelected
+                                  ? Colors.white
+                                  : chipUnselectedFg,
+                            ),
+                          ),
+                          onSelected: (_) => _selectSection(sec),
+                        ),
+                      );
+                    },
                   ),
                 ],
               ],
@@ -976,18 +1133,27 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
         const SizedBox(height: 12),
 
         if (sec == MeterHelpSection.overview) ...[
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
             child: Text(
               'Кто и за что отвечает',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFFF1F5F9)
+                    : const Color(0xFF111827),
+              ),
             ),
           ),
           for (final role in _kRolesTable) _buildRoleCard(context, role),
           const SizedBox(height: 6),
         ],
 
-        for (final topic in topics) _buildTopicCard(context, topic),
+        for (final topic in topics)
+          (sec == MeterHelpSection.setup || sec == MeterHelpSection.meters)
+              ? _buildReadableTopicCard(context, topic)
+              : _buildTopicCard(context, topic),
 
         if (sec == MeterHelpSection.faq)
           for (final faq in _kFaqEntries) _buildFaqCard(context, faq),
@@ -995,40 +1161,310 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
     );
   }
 
-  Widget _buildRoleCard(BuildContext context, _RoleRow role) {
-    final cs = Theme.of(context).colorScheme;
-    final accent = AppTheme.accent(context);
+  Widget _buildReadableTopicCard(BuildContext context, _HelpTopic topic) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final bodyInk = dark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final introInk = dark ? const Color(0xFFCBD5E1) : const Color(0xFF334155);
+    final introBg = dark ? const Color(0xFF1D273B) : const Color(0xFFF4F7FB);
+    final introBorder = dark
+        ? Colors.white.withAlpha(26)
+        : const Color(0xFFE2E8F0);
+    final badgeBg = dark ? const Color(0xFF1B2D4B) : const Color(0xFFE6F0FF);
+    final badgeBorder = dark
+        ? const Color(0xFF60A5FA).withAlpha(115)
+        : const Color(0xFF93C5FD);
+    final badgeFg = dark ? const Color(0xFF93C5FD) : const Color(0xFF004B9A);
+    final numBg = dark ? const Color(0xFF1D4ED8) : const Color(0xFF005FCC);
+    final dividerColor = dark
+        ? Colors.white.withAlpha(24)
+        : const Color(0xFFE2E8F0);
+    final warnBg = topic.criticalWarning
+        ? (dark ? const Color(0xFF3B1A1F) : const Color(0xFFFEF2F2))
+        : (dark ? const Color(0xFF332414) : const Color(0xFFFFF7ED));
+    final warnBorder = topic.criticalWarning
+        ? (dark
+              ? const Color(0xFFF87171).withAlpha(140)
+              : const Color(0xFFFCA5A5))
+        : (dark
+              ? const Color(0xFFF59E0B).withAlpha(135)
+              : const Color(0xFFFDBA74));
+    final warnFg = topic.criticalWarning
+        ? (dark ? const Color(0xFFFECACA) : const Color(0xFF991B1B))
+        : (dark ? const Color(0xFFFDE68A) : const Color(0xFF9A3412));
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 12),
       child: IosGlassCard(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  topic.title,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    height: 1.28,
+                    color: titleInk,
+                  ),
+                ),
+                if (topic.badge != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: badgeBorder),
+                    ),
+                    child: Text(
+                      topic.badge!,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                        color: badgeFg,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (topic.paragraphs.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              if (topic.steps.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: introBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: introBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (
+                        int pIdx = 0;
+                        pIdx < topic.paragraphs.length;
+                        pIdx++
+                      ) ...[
+                        if (pIdx > 0) const SizedBox(height: 6),
+                        Text(
+                          topic.paragraphs[pIdx],
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 13,
+                            height: 1.42,
+                            color: introInk,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                )
+              else
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (
+                      int pIdx = 0;
+                      pIdx < topic.paragraphs.length;
+                      pIdx++
+                    ) ...[
+                      if (pIdx > 0) const SizedBox(height: 10),
+                      Text(
+                        topic.paragraphs[pIdx],
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 13.5,
+                          height: 1.44,
+                          color: bodyInk,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+            ],
+            if (topic.steps.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (int i = 0; i < topic.steps.length; i++) ...[
+                if (i > 0) Divider(height: 1, color: dividerColor),
+                Padding(
+                  padding: EdgeInsets.only(
+                    top: i == 0 ? 0 : 10,
+                    bottom: i == topic.steps.length - 1 ? 0 : 10,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 24,
+                        height: 24,
+                        margin: const EdgeInsets.only(top: 1, right: 10),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: numBg,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        child: Text(
+                          '${i + 1}',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1,
+                            color: Colors.white,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          topic.steps[i],
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 13.5,
+                            height: 1.44,
+                            color: bodyInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+            if (topic.warningText != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: warnBg,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: warnBorder),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        topic.criticalWarning
+                            ? Icons.report_problem_rounded
+                            : Icons.warning_amber_rounded,
+                        color: warnFg,
+                        size: 19,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        topic.warningText!,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 13,
+                          height: 1.4,
+                          fontWeight: FontWeight.w600,
+                          color: warnFg,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRoleCard(BuildContext context, _RoleRow role) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final roleAccent = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final bodyInk = dark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final goalBodyInk = dark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF334155);
+    final goalBg = dark ? const Color(0xFF1D273B) : const Color(0xFFF4F7FB);
+    final goalBorder = dark
+        ? Colors.white.withAlpha(26)
+        : const Color(0xFFE2E8F0);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: IosGlassCard(
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               role.role,
-              style: TextStyle(
-                fontSize: 13.5,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontSize: 14.5,
                 fontWeight: FontWeight.w700,
-                color: accent,
+                height: 1.25,
+                color: roleAccent,
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Доступно: ${role.access}',
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.35,
-                color: cs.onSurface.withAlpha(205),
+            const SizedBox(height: 8),
+            Text.rich(
+              TextSpan(
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontSize: 13,
+                  height: 1.42,
+                  color: bodyInk,
+                ),
+                children: [
+                  TextSpan(
+                    text: 'Доступно: ',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: titleInk,
+                    ),
+                  ),
+                  TextSpan(text: role.access),
+                ],
               ),
             ),
-            const SizedBox(height: 3),
-            Text(
-              'Главная задача: ${role.goal}',
-              style: TextStyle(
-                fontSize: 12,
-                height: 1.35,
-                color: cs.onSurface.withAlpha(160),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+              decoration: BoxDecoration(
+                color: goalBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: goalBorder),
+              ),
+              child: Text.rich(
+                TextSpan(
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontSize: 13,
+                    height: 1.42,
+                    color: goalBodyInk,
+                  ),
+                  children: [
+                    TextSpan(
+                      text: 'Главная задача: ',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: titleInk,
+                      ),
+                    ),
+                    TextSpan(text: role.goal),
+                  ],
+                ),
               ),
             ),
           ],

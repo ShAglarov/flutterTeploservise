@@ -118,68 +118,421 @@ class _WorkLocationInfoPanelState extends ConsumerState<WorkLocationInfoPanel> {
     final response = ref.watch(myWorkLocationProvider);
     final status = response.asData?.value;
     final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final isCompact = MediaQuery.sizeOf(context).width < 460;
+
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final secondaryInk = dark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final actionAccent = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+    final scheduleBg = dark
+        ? const Color(0xFF1F2A3F)
+        : const Color(0xFFF0F6FF);
+    final scheduleBorder = dark
+        ? const Color(0xFF60A5FA).withAlpha(88)
+        : const Color(0xFFBFDBFE);
+    final auditBg = dark ? const Color(0xFF1E2638) : const Color(0xFFF8FAFC);
+    final auditBorder = dark
+        ? Colors.white.withAlpha(34)
+        : const Color(0xFFE2E8F0);
+    final dividerColor = dark
+        ? Colors.white.withAlpha(28)
+        : const Color(0xFFE2E8F0);
+    final successInk = dark
+        ? const Color(0xFF6EE7B7)
+        : const Color(0xFF0B6B60);
+    final warnInk = dark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700);
+    final errorInk = dark ? const Color(0xFFFCA5A5) : const Color(0xFFB71C1C);
+
+    final primaryActionBg = dark
+        ? const Color(0xFF1B2B44)
+        : const Color(0xFFF0F6FF);
+    final primaryActionStyle = OutlinedButton.styleFrom(
+      foregroundColor: actionAccent,
+      backgroundColor: primaryActionBg,
+      side: BorderSide(color: actionAccent.withAlpha(dark ? 155 : 130)),
+      minimumSize: const Size(double.infinity, 46),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      textStyle: theme.textTheme.labelLarge?.copyWith(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+    final secondaryActionStyle = TextButton.styleFrom(
+      foregroundColor: actionAccent,
+      minimumSize: const Size(double.infinity, 44),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+      textStyle: theme.textTheme.labelLarge?.copyWith(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+
     return Padding(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(isCompact ? 14 : 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
         children: [
-          if (_busy || response.isLoading) const LinearProgressIndicator(),
-          if (response.hasError) Text(_message(response.error!)),
-          if (status != null && !status.enabled)
-            const Text('Передача геопозиции отключена.'),
+          if (_busy || response.isLoading) ...[
+            const LinearProgressIndicator(),
+            const SizedBox(height: 12),
+          ],
+          if (response.hasError) ...[
+            Text(
+              _message(response.error!),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: errorInk,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (status != null && !status.enabled) ...[
+            Text(
+              'Передача геопозиции отключена.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: secondaryInk,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           if (status != null && status.enabled) ...[
-            Text('Рабочее время', style: theme.textTheme.titleMedium),
-            Text(workScheduleLabel(status)),
-            const Text(
+            Container(
+              padding: EdgeInsets.all(isCompact ? 12 : 14),
+              decoration: BoxDecoration(
+                color: scheduleBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: scheduleBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: 18,
+                        color: actionAccent,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Рабочее время',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            height: 1.25,
+                            color: titleInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    workScheduleLabel(status),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      height: 1.4,
+                      color: titleInk,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
               'Администратор, начальник участка или диспетчер вашей организации '
               'с доступом к сотрудникам может запросить геопозицию по этому графику. '
               'Телефон передаёт одну точку в ответ на каждый запрос, в том числе в фоне. '
               'Её видит только запросивший сотрудник до двух минут и не дольше смены.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontSize: 13.5,
+                height: 1.42,
+                color: secondaryInk,
+              ),
             ),
-            Text(
-              status.lastRequestedAt == null
-                  ? 'Запросов ещё не было.'
-                  : 'Последний запрос · ${status.lastRequestedBy ?? 'Сотрудник'} · '
-                        '${workLocationTime(status.lastRequestedAt!)} по времени телефона.',
+            const SizedBox(height: 12),
+            Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: isCompact ? 12 : 14,
+                vertical: 10,
+              ),
+              decoration: BoxDecoration(
+                color: auditBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: auditBorder),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Icon(
+                      Icons.history_rounded,
+                      size: 17,
+                      color: status.lastRequestedAt == null
+                          ? secondaryInk
+                          : actionAccent,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: status.lastRequestedAt == null
+                        ? Text(
+                            'Запросов ещё не было.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontSize: 13.5,
+                              height: 1.38,
+                              color: secondaryInk,
+                            ),
+                          )
+                        : LayoutBuilder(
+                            builder: (context, constraints) {
+                              final requester =
+                                  status.lastRequestedBy ?? 'Сотрудник';
+                              final requestedTime = workLocationTime(
+                                status.lastRequestedAt!,
+                              );
+                              final baseStyle = DefaultTextStyle.of(context)
+                                  .style
+                                  .merge(
+                                    theme.textTheme.bodyMedium?.copyWith(
+                                      fontSize: 13.5,
+                                      height: 1.42,
+                                      color: secondaryInk,
+                                    ),
+                                  );
+                              final prefixStyle = baseStyle.copyWith(
+                                fontWeight: FontWeight.w500,
+                              );
+                              final requesterStyle = baseStyle.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: titleInk,
+                              );
+                              final timeStyle = requesterStyle.copyWith(
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              );
+                              final textScaler = MediaQuery.textScalerOf(
+                                context,
+                              );
+                              final textDirection = Directionality.of(context);
+                              final safeWidth = (constraints.maxWidth - 2)
+                                  .clamp(0.0, double.infinity);
+
+                              bool fitsSingleLine(InlineSpan span) {
+                                final painter = TextPainter(
+                                  text: span,
+                                  maxLines: 1,
+                                  textScaler: textScaler,
+                                  textDirection: textDirection,
+                                )..layout(maxWidth: safeWidth);
+                                final fits = !painter.didExceedMaxLines;
+                                painter.dispose();
+                                return fits;
+                              }
+
+                              final headerFits = fitsSingleLine(
+                                TextSpan(
+                                  style: baseStyle,
+                                  children: [
+                                    TextSpan(
+                                      text: 'Последний запрос · ',
+                                      style: prefixStyle,
+                                    ),
+                                    TextSpan(
+                                      text: requester,
+                                      style: requesterStyle,
+                                    ),
+                                  ],
+                                ),
+                              );
+                              final fullFits =
+                                  headerFits &&
+                                  fitsSingleLine(
+                                    TextSpan(
+                                      style: baseStyle,
+                                      children: [
+                                        TextSpan(
+                                          text: 'Последний запрос · ',
+                                          style: prefixStyle,
+                                        ),
+                                        TextSpan(
+                                          text: requester,
+                                          style: requesterStyle,
+                                        ),
+                                        const TextSpan(text: ' · '),
+                                        TextSpan(
+                                          text: requestedTime,
+                                          style: timeStyle,
+                                        ),
+                                        const TextSpan(
+                                          text: ' по времени телефона.',
+                                        ),
+                                      ],
+                                    ),
+                                  );
+
+                              return Text.rich(
+                                TextSpan(
+                                  style: baseStyle,
+                                  children: [
+                                    TextSpan(
+                                      text: headerFits
+                                          ? 'Последний запрос · '
+                                          : 'Последний запрос\n',
+                                      style: prefixStyle,
+                                    ),
+                                    TextSpan(
+                                      text: requester,
+                                      style: requesterStyle,
+                                    ),
+                                    TextSpan(text: fullFits ? ' · ' : '\n'),
+                                    TextSpan(
+                                      text: requestedTime,
+                                      style: timeStyle,
+                                    ),
+                                    const TextSpan(
+                                      text: ' по времени телефона.',
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
             ),
             if (AppPlatform.isMobile) ...[
-              const Divider(),
-              Text(
-                status.backgroundAllowed
-                    ? 'Доступ к геопозиции в фоне разрешён.'
-                    : status.permissionGranted
-                    ? 'Геопозиция доступна, пока приложение открыто. Для ответа в фоне выберите «Всегда» в настройках телефона.'
-                    : 'Проверьте, включена ли геолокация на телефоне. Для ответа в фоне нужен доступ «Всегда».',
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Divider(height: 1, color: dividerColor),
               ),
-              if (status.active && !status.thisDevice)
-                const Text('Для ответов зарегистрирован другой телефон.'),
-              if (!status.active && status.permissionGranted)
-                const Text('Телефон ещё не подключён для ответов на запросы.'),
-              const Text('Телефон может отложить или пропустить тихий запрос.'),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Icon(
+                      status.backgroundAllowed
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.info_outline_rounded,
+                      size: 18,
+                      color: status.backgroundAllowed ? successInk : warnInk,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      status.backgroundAllowed
+                          ? 'Доступ к геопозиции в фоне разрешён.'
+                          : status.permissionGranted
+                          ? 'Геопозиция доступна, пока приложение открыто. Для ответа в фоне выберите «Всегда» в настройках телефона.'
+                          : 'Проверьте, включена ли геолокация на телефоне. Для ответа в фоне нужен доступ «Всегда».',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.4,
+                        color: titleInk,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (status.active && !status.thisDevice) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Для ответов зарегистрирован другой телефон.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.38,
+                    color: warnInk,
+                  ),
+                ),
+              ],
+              if (!status.active && status.permissionGranted) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Телефон ещё не подключён для ответов на запросы.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.38,
+                    color: warnInk,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                'Телефон может отложить или пропустить тихий запрос.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontSize: 13,
+                  height: 1.38,
+                  color: secondaryInk,
+                ),
+              ),
+              const SizedBox(height: 14),
               OutlinedButton(
+                style: primaryActionStyle,
                 onPressed: _busy
                     ? null
                     : status.backgroundAllowed ||
                           (AppPlatform.isAndroid && status.permissionGranted)
                     ? _openSettings
                     : _permission,
-                child: const Text('Разрешение на телефоне'),
+                child: const Text(
+                  'Разрешение на телефоне',
+                  textAlign: TextAlign.center,
+                ),
               ),
               if (!status.backgroundAllowed &&
-                  (!status.permissionGranted || AppPlatform.isIOS))
+                  (!status.permissionGranted || AppPlatform.isIOS)) ...[
+                const SizedBox(height: 6),
                 TextButton(
+                  style: secondaryActionStyle,
                   onPressed: _busy ? null : _openSettings,
-                  child: const Text('Открыть настройки приложения'),
+                  child: const Text(
+                    'Открыть настройки приложения',
+                    textAlign: TextAlign.center,
+                  ),
                 ),
+              ],
             ],
-            if (_error != null)
-              Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+            if (_error != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _error!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: errorInk,
+                ),
+              ),
+            ],
+            const SizedBox(height: 4),
           ],
           TextButton.icon(
+            style: secondaryActionStyle,
             onPressed: _busy || response.isLoading ? null : _refresh,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Обновить состояние'),
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text(
+              'Обновить состояние',
+              textAlign: TextAlign.center,
+            ),
           ),
         ],
       ),
@@ -310,115 +663,455 @@ class _WorkLocationPolicyScreenState
         manager != widget.userId &&
         ref.watch(offlineIdentityProvider) == _identity;
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final isCompact = MediaQuery.sizeOf(context).width < 460;
+    final stackCompactTime =
+        isCompact && MediaQuery.textScalerOf(context).scale(13.5) > 15;
     final loaded = _saved;
     final offline = ref.watch(isOfflineProvider);
     final disabled = _saving || offline;
+
+    final cardBg = dark ? const Color(0xFF171D28) : Colors.white;
+    final cardBorder = dark
+        ? Colors.white.withAlpha(34)
+        : Colors.black.withAlpha(24);
+    final titleInk = dark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+    final secondaryInk = dark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF3E4554);
+    final fieldFill = dark ? const Color(0xFF1F2735) : const Color(0xFFF8FAFC);
+    final fieldBorder = dark
+        ? const Color(0xFF475569)
+        : const Color(0xFFCBD5E1);
+    final selectedDayBg = dark
+        ? const Color(0xFF1D4ED8)
+        : const Color(0xFF005FCC);
+    final selectedDayBorder = dark
+        ? const Color(0xFF60A5FA)
+        : const Color(0xFF004BA3);
+    final unselectedDayBg = dark ? const Color(0xFF1E2634) : Colors.white;
+    final unselectedDayFg = dark
+        ? const Color(0xFFCBD5E1)
+        : const Color(0xFF334155);
+    final actionAccent = dark
+        ? const Color(0xFF81C9FF)
+        : const Color(0xFF005FCC);
+    final warnInk = dark ? const Color(0xFFFDBA74) : const Color(0xFF9A4700);
+    final dangerInk = dark ? const Color(0xFFFCA5A5) : const Color(0xFFB71C1C);
+
+    final statusOn = loaded?.enabled == true;
+    final statusBg = statusOn
+        ? (dark ? const Color(0xFF103527) : const Color(0xFFDCFCE7))
+        : (dark ? const Color(0xFF283142) : const Color(0xFFE2E8F0));
+    final statusBorder = statusOn
+        ? (dark
+              ? const Color(0xFF34D399).withAlpha(120)
+              : const Color(0xFF16A34A).withAlpha(115))
+        : (dark ? const Color(0xFF475569) : const Color(0xFFCBD5E1));
+    final statusFg = statusOn
+        ? (dark ? const Color(0xFFA7F3D0) : const Color(0xFF0B6B60))
+        : (dark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B));
+
+    Widget buildDayButton(int day, {required bool compact}) {
+      final selected = _weekdays.contains(day);
+      final label = _days[day - 1];
+      return Semantics(
+        button: true,
+        selected: selected,
+        checked: selected,
+        enabled: !disabled,
+        child: Material(
+          color: selected ? selectedDayBg : unselectedDayBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(
+              color: selected ? selectedDayBorder : fieldBorder,
+              width: selected ? 1.2 : 0.9,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: disabled
+                ? null
+                : () => setState(() {
+                    selected ? _weekdays.remove(day) : _weekdays.add(day);
+                  }),
+            child: Container(
+              constraints: BoxConstraints(
+                minHeight: 40,
+                minWidth: compact ? 0 : 62,
+              ),
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 4 : 11,
+                vertical: 8,
+              ),
+              alignment: compact ? Alignment.center : null,
+              child: Row(
+                mainAxisSize: compact ? MainAxisSize.max : MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (!compact && selected) ...[
+                    const Icon(
+                      Icons.check_rounded,
+                      size: 16,
+                      color: Colors.white,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Text(
+                    label,
+                    maxLines: 1,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontSize: compact ? 13 : 13.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      height: 1.2,
+                      color: selected ? Colors.white : unselectedDayFg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget buildSectionCard(List<Widget> children) => Container(
+      padding: EdgeInsets.all(isCompact ? 14 : 16),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+
+    final timeBtnStyle = OutlinedButton.styleFrom(
+      foregroundColor: actionAccent,
+      side: BorderSide(color: actionAccent.withAlpha(dark ? 115 : 105)),
+      minimumSize: Size(stackCompactTime ? double.infinity : 0, 44),
+      padding: EdgeInsets.symmetric(
+        horizontal: isCompact ? 10 : 14,
+        vertical: 10,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+      textStyle: theme.textTheme.labelLarge?.copyWith(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
+
+    final startBtn = OutlinedButton(
+      style: timeBtnStyle,
+      onPressed: disabled ? null : () => _pick(true),
+      child: Text('Начало ${_clock(_start)}'),
+    );
+    final endBtn = OutlinedButton(
+      style: timeBtnStyle,
+      onPressed: disabled ? null : () => _pick(false),
+      child: Text('Конец ${_clock(_end)}'),
+    );
+
     return Scaffold(
       appBar: AppBar(title: const Text('Геопозиция по графику')),
       body: !allowed
           ? const Center(child: Text('Нет доступа к этой настройке.'))
-          : Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 620),
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 44),
-                  children: [
-                    Text(widget.name, style: theme.textTheme.titleLarge),
+          : SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                isCompact ? 14 : 20,
+                12,
+                isCompact ? 14 : 20,
+                44,
+              ),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                    Text(
+                      widget.name,
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
+                        color: titleInk,
+                      ),
+                    ),
                     const SizedBox(height: 12),
-                    if (offline)
-                      const Text('Для сохранения нужна связь с сервером.'),
-                    if (loaded == null && _error == null || _saving)
+                    if (offline) ...[
+                      Text(
+                        'Для сохранения нужна связь с сервером.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: warnInk,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (loaded == null && _error == null || _saving) ...[
                       const LinearProgressIndicator(),
-                    if (loaded != null) ...[
-                      Text(
-                        loaded.enabled
-                            ? 'Запросы разрешены по графику'
-                            : 'Запросы выключены',
-                        style: theme.textTheme.titleMedium,
-                      ),
-                      if (loaded.enabled) Text(workScheduleLabel(loaded)),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'В рабочее время администратор, диспетчер или начальник участка '
-                        'с доступом к сотрудникам может запросить одну точку с телефона. '
-                        'Нужно разрешение устройства. Постоянного отслеживания нет.',
-                      ),
-                      const Divider(height: 28),
-                      Text(
-                        'Дни начала смены',
-                        style: theme.textTheme.titleMedium,
-                      ),
-                      Wrap(
-                        spacing: 6,
-                        children: [
-                          for (var day = 1; day <= 7; day++)
-                            FilterChip(
-                              label: Text(_days[day - 1]),
-                              selected: _weekdays.contains(day),
-                              onSelected: disabled
-                                  ? null
-                                  : (selected) => setState(() {
-                                      selected
-                                          ? _weekdays.add(day)
-                                          : _weekdays.remove(day);
-                                    }),
-                            ),
-                        ],
-                      ),
-                      if (_weekdays.isEmpty)
-                        const Text('Выберите хотя бы один рабочий день.'),
                       const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 12,
-                        children: [
-                          OutlinedButton(
-                            onPressed: disabled ? null : () => _pick(true),
-                            child: Text('Начало ${_clock(_start)}'),
-                          ),
-                          OutlinedButton(
-                            onPressed: disabled ? null : () => _pick(false),
-                            child: Text('Конец ${_clock(_end)}'),
-                          ),
-                        ],
-                      ),
-                      if (_start == _end)
-                        const Text('Начало и конец смены должны отличаться.'),
-                      if (_start > _end)
-                        const Text('Смена заканчивается на следующий день.'),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        initialValue: _zone,
-                        decoration: const InputDecoration(
-                          labelText: 'Часовой пояс графика',
-                        ),
-                        isExpanded: true,
-                        items: [
-                          for (final entry in _zones.entries)
-                            DropdownMenuItem(
-                              value: entry.key,
-                              child: Text(entry.value),
+                    ],
+                    if (loaded != null) ...[
+                      buildSectionCard([
+                        Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
                             ),
-                          if (!_zones.containsKey(_zone))
-                            DropdownMenuItem(value: _zone, child: Text(_zone)),
+                            decoration: BoxDecoration(
+                              color: statusBg,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: statusBorder),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  statusOn
+                                      ? Icons.location_on_outlined
+                                      : Icons.location_off_outlined,
+                                  size: 16,
+                                  color: statusFg,
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    statusOn
+                                        ? 'Запросы разрешены по графику'
+                                        : 'Запросы выключены',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.2,
+                                      color: statusFg,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (loaded.enabled) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            workScheduleLabel(loaded),
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.38,
+                              color: titleInk,
+                            ),
+                          ),
                         ],
-                        onChanged: disabled
-                            ? null
-                            : (value) => setState(() => _zone = value ?? _zone),
+                        const SizedBox(height: 10),
+                        Text(
+                          'В рабочее время администратор, диспетчер или начальник участка '
+                          'с доступом к сотрудникам может запросить одну точку с телефона. '
+                          'Нужно разрешение устройства. Постоянного отслеживания нет.',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.4,
+                            color: secondaryInk,
+                          ),
+                        ),
+                      ]),
+                      const SizedBox(height: 12),
+                      buildSectionCard([
+                        Text(
+                          'Дни начала смены',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: titleInk,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        if (isCompact) ...[
+                          Row(
+                            children: [
+                              for (var day = 1; day <= 5; day++) ...[
+                                if (day > 1) const SizedBox(width: 6),
+                                Expanded(
+                                  child: buildDayButton(day, compact: true),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Expanded(child: buildDayButton(6, compact: true)),
+                              const SizedBox(width: 6),
+                              Expanded(child: buildDayButton(7, compact: true)),
+                              const SizedBox(width: 6),
+                              const Spacer(flex: 3),
+                              const SizedBox(width: 12),
+                            ],
+                          ),
+                        ] else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (var day = 1; day <= 7; day++)
+                                buildDayButton(day, compact: false),
+                            ],
+                          ),
+                        if (_weekdays.isEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Выберите хотя бы один рабочий день.',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: warnInk,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        if (stackCompactTime) ...[
+                          startBtn,
+                          const SizedBox(height: 8),
+                          endBtn,
+                        ] else if (isCompact)
+                          Row(
+                            children: [
+                              Expanded(child: startBtn),
+                              const SizedBox(width: 8),
+                              Expanded(child: endBtn),
+                            ],
+                          )
+                        else
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            children: [startBtn, endBtn],
+                          ),
+                        if (_start == _end) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Начало и конец смены должны отличаться.',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: warnInk,
+                            ),
+                          ),
+                        ],
+                        if (_start > _end) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Смена заканчивается на следующий день.',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: secondaryInk,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        Text(
+                          'Часовой пояс графика',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                            color: titleInk,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        DropdownButtonFormField<String>(
+                          initialValue: _zone,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: titleInk,
+                          ),
+                          iconEnabledColor: secondaryInk,
+                          decoration: InputDecoration(
+                            filled: true,
+                            fillColor: fieldFill,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 12,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(11),
+                              borderSide: BorderSide(color: fieldBorder),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(11),
+                              borderSide: BorderSide(color: fieldBorder),
+                            ),
+                          ),
+                          isExpanded: true,
+                          items: [
+                            for (final entry in _zones.entries)
+                              DropdownMenuItem(
+                                value: entry.key,
+                                child: Text(entry.value),
+                              ),
+                            if (!_zones.containsKey(_zone))
+                              DropdownMenuItem(
+                                value: _zone,
+                                child: Text(_zone),
+                              ),
+                          ],
+                          onChanged: disabled
+                              ? null
+                              : (value) =>
+                                    setState(() => _zone = value ?? _zone),
+                        ),
+                      ]),
+                      const SizedBox(height: 12),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: cardBorder),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: CheckboxListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: Text(
+                            'Подтверждаю, что согласие сотрудника на передачу геопозиции оформлено отдельно',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              height: 1.35,
+                              color: titleInk,
+                            ),
+                          ),
+                          value: _confirmed,
+                          onChanged: disabled
+                              ? null
+                              : (value) =>
+                                    setState(() => _confirmed = value == true),
+                        ),
                       ),
                       const SizedBox(height: 12),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        title: const Text(
-                          'Подтверждаю, что согласие сотрудника на передачу геопозиции оформлено отдельно',
-                        ),
-                        value: _confirmed,
-                        onChanged: disabled
-                            ? null
-                            : (value) =>
-                                  setState(() => _confirmed = value == true),
-                      ),
                       FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: selectedDayBg,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(double.infinity, 48),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
                         onPressed: disabled || !_valid
                             ? null
                             : () => _save(true),
@@ -428,26 +1121,47 @@ class _WorkLocationPolicyScreenState
                               : 'Разрешить по графику',
                         ),
                       ),
-                      if (loaded.enabled)
+                      if (loaded.enabled) ...[
+                        const SizedBox(height: 10),
                         OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: dangerInk,
+                            side: BorderSide(
+                              color: dangerInk.withAlpha(dark ? 130 : 120),
+                            ),
+                            minimumSize: const Size(double.infinity, 48),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
                           onPressed: disabled ? null : () => _save(false),
                           child: const Text('Отключить запросы'),
                         ),
+                      ],
                     ],
-                    if (_error != null)
+                    if (_error != null) ...[
+                      const SizedBox(height: 10),
                       Text(
                         _error!,
-                        style: TextStyle(color: theme.colorScheme.error),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: cs.error,
+                        ),
                       ),
-                    if (loaded == null && _error != null)
+                    ],
+                    if (loaded == null && _error != null) ...[
+                      const SizedBox(height: 8),
                       OutlinedButton(
                         onPressed: _load,
                         child: const Text('Повторить'),
                       ),
+                    ],
                   ],
                 ),
               ),
             ),
+          ),
     );
   }
 }
