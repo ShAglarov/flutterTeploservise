@@ -181,6 +181,25 @@ void main() {
       expect(withoutComment.lastComment, isNull);
     });
 
+    test('Превью каждого чата выбирает последнюю дату, при совпадении — больший ID', () async {
+      await repo.upsertIncidents([
+        for (final id in [10, 11, 12]) IncidentResponse(id: id, title: 'Инцидент $id'),
+      ]);
+      for (final (incidentId, id, hour) in [(10, 53, 12), (11, 51, 10), (10, 54, 11), (10, 52, 12)]) {
+        await repo.saveConfirmedComment(IncidentComment(
+          id: id,
+          incidentId: incidentId,
+          text: 'Текст $id',
+          createdAt: '2026-12-28T$hour:00:00Z',
+          clientMessageId: 'message-$id',
+        ));
+      }
+      final list = await repo.watchAllIncidents().first;
+      expect({for (final i in list) i.id: i.lastComment?.clientMessageId},
+          {10: 'message-53', 11: 'message-51', 12: null});
+      expect((await repo.commentsForIncident(10).get()).map((c) => c.id), [54, 52, 53]);
+    });
+
     test('upsertIncidents(reconcileLastComments: true) сохраняет и очищает lastComment в Drift', () async {
       final inc1 = IncidentResponse(
         id: 10,

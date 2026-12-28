@@ -1,3 +1,4 @@
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 /// Удерживает низ переписки при добавлении сообщения, подтверждении
@@ -117,25 +118,60 @@ class ChatMessageEntrance extends StatefulWidget {
   State<ChatMessageEntrance> createState() => _ChatMessageEntranceState();
 }
 
-class _ChatMessageEntranceState extends State<ChatMessageEntrance> {
+class _ChatMessageEntranceState extends State<ChatMessageEntrance>
+    with SingleTickerProviderStateMixin {
+  static const _duration = Duration(milliseconds: 180);
+  static const _maxStep = Duration(microseconds: 16667);
+  static const _curve = Cubic(0.28, 0, 0.72, 1);
+
   late final bool _entering = widget.animate;
+  Ticker? _ticker;
+  Duration _previous = Duration.zero;
+  Duration _progress = Duration.zero;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_entering || _progress >= _duration) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _ticker?.stop();
+      _progress = _duration;
+    } else {
+      _ticker ??= createTicker(_tick)..start();
+    }
+  }
+
+  void _tick(Duration elapsed) {
+    // Во время подтверждения iPhone иногда пропускает несколько кадров.
+    // Не догоняем всё пропущенное время одним рывком ленты.
+    final step = elapsed - _previous;
+    _previous = elapsed;
+    if (step <= Duration.zero) return;
+    setState(() {
+      _progress += step > _maxStep ? _maxStep : step;
+      if (_progress >= _duration) {
+        _progress = _duration;
+        _ticker!.stop();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (!_entering || MediaQuery.disableAnimationsOf(context)) {
-      return widget.child;
-    }
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeInOut,
-      child: widget.child,
-      builder: (context, amount, child) => ClipRect(
-        child: Align(
-          alignment: Alignment.topCenter,
-          heightFactor: amount,
-          child: child,
+    if (_ticker == null) return widget.child;
+    return ClipRect(
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: _curve.transform(
+          _progress.inMicroseconds / _duration.inMicroseconds,
         ),
+        child: widget.child,
       ),
     );
   }

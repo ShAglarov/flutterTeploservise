@@ -1606,6 +1606,7 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
                 child: TextField(
                   controller: _controller,
                   focusNode: _focusNode,
+                  onTapUpOutside: (_) => _focusNode.unfocus(),
                   enabled: _editingComment == null || !_sending,
                   minLines: 1,
                   maxLines: 10,

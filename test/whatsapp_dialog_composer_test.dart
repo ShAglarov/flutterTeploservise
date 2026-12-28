@@ -305,6 +305,60 @@ void main() {
     }
 
     testWidgets(
+      'Панель движется с клавиатурой без обратного скачка, $destination',
+      (tester) async {
+        final api = await openHistory(tester);
+        tester.view.physicalSize = const Size(420, 912);
+        await tester.pumpAndSettle();
+        final field = find.byType(TextField);
+        final start = tester.getRect(field);
+        final center = tester.getCenter(send);
+        await tester.tap(field);
+        // Переходим через обе границы компактного режима и обратно.
+        for (final inset in <double>[0, 100, 251, 316, 329, 335, 342, 348, 360, 352, 330, 270, 120, 0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+          final rect = tester.getRect(field);
+          expect(rect.height, closeTo(start.height, 0.1));
+          expect(rect.bottom + inset, closeTo(start.bottom, 0.1));
+          expect(tester.getCenter(send).dy + inset, closeTo(center.dy, 0.1));
+        }
+        tester.view.viewInsets = const FakeViewPadding(bottom: 348);
+        await tester.pumpAndSettle();
+        final before = tester.getRect(field);
+        await tester.enterText(field, 'Привет');
+        await tester.tap(send);
+        for (var i = 0; i < 24; i++) {
+          if (i == 4) api.sending.complete();
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(tester.getRect(field), before);
+          expect(tester.testTextInput.isVisible, isTrue);
+        }
+        await tester.pumpAndSettle();
+        expect(api.sent, ['Привет']);
+        expect(tester.getRect(field), before);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      'Касание истории скрывает клавиатуру и оставляет черновик, $destination',
+      (tester) async {
+        final api = await openHistory(tester);
+        final field = find.byType(TextField);
+        await tester.enterText(field, 'Черновик');
+        await tester.pumpAndSettle();
+        expect(tester.testTextInput.isVisible, isTrue);
+        await tester.tap(find.text('Текст 49'));
+        await tester.pumpAndSettle();
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(tester.widget<TextField>(field).controller!.text, 'Черновик');
+        expect(api.sent, isEmpty);
+      },
+      variant: TargetPlatformVariant.mobile(),
+    );
+
+    testWidgets(
       'Ответ из середины ленты виден с первого кадра, $destination',
       (tester) async {
         final api = await openHistory(tester);

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -72,6 +73,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
   }
 
   final TextEditingController _replyCtrl = TextEditingController();
+  final _composerFocus = FocusNode();
   int _replyRevision = 0;
   final _scrollCtrl = ChatScrollController();
 
@@ -123,6 +125,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     _lifecycle.dispose();
     _pollTimer?.cancel();
     _replyCtrl.dispose();
+    _composerFocus.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -1191,21 +1194,22 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                     SafeArea(
                       top: false,
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          12,
-                          tightVertical ? 4 : 8,
-                          12,
-                          tightVertical ? 6 : 10,
-                        ),
+                        // Не меняем отступы и число строк подсказки на полпути
+                        // клавиатуры. Нижний край следует только за viewInsets.
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
                         child: TextFieldTapRegion(
+                          groupId: _composerFocus,
                           child: Row(
                             children: [
                               Expanded(
                                 child: TextField(
                                   key: const Key('wa_dialog_reply_input'),
                                   controller: _replyCtrl,
+                                  groupId: _composerFocus,
+                                  focusNode: _composerFocus,
+                                  onTapUpOutside: (_) => _composerFocus.unfocus(),
                                   minLines: 1,
-                                  maxLines: tightVertical ? 2 : 4,
+                                  maxLines: mq.size.height < 640 ? 2 : 4,
                                   textInputAction: TextInputAction.send,
                                   // Иначе iOS снимает фокус до вызова onSubmitted.
                                   onEditingComplete: _replyCtrl.clearComposing,
@@ -1219,7 +1223,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                                   decoration: InputDecoration(
                                     hintText:
                                         'Написать абоненту от имени оператора...',
-                                    hintMaxLines: tightVertical ? 1 : 2,
+                                    hintMaxLines: mq.size.height < 640 ? 1 : 2,
                                     isDense: true,
                                     filled: true,
                                     fillColor: cs.surfaceContainerHighest
@@ -1506,6 +1510,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                     if (!preparing && caption.text.isNotEmpty)
                       SelectableText(
                         caption.text,
+                        onTap: kIsWeb ? () => FocusScope.of(context).unfocus() : null,
                         style: const TextStyle(fontSize: 13.5, height: 1.38),
                       ),
                     if (m.errorMessage != null &&

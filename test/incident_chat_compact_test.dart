@@ -114,6 +114,7 @@ IncidentComment _message(
   int i, {
   String? text,
   String? status,
+  String? updatedAt,
   bool file = false,
 }) => IncidentComment(
   id: i,
@@ -121,6 +122,7 @@ IncidentComment _message(
   text: text ?? 'Сообщение $i',
   userId: 7,
   createdAt: '2026-12-15T12:15:00Z',
+  updatedAt: updatedAt,
   localOutboxStatus: status,
   localOutboxId: status == null ? null : 76 - i,
   attachmentName: file ? _file : null,
@@ -537,6 +539,79 @@ void main() {
 
   for (final detail in [false, true]) {
     testWidgets(
+      'Касание сообщения и фона закрывает клавиатуру без потери черновика, карточка = $detail',
+      (tester) async {
+        await open(tester, const Size(420, 912), [_message(1, text: 'Привет')], detail: detail);
+        final input = find.byType(TextField).last;
+        final row = find.text('Привет');
+        final history = find.byType(IncidentChatHistory);
+        await tester.ensureVisible(input);
+        await tester.enterText(input, 'Не отправлено');
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        expect(tester.testTextInput.isVisible, isTrue);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(tester.testTextInput.isVisible, isFalse);
+        await tester.ensureVisible(input);
+        await tester.tap(input);
+        await tester.pumpAndSettle();
+        expect(tester.testTextInput.isVisible, isTrue);
+        await tester.ensureVisible(history);
+        await tester.pumpAndSettle();
+        await tester.tapAt(tester.getCenter(history));
+        await tester.pumpAndSettle();
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(tester.widget<TextField>(input).controller!.text, 'Не отправлено');
+        expect(chat.sent, isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: TargetPlatformVariant.mobile(),
+    );
+
+    testWidgets(
+      'Снимок без правок не расширяет пузыри после отправки, карточка = $detail',
+      (tester) async {
+        List<IncidentComment> messages(String? stamp) => [
+          for (var i = 1; i <= 8; i++) _message(i, text: 'Т$i', updatedAt: stamp),
+        ];
+        await open(tester, const Size(420, 912), messages(null), detail: detail);
+        final input = find.byType(TextField).last;
+        await tester.ensureVisible(input);
+        await tester.enterText(input, 'Ааа');
+        tester.view.viewInsets = const FakeViewPadding(bottom: 345);
+        await tester.pumpAndSettle();
+        final send = find.byKey(Key(detail ? 'chat_card_send_btn' : 'chat_send_btn'));
+        await tester.ensureVisible(send);
+        await tester.pumpAndSettle();
+        await tester.tap(send);
+        final rows = [...messages(null), _message(9, text: 'Ааа')];
+        chat.stream.add(rows);
+        await tester.pumpAndSettle();
+        final bubbles = [find.text('Т7'), find.text('Т8'), find.text('Ааа')];
+        final positions = bubbles.map(tester.getRect).toList();
+        // В старом bootstrap updated_at = created_at. Следующий GET вернёт null.
+        for (final stamp in ['2026-12-15T15:15:00+03:00', '2026-12-15T12:15:00Z', null]) {
+          chat.stream.add([...messages(stamp), _message(9, text: 'Ааа', updatedAt: stamp)]);
+          for (var i = 0; i < 6; i++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(bubbles.map(tester.getRect), positions);
+            expect(find.text('изм.'), findsNothing);
+          }
+        }
+        chat.stream.add([...messages(null),
+          _message(9, text: 'Да', updatedAt: '2026-12-15T12:15:01Z'),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.text('изм.'), findsOneWidget);
+        expect(find.text('Да'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
       'Новая строка плавно поднимает ленту один раз, карточка = $detail',
       (tester) async {
         final rows = List.generate(40, (i) => _message(i + 1));
@@ -581,7 +656,10 @@ void main() {
           rows.add(_message(40 + n, text: caption));
           for (var frame = 0; frame < 20; frame++) {
             if (frame == n * 3) chat.stream.add([...rows]);
-            await tester.pump(const Duration(milliseconds: 16));
+            // Два интервала в 50 мс воспроизводят пропуски на iPhone
+            // в начале и в самой быстрой части движения ленты.
+            final dropped = (n == 2 && frame == 1) || (n == 3 && frame == 3);
+            await tester.pump(Duration(milliseconds: dropped ? 50 : 16));
             final visible = tester.getRect(prev);
             final delta = previous.top - visible.top;
             expect(delta, inInclusiveRange(-0.1, 16.0), reason: 'Кадр $frame');

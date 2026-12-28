@@ -475,7 +475,7 @@ class SyncRepository {
             : null);
   }
 
-  IncidentComment _mapCommentDbToModel(IncidentCommentDb row) {
+  IncidentComment commentFromRow(IncidentCommentDb row) {
     final uid = row.userId;
     final isStaff = uid != null && uid != 0;
     return IncidentComment(
@@ -780,12 +780,13 @@ class SyncRepository {
     TableUpdateQuery.onAllTables([_db.incidentComments, _db.offlineOutbox]),
   ).map((_) {});
 
-  Selectable<IncidentComment> commentsForIncident(int incidentId) {
-    return (_db.select(_db.incidentComments)
-          ..where((t) => t.incidentId.equals(incidentId))
-          ..orderBy([(t) => OrderingTerm.asc(t.createdAt), (t) => OrderingTerm.asc(t.backendId)]))
-        .map(_mapCommentDbToModel);
-  }
+  Selectable<IncidentCommentDb> commentRowsForIncident(int incidentId) =>
+      _db.select(_db.incidentComments)
+        ..where((t) => t.incidentId.equals(incidentId))
+        ..orderBy([(t) => OrderingTerm.asc(t.createdAt), (t) => OrderingTerm.asc(t.backendId)]);
+
+  Selectable<IncidentComment> commentsForIncident(int incidentId) =>
+      commentRowsForIncident(incidentId).map(commentFromRow);
 
   Stream<List<IncidentComment>> watchComments(int incidentId) =>
       commentsForIncident(incidentId).watch();
@@ -867,13 +868,16 @@ class SyncRepository {
           (_db.select(_db.affectedHouses).join([
             leftOuterJoin(_db.savedLocations, _db.savedLocations.backendId.equalsExp(_db.affectedHouses.savedLocationId)),
           ])..where(_db.affectedHouses.incidentId.isIn(incidentIds))).get(),
-          // Latest chat message per incident
-          (_db.select(_db.incidentComments)
-            ..where((t) => t.incidentId.isIn(incidentIds))
-            ..orderBy([
-              (t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.desc),
-              (t) => OrderingTerm(expression: t.backendId, mode: OrderingMode.desc),
-            ])).get(),
+          // Журналу и карте нужна только последняя реплика каждого чата.
+          // Берём её по индексу в SQLite, не загружая все истории в Dart.
+          _db.customSelect('''
+            SELECT c.* FROM incidents AS i
+            JOIN incident_comments AS c ON c.backend_id = (
+              SELECT m.backend_id FROM incident_comments AS m
+              WHERE m.incident_id = i.backend_id
+              ORDER BY m.created_at DESC, m.backend_id DESC LIMIT 1
+            )
+          ''').map((row) => _db.incidentComments.map(row.data)).get(),
         ]);
 
         final fetchMs = stopwatch.elapsedMilliseconds;
@@ -899,7 +903,7 @@ class SyncRepository {
         for (final c in allComments) {
           final id = c.incidentId;
           if (id != null) {
-            lastCommentByIncident.putIfAbsent(id, () => _mapCommentDbToModel(c));
+            lastCommentByIncident.putIfAbsent(id, () => commentFromRow(c));
           }
         }
 
@@ -1003,7 +1007,7 @@ class SyncRepository {
           affectedHousesRows: affectedHousesRows,
           photos: photos,
           lastComment:
-              latestCommentRow != null ? _mapCommentDbToModel(latestCommentRow) : null,
+              latestCommentRow != null ? commentFromRow(latestCommentRow) : null,
         );
       });
   }

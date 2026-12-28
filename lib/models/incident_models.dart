@@ -1059,7 +1059,15 @@ class IncidentComment {
     this.localAttachmentPath,
   });
 
-  bool get isEdited => updatedAt != null && updatedAt!.isNotEmpty;
+  // В старых снимках синхронизации для неизменённого сообщения
+  // updated_at совпадает с created_at, а в истории чата приходит null.
+  bool get isEdited {
+    final stamp = updatedAt;
+    if (stamp == null || stamp.isEmpty || stamp == createdAt) return false;
+    final created = DateTime.tryParse(createdAt);
+    final edited = DateTime.tryParse(stamp);
+    return created != null && edited != null && edited.isAfter(created);
+  }
 
   bool get isPendingLocal =>
       localOutboxStatus == 'pending' ||

@@ -27,51 +27,366 @@ Future<bool?> confirmWhatsappGroupPulse(
   String subject, {
   bool startingMonitoring = false,
 }) {
-  final notice = startingMonitoring
-      ? 'Автоответы начнут работать, когда бот включён и доступен Pulse AI. '
-          'Если выбрать «Только мониторинг», ответы Pulse AI останутся выключенными '
-          'и после восстановления сервиса.\n\n'
-      : '';
   return showDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog(
-      scrollable: true,
-      title: Text(startingMonitoring
-          ? 'Включить мониторинг и Pulse AI?'
-          : 'Включить Pulse AI для группы?'),
-      content: Text(
-        'Группа «$subject». $notice'
-        'На @упоминание бота или прямой вопрос бот отвечает '
-        'сразу. Для остальных вопросов бот автоматически публикует один общий '
-        'ответ раз в час.\n\n'
-        'Pulse AI передаёт во внешний сервис сообщения с условными номерами, без имён и телефонов. '
-        'Маскировка может пропустить личные данные. Сервер заменяет номера на '
-        '@упоминания в WhatsApp. Участники группы могут увидеть телефоны друг '
-        'друга. Строки с неподтверждённым адресатом или небезопасным ответом '
-        'пропускаются.\n\n'
-        'Публикация автоматическая, без проверки сотрудником. ИИ может ошибаться. '
-        'Модерация, инциденты и срочные обращения идут отдельно.\n\n'
-        'Нужно разрешение на передачу переписки во внешний сервис и автопубликацию.',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Отмена'),
-        ),
-        if (startingMonitoring)
-          TextButton(
-            key: const Key('wa_group_monitor_only'),
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Только мониторинг'),
-          ),
-        FilledButton(
-          key: const Key('wa_group_pulse_confirm'),
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Разрешение получено'),
-        ),
-      ],
+    builder: (context) => _WhatsappGroupPulseDialog(
+      subject: subject,
+      startingMonitoring: startingMonitoring,
     ),
   );
+}
+
+class _WhatsappGroupPulseDialog extends StatefulWidget {
+  final String subject;
+  final bool startingMonitoring;
+
+  const _WhatsappGroupPulseDialog({
+    required this.subject,
+    required this.startingMonitoring,
+  });
+
+  @override
+  State<_WhatsappGroupPulseDialog> createState() =>
+      _WhatsappGroupPulseDialogState();
+}
+
+class _WhatsappGroupPulseDialogState extends State<_WhatsappGroupPulseDialog> {
+  final ScrollController _scrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final media = MediaQuery.of(context);
+    final textScale = media.textScaler.scale(1.0);
+    final isNarrow = media.size.width < 420;
+
+    final dialogBg =
+        isDark ? AppTheme.effectiveDarkSurface : Colors.white;
+    final dialogBorder =
+        isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+    final dividerColor =
+        isDark ? const Color(0xFF28324A) : const Color(0xFFE2E8F0);
+    final titleInk =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+    final bodyInk =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B);
+
+    // Высококонтрастный блок предупреждений, визуально отделённый от описания.
+    final warnBg =
+        isDark ? const Color(0xFF2E2212) : const Color(0xFFFFF7ED);
+    final warnBorder =
+        isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706);
+    final warnIcon =
+        isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
+    final warnInk =
+        isDark ? const Color(0xFFFDE68A) : const Color(0xFF7C2D12);
+    final warnDivider =
+        isDark ? const Color(0xFF6B4E16) : const Color(0xFFF5C287);
+
+    // Нейтральная рамка итогового требования разрешения.
+    final reqBg =
+        isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
+    final reqBorder =
+        isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8);
+
+    // Равновесное нейтральное оформление всех вариантов выбора.
+    final actionBg =
+        isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
+    final actionBorder =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final actionFg =
+        isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+
+    final baseBody = theme.textTheme.bodyMedium ?? const TextStyle();
+    final baseLabel = theme.textTheme.labelLarge ?? baseBody;
+
+    final actionStyle = OutlinedButton.styleFrom(
+      backgroundColor: actionBg,
+      foregroundColor: actionFg,
+      side: BorderSide(color: actionBorder, width: 1.25),
+      minimumSize: const Size(0, 44),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 12 : 10,
+        vertical: 10,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+      textStyle: baseLabel.copyWith(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
+        height: 1.2,
+      ),
+    );
+
+    final cancelBtn = OutlinedButton(
+      onPressed: () => Navigator.pop(context),
+      style: actionStyle,
+      child: const Text(
+        'Отмена',
+        textAlign: TextAlign.center,
+        softWrap: true,
+      ),
+    );
+
+    final monitorOnlyBtn = widget.startingMonitoring
+        ? OutlinedButton(
+            key: const Key('wa_group_monitor_only'),
+            onPressed: () => Navigator.pop(context, false),
+            style: actionStyle,
+            child: const Text(
+              'Только мониторинг',
+              textAlign: TextAlign.center,
+              softWrap: true,
+            ),
+          )
+        : null;
+
+    final confirmBtn = OutlinedButton(
+      key: const Key('wa_group_pulse_confirm'),
+      onPressed: () => Navigator.pop(context, true),
+      style: actionStyle,
+      child: const Text(
+        'Разрешение получено',
+        textAlign: TextAlign.center,
+        softWrap: true,
+      ),
+    );
+
+    final notice = widget.startingMonitoring
+        ? 'Автоответы начнут работать, когда бот включён и доступен Pulse AI. '
+            'Если выбрать «Только мониторинг», ответы Pulse AI останутся выключенными '
+            'и после восстановления сервиса.\n\n'
+        : '';
+
+    return Dialog(
+      backgroundColor: dialogBg,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isNarrow ? 12 : 24,
+        vertical: isNarrow ? 12 : 24,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: dialogBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: widget.startingMonitoring ? 560 : 520,
+          maxHeight: media.size.height * 0.90,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                isNarrow ? 14 : 20,
+                isNarrow ? 12 : 18,
+                isNarrow ? 14 : 20,
+                10,
+              ),
+              child: Text(
+                widget.startingMonitoring
+                    ? 'Включить мониторинг и Pulse AI?'
+                    : 'Включить Pulse AI для группы?',
+                softWrap: true,
+                style: (theme.textTheme.titleLarge ?? baseBody).copyWith(
+                  fontSize: isNarrow ? 16.5 : 19,
+                  fontWeight: FontWeight.w700,
+                  height: 1.25,
+                  color: titleInk,
+                ),
+              ),
+            ),
+            Divider(height: 1, color: dividerColor),
+            Flexible(
+              child: Scrollbar(
+                controller: _scrollCtrl,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  controller: _scrollCtrl,
+                  padding: EdgeInsets.fromLTRB(
+                    isNarrow ? 14 : 20,
+                    12,
+                    isNarrow ? 16 : 22,
+                    12,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Группа «${widget.subject}». $notice'
+                        'На @упоминание бота или прямой вопрос бот отвечает '
+                        'сразу. Для остальных вопросов бот автоматически публикует один общий '
+                        'ответ раз в час.',
+                        softWrap: true,
+                        style: baseBody.copyWith(
+                          fontSize: 13.5,
+                          height: 1.4,
+                          color: bodyInk,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: EdgeInsets.all(isNarrow ? 10 : 12),
+                        decoration: BoxDecoration(
+                          color: warnBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: warnBorder, width: 1.2),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Icon(
+                                    Icons.warning_amber_rounded,
+                                    size: 18,
+                                    color: warnIcon,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Pulse AI передаёт во внешний сервис сообщения с условными номерами, без имён и телефонов. '
+                                    'Маскировка может пропустить личные данные. Сервер заменяет номера на '
+                                    '@упоминания в WhatsApp. Участники группы могут увидеть телефоны друг '
+                                    'друга. Строки с неподтверждённым адресатом или небезопасным ответом '
+                                    'пропускаются.',
+                                    softWrap: true,
+                                    style: baseBody.copyWith(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.4,
+                                      color: warnInk,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Divider(height: 1, color: warnDivider),
+                            ),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Icon(
+                                    Icons.warning_amber_rounded,
+                                    size: 18,
+                                    color: warnIcon,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Публикация автоматическая, без проверки сотрудником. ИИ может ошибаться. '
+                                    'Модерация, инциденты и срочные обращения идут отдельно.',
+                                    softWrap: true,
+                                    style: baseBody.copyWith(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.4,
+                                      color: warnInk,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: EdgeInsets.all(isNarrow ? 10 : 12),
+                        decoration: BoxDecoration(
+                          color: reqBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: reqBorder),
+                        ),
+                        child: Text(
+                          'Нужно разрешение на передачу переписки во внешний сервис и автопубликацию.',
+                          softWrap: true,
+                          style: baseBody.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.38,
+                            color: titleInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Divider(height: 1, color: dividerColor),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                isNarrow ? 14 : 20,
+                10,
+                isNarrow ? 14 : 20,
+                isNarrow ? 12 : 16,
+              ),
+              child: LayoutBuilder(
+                builder: (btnCtx, constraints) {
+                  final wideThreshold =
+                      widget.startingMonitoring ? 460.0 : 340.0;
+                  final stackActions =
+                      constraints.maxWidth < wideThreshold * textScale;
+                  if (stackActions) {
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        cancelBtn,
+                        if (monitorOnlyBtn != null) ...[
+                          SizedBox(height: isNarrow ? 6 : 8),
+                          monitorOnlyBtn,
+                        ],
+                        SizedBox(height: isNarrow ? 6 : 8),
+                        confirmBtn,
+                      ],
+                    );
+                  }
+                  return IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: cancelBtn),
+                        if (monitorOnlyBtn != null) ...[
+                          const SizedBox(width: 8),
+                          Expanded(child: monitorOnlyBtn),
+                        ],
+                        const SizedBox(width: 8),
+                        Expanded(child: confirmBtn),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// One server snapshot for the group row, saved settings and activity log.
@@ -977,6 +1292,7 @@ class _WhatsappGroupActivitySheetState
   int _messageRevision = 0;
   String? _sendError;
   final TextEditingController _msgCtrl = TextEditingController();
+  final _composerFocus = FocusNode();
 
   @override
   void initState() {
@@ -990,6 +1306,7 @@ class _WhatsappGroupActivitySheetState
   void dispose() {
     _scrollCtrl.dispose();
     _msgCtrl.dispose();
+    _composerFocus.dispose();
     super.dispose();
   }
 
@@ -1417,19 +1734,15 @@ class _WhatsappGroupActivitySheetState
               if (widget.canSend) ...[
                 SafeArea(
                   top: false,
-                  bottom: bottomInset == 0,
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      tightVertical ? 6 : 8,
-                      12,
-                      tightVertical ? 8 : 10,
-                    ),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
                     child: Row(
                       children: [
                         Expanded(
                           child: TextField(
                             controller: _msgCtrl,
+                            focusNode: _composerFocus,
+                            onTapUpOutside: (_) => _composerFocus.unfocus(),
                             onChanged: (_) {
                               _messageRevision++;
                               if (_sendError != null) {
@@ -1437,10 +1750,10 @@ class _WhatsappGroupActivitySheetState
                               }
                             },
                             minLines: 1,
-                            maxLines: tightVertical ? 2 : 3,
+                            maxLines: mq.size.height < 640 ? 2 : 3,
                             decoration: InputDecoration(
                               hintText: 'Написать в группу от имени УК...',
-                              hintMaxLines: tightVertical ? 1 : 2,
+                              hintMaxLines: mq.size.height < 640 ? 1 : 2,
                               isDense: true,
                               filled: true,
                               fillColor:

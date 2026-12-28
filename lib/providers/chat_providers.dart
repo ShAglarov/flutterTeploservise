@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:developer' as dev;
 import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
@@ -69,6 +70,9 @@ class IncidentChat extends _$IncidentChat {
     final session = ref;
     var reading = false;
     var dirty = false;
+    List<IncidentCommentDb>? lastRows;
+    List<OfflineOutboxDb>? lastQueue;
+    var server = <IncidentComment>[];
     Future<void> readLocal() async {
       dirty = true;
       if (reading || !session.mounted) return;
@@ -85,14 +89,32 @@ class IncidentChat extends _$IncidentChat {
               incidentId: incidentId,
             ).get();
             if (!session.mounted) return;
-            final comments = await syncRepo.commentsForIncident(incidentId).get();
+            final rows = await syncRepo.commentRowsForIncident(incidentId).get();
             if (!session.mounted) return;
+            // Запись, ручная сверка и захват очереди часто дают одну и ту же
+            // ленту. В чате pending и syncing показываются одними часами.
+            // Сравниваем только в рамках этой подписки, БД не меняем.
+            final queue = [
+              for (final item in pending)
+                item.copyWith(
+                  status: item.status == OutboxStatus.syncing ? OutboxStatus.pending : item.status,
+                  updatedAt: item.clientCreatedAt,
+                ),
+            ];
+            if (!listEquals(rows, lastRows)) {
+              server = rows.map(syncRepo.commentFromRow).toList();
+            } else if (listEquals(queue, lastQueue)) {
+              continue;
+            }
             controller.add(mergeServerAndOutboxComments(
               incidentId: incidentId,
-              serverComments: comments,
+              serverComments: server,
               pendingOutbox: pending,
             ));
+            lastRows = rows;
+            lastQueue = queue;
           } catch (e, stack) {
+            lastRows = null;
             if (session.mounted) controller.addError(e, stack);
           }
         } while (dirty && session.mounted);

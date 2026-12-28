@@ -309,6 +309,12 @@ void main() {
       expect(finalMsgs.map((m) => m.id).toList(), [901, 902]);
       expect(finalMsgs.every((m) => !m.isPendingLocal), isTrue);
       expect(finalMsgs[1].attachmentUrl, '/api/v1/incidents/77/comments/902/attachment');
+      // Ручное чтение и переход pending → syncing не меняют вид ленты.
+      final snapshots = emissions.map((messages) =>
+          messages.map((m) => (m.id, m.isPendingLocal, m.isFailedLocal)).toList()).toList();
+      for (var i = 1; i < snapshots.length; i++) {
+        expect(snapshots[i], isNot(equals(snapshots[i - 1])));
+      }
     });
 
     test('Подтверждённое сообщение остаётся в очереди до записи ответа в SQLite', () async {
