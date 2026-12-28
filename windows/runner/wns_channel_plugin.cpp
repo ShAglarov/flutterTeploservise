@@ -111,6 +111,9 @@ void WnsChannelPlugin::Complete(bool success) {
   } else if (success && host_->uri[0]) {
     request.result->Success(flutter::EncodableValue(std::string(host_->uri)));
     SecureZeroMemory(host_->uri, sizeof(host_->uri));
+  } else if (DesktopNotifications::IsPackaged()) {
+    // Only the unpackaged EXE uses a permanent socket-only registration.
+    request.result->Error("WNS_UNAVAILABLE");
   } else {
     request.result->Success();
   }

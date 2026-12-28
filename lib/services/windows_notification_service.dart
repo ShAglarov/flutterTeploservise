@@ -178,7 +178,7 @@ class WindowsNotificationService {
       if (!valid() || request.isCancelled) return;
       _request = null;
       _delivery.value = result;
-      final ok = result != null;
+      final ok = result != null && result != WindowsDelivery.liveRetry;
       // Обновляем канал у диспетчеров, которые не закрывают Pulse сутками.
       failures = ok ? 0 : (failures + 1).clamp(1, 7);
       _retry = Timer(

@@ -10,20 +10,22 @@ from zipfile import ZipFile
 import windows_msix as msix
 
 
-MANIFEST = b'''<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+MANIFEST = '''<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
     xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
     xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
     IgnorableNamespaces="uap3">
-  <Identity Name="ShAglarov.Pulse" Version="5.1.47.0" ProcessorArchitecture="x64"
-            Publisher="CN=7256F9B6-2A6A-4C62-AEFE-DDE0611409E3" />
+  <Identity Name="8B480D1D.Pulse" Version="5.1.47.0" ProcessorArchitecture="x64"
+            Publisher="CN=C8ED80F6-9BE8-4B30-8563-A23FC0412C86" />
+  <Properties><DisplayName>Pulse ЖКХ</DisplayName>
+    <PublisherDisplayName>Shamil Aglarov</PublisherDisplayName></Properties>
   <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0"
                                     MaxVersionTested="10.0.22621.2506"/></Dependencies>
   <Applications>
     <Application Id="teploserviceflutter" Executable="Pulse.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Pulse" />
+      <uap:VisualElements DisplayName="Pulse ЖКХ" />
     </Application>
   </Applications>
-</Package>'''
+</Package>'''.encode('utf-8')
 
 
 X64 = b'MZ'.ljust(60, b'\x00') + (64).to_bytes(4, 'little') + b'PE\x00\x00\x64\x86'
@@ -72,8 +74,12 @@ class StoreManifestTest(unittest.TestCase):
     def test_wrong_identity_or_conflicting_com_registration_blocks_packaging(self):
         configured = msix.configure_manifest(MANIFEST)
         for old, new in (
-            (b'ShAglarov.Pulse', b'ShAglarov.Other'),
-            (b'CN=7256', b'CN=1234'),
+            (b'8B480D1D.Pulse', b'8B480D1D.Other'),
+            (b'CN=C8ED80F6-9BE8-4B30-8563-A23FC0412C86', b'CN=1234'),
+            (b'Shamil Aglarov', b'Wrong Publisher'),
+            ('<DisplayName>Pulse ЖКХ'.encode(), b'<DisplayName>Other'),
+            ('VisualElements DisplayName="Pulse ЖКХ"'.encode(),
+             b'VisualElements DisplayName="Other"'),
             (b'teploserviceflutter', b'other'),
             (b'x64', b'arm64'),
             (msix.PUSH_ID.encode(), b'c282656a-2c77-4cbc-8f83-e68c4e0e0ab5'),

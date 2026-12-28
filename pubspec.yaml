@@ -1,5 +1,5 @@
 name: teploservice_flutter
-description: "A new Flutter project."
+description: "Pulse помогает сотрудникам ЖКХ вести обращения, координировать работы и отслеживать состояние домов на карте."
 publish_to: 'none'
 
 version: 5.1.148+5001148
@@ -112,12 +112,13 @@ flutter:
     - assets/images/house_types/
 
 msix_config:
-  display_name: "Pulse"
-  publisher_display_name: "ShAglarov"
-  identity_name: "ShAglarov.Pulse"
-  publisher: "CN=7256F9B6-2A6A-4C62-AEFE-DDE0611409E3"
+  display_name: "Pulse ЖКХ"
+  languages: "ru-ru"
+  publisher_display_name: "Shamil Aglarov"
+  identity_name: "8B480D1D.Pulse"
+  publisher: "CN=C8ED80F6-9BE8-4B30-8563-A23FC0412C86"
   msix_version: "5.1.148.0"
   logo_path: "assets/icon/app_icon.png"
-  capabilities: "internetClient, pushNotification, microphone" # pushNotification is critical
+  capabilities: "internetClient, microphone" # Windows App SDK push activation is registered by tool/windows_msix.py.
   store: true
   install_certificate: false

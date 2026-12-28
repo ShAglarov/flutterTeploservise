@@ -9,7 +9,9 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLISHER = 'CN=7256F9B6-2A6A-4C62-AEFE-DDE0611409E3'
+PUBLISHER = 'CN=C8ED80F6-9BE8-4B30-8563-A23FC0412C86'
+STORE_NAME = 'Pulse ЖКХ'
+STORE_PUBLISHER_NAME = 'Shamil Aglarov'
 # This CLSID is the Entra application ID. The service principal's object ID
 # belongs in CreateChannelAsync, never in the manifest or the toast activator.
 PUSH_ID = '6c8cf545-a08c-40e6-a222-7e10a01611b1'
@@ -20,6 +22,7 @@ RUNTIME_PUBLISHER = 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmon
 RUNTIME_VERSION = '8000.994.2142.0'
 NAMESPACES = {
     '': 'http://schemas.microsoft.com/appx/manifest/foundation/windows10',
+    'uap': 'http://schemas.microsoft.com/appx/manifest/uap/windows10',
     'com': 'http://schemas.microsoft.com/appx/manifest/com/windows10',
     'desktop': 'http://schemas.microsoft.com/appx/manifest/desktop/windows10',
 }
@@ -57,14 +60,21 @@ def configure_manifest(data: bytes, *, verify=False) -> bytes:
         return matches[0]
 
     # Preserve the PFN and application ID used for existing Store installations.
-    element(package, 'Identity', required=True, Name='ShAglarov.Pulse',
+    element(package, 'Identity', required=True, Name='8B480D1D.Pulse',
             Publisher=PUBLISHER, ProcessorArchitecture='x64')
+    properties = element(package, 'Properties', required=True)
+    for tag, expected in (('DisplayName', STORE_NAME),
+                          ('PublisherDisplayName', STORE_PUBLISHER_NAME)):
+        node = element(properties, tag, required=True)
+        if len(node.childNodes) != 1 or node.firstChild.nodeValue != expected:
+            raise ValueError(f'Unexpected Store {tag}')
     dependencies = element(package, 'Dependencies', required=True)
     element(dependencies, 'PackageDependency', key='Name', Name=RUNTIME,
             Publisher=RUNTIME_PUBLISHER, MinVersion=RUNTIME_VERSION)
     apps = element(package, 'Applications', required=True)
     app = element(apps, 'Application', required=True, Id='teploserviceflutter',
                   Executable='Pulse.exe', EntryPoint='Windows.FullTrustApplication')
+    element(app, 'uap:VisualElements', required=True, DisplayName=STORE_NAME)
     extensions = element(app, 'Extensions')
     activation = element(extensions, 'desktop:Extension', key='Category',
                          Category='windows.toastNotificationActivation')
@@ -76,7 +86,7 @@ def configure_manifest(data: bytes, *, verify=False) -> bytes:
         ('----AppNotificationActivated:', TOAST_ID, 'Pulse Notifications'),
     ):
         exe = element(server, 'com:ExeServer', key='Arguments', Executable='Pulse.exe',
-                      DisplayName='Pulse', Arguments=arguments)
+                      DisplayName=STORE_NAME, Arguments=arguments)
         element(exe, 'com:Class', Id=clsid, DisplayName=title)
         classes = doc.getElementsByTagNameNS(NAMESPACES['com'], 'Class')
         if sum(c.getAttribute('Id').lower() == clsid for c in classes) != 1:

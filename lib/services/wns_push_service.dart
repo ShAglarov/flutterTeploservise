@@ -8,7 +8,7 @@ import 'device_id_service.dart';
 import 'tenant_service.dart';
 import '../utils/app_logger.dart';
 
-enum WindowsDelivery { live, wns }
+enum WindowsDelivery { live, liveRetry, wns }
 
 final wnsPushServiceProvider = Provider<WnsPushService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -52,16 +52,21 @@ class WnsPushService {
     final deviceId = await _deviceIdService.getDeviceId();
     if (!current()) return null;
     String? uri;
+    var retryWns = false;
     try {
       uri = await _channel
           .invokeMethod<String>('getWnsChannelUri')
           .timeout(const Duration(seconds: 15));
+      retryWns = uri != null && uri.isEmpty;
     } catch (error) {
+      retryWns = true;
       logDebug('Канал WNS недоступен (${error.runtimeType})');
     }
     if (!current()) return null;
+    // POST /push/register без URI снимает прежний канал. При сбое MSIX
+    // сохраняем его и регистрируем новый ПК для адресных событий WebSocket.
     final response = await _dio.post<dynamic>(
-      '/push/register',
+      retryWns ? '/devices/' : '/push/register',
       cancelToken: request,
       options: Options(
         extra: const {httpOnlyExtraKey: true},
@@ -70,22 +75,30 @@ class WnsPushService {
       ),
       data: {
         'device_id': deviceId,
-        'platform': 'windows',
-        'desktop_notifications': true,
-        if (uri != null && uri.isNotEmpty) 'wns_channel_uri': uri,
         'device_name': AppPlatform.localHostname,
+        if (retryWns)
+          'device_type': 'windows'
+        else ...{
+          'platform': 'windows',
+          'desktop_notifications': true,
+          'wns_channel_uri': ?uri,
+        },
       },
     );
-    if (!current() ||
-        response.data is! Map ||
-        response.data['success'] != true) {
-      return null;
+    final body = response.data;
+    if (!current() || body is! Map) return null;
+    if (retryWns) {
+      return body['device_id'] == deviceId &&
+              body['device_type'] == 'windows' &&
+              body['is_active'] == true
+          ? WindowsDelivery.liveRetry
+          : null;
     }
-    return uri != null &&
-            uri.isNotEmpty &&
-            response.data['wns_registered'] == true
+    if (body['success'] != true) return null;
+    if (uri == null) return WindowsDelivery.live;
+    return body['wns_registered'] == true
         ? WindowsDelivery.wns
-        : WindowsDelivery.live;
+        : WindowsDelivery.liveRetry;
   }
 
   /// Не вызываем при завершении процесса. Канал должен продолжать

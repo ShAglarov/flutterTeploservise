@@ -79,8 +79,9 @@ class _WindowsNotificationSettingsPanelState
                     'Канал Windows (WNS) зарегистрирован. Windows сможет показывать уведомления и после закрытия Pulse. При выходе из учётной записи доставка отключается.',
                   WindowsDelivery.live =>
                     'Уведомления приходят, пока Pulse открыт или свёрнут. Для доставки после закрытия нужна версия MSIX с активным каналом WNS.',
-                  null =>
-                    'Для фоновой доставки нужен канал Windows (WNS).',
+                  WindowsDelivery.liveRetry =>
+                    'Уведомления доступны, пока Pulse открыт или свёрнут. Повторим подключение к WNS автоматически.',
+                  null => 'Для фоновой доставки нужен канал Windows (WNS).',
                 }),
                 ValueListenableBuilder(
                   valueListenable: service.trayEnabled,

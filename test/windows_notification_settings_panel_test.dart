@@ -95,6 +95,10 @@ void main() {
     service.delivery.value = WindowsDelivery.live;
     await tester.pump();
     expect(find.textContaining('нужна версия MSIX'), findsOneWidget);
+    service.delivery.value = WindowsDelivery.liveRetry;
+    await tester.pump();
+    expect(find.textContaining('Повторим подключение к WNS'), findsOneWidget);
+    expect(find.textContaining('после закрытия Pulse'), findsNothing);
     service.delivery.value = WindowsDelivery.wns;
     await tester.pump();
     expect(

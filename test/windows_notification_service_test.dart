@@ -347,8 +347,83 @@ void main() {
     expect(calls, hasLength(1));
   });
 
+  testWidgets(
+    'Сбой и таймаут MSIX сохраняют канал, повтор восстанавливает WNS',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      final dio = Dio();
+      final api = WnsPushService(dio, DeviceIdService(_Storage()));
+      service.dispose();
+      service = WindowsNotificationService(
+        register: (token) => api.registerIfWindows(request: token),
+      );
+      final pending = Completer<String>();
+      var attempts = 0;
+      messenger.setMockMethodCallHandler(_wns, (call) async {
+        attempts++;
+        if (attempts == 2) throw PlatformException(code: 'WNS_UNAVAILABLE');
+        if (attempts == 3) return pending.future;
+        return 'https://db5.notify.windows.com/$attempts';
+      });
+      final posts = <RequestOptions>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            posts.add(options);
+            final fallback = options.path == '/devices/';
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: fallback ? 201 : 200,
+                data: fallback
+                    ? {...options.data as Map, 'is_active': true}
+                    : {'success': true, 'wns_registered': true},
+              ),
+            );
+          },
+        ),
+      );
+      start();
+      await tester.pump(Duration.zero);
+      expect(service.delivery.value, WindowsDelivery.wns);
+      await tester.pump(const Duration(hours: 24));
+      expect(service.delivery.value, WindowsDelivery.liveRetry);
+      await tester.pump(const Duration(seconds: 5));
+      expect(attempts, 3);
+      await tester.pump(const Duration(seconds: 15));
+      expect(service.delivery.value, WindowsDelivery.liveRetry);
+      pending.complete('https://db5.notify.windows.com/late');
+      await tester.pump(const Duration(seconds: 9));
+      expect(attempts, 3);
+      await tester.pump(const Duration(seconds: 1));
+      expect(service.delivery.value, WindowsDelivery.wns);
+      await tester.pump(const Duration(hours: 23));
+      expect(posts.map((post) => post.path), [
+        '/push/register',
+        '/devices/',
+        '/devices/',
+        '/push/register',
+      ]);
+
+      expect(posts.first.data['wns_channel_uri'], endsWith('/1'));
+      expect(posts.last.data['wns_channel_uri'], endsWith('/4'));
+      for (final post in posts.sublist(1, 3)) {
+        expect(
+          post.data.keys,
+          unorderedEquals(['device_id', 'device_type', 'device_name']),
+        );
+        expect(post.data['device_type'], 'windows');
+      }
+      service.stop();
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
   for (final mode in [
     'error',
+    'empty',
+    'wrongDevice',
+    'inactive',
     'absent',
     'available',
     'unconfigured',
@@ -362,7 +437,8 @@ void main() {
       const uri = 'https://db5.notify.windows.com/example';
       messenger.setMockMethodCallHandler(_wns, (call) async {
         expect(call.method, 'getWnsChannelUri');
-        if (mode == 'error') throw PlatformException(code: 'WNS_INIT_ERROR');
+        if (mode == 'error') throw PlatformException(code: 'WNS_UNAVAILABLE');
+        if (['empty', 'wrongDevice', 'inactive'].contains(mode)) return '';
         if (mode == 'cancelled') request.cancel();
         return mode == 'absent' ? null : uri;
       });
@@ -374,10 +450,16 @@ void main() {
             handler.resolve(
               Response(
                 requestOptions: options,
-                data: {
-                  'success': true,
-                  'wns_registered': mode != 'unconfigured',
-                },
+                data: options.path == '/devices/'
+                    ? {
+                        'device_type': 'windows',
+                        'device_id': mode == 'wrongDevice' ? 'other' : 'win-01',
+                        'is_active': mode != 'inactive',
+                      }
+                    : {
+                        'success': true,
+                        'wns_registered': mode != 'unconfigured',
+                      },
               ),
             );
           },
@@ -389,14 +471,26 @@ void main() {
         expect(received, isEmpty);
         return;
       }
-      expect(
-        ok,
-        mode == 'available' ? WindowsDelivery.wns : WindowsDelivery.live,
-      );
       final post = received.single;
-      expect(post.path, '/push/register');
       expect(post.extra[httpOnlyExtraKey], isTrue);
       expect(post.data['device_id'], 'win-01');
+      if (['error', 'empty', 'wrongDevice', 'inactive'].contains(mode)) {
+        expect(post.path, '/devices/');
+        expect(post.data['device_type'], 'windows');
+        expect(post.data.containsKey('wns_channel_uri'), isFalse);
+        expect(post.data.containsKey('is_active'), isFalse);
+        expect(
+          ok,
+          ['error', 'empty'].contains(mode) ? WindowsDelivery.liveRetry : null,
+        );
+        return;
+      }
+      expect(ok, switch (mode) {
+        'available' => WindowsDelivery.wns,
+        'unconfigured' => WindowsDelivery.liveRetry,
+        _ => WindowsDelivery.live,
+      });
+      expect(post.path, '/push/register');
       expect(post.data['platform'], 'windows');
       expect(post.data['desktop_notifications'], isTrue);
       expect(
