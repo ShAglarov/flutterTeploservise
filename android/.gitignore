@@ -5,6 +5,8 @@ gradle-wrapper.jar
 /gradlew
 /gradlew.bat
 /local.properties
+/firebase.client.json
+/app/google-services.json
 GeneratedPluginRegistrant.java
 .cxx/
 

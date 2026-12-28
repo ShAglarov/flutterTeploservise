@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -5,6 +6,25 @@ plugins {
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// FirebaseInitProvider runs before Flutter when FCM starts a stopped process.
+// Use the very same client settings as Firebase.initializeApp in Dart.
+val firebaseResources = mapOf(
+    "FIREBASE_APP_ID" to "google_app_id",
+    "FIREBASE_API_KEY" to "google_api_key",
+    "FIREBASE_MESSAGING_SENDER_ID" to "gcm_defaultSenderId",
+    "FIREBASE_PROJECT_ID" to "project_id",
+)
+val firebaseDefines = providers.gradleProperty("dart-defines").orNull.orEmpty()
+    .split(',').filter { it.isNotBlank() }.mapNotNull { encoded ->
+        val pair = String(Base64.getDecoder().decode(encoded), Charsets.UTF_8)
+        val resource = firebaseResources[pair.substringBefore('=')] ?: return@mapNotNull null
+        val value = pair.substringAfter('=', "")
+        if (value.isBlank()) null else resource to value
+    }.toMap()
+require(firebaseDefines.isEmpty() || firebaseDefines.size == firebaseResources.size) {
+    "Incomplete Firebase Android configuration. Supply all four FIREBASE_* client settings."
 }
 
 // Local key.properties uses paths relative to android/app. In CI the
@@ -76,6 +96,7 @@ android {
     defaultConfig {
         // Keep the package name of existing installations and Firebase clients.
         applicationId = "com.example.teploservice_flutter"
+        firebaseDefines.forEach { (name, value) -> resValue("string", name, value) }
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
