@@ -50,7 +50,7 @@ final myWorkLocationProvider = FutureProvider.autoDispose<WorkLocationState>((
   ref,
 ) {
   final account = ref.watch(offlineIdentityProvider);
-  if (account.user == null || account.org == null) {
+  if (account.user == null || account.org == null || ref.watch(isOfflineProvider)) {
     return const WorkLocationState();
   }
   // Обновляем и скрытую строку, если администратор изменил график,
