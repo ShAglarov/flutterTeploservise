@@ -215,6 +215,8 @@ class PulseReviewTask {
   bool get isPending => status == PulseReviewStatus.registeredPending;
   bool get isAccepted => status == PulseReviewStatus.accepted;
   bool get isCompleted => status == PulseReviewStatus.completed;
+  bool get canComplete =>
+      isAccepted && isMine && !hazards.any((hazard) => hazard.isOpen);
   String? get priorityCode => priority?.apiValue;
 
   String get channelLabel => switch (channel) {
@@ -227,6 +229,16 @@ class PulseReviewTask {
   String get reasonLabel => switch (reason) {
     'early_urgent_signal' => 'Срочный сигнал (до ответа ИИ)',
     'safety_escalation' || 'urgent_safety' => 'Аварийная или опасная ситуация',
+    'roof' => 'Протечка крыши',
+    'flood' => 'Затопление',
+    'leak' => 'Протечка',
+    'heating' => 'Проблема с отоплением',
+    'water' => 'Проблема с водоснабжением',
+    'sewer' => 'Проблема с канализацией',
+    'electricity' => 'Проблема с электроснабжением',
+    'elevator' => 'Неисправность лифта',
+    'cleaning' => 'Уборка дома или двора',
+    'active_incident' => 'Аварийная ситуация',
     'jkh_complaint_in_dm' => 'Критическая жалоба ЖКХ',
     'dispute_or_threat' => 'Спорная ситуация или жалоба',
     'operator_request' => 'Запрос оператора',

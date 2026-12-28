@@ -9,11 +9,13 @@ import '../models/permission_key.dart';
 import '../models/pulse_review.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/permission_service.dart';
+import '../services/pulse_review_batch.dart';
 import '../services/pulse_review_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/pulse_review_batch_dialog.dart';
 
 /// Очередь ручного разбора обращений Pulse AI v2.
 class PulseReviewQueueScreen extends ConsumerStatefulWidget {
@@ -41,6 +43,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
   int _requestedOffset = 0;
   int _sessionGeneration = TenantService.sessionGeneration;
   CancelToken? _loadToken;
+  CancelToken? _batchToken;
   int _loadVersion = 0;
 
   List<PulseReviewTask> _items = const [];
@@ -63,7 +66,15 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     ref.listenManual(currentOrganizationProvider, (prev, next) {
       if (prev != next) _handleSessionChanged();
     });
+    ref.listenManual(tenantSessionProvider, (_, _) => _batchToken?.cancel());
+    ref.listenManual(isOfflineProvider, (_, offline) {
+      if (offline) _batchToken?.cancel();
+    });
     ref.listenManual(permissionStateProvider, (_, rights) {
+      if (!rights.isLoaded ||
+          !rights.hasPermission(PermissionKey.announcementCreate)) {
+        _batchToken?.cancel();
+      }
       if (!rights.hasPermission(PermissionKey.announcementRead)) {
         _resetState(error: 'Недостаточно прав для просмотра очереди Pulse AI.');
       }
@@ -83,7 +94,8 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
               event.isSystemReload ||
               TenantService.belongsToCurrentOrg(event.organizationId),
         );
-        if (!relevant) return;
+        // A batch refreshes the list and counters once when it finishes.
+        if (!relevant || _batchToken != null) return;
         unawaited(_load(silent: true));
       },
     );
@@ -93,11 +105,13 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
 
   @override
   void dispose() {
+    _batchToken?.cancel();
     _loadToken?.cancel();
     super.dispose();
   }
 
   void _handleSessionChanged() {
+    _batchToken?.cancel();
     _loadToken?.cancel();
     _loadToken = null;
     ref.read(pulseReviewServiceProvider).clearCache();
@@ -118,6 +132,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
   }
 
   void _resetState({String? error}) {
+    _batchToken?.cancel();
     _loadToken?.cancel();
     _loadToken = null;
     if (!mounted) return;
@@ -305,6 +320,56 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     }
   }
 
+  bool get _batchBusy =>
+      _batchToken != null ||
+      _loading ||
+      _releasingStale ||
+      _busyTaskIds.isNotEmpty;
+
+  Future<void> _runBatch(PulseReviewBatchAction action) async {
+    if (_batchBusy || ref.read(isOfflineProvider)) return;
+    if (_sessionGeneration != TenantService.sessionGeneration) {
+      _handleSessionChanged();
+      return;
+    }
+    final rights = ref.read(permissionStateProvider);
+    if (!rights.isLoaded ||
+        !rights.hasPermission(PermissionKey.announcementRead) ||
+        !rights.hasPermission(PermissionKey.announcementCreate)) {
+      return;
+    }
+    final token = CancelToken();
+    final service = ref.read(pulseReviewServiceProvider);
+    _loadToken?.cancel();
+    setState(() => _batchToken = token);
+    String? result;
+    try {
+      result = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PulseReviewBatchDialog(
+          action: action,
+          service: service,
+          token: token,
+        ),
+      );
+    } finally {
+      _batchToken = null;
+      token.cancel();
+    }
+    if (!mounted) return;
+    if (_sessionGeneration != TenantService.sessionGeneration) {
+      _handleSessionChanged();
+      return;
+    }
+    if (result != null) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(result)));
+    }
+    await _load(offset: result == null ? _offset : 0);
+  }
+
   Future<void> _releaseStale() async {
     if (_releasingStale || _loading) return;
     if (_sessionGeneration != TenantService.sessionGeneration) {
@@ -399,6 +464,16 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     final isShortHeight = media.size.height < 420;
     final canPop = Navigator.of(context).canPop();
     final summary = _summary;
+    final showBatch = canManage && _tab != 'completed' && _items.isNotEmpty;
+    final allVisible = !_hasMore && _offset == 0;
+    final showAccept = showBatch && _tab != 'accepted' &&
+        (_items.any((task) => task.isPending) ||
+            (!allVisible && summary?.pendingCount != 0));
+    final showComplete = showBatch && _tab != 'pending' &&
+        (_items.any((task) => task.isAccepted) ||
+            (!allVisible && summary?.acceptedCount != 0));
+    final disableBatch =
+        ref.watch(isOfflineProvider) || _batchBusy || _error != null;
     final readableErrorColor =
         isDark ? const Color(0xFFFF8A80) : const Color(0xFFB42318);
     final unselectedTabColor =
@@ -477,6 +552,48 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                   onChanged: _selectTab,
                 ),
               ),
+              if (showAccept || showComplete)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                  child: Row(
+                    children: [
+                      if (showAccept)
+                        Expanded(
+                          child: FilledButton.tonal(
+                            key: const Key('pulse_review_accept_all'),
+                            onPressed: disableBatch
+                                ? null
+                                : () => _runBatch(PulseReviewBatchAction.accept),
+                            child: const Text(
+                              'Принять все',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ),
+                      if (showAccept && showComplete) const SizedBox(width: 8),
+                      if (showComplete)
+                        Expanded(
+                          child: OutlinedButton(
+                            key: const Key('pulse_review_complete_all'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: isDark
+                                  ? const Color(0xFF81C9FF)
+                                  : const Color(0xFF005AA4),
+                            ),
+                            onPressed: disableBatch
+                                ? null
+                                : () => _runBatch(
+                                    PulseReviewBatchAction.complete,
+                                  ),
+                            child: const Text(
+                              'Завершить все',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               if (_loading && _items.isNotEmpty)
                 const LinearProgressIndicator(),
               if (_error != null && _items.isNotEmpty)
@@ -794,7 +911,8 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
       child: ListView.separated(
         key: ValueKey('pulse_review_list_${_tab}_$_offset'),
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        // Keep the last row's actions reachable above the result snackbar.
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
         itemCount: _items.length,
         separatorBuilder: (_, _) => const SizedBox(height: 10),
         itemBuilder: (context, index) {
@@ -914,7 +1032,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     final priorityColor = _priorityColor(context, task.priority);
     final canRelease = canManage && task.isAccepted && (task.isMine || isAdmin);
     final canCheck = canManage && task.isAccepted && task.isMine;
-    final canComplete = canCheck && !task.hazards.any((h) => h.isOpen);
+    final canComplete = canManage && task.canComplete;
     final isDm = task.channel == 'dm';
     final chatId = task.chatId;
     final openChatCallback = chatId == null
@@ -1094,10 +1212,8 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                           : () => _runAction<PulseReviewCompleteResult>(
                               task,
                               (service) => service.complete(task.id),
-                              successMessage: (res) => isDm
-                                  ? (res.botResumed
-                                        ? 'Задание #${task.id} завершено, пауза бота снята.'
-                                        : 'Задание #${task.id} завершено. Бот остаётся на паузе.')
+                              successMessage: (res) => isDm && res.botResumed
+                                  ? 'Задание #${task.id} завершено, пауза бота снята.'
                                   : 'Задание #${task.id} завершено.',
                             ),
                       icon: const Icon(Icons.check_rounded, size: 18),
@@ -1116,7 +1232,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                               ),
                               successMessage: (res) => res.botResumed
                                   ? 'Задание #${task.id} завершено, пауза бота снята.'
-                                  : 'Задание #${task.id} завершено. Бот остаётся на паузе.',
+                                  : 'Задание #${task.id} завершено. Возобновление бота не подтверждено.',
                             ),
                       icon: const Icon(Icons.smart_toy_outlined, size: 18),
                       label: const Text('Завершить и возобновить бота'),
