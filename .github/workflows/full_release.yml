@@ -10,11 +10,51 @@ permissions:
   contents: read
 
 jobs:
+  main_check:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    timeout-minutes: 3
+    # Wait for the matching main run without occupying a runner or polling.
+    concurrency:
+      group: pulse-ci-refs/heads/main-${{ github.sha }}
+      cancel-in-progress: false
+    outputs:
+      verified: ${{ steps.lookup.outputs.verified }}
+    steps:
+      - name: Check verification of the exact main commit
+        id: lookup
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci_verify.yml/runs"
+          if verified=$(gh api "$endpoint?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" |
+            jq -r --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .workflow_runs[0] |
+              .head_repository.full_name == $repo and .head_branch == "main" and
+              .head_sha == $sha and .event == "push" and
+              .status == "completed" and .conclusion == "success"
+            ') && [[ "$verified" == true ]]; then
+            echo "Reusing the successful main verification of $GITHUB_SHA."
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No confirmed main check for this commit. Running full verification."
+            echo "verified=false" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
+    needs: main_check
+    if: needs.main_check.outputs.verified != 'true'
     uses: ./.github/workflows/ci_verify.yml
 
   build:
-    needs: verify
+    needs: [main_check, verify]
+    if: >-
+      !cancelled() && needs.main_check.result == 'success' &&
+      (needs.verify.result == 'success' ||
+       (needs.main_check.outputs.verified == 'true' && needs.verify.result == 'skipped'))
     name: Build installers
     runs-on: ${{ matrix.os }}
     strategy:
@@ -163,6 +203,10 @@ jobs:
           echo "::error::APK не собрался после 3 попыток"
           exit 1
 
+      - name: Check Windows features and push packaging
+        if: matrix.platform == 'windows'
+        uses: ./.github/actions/windows-checks
+
       - name: Build Windows
         if: matrix.platform == 'windows'
         env:
@@ -242,6 +286,7 @@ jobs:
 
   publish:
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

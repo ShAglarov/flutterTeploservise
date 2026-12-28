@@ -2,9 +2,16 @@ name: Flutter verification
 
 on:
   push:
-    branches: ['**']
+    branches: [main, master]
   pull_request:
+  workflow_dispatch:
   workflow_call:
+
+# Pulse Deploy pushes main before publishing the web build and tagging the commit.
+# Only the tag's lookup waits for main. Never cancel an active release.
+concurrency:
+  group: pulse-ci-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: read

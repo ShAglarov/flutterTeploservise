@@ -1,0 +1,25 @@
+name: Pulse Windows checks
+description: Test Windows search, notifications and MSIX packaging before building installers
+runs:
+  using: composite
+  steps:
+    - name: Check legacy cache, sync and address searches on Windows
+      shell: pwsh
+      run: >-
+        flutter test --no-pub --reporter expanded
+        test/large_house_directory_test.dart test/offline/location_revision_test.dart
+        test/offline/location_delta_test.dart test/realtime/location_delta_map_test.dart
+        test/paged_house_list_test.dart test/house_search_test.dart
+        test/address_search_query_test.dart test/offline/address_search_test.dart
+        test/directory_search_ui_test.dart test/realtime/map_no_http_storm_test.dart
+
+    - name: Check Windows notifications and navigation
+      shell: pwsh
+      run: >-
+        flutter test --no-pub --reporter expanded
+        test/windows_notification_service_test.dart test/windows_notification_settings_panel_test.dart
+        test/windows_notification_loopback_test.dart test/incident_push_navigation_test.dart
+
+    - name: Test Windows push packaging
+      shell: pwsh
+      run: python -B tool/test_windows_msix.py
