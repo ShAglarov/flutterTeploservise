@@ -993,6 +993,18 @@ class _WhatsappGroupActivitySheetState
     super.dispose();
   }
 
+  final _arrival = WhatsappChatArrival();
+
+  void _showActivity(WhatsappGroupActivity activity) {
+    _arrival.track(
+      _scrollCtrl,
+      _activity?.messages,
+      activity.messages,
+      (message) => message.id,
+    );
+    _activity = activity;
+  }
+
   Future<void> _load({int? confirmedMessageId}) async {
     final version = ++_version;
     setState(() {
@@ -1010,7 +1022,7 @@ class _WhatsappGroupActivitySheetState
         return;
       }
       setState(() {
-        _activity = act;
+        _showActivity(act);
         _loading = false;
       });
     } catch (e) {
@@ -1053,13 +1065,13 @@ class _WhatsappGroupActivitySheetState
         _sending = false;
         if (!confirmed) return;
         final messages = current?.messages ?? const <WhatsappGroupMessageItem>[];
-        _activity = WhatsappGroupActivity(
+        _showActivity(WhatsappGroupActivity(
           group: current?.group ?? widget.group,
           sessions: current?.sessions ?? const [],
           messages: messages.any((m) => m.id == sent.id)
               ? messages
               : ([...messages, sent]..sort((a, b) => a.id.compareTo(b.id))),
-        );
+        ));
       });
       _scrollCtrl.revealReply(reading);
       await _load(confirmedMessageId: confirmed ? sent.id : null);
@@ -1383,9 +1395,15 @@ class _WhatsappGroupActivitySheetState
                                 )
                               else
                                 for (final m in messages)
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 6),
-                                    child: _buildMessageBubble(context, m),
+                                  Builder(
+                                    key: ValueKey(m.id),
+                                    builder: (_) => ChatMessageEntrance(
+                                      animate: _arrival.take(m.id, _scrollCtrl),
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(bottom: 6),
+                                        child: _buildMessageBubble(context, m),
+                                      ),
+                                    ),
                                   ),
                             ],
                           ),

@@ -157,7 +157,17 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     );
   }
 
+  bool _historyReady = false;
+  final _arrival = WhatsappChatArrival();
+
   void _showDialogData(WhatsappDialogItem dialog) {
+    _arrival.track(
+      _scrollCtrl,
+      _historyReady ? _dialog?.messages : null,
+      dialog.messages,
+      (message) => message.id,
+    );
+    _historyReady = true;
     _dialog = dialog;
     _loading = false;
     _error = null;
@@ -1117,11 +1127,15 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                             ),
                             sliver: SliverList.builder(
                               itemCount: d.messages.length,
-                              itemBuilder: (_, idx) => _buildBubble(
-                                context,
-                                d.messages[idx],
-                                isDark,
-                                sheetWidth,
+                              itemBuilder: (_, idx) => ChatMessageEntrance(
+                                key: ValueKey(d.messages[idx].id),
+                                animate: _arrival.take(d.messages[idx].id, _scrollCtrl),
+                                child: _buildBubble(
+                                  context,
+                                  d.messages[idx],
+                                  isDark,
+                                  sheetWidth,
+                                ),
                               ),
                             ),
                           ),

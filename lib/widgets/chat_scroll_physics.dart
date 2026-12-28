@@ -100,3 +100,43 @@ class _ChatPosition extends ScrollPositionWithSingleContext {
     return true;
   }
 }
+
+/// Только первая вставка строки. Подтверждение и статусы могут прийти
+/// до завершения движения и не должны ни прерывать, ни повторять его.
+class ChatMessageEntrance extends StatefulWidget {
+  const ChatMessageEntrance({
+    super.key,
+    required this.animate,
+    required this.child,
+  });
+
+  final bool animate;
+  final Widget child;
+
+  @override
+  State<ChatMessageEntrance> createState() => _ChatMessageEntranceState();
+}
+
+class _ChatMessageEntranceState extends State<ChatMessageEntrance> {
+  late final bool _entering = widget.animate;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_entering || MediaQuery.disableAnimationsOf(context)) {
+      return widget.child;
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeInOut,
+      child: widget.child,
+      builder: (context, amount, child) => ClipRect(
+        child: Align(
+          alignment: Alignment.topCenter,
+          heightFactor: amount,
+          child: child,
+        ),
+      ),
+    );
+  }
+}

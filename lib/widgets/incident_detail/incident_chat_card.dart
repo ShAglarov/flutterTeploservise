@@ -455,6 +455,7 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
           horizontal: isNarrow ? 6 : 10,
           vertical: 10,
         ),
+        lastMessageKey: comments.last.clientMessageId ?? comments.last.id,
         itemCount: comments.length,
         itemBuilder: (context, index) {
           final comment = comments[index];

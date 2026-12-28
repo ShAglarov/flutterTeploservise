@@ -356,30 +356,68 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
 
-    testWidgets(
-      'Обновление у конца ленты не запускает анимацию, $destination',
-      (tester) async {
-        final api = await openHistory(tester);
-        final scroll = history(tester);
-        scroll.jumpTo(scroll.maxScrollExtent - 40);
-        await tester.pumpAndSettle();
-        api.dialog = _dialog(51);
-        api.groupSize = 51;
-        await tester.tap(find.byTooltip('Обновить'));
-        final latest = find.text('Текст 50');
-        Rect? first;
-        for (var frame = 0; frame < 18; frame++) {
-          await tester.pump(const Duration(milliseconds: 16));
-          if (frame == 0 && latest.evaluate().isEmpty) continue;
-          expect(latest.hitTestable(), findsOneWidget);
-          expect(scroll.isScrollingNotifier.value, isFalse);
-          expect(scroll.extentAfter, lessThan(1));
-          first ??= tester.getRect(latest);
-          expect(tester.getRect(latest), first);
-        }
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-    );
+    for (final sending in [false, true]) {
+      testWidgets(
+        'Плавное появление без повторного сдвига, $destination, ${sending ? "отправка" : "получение"}',
+        (tester) async {
+          final api = await openHistory(tester);
+          final scroll = history(tester);
+          final previous = find.text('Текст 49');
+          if (sending) {
+            await tester.enterText(find.byType(TextField), 'Ответ');
+            await tester.pumpAndSettle();
+            await tester.tap(send);
+            await tester.pump();
+          }
+          final heights = <double>[tester.getTopLeft(previous).dy];
+          if (sending) {
+            api.sending.complete();
+          } else {
+            api.dialog = _dialog(51);
+            api.groupSize = 51;
+            await tester.tap(find.byTooltip('Обновить'));
+          }
+          for (var frame = 0; frame < 19; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            heights.add(tester.getTopLeft(previous).dy);
+            expect(scroll.isScrollingNotifier.value, isFalse);
+            expect(scroll.extentAfter, lessThan(1));
+          }
+          expect(
+            heights.toSet().length,
+            greaterThan(4),
+            reason: heights.toString(),
+          );
+          expect(heights.last, lessThan(heights.first));
+          expect(heights.last, heights[16]);
+          for (int i = 1; i < heights.length; i++) {
+            expect(
+              heights[i - 1] - heights[i],
+              inInclusiveRange(-0.1, (heights.first - heights.last) * 0.45),
+              reason: heights.toString(),
+            );
+          }
+          expect(
+            find.text(group && sending ? 'Ответ' : 'Текст 50').hitTestable(),
+            findsOneWidget,
+          );
+          final end = scroll.maxScrollExtent;
+          scroll.jumpTo(0);
+          await tester.pumpAndSettle();
+          scroll.jumpTo(end);
+          await tester.pump();
+          expect(tester.getTopLeft(previous).dy, closeTo(heights.last, 1));
+          if (!sending) {
+            await tester.tap(find.byTooltip('Обновить'));
+            for (var frame = 0; frame < 5; frame++) {
+              await tester.pump(const Duration(milliseconds: 16));
+              expect(tester.getTopLeft(previous).dy, closeTo(heights.last, 1));
+            }
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
 
     testWidgets(
       'Ошибка и следующий ввод не сдвигают историю, $destination',

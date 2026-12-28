@@ -448,6 +448,7 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                         header: inlineOfflineBanner
                             ? buildOfflineBanner(compact: true, inScroll: true)
                             : null,
+                        lastMessageKey: comments.last.clientMessageId ?? comments.last.id,
                         itemCount: comments.length,
                         itemBuilder: (context, index) {
                           final comment = comments[index];
@@ -2328,12 +2329,14 @@ class IncidentChatHistory extends StatefulWidget {
   const IncidentChatHistory({
     super.key,
     required this.itemCount,
+    required this.lastMessageKey,
     required this.itemBuilder,
     required this.padding,
     this.header,
   });
 
   final int itemCount;
+  final Object lastMessageKey;
   final IndexedWidgetBuilder itemBuilder;
   final EdgeInsets padding;
   final Widget? header;
@@ -2347,6 +2350,7 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
   var _nearEnd = true;
   var _pending = 0;
   int _scrollRequest = 0;
+  int? _enteringRow;
 
   @override
   void initState() {
@@ -2374,6 +2378,16 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
     super.didUpdateWidget(oldWidget);
     final added = widget.itemCount - oldWidget.itemCount;
     if (added > 0 && !_nearEnd) _pending += added;
+    // Раскрываем только добавленную реплику. Первая загрузка, подгрузка
+    // ранней истории и замена локальной записи на серверную не двигают ленту.
+    if (added == 1 &&
+        oldWidget.lastMessageKey != widget.lastMessageKey &&
+        _scroll.hasClients &&
+        !_scroll.position.isScrollingNotifier.value &&
+        _scroll.position.extentAfter < 1) {
+      _enteringRow = widget.itemCount - 1;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _enteringRow = null);
+    }
   }
 
   // Только явное нажатие «В конец» запускает анимацию.
@@ -2418,11 +2432,12 @@ class _IncidentChatHistoryState extends State<IncidentChatHistory> {
                 padding: widget.padding,
                 itemCount: totalCount,
                 itemBuilder: (context, index) {
-                  if (hasHeader) {
-                    if (index == 0) return widget.header!;
-                    return widget.itemBuilder(context, index - 1);
-                  }
-                  return widget.itemBuilder(context, index);
+                  if (hasHeader && index == 0) return widget.header!;
+                  final row = hasHeader ? index - 1 : index;
+                  return ChatMessageEntrance(
+                    animate: row == _enteringRow,
+                    child: widget.itemBuilder(context, row),
+                  );
                 },
               ),
             ),

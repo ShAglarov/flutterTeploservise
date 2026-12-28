@@ -240,6 +240,11 @@ void main() {
   ScrollPosition history(WidgetTester tester) =>
       tester.widget<ListView>(find.byType(ListView).first).controller!.position;
 
+  // Координаты в самой истории отделяют раскрытие новой строки от
+  // смещения её содержимого при подтверждении или смене статуса.
+  Rect inHistory(WidgetTester tester, Finder finder) =>
+      tester.getRect(finder).shift(Offset(0, history(tester).pixels));
+
   for (final (count, whatsapp) in [
     (0, false),
     (3, false),
@@ -337,16 +342,16 @@ void main() {
           expect(tester.testTextInput.isVisible, isTrue);
           if (frame < 2) continue;
           expect(sent, findsOneWidget);
-          firstBubble ??= tester.getRect(sent);
+          firstBubble ??= inHistory(tester, sent);
           expect(
-            tester.getRect(sent),
+            inHistory(tester, sent),
             firstBubble,
             reason: 'Отправленное в кадре $frame',
           );
           if (count > 0) {
-            firstPrev ??= tester.getRect(prev);
+            firstPrev ??= inHistory(tester, prev);
             expect(
-              tester.getRect(prev),
+              inHistory(tester, prev),
               firstPrev,
               reason: 'Предыдущее в кадре $frame',
             );
@@ -413,16 +418,17 @@ void main() {
       final bubble = find
           .ancestor(of: sent, matching: find.byType(Container))
           .first;
-      final firstBubble = tester.getRect(
+      final firstBubble = inHistory(
+        tester,
         find.byKey(const Key('chat_outbox_bubble_76')),
       );
-      final firstText = tester.getRect(sent);
-      final firstPrevious = tester.getRect(previous);
+      final firstText = inHistory(tester, sent);
+      final firstPrevious = inHistory(tester, previous);
       void checkFrame(String phase) {
         expect(sent, findsOneWidget, reason: phase);
-        expect(tester.getRect(bubble), firstBubble, reason: phase);
-        expect(tester.getRect(sent), firstText, reason: phase);
-        expect(tester.getRect(previous), firstPrevious, reason: phase);
+        expect(inHistory(tester, bubble), firstBubble, reason: phase);
+        expect(inHistory(tester, sent), firstText, reason: phase);
+        expect(inHistory(tester, previous), firstPrevious, reason: phase);
         expect(tester.getRect(input), composer, reason: phase);
         expect(tester.testTextInput.isVisible, isTrue, reason: phase);
         expect(history(tester).extentAfter, lessThan(1), reason: phase);
@@ -531,7 +537,7 @@ void main() {
 
   for (final detail in [false, true]) {
     testWidgets(
-      'Новое сообщение видно сразу без прокрутки после отправки, карточка = $detail',
+      'Новая строка плавно поднимает ленту один раз, карточка = $detail',
       (tester) async {
         final rows = List.generate(40, (i) => _message(i + 1));
         await open(tester, const Size(420, 912), rows, detail: detail);
@@ -558,6 +564,8 @@ void main() {
             await tester.enterText(input, caption);
             await tester.pump();
           }
+          final prev = find.text(rows.last.text);
+          final initial = tester.getRect(prev);
           await tester.tap(send);
           expect(chat.sent, hasLength(n));
           final pending = _message(-n, text: caption, status: 'pending');
@@ -566,21 +574,29 @@ void main() {
           await tester.pump();
           expect(scroll.extentAfter, lessThan(1));
           expect(scroll.isScrollingNotifier.value, isFalse);
-          final bubble = tester.getRect(find.text(caption));
-          final previous = tester.getRect(find.text(rows.last.text));
+          final bubble = inHistory(tester, find.text(caption));
+          var previous = tester.getRect(prev);
+          expect(previous.top, closeTo(initial.top, 0.1));
+          var steps = 0;
           rows.add(_message(40 + n, text: caption));
           for (var frame = 0; frame < 20; frame++) {
             if (frame == n * 3) chat.stream.add([...rows]);
             await tester.pump(const Duration(milliseconds: 16));
-            expect(tester.getRect(find.text(caption)), bubble);
-            expect(
-              tester.getRect(find.text(rows[rows.length - 2].text)),
-              previous,
-            );
+            final visible = tester.getRect(prev);
+            final delta = previous.top - visible.top;
+            expect(delta, inInclusiveRange(-0.1, 16.0), reason: 'Кадр $frame');
+            if (delta > 0.1) steps++;
+            if (frame >= 12) expect(visible, previous);
+            expect(visible.left, initial.left);
+            previous = visible;
+            expect(inHistory(tester, find.text(caption)), bubble);
             expect(tester.getRect(input), composer);
             expect(scroll.extentAfter, lessThan(1));
             expect(tester.testTextInput.isVisible, isTrue);
           }
+          expect(steps, greaterThan(6));
+          expect(initial.top - previous.top, greaterThan(45));
+          expect(find.text(caption).hitTestable(), findsOneWidget);
         }
         await tester.pumpWidget(const SizedBox.shrink());
       },
