@@ -1151,7 +1151,9 @@ class _MeterHelpSheetState extends State<MeterHelpSheet> {
         ],
 
         for (final topic in topics)
-          (sec == MeterHelpSection.setup || sec == MeterHelpSection.meters)
+          (sec == MeterHelpSection.setup ||
+                  sec == MeterHelpSection.meters ||
+                  sec == MeterHelpSection.readings)
               ? _buildReadableTopicCard(context, topic)
               : _buildTopicCard(context, topic),
 
