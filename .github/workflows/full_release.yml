@@ -128,6 +128,10 @@ jobs:
           : "${ANDROID_STORE_PASSWORD:?Missing ANDROID_STORE_PASSWORD}"
           : "${ANDROID_KEY_ALIAS:?Missing ANDROID_KEY_ALIAS}"
           : "${ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD}"
+          : "${FIREBASE_API_KEY:?Missing FIREBASE_API_KEY}"
+          : "${FIREBASE_APP_ID:?Missing FIREBASE_APP_ID}"
+          : "${FIREBASE_MESSAGING_SENDER_ID:?Missing FIREBASE_MESSAGING_SENDER_ID}"
+          : "${FIREBASE_PROJECT_ID:?Missing FIREBASE_PROJECT_ID}"
           umask 077
           signing_dir=$(mktemp -d "$RUNNER_TEMP/pulse-signing.XXXXXXXX")
           trap 'rm -rf -- "$signing_dir"' EXIT
@@ -142,7 +146,7 @@ jobs:
           # и оставляет dev_dependency плагины (integration_test) в GeneratedPluginRegistrant.java.
           for attempt in 1 2 3; do
             if flutter build apk --release --dart-define-from-file="$signing_dir/firebase.json"; then
-              python3 tool/android_release.py verify --sdk "$sdk" --pubspec pubspec.yaml build/app/outputs/flutter-apk/app-release.apk
+              python3 tool/android_release.py verify --certificate-sha256 a81995680fd6e8ccaa83980a45815c95813513957b3c80f1aafa20657ec7e81e --sdk "$sdk" --pubspec pubspec.yaml build/app/outputs/flutter-apk/app-release.apk
               exit 0
             fi
             echo "::warning::Сборка APK упала (попытка ${attempt} из 3) — чищу кэш загрузок Android SDK и пробую снова"
@@ -247,11 +251,38 @@ jobs:
           pattern: pulse-*
           path: installers
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            installers/**/*.apk
-            installers/**/*.exe
-            installers/**/*.msix
-          fail_on_unmatched_files: true
-          generate_release_notes: true
+      - name: Publish all three verified installers together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=()
+          for ext in apk exe msix; do
+            mapfile -d '' -t matches < <(find installers -type f -name "*.$ext" -print0)
+            [[ "${#matches[@]}" == 1 && -s "${matches[0]}" ]]
+            files+=("${matches[0]}")
+          done
+          cat > notes.md <<'NOTES'
+          **Android**. В версии 5.1.151 изменилась подпись APK. При переходе с более ранней версии сначала отправьте все изменения из обеих очередей синхронизации каждой учётной записи, сохраните черновики и проверьте данные для входа. Затем удалите прежнее приложение и установите APK. При удалении несинхронизированные данные теряются. Начиная с 5.1.151 повторное удаление не требуется.
+
+          **Windows**. Для обычной установки используйте EXE. Пакет MSIX без доверенной подписи предназначен для публикации в Microsoft Store.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Pulse $GITHUB_REF_NAME" --notes-file notes.md "${files[@]}"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -e --arg tag "$GITHUB_REF_NAME" 'map(select(.draft and .tag_name == $tag)) | if length == 1 then .[0] else error("Missing draft") end' > uploaded.json
+          python3 - "${files[@]}" <<'PYTHON'
+          import hashlib, json, pathlib, sys
+          files = [pathlib.Path(name) for name in sys.argv[1:]]
+          assets = json.loads(pathlib.Path("uploaded.json").read_text())["assets"]
+          if len(assets) != len(files):
+              raise SystemExit("Incorrect asset count")
+          for file in files:
+              asset, = [a for a in assets if a["name"] == file.name]
+              with file.open("rb") as stream:
+                  digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+              if (asset["size"], asset["digest"]) != (file.stat().st_size, digest):
+                  raise SystemExit("Upload mismatch for " + file.name)
+          PYTHON
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

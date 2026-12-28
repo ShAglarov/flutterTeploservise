@@ -205,6 +205,13 @@ class SignedApkTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('does not match', result.stderr)
 
+    def test_release_rejects_different_signing_key_even_when_store_matches(self):
+        result = run_cli(
+            self.env, 'verify', '--sdk', self.sdk, '--certificate-sha256', '0' * 64, self.signed,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('published Android signing key', result.stderr)
+
     def test_unsigned_apk_rejected(self):
         result = run_cli(self.env, 'verify', '--sdk', self.sdk, self.unsigned)
         self.assertNotEqual(result.returncode, 0)

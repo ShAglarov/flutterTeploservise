@@ -54,7 +54,7 @@ def build_tools(sdk):
     return max(versions, key=lambda path: tuple(map(int, path.name.split('.'))))
 
 
-def verify_apk(sdk, apk, env):
+def verify_apk(sdk, apk, env, certificate_sha256=None):
     # keytool exports the leaf certificate as DER. The password stays out of argv.
     cert = subprocess.check_output([
         'keytool', '-exportcert', '-keystore', env['ANDROID_KEYSTORE_PATH'],
@@ -69,6 +69,8 @@ def verify_apk(sdk, apk, env):
         raise ValueError('Expected exactly one APK signing certificate')
     if signers[0][1] != expected:
         raise ValueError('APK certificate does not match ANDROID_KEY_ALIAS')
+    if certificate_sha256 is not None and certificate_sha256 != expected:
+        raise ValueError('APK certificate does not match the published Android signing key')
     return expected
 
 
@@ -93,6 +95,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('firebase')
     verify = commands.add_parser('verify')
+    verify.add_argument('--certificate-sha256')
     verify.add_argument('--sdk', type=Path, required=True)
     verify.add_argument('apk', type=Path)
     verify.add_argument('--pubspec', type=Path)
@@ -109,7 +112,7 @@ def main():
             print(json.dumps(values))
             return
         if args.command == 'verify':
-            digest = verify_apk(args.sdk, args.apk, os.environ)
+            digest = verify_apk(args.sdk, args.apk, os.environ, args.certificate_sha256)
             print('Verified APK signing certificate SHA-256:', digest)
         else:
             subprocess.run([build_tools(args.sdk) / 'apksigner', 'verify', args.apk], check=True)
