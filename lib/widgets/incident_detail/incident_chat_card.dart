@@ -54,6 +54,7 @@ class _IncidentChatCardBody extends ConsumerStatefulWidget {
 class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
   late final _controller = ChatDraftController(widget.scope);
   final FocusNode _focusNode = FocusNode();
+  final _copyFeedback = ChatCopyFeedback();
 
   bool _sending = false;
   PlatformFile? _pending;
@@ -64,6 +65,7 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
   @override
   void dispose() {
     _controller.dispose();
+    _copyFeedback.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -912,8 +914,8 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
                                       horizontal: 4,
                                       vertical: 2,
                                     ),
-                                    child: Icon(
-                                      Icons.copy_rounded,
+                                    child: _copyFeedback.icon(
+                                      comment.id,
                                       size: 14.5,
                                       color: timeColor,
                                     ),
@@ -1374,14 +1376,7 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
     try {
       await Clipboard.setData(ClipboardData(text: comment.chatCaption));
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Сообщение скопировано'),
-            duration: Duration(milliseconds: 1500),
-          ),
-        );
+      _copyFeedback.copied(comment.id);
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -1748,14 +1743,6 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
             .editComment(editing.id, text);
         if (!mounted) return;
         _cancelEditing();
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('Сообщение изменено'),
-              duration: Duration(milliseconds: 1500),
-            ),
-          );
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(

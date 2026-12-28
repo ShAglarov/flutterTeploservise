@@ -240,6 +240,14 @@ void main() {
     await tester.tap(find.byKey(const Key('chat_card_copy_btn_102')));
     await tester.pumpAndSettle();
     expect(copied, ['Сообщение коллеги']);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('chat_card_copy_btn_102')),
+        matching: find.byIcon(Icons.check_rounded),
+      ),
+      findsOneWidget,
+    );
 
     expect(find.byKey(const Key('chat_card_edit_btn_101')), findsOneWidget);
     expect(find.byKey(const Key('chat_card_edit_btn_102')), findsNothing);
@@ -250,9 +258,12 @@ void main() {
 
     await tester.enterText(find.byType(TextField), 'Отредактировано в карточке');
     await tester.pump();
-    await tester.tap(find.byKey(const Key('chat_card_send_btn')));
+    final send = find.byKey(const Key('chat_card_send_btn'));
+    expect(send.hitTestable(), findsOneWidget);
+    await tester.tap(send);
     await tester.pumpAndSettle();
 
+    expect(find.byType(SnackBar), findsNothing);
     expect(fakeChat.edits, [(101, 'Отредактировано в карточке')]);
     expect(find.text('Отредактировано в карточке'), findsOneWidget);
     expect(find.text('изм.'), findsOneWidget);

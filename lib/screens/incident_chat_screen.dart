@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
@@ -57,6 +59,7 @@ class _IncidentChatScreenBody extends ConsumerStatefulWidget {
 class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
   late final _controller = ChatDraftController(widget.scope);
   final FocusNode _focusNode = FocusNode();
+  final _copyFeedback = ChatCopyFeedback();
 
   bool _sending = false;
   PlatformFile? _pending;
@@ -78,6 +81,7 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
   void dispose() {
     _unreadNotifier.leaveIncident(widget.incidentId);
     _controller.dispose();
+    _copyFeedback.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -1305,8 +1309,8 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                                                 horizontal: 4,
                                                 vertical: 2,
                                               ),
-                                              child: Icon(
-                                                Icons.copy_rounded,
+                                              child: _copyFeedback.icon(
+                                                comment.id,
                                                 size: 15,
                                                 color: timeColor,
                                               ),
@@ -1398,8 +1402,8 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                                             horizontal: 4,
                                             vertical: 2,
                                           ),
-                                          child: Icon(
-                                            Icons.copy_rounded,
+                                          child: _copyFeedback.icon(
+                                            comment.id,
                                             size: 15,
                                             color: timeColor,
                                           ),
@@ -1952,14 +1956,7 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
     try {
       await Clipboard.setData(ClipboardData(text: comment.chatCaption));
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Сообщение скопировано'),
-            duration: Duration(milliseconds: 1500),
-          ),
-        );
+      _copyFeedback.copied(comment.id);
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -2192,14 +2189,6 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
             .editComment(editing.id, text);
         if (!mounted) return;
         _cancelEditing();
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('Сообщение изменено'),
-              duration: Duration(milliseconds: 1500),
-            ),
-          );
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2278,6 +2267,37 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
     } catch (_) {
       return '';
     }
+  }
+}
+
+/// Подтверждение остаётся внутри сообщения и не перекрывает ввод.
+class ChatCopyFeedback extends ValueNotifier<int?> {
+  ChatCopyFeedback() : super(null);
+
+  Timer? _timer;
+
+  void copied(int id) {
+    _timer?.cancel();
+    value = id;
+    _timer = Timer(const Duration(milliseconds: 1500), () => value = null);
+  }
+
+  Widget icon(int id, {required double size, required Color color}) {
+    return ValueListenableBuilder<int?>(
+      valueListenable: this,
+      builder: (context, copiedId, _) => Icon(
+        copiedId == id ? Icons.check_rounded : Icons.copy_rounded,
+        semanticLabel: copiedId == id ? 'Сообщение скопировано' : null,
+        size: size,
+        color: color,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
   }
 }
 
