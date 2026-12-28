@@ -1285,6 +1285,55 @@ class WhatsappDialogItem {
       extractedOwnerPhone!.isNotEmpty &&
       !ownerPhoneApplied;
 
+  /// Локальная очередь хранит карточку отдельно от истории диалога.
+  /// До синхронизации применяем только изменение статуса к открытому чату.
+  WhatsappDialogItem withPendingState({
+    bool? botPaused,
+    bool? needsOperator,
+    String? state,
+  }) {
+    final closing = state == 'closed';
+    final resuming = botPaused == false;
+    final reopening = resuming &&
+        (this.state == 'closed' || this.state == 'needs_operator');
+    final activeState =
+        missionType == 'collect_dossier' ? 'collecting_dossier' : 'bot_active';
+    final needsHelp = !closing &&
+        (needsOperator ?? (!resuming && this.needsOperator));
+    return WhatsappDialogItem(
+      id: id,
+      accountId: accountId,
+      campaignId: campaignId,
+      phone: phone,
+      phoneDisplay: phoneDisplay,
+      canonicalPhone: canonicalPhone,
+      contactName: contactName,
+      address: address,
+      accountNumber: accountNumber,
+      state: state ?? (reopening ? activeState : this.state),
+      missionType: missionType,
+      collectFields: collectFields,
+      collectedFields: collectedFields,
+      botPaused: closing || (botPaused ?? this.botPaused),
+      needsOperator: needsHelp,
+      operatorReason: needsHelp ? operatorReason : null,
+      extractedOwnerPhone: extractedOwnerPhone,
+      extractedOwnerPhoneDisplay: extractedOwnerPhoneDisplay,
+      extractedOwnerNote: extractedOwnerNote,
+      ownerPhoneApplied: ownerPhoneApplied,
+      previousAccountPhone: previousAccountPhone,
+      previousAccountPhoneDisplay: previousAccountPhoneDisplay,
+      autoReplyCount: resuming ? 0 : autoReplyCount,
+      unreadCount: closing ? 0 : unreadCount,
+      lastMessageText: lastMessageText,
+      lastMessageDirection: lastMessageDirection,
+      lastMessageAt: lastMessageAt,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      messages: messages,
+    );
+  }
+
   factory WhatsappDialogItem.fromJson(Map<String, dynamic> j) {
     final rawMsgs = (j['messages'] as List?) ?? const [];
     return WhatsappDialogItem(

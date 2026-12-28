@@ -33,85 +33,49 @@ import '../widgets/user_profile_sheet.dart';
 /// Полноэкранный чат для инцидента — iOS 27.2.1 Liquid Glass iMessage-style
 /// с полной поддержкой Resilient Online-First (SWR-кэш, офлайн-outbox,
 /// постоянное хранение вложений, черновики и WebSocket catch-up).
-class IncidentChatScreen extends ConsumerStatefulWidget {
+class IncidentChatScreen extends ConsumerWidget {
   final int incidentId;
 
   const IncidentChatScreen({super.key, required this.incidentId});
 
   @override
-  ConsumerState<IncidentChatScreen> createState() => _IncidentChatScreenState();
+  Widget build(BuildContext context, WidgetRef ref) =>
+      _IncidentChatScreenBody(ChatDraftStorage.watchScope(ref, incidentId));
 }
 
-class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
-  final TextEditingController _controller = TextEditingController();
+class _IncidentChatScreenBody extends ConsumerStatefulWidget {
+  _IncidentChatScreenBody(this.scope) : super(key: ValueKey(scope));
+
+  final ChatDraftScope scope;
+  int get incidentId => scope.incidentId;
+
+  @override
+  ConsumerState<_IncidentChatScreenBody> createState() => _IncidentChatScreenState();
+}
+
+class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
+  late final _controller = ChatDraftController(widget.scope);
   final FocusNode _focusNode = FocusNode();
 
   bool _sending = false;
   PlatformFile? _pending;
-  bool _restoringDraft = false;
   IncidentComment? _editingComment;
   String? _savedDraftBeforeEdit;
   final Set<int> _temporarilyRevealedIds = {};
   late final UnreadCountsNotifier _unreadNotifier;
-
-  int get _orgId => ref.read(currentOrganizationProvider) ?? 0;
 
   @override
   void initState() {
     super.initState();
     _unreadNotifier = ref.read(unreadCountsProvider.notifier);
     Future.microtask(() {
-      _unreadNotifier.enterIncident(widget.incidentId);
+      if (mounted) _unreadNotifier.enterIncident(widget.incidentId);
     });
-    _controller.addListener(_onDraftChanged);
-    _restoreDraft();
-  }
-
-  Future<void> _restoreDraft() async {
-    _restoringDraft = true;
-    try {
-      final draft = await ChatDraftStorage.load(
-        organizationId: _orgId,
-        incidentId: widget.incidentId,
-      );
-      if (mounted && draft.isNotEmpty && _controller.text.isEmpty) {
-        _controller.text = draft;
-        _controller.selection = TextSelection.collapsed(offset: draft.length);
-      }
-    } finally {
-      _restoringDraft = false;
-    }
-  }
-
-  void _onDraftChanged() {
-    if (_restoringDraft || _editingComment != null) return;
-    ChatDraftStorage.save(
-      organizationId: _orgId,
-      incidentId: widget.incidentId,
-      text: _controller.text,
-    );
-  }
-
-  @override
-  void didUpdateWidget(covariant IncidentChatScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.incidentId != widget.incidentId) {
-      _unreadNotifier.leaveIncident(oldWidget.incidentId);
-      Future.microtask(() {
-        _unreadNotifier.enterIncident(widget.incidentId);
-      });
-      _pending = null;
-      _editingComment = null;
-      _savedDraftBeforeEdit = null;
-      _controller.clear();
-      _restoreDraft();
-    }
   }
 
   @override
   void dispose() {
     _unreadNotifier.leaveIncident(widget.incidentId);
-    _controller.removeListener(_onDraftChanged);
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -145,7 +109,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
     void onRefreshChat() => ref
         .read(incidentChatProvider(widget.incidentId).notifier)
-        .catchUp(fullIfEmpty: true);
+        .catchUp(forceFull: true);
 
     Widget buildOfflineBanner({required bool compact, bool inScroll = false}) {
       if (!compact) {
@@ -724,7 +688,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                     selected: _pending != null,
                     size: actionBtnSize,
                     onPicked: _sending ? null : (file) {
-                      if (widget.incidentId == destination) {
+                      if (mounted && widget.incidentId == destination) {
                         setState(() => _pending = file);
                       }
                     },
@@ -748,7 +712,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                       key: const Key('chat_message_input'),
                       controller: _controller,
                       focusNode: _focusNode,
-                      enabled: !_sending,
+                      enabled: _editingComment == null || !_sending,
                       minLines: 1,
                       maxLines: 10,
                       keyboardType: TextInputType.multiline,
@@ -789,46 +753,48 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                         (!isEditing && _pending != null);
                     final active = hasPayload && !_sending;
 
-                    return AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      width: actionBtnSize,
-                      height: actionBtnSize,
-                      margin: const EdgeInsets.only(bottom: 1),
-                      decoration: BoxDecoration(
-                        color: active
-                            ? accent
-                            : (isDark
-                                ? Colors.white.withAlpha(22)
-                                : Colors.black.withAlpha(16)),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Material(
-                        color: Colors.transparent,
-                        shape: const CircleBorder(),
-                        child: InkWell(
-                          key: const Key('chat_send_btn'),
-                          onTap: active ? _send : null,
-                          customBorder: const CircleBorder(),
-                          child: Center(
-                            child: _sending
-                                ? SizedBox(
-                                    width: 17,
-                                    height: 17,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: accent,
+                    return TextFieldTapRegion(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        width: actionBtnSize,
+                        height: actionBtnSize,
+                        margin: const EdgeInsets.only(bottom: 1),
+                        decoration: BoxDecoration(
+                          color: active
+                              ? accent
+                              : (isDark
+                                  ? Colors.white.withAlpha(22)
+                                  : Colors.black.withAlpha(16)),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Material(
+                          color: Colors.transparent,
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            key: const Key('chat_send_btn'),
+                            onTap: active ? _send : null,
+                            customBorder: const CircleBorder(),
+                            child: Center(
+                              child: _sending
+                                  ? SizedBox(
+                                      width: 17,
+                                      height: 17,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: accent,
+                                      ),
+                                    )
+                                  : Icon(
+                                      isEditing
+                                          ? Icons.check_rounded
+                                          : Icons.arrow_upward_rounded,
+                                      color: active
+                                          ? Colors.white
+                                          : onSurface.withAlpha(90),
+                                      size: 20,
                                     ),
-                                  )
-                                : Icon(
-                                    isEditing
-                                        ? Icons.check_rounded
-                                        : Icons.arrow_upward_rounded,
-                                    color: active
-                                        ? Colors.white
-                                        : onSurface.withAlpha(90),
-                                    size: 20,
-                                  ),
+                            ),
                           ),
                         ),
                       ),
@@ -1243,7 +1209,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 ),
                 child: IntrinsicWidth(
                   child: Column(
-                    crossAxisAlignment: (isPending || isFailed)
+                    crossAxisAlignment: isFailed
                         ? CrossAxisAlignment.stretch
                         : CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -1309,10 +1275,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                             height: 1.32,
                           ),
                         ),
-                      SizedBox(height: compact ? 2 : (isPending || isFailed ? 6 : 3)),
+                      SizedBox(height: compact ? 2 : (isFailed ? 6 : 3)),
                       Align(
                         alignment: Alignment.centerRight,
-                        child: (isPending || isFailed)
+                        child: isFailed
                             ? Wrap(
                                 alignment: WrapAlignment.end,
                                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -1367,88 +1333,47 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                       ),
                                     ],
                                   ),
-                                  if (isPending)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2.5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withAlpha(
-                                          isDark ? 56 : 52,
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: red.withAlpha(isDark ? 52 : 28),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: red.withAlpha(
+                                          isDark ? 145 : 95,
                                         ),
-                                        borderRadius: BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: Colors.white.withAlpha(64),
-                                          width: 0.75,
-                                        ),
-                                      ),
-                                      child: const Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.schedule_rounded,
-                                            key: Key('chat_pending_clock_icon'),
-                                            size: 12.5,
-                                            color: Colors.white,
-                                          ),
-                                          SizedBox(width: 4),
-                                          Flexible(
-                                            child: Text(
-                                              'Ожидает отправки',
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w600,
-                                                height: 1.15,
-                                                color: Colors.white,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    )
-                                  else
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2.5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: red.withAlpha(isDark ? 52 : 28),
-                                        borderRadius: BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: red.withAlpha(
-                                            isDark ? 145 : 95,
-                                          ),
-                                          width: 0.85,
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.error_outline_rounded,
-                                            key: const Key(
-                                              'chat_failed_error_icon',
-                                            ),
-                                            size: 13,
-                                            color: failedInk,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Flexible(
-                                            child: Text(
-                                              'Ошибка отправки',
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w700,
-                                                height: 1.15,
-                                                color: failedInk,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
+                                        width: 0.85,
                                       ),
                                     ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.error_outline_rounded,
+                                          key: const Key(
+                                            'chat_failed_error_icon',
+                                          ),
+                                          size: 13,
+                                          color: failedInk,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            'Ошибка отправки',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              height: 1.15,
+                                              color: failedInk,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ],
                               )
                             : Wrap(
@@ -1476,7 +1401,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                         ),
                                       ),
                                     ),
-                                  if (canEdit)
+                                  if (isPending)
+                                    ChatPendingClock(color: timeColor, size: 15)
+                                  else if (canEdit)
                                     Tooltip(
                                       message: 'Редактировать сообщение',
                                       child: InkWell(
@@ -1496,7 +1423,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                         ),
                                       ),
                                     ),
-                                  if (canCopy || canEdit)
+                                  if (canCopy || canEdit || isPending)
                                     const SizedBox(width: 4),
                                   if (comment.isEdited) ...[
                                     Text(
@@ -1520,7 +1447,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                       ],
                                     ),
                                   ),
-                                  if (whatsappDelivery != null)
+                                  if (!isPending && whatsappDelivery != null)
                                     WhatsappDeliveryBadge(
                                       summary: whatsappDelivery,
                                       onAccent: isMine,
@@ -2049,10 +1976,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       _savedDraftBeforeEdit = previousDraft;
       _editingComment = comment;
     });
-    _restoringDraft = true;
-    _controller.text = comment.chatCaption;
-    _controller.selection = TextSelection.collapsed(offset: comment.chatCaption.length);
-    _restoringDraft = false;
+    _controller.showText(comment.chatCaption, editing: true);
     _focusNode.requestFocus();
   }
 
@@ -2063,10 +1987,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       _editingComment = null;
       _savedDraftBeforeEdit = null;
     });
-    _restoringDraft = true;
-    _controller.text = restored;
-    _controller.selection = TextSelection.collapsed(offset: restored.length);
-    _restoringDraft = false;
+    _controller.showText(restored);
   }
 
   Future<void> _showMessageActions(
@@ -2250,7 +2171,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   }
 
   Future<void> _send() async {
-    if (_sending) return;
+    if (_sending || widget.scope.session != TenantService.sessionGeneration) return;
     final editing = _editingComment;
     if (editing != null) {
       final text = _controller.text.trim();
@@ -2288,24 +2209,19 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       return;
     }
 
-    final text = _controller.text.trim();
+    final draft = _controller.text;
+    final text = draft.trim();
     final attachment = _pending;
     if (text.isEmpty && attachment == null) return;
-    final destination = widget.incidentId;
-    final organization = _orgId;
-    final session = TenantService.sessionGeneration;
 
     setState(() {
       _sending = true;
       _pending = null;
     });
-    _restoringDraft = true;
-    _controller.clear();
-    _restoringDraft = false;
-    _focusNode.requestFocus();
+    _controller.showText('');
 
     try {
-      final outcome = await ref
+      await ref
           .read(incidentChatProvider(widget.incidentId).notifier)
           .sendComment(
             text,
@@ -2313,30 +2229,12 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
             attachmentBytes: attachment?.bytes,
             attachmentName: attachment?.name,
           );
-      await ChatDraftStorage.clear(
-        organizationId: organization,
-        incidentId: destination,
-      );
-      if (outcome == WriteOutcome.queued && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Сохранено локально · отправится при появлении сети'),
-            backgroundColor: AppTheme.orange(context),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
+      await _controller.confirmSent(draft);
     } catch (e) {
-      // Возвращаем текст и вложение при ошибке, чтобы ничего не пропало.
-      if (!mounted ||
-          widget.incidentId != destination ||
-          session != TenantService.sessionGeneration) {
+      if (!mounted || widget.scope.session != TenantService.sessionGeneration) {
         return;
       }
-      if (_controller.text.isEmpty && text.isNotEmpty) {
-        _controller.text = text;
-        _controller.selection = TextSelection.collapsed(offset: text.length);
-      }
+      restoreUnsentChatText(_controller, draft);
       setState(() => _pending = attachment);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -2376,6 +2274,28 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       return '';
     }
   }
+}
+
+/// Занимает место кнопки редактирования до подтверждения сервера.
+class ChatPendingClock extends StatelessWidget {
+  const ChatPendingClock({super.key, required this.color, required this.size});
+
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: 'Ожидает отправки',
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: Icon(
+        Icons.schedule_rounded,
+        key: const Key('chat_pending_clock_icon'),
+        size: size,
+        color: color,
+      ),
+    ),
+  );
 }
 
 /// Общая прокрутка для чата в карточке и на отдельном экране.

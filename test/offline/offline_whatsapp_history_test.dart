@@ -2,9 +2,12 @@ import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/services/offline_blob_store.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
+import 'package:teploservice_flutter/services/offline_mutation_router.dart';
+import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/whatsapp_broadcast_service.dart';
 
 import 'fake_adapter.dart';
@@ -161,6 +164,130 @@ void main() {
       OfflineCollections.whatsappConversation,
       OfflineCollections.whatsappMessage,
     });
+  });
+
+  test('Офлайн скрыты заменённые автоответы, но видны ошибки отправки', () async {
+    await seed(OfflineCollections.whatsappConversation, [
+      {'id': 1},
+    ]);
+    await seed(OfflineCollections.whatsappMessage, [
+      for (final (id, status) in [(1, 'superseded'), (2, 'sent'), (3, 'failed')])
+        {
+          'id': id,
+          'conversation_id': 1,
+          'direction': 'out',
+          'sender_type': 'bot',
+          'delivery_status': status,
+        },
+    ]);
+    final dialog = await service.getDialogDetail(1);
+    expect(dialog.messages.map((m) => m.id), [2, 3]);
+  });
+
+  for (final group in [false, true]) {
+    final path = group
+        ? '/api/v1/whatsapp/groups/1/send'
+        : '/api/v1/whatsapp/dialogs/1/reply';
+    test('Нет подтверждения от шлюза — не повторяем POST $path', () async {
+      final server = FakeAdapter()
+        ..on('POST', path, (_) => const FakeReply(502, {
+          'detail': 'Нет подтверждения отправки.',
+        }));
+      final online = fakeDio(server);
+      addTearDown(online.close);
+      online.interceptors.add(RetryInterceptor(dio: online, delayFn: (_) async {}));
+      final api = WhatsappBroadcastService(online);
+      await expectLater(
+        group ? api.sendGroupMessage(1, '  Аууу  ') : api.replyDialog(1, '  Аууу  '),
+        throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'код', 502)),
+      );
+      expect(server.calls, ['POST $path']);
+      expect(server.requests.single.headers['Idempotency-Key'], isNotEmpty);
+      expect(server.requests.single.data, {'text': 'Аууу'});
+    });
+  }
+
+  test('Старый снимок после сбоя сети не затирает ответ оператора', () async {
+    await seed(OfflineCollections.whatsappConversation, [
+      {'id': 1, 'unread_count': 1},
+    ]);
+    await seed(OfflineCollections.whatsappMessage, [
+      {'id': 8, 'conversation_id': 1, 'text': 'Когда будет вода?'},
+    ]);
+    final server = FakeAdapter()
+      ..on('GET', '/api/v1/whatsapp/dialogs/1', (_) => const FakeReply.offline())
+      ..on('POST', '/api/v1/whatsapp/dialogs/1/reply', (_) => const FakeReply(200, {
+        'id': 1,
+        'unread_count': 0,
+        'messages': [
+          {'id': 8, 'direction': 'in', 'text': 'Когда будет вода?'},
+          {
+            'id': 9,
+            'direction': 'out',
+            'sender_type': 'operator',
+            'text': 'В 15:00',
+            'delivery_status': 'sent',
+          },
+        ],
+      }));
+    final online = fakeDio(server)
+      ..interceptors.add(OfflineCacheInterceptor(() => store, () => false));
+    addTearDown(online.close);
+    final api = WhatsappBroadcastService(online);
+    final dialog = await api.replyDialog(1, 'В 15:00');
+    expect(dialog.messages.map((m) => m.id), [8, 9]);
+    expect(dialog.messages.last.deliveryStatus, 'sent');
+    expect(dialog.messages.last.isIncoming, isFalse);
+    expect(dialog.unreadCount, 0);
+    expect(server.calls, hasLength(1));
+    final refreshed = await api.getDialogDetail(1, previousDialog: dialog);
+    expect(refreshed.messages.map((m) => m.id), [8, 9]);
+    expect(refreshed.unreadCount, 0);
+  });
+
+  test('Изменение статуса через очередь сохраняет открытую переписку', () async {
+    final queue = OfflineOutboxRepository(db);
+    final client = fakeDio(adapter)
+      ..interceptors.add(OfflineMutationInterceptor(
+        repository: () => queue,
+        cache: () => store,
+        actor: () => const OutboxActorScope(organizationId: 7, userId: 9),
+        offline: () => false,
+        canEdit: () => true,
+        hasPermission: (_) => true,
+        preferQueue: true,
+      ));
+    addTearDown(client.close);
+    await seed(OfflineCollections.whatsappConversation, [
+      {
+        'id': 1,
+        'contact_name': 'Жилец',
+        'bot_paused': false,
+        'needs_operator': true,
+        'unread_count': 2,
+        'mission_type': 'collect_dossier',
+      },
+    ]);
+    await seed(OfflineCollections.whatsappMessage, [
+      {'id': 10, 'conversation_id': 1, 'text': 'Когда будет вода?'},
+    ]);
+    final dialog = await service.getDialogDetail(1);
+    final updated = await WhatsappBroadcastService(client).updateDialogState(
+      1,
+      previousDialog: dialog,
+      botPaused: true,
+    );
+    expect(updated.botPaused, isTrue);
+    expect(updated.contactName, dialog.contactName);
+    expect(updated.messages.single.text, 'Когда будет вода?');
+    expect(await queue.getUnsyncedForOrganization(7, userId: 9), hasLength(1));
+    final closed = updated.withPendingState(state: 'closed');
+    expect(closed.botPaused, isTrue);
+    expect(closed.needsOperator, isFalse);
+    expect(closed.unreadCount, 0);
+    final reopened = closed.withPendingState(botPaused: false);
+    expect(reopened.state, 'collecting_dossier');
+    expect(reopened.messages.single.text, 'Когда будет вода?');
   });
 
   test('При наличии сети диалоги сразу показывают новые сообщения с сервера', () async {

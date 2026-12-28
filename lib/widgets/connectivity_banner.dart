@@ -96,19 +96,19 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
 
   @override
   Widget build(BuildContext context) {
-    // Отправка операций из offline_outbox завершилась → зелёная плашка на 3 сек.
+    // Успех очереди сам по себе ничего не говорит о восстановлении связи.
+    // Дополняем счётчик только после реального выхода из офлайна.
     ref.listen<AsyncValue<OutboxSyncActivity>>(outboxSyncActivityProvider,
         (prev, next) {
       final act = next.value;
-      if (act != null && !act.isSyncing && act.lastSyncedCount > 0) {
+      if (_showRecovered && act != null && !act.isSyncing && act.lastSyncedCount > 0) {
         _flashRecovered(sentCount: act.lastSyncedCount);
       }
     });
 
-    // Отправка общей offline-очереди завершилась → зелёная плашка на 3 сек.
     ref.listen<AsyncValue<SyncActivity>>(syncActivityProvider, (prev, next) {
       final act = next.value;
-      if (act != null && !act.isSyncing && act.lastSentCount > 0) {
+      if (_showRecovered && act != null && !act.isSyncing && act.lastSentCount > 0) {
         _flashRecovered(sentCount: act.lastSentCount);
       }
     });
@@ -131,6 +131,17 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
         ref.watch(outboxSyncActivityProvider).value?.isSyncing == true;
     final genericSyncing =
         ref.watch(syncActivityProvider).value?.isSyncing == true;
+
+    // Даже онлайн чат отправляет сообщения через outbox. Событие сервиса
+    // может опередить запись в БД или прийти уже после очистки очереди.
+    if (status == ConnectionStatus.online &&
+        !_showRecovered &&
+        counts.isEmpty &&
+        !genericSyncing &&
+        (outbox.isEmpty || outbox.onlyNewChatMessages)) {
+      _scheduleMeasure(visible: false);
+      return const SizedBox.shrink();
+    }
 
     final totalPending = outbox.pending + outbox.syncing + counts.pending + counts.syncing;
     final totalFailed = outbox.failedNeedsReview + counts.problems;

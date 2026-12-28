@@ -4,6 +4,18 @@ import 'package:flutter/services.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 
+/// При ошибке сохраняем и исходный текст, и уже начатое следующее сообщение.
+void restoreUnsentChatText(TextEditingController controller, String draft) {
+  if (draft.isEmpty) return;
+  final next = controller.value;
+  controller.value = next.text.isEmpty
+      ? TextEditingValue(
+          text: draft,
+          selection: TextSelection.collapsed(offset: draft.length),
+        )
+      : next.replaced(const TextRange.collapsed(0), '$draft\n');
+}
+
 /// Keep the text tools on the same row as the AI action, including narrow chats.
 class IncidentComposerBar extends StatelessWidget {
   const IncidentComposerBar({

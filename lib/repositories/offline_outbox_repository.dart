@@ -51,12 +51,15 @@ class OutboxSummary {
   final int syncing;
   final int failedNeedsReview;
   final double pendingAmount;
+  /// Первые попытки отправки уже показаны в самих сообщениях чата.
+  final bool onlyNewChatMessages;
 
   const OutboxSummary({
     this.pending = 0,
     this.syncing = 0,
     this.failedNeedsReview = 0,
     this.pendingAmount = 0.0,
+    this.onlyNewChatMessages = false,
   });
 
   int get unsynced => pending + syncing + failedNeedsReview;
@@ -306,6 +309,14 @@ class OfflineOutboxRepository {
     required int organizationId,
     required int userId,
     required int incidentId,
+  }) => activeChatItems(
+    organizationId: organizationId, userId: userId, incidentId: incidentId,
+  ).watch();
+
+  Selectable<OfflineOutboxDb> activeChatItems({
+    required int organizationId,
+    required int userId,
+    required int incidentId,
   }) {
     final q = _db.select(_db.offlineOutbox)
       ..where((t) =>
@@ -314,8 +325,8 @@ class OfflineOutboxRepository {
           t.docId.equals(incidentId) &
           t.operationType.equals(OutboxOperationType.incidentChatMessage) &
           t.status.isNotValue(OutboxStatus.synced))
-      ..orderBy([(t) => OrderingTerm.asc(t.clientCreatedAt)]);
-    return q.watch();
+      ..orderBy([(t) => OrderingTerm.asc(t.clientCreatedAt), (t) => OrderingTerm.asc(t.id)]);
+    return q;
   }
 
   /// Реактивная сводка по очереди (количества и сумма принятых офлайн-платежей).
@@ -329,7 +340,15 @@ class OfflineOutboxRepository {
         var syncing = 0;
         var failed = 0;
         var totalAmount = 0.0;
+        var onlyNewChatMessages = items.isNotEmpty;
         for (final item in items) {
+          if (!OutboxOperationType.isChatOperation(item.operationType) ||
+              item.retryCount != 0 ||
+              item.lastErrorRu != null ||
+              item.nextRetryAt != null ||
+              item.status == OutboxStatus.failedNeedsReview) {
+            onlyNewChatMessages = false;
+          }
           switch (item.status) {
             case OutboxStatus.syncing:
               syncing++;
@@ -351,6 +370,7 @@ class OfflineOutboxRepository {
           syncing: syncing,
           failedNeedsReview: failed,
           pendingAmount: totalAmount,
+          onlyNewChatMessages: onlyNewChatMessages,
         );
       },
     );

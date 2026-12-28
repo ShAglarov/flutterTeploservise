@@ -8,6 +8,7 @@ import '../models/whatsapp_broadcast_models.dart';
 import 'base_api_service.dart';
 import 'snapshot_pagination.dart';
 import 'offline_cache_interceptor.dart';
+import 'offline_mutation_router.dart' show offlineQueuedExtraKey;
 import 'realtime_transport.dart' show httpOnlyExtraKey;
 import 'retry_interceptor.dart' show offlineSkipFallbackExtraKey, retrySkipExtraKey;
 
@@ -661,8 +662,19 @@ class WhatsappBroadcastService {
     );
   }
 
-  Future<WhatsappDialogItem> getDialogDetail(int conversationId) async {
+  Future<WhatsappDialogItem> getDialogDetail(
+    int conversationId, {
+    WhatsappDialogItem? previousDialog,
+  }) async {
     final resp = await _dio.get('/whatsapp/dialogs/$conversationId');
+    // Снимок для первого открытия может быть старше успешного POST.
+    // При сбое фонового GET оставляем уже показанную переписку.
+    if (resp.extra[offlineCacheExtraKey] == true &&
+        previousDialog != null &&
+        previousDialog.id == conversationId &&
+        previousDialog.messages.isNotEmpty) {
+      return previousDialog;
+    }
     return WhatsappDialogItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
@@ -714,6 +726,12 @@ class WhatsappBroadcastService {
     return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
   }
 
+  // Шлюз может принять сообщение, но не успеть подтвердить его за 35 с.
+  // После 502 даже тот же Idempotency-Key допускает повторную отправку.
+  Options _manualMessageOptions() => _retryableOptions(
+    receiveTimeout: const Duration(seconds: 45),
+  ).copyWith(extra: const {retrySkipExtraKey: true});
+
   Future<WhatsappDialogItem> replyDialog(
     int conversationId,
     String text,
@@ -721,7 +739,7 @@ class WhatsappBroadcastService {
     final resp = await _dio.post(
       '/whatsapp/dialogs/$conversationId/reply',
       data: {'text': text.trim()},
-      options: _retryableOptions(),
+      options: _manualMessageOptions(),
     );
     return WhatsappDialogItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -730,6 +748,7 @@ class WhatsappBroadcastService {
 
   Future<WhatsappDialogItem> updateDialogState(
     int conversationId, {
+    WhatsappDialogItem? previousDialog,
     bool? botPaused,
     bool? needsOperator,
     String? state,
@@ -744,6 +763,15 @@ class WhatsappBroadcastService {
       },
       options: _retryableOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
+    if (resp.extra[offlineQueuedExtraKey] == true &&
+        previousDialog != null &&
+        previousDialog.id == conversationId) {
+      return previousDialog.withPendingState(
+        botPaused: botPaused,
+        needsOperator: needsOperator,
+        state: state,
+      );
+    }
     return WhatsappDialogItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
@@ -844,7 +872,7 @@ class WhatsappBroadcastService {
     final resp = await _dio.post(
       '/whatsapp/groups/$groupId/send',
       data: {'text': text.trim()},
-      options: _retryableOptions(),
+      options: _manualMessageOptions(),
     );
     return WhatsappGroupMessageItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),

@@ -509,6 +509,20 @@ class SyncRepository {
     );
   }
 
+  /// Старые снимки чатов и списка инцидентов могут удалять более новые
+  /// комментарии при сверке последнего сообщения.
+  void _invalidateChatSnapshots(int incidentId) {
+    invalidateSnapshot('incident_comment');
+    invalidateSnapshot('incident_comment:$incidentId');
+    invalidateSnapshot('incident');
+  }
+
+  Future<void> saveConfirmedComment(IncidentComment comment) => transaction(() async {
+    _ensureActive();
+    _invalidateChatSnapshots(comment.incidentId);
+    await upsertComments(comment.incidentId, [comment]);
+  });
+
   Future<void> upsertComments(int incidentId, List<IncidentComment> comments) async {
     if (comments.isEmpty) return;
 
@@ -558,6 +572,9 @@ class SyncRepository {
   Future<void> installChatSnapshot(String stage, int version) async {
     if (snapshotVersion('incident_comment') != version) {
       throw StateError('История чатов изменилась во время синхронизации');
+    }
+    for (final id in _activeChats.keys) {
+      invalidateSnapshot('incident_comment:$id');
     }
     await (_db.delete(_db.incidentComments)..where((t) => t.backendId.isBiggerThanValue(0))).go();
     await _readSnapshot(stage, (batch) async {
@@ -671,6 +688,7 @@ class SyncRepository {
         .go();
     await upsertComments(incidentId, comments);
     if (unavailable) {
+      _invalidateChatSnapshots(incidentId);
       await (_db.delete(_db.syncMetadata)
             ..where((r) => r.syncKey.equals('chat_synced_at_$incidentId')))
           .go();
@@ -689,11 +707,37 @@ class SyncRepository {
     return row?.backendId;
   }
 
-  /// Сохраняет метку времени последней синхронизации чата инцидента (SWR).
+  /// Старые версии сохраняли только дату. Нулевой курсор означает,
+  /// что при следующем открытии нужно сверить всю историю.
+  Future<int?> chatHistoryCursor(int incidentId) async {
+    final id = await getSyncCursor('chat_synced_at_$incidentId');
+    if (id == null || id <= 0) return null;
+    final row = await (_db.select(_db.incidentComments)
+          ..where((c) => c.incidentId.equals(incidentId) & c.backendId.equals(id)))
+        .getSingleOrNull();
+    return row?.backendId;
+  }
+
+  Future<void> appendChatHistory(int incidentId, int after, List<IncidentComment> fetched) async {
+    if (fetched.any((c) => c.id <= 0 || c.incidentId != incidentId)) {
+      throw const FormatException('Invalid comment or parent id');
+    }
+    await upsertComments(incidentId, fetched);
+    final through = fetched.fold<int>(after, (id, c) => c.id > id ? c.id : id);
+    if (fetched.isNotEmpty) _invalidateChatSnapshots(incidentId);
+    await _saveChatCursor(incidentId, DateTime.now(), through);
+  }
+
   Future<void> saveChatSyncedAt(int incidentId, DateTime at) async {
+    _invalidateChatSnapshots(incidentId);
+    await _saveChatCursor(incidentId, at, await getMaxCommentId(incidentId) ?? 0);
+  }
+
+  Future<void> _saveChatCursor(int incidentId, DateTime at, int through) async {
     await _db.into(_db.syncMetadata).insertOnConflictUpdate(
       SyncMetadataCompanion.insert(
         syncKey: 'chat_synced_at_$incidentId',
+        lastActionId: Value(through),
         lastQueriedAt: Value(at.toUtc()),
       ),
     );
@@ -717,6 +761,9 @@ class SyncRepository {
         .getSingleOrNull();
     final incidentId = existing?.incidentId;
 
+    if (incidentId != null && commentId > 0) {
+      _invalidateChatSnapshots(incidentId);
+    }
     await (_db.delete(_db.incidentComments)
           ..where((t) => t.backendId.equals(commentId)))
         .go();
@@ -728,13 +775,20 @@ class SyncRepository {
     return incidentId;
   }
 
-  Stream<List<IncidentComment>> watchComments(int incidentId) {
+  /// Одна нотификация после фиксации обеих частей одной отправки.
+  Stream<void> get chatChanges => _db.tableUpdates(
+    TableUpdateQuery.onAllTables([_db.incidentComments, _db.offlineOutbox]),
+  ).map((_) {});
+
+  Selectable<IncidentComment> commentsForIncident(int incidentId) {
     return (_db.select(_db.incidentComments)
           ..where((t) => t.incidentId.equals(incidentId))
-          ..orderBy([(t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.asc)]))
-        .watch()
-        .map((rows) => rows.map(_mapCommentDbToModel).toList());
+          ..orderBy([(t) => OrderingTerm.asc(t.createdAt), (t) => OrderingTerm.asc(t.backendId)]))
+        .map(_mapCommentDbToModel);
   }
+
+  Stream<List<IncidentComment>> watchComments(int incidentId) =>
+      commentsForIncident(incidentId).watch();
 
   Future<Set<int>> _deletingIncidentPhotos() async {
     final deletes = await (_db.select(_db.pendingChanges)
@@ -1400,10 +1454,10 @@ class SyncRepository {
   }
 
   /// Комментарий отправлен: временная запись заменяется серверной.
-  Future<void> replaceOfflineComment(int tempCommentId, IncidentComment real) async {
+  Future<void> replaceOfflineComment(int tempCommentId, IncidentComment real) => transaction(() async {
     await deleteComment(tempCommentId);
-    await upsertComments(real.incidentId, [real]);
-  }
+    await saveConfirmedComment(real);
+  });
 
   /// OFFLINE: фото без сети.
   ///
@@ -2823,6 +2877,11 @@ class SyncRepository {
   }
 
   Future<void> deleteIncident(int backendId) async {
+    invalidateSnapshot('incident_comment:$backendId');
+    invalidateSnapshot('incident_comment');
+    await (_db.delete(_db.syncMetadata)
+          ..where((t) => t.syncKey.equals('chat_synced_at_$backendId')))
+        .go();
     await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(backendId))).go();
     await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(backendId) & t.backendId.isBiggerThanValue(0))).go();
     await (_db.delete(_db.incidentComments)..where((t) => t.incidentId.equals(backendId) & t.backendId.isBiggerThanValue(0))).go();

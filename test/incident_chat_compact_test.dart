@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:dio/dio.dart' show InterceptorsWrapper, Response;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,6 +25,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/pulse_microphone.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/utils/chat_resilience.dart';
 import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/incident_chat_card.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/whatsapp_delivery_badge.dart';
@@ -74,6 +77,7 @@ class _Chat extends IncidentChat {
   final stream = StreamController<List<IncidentComment>>();
   final retries = <int>[];
   final sent = <(String, String?, Uint8List?)>[];
+  Completer<WriteOutcome>? sending;
 
   @override
   Future<WriteOutcome> sendComment(
@@ -84,7 +88,7 @@ class _Chat extends IncidentChat {
     Directory? permanentAttachmentsDir,
   }) async {
     sent.add((text, attachmentName, attachmentBytes));
-    return WriteOutcome.sent;
+    return sending?.future ?? WriteOutcome.sent;
   }
 
   @override
@@ -255,7 +259,161 @@ void main() {
     },
   );
 
+  testWidgets(
+    'В длинном чате подтверждение сохраняет нижнюю границу при открытой клавиатуре',
+    (tester) async {
+      final rows = List.generate(40, (i) => _message(i + 1));
+      await open(tester, const Size(420, 912), rows);
+      final input = find.byKey(const Key('chat_message_input'));
+      await tester.enterText(input, 'Аууу');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+      await tester.pumpAndSettle();
+      final position = tester.getRect(input);
+      final scroll = history(tester);
+      expect(scroll.extentAfter, lessThan(2));
+      await tester.tap(find.byKey(const Key('chat_send_btn')));
+      chat.stream.add([...rows, _message(-1, text: 'Аууу', status: 'pending')]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final middle = scroll.pixels;
+      chat.stream.add([...rows, _message(41, text: 'Аууу')]);
+      await tester.pumpAndSettle();
+      expect(scroll.pixels, greaterThanOrEqualTo(middle));
+      expect(scroll.extentAfter, lessThan(2));
+      expect(find.text('Аууу').hitTestable(), findsOneWidget);
+      expect(tester.getRect(input), position);
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(find.byKey(const Key('chat_jump_to_latest_btn')), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets('Ошибка не стирает ни исходный, ни новый текст', (tester) async {
+    await open(tester, const Size(420, 912), [_message(1)]);
+    final input = find.byKey(const Key('chat_message_input'));
+    await tester.enterText(input, 'Первая');
+    await tester.pump();
+    final result = chat.sending = Completer<WriteOutcome>();
+    await tester.tap(find.byKey(const Key('chat_send_btn')));
+    await tester.pump();
+    expect(chat.sent.single.$1, 'Первая');
+    tester.testTextInput.enterText('Вторая');
+    await tester.pump();
+    result.completeError(const OfflineWriteNotPermitted());
+    await tester.pumpAndSettle();
+    final draft = tester.widget<TextField>(input).controller!;
+    expect(draft.text, 'Первая\nВторая');
+    expect(draft.selection.extentOffset, draft.text.length);
+    expect(
+      await ChatDraftStorage.load(organizationId: 1, incidentId: 42),
+      draft.text,
+    );
+    expect(find.text(offlineNotPermittedMessage), findsOneWidget);
+  });
+
   for (final detail in [false, true]) {
+    testWidgets(
+      'Отправка сохраняет клавиатуру и следующий черновик, карточка = $detail',
+      (tester) async {
+        final desktop = {
+          TargetPlatform.windows,
+          TargetPlatform.macOS,
+          TargetPlatform.linux,
+        }.contains(defaultTargetPlatform);
+        final pointer = desktop
+            ? PointerDeviceKind.mouse
+            : PointerDeviceKind.touch;
+        final size = desktop ? const Size(1280, 800) : const Size(420, 912);
+        await open(tester, size, [
+          for (var i = 1; i <= 5; i++) _message(i),
+        ], detail: detail);
+        final send = find.byKey(
+          Key(detail ? 'chat_card_send_btn' : 'chat_send_btn'),
+        );
+        final input = detail
+            ? find.descendant(
+                of: find.byType(IncidentChatCard),
+                matching: find.byType(TextField),
+              )
+            : find.byKey(const Key('chat_message_input'));
+        await tester.ensureVisible(send);
+        await tester.pumpAndSettle();
+        await tester.enterText(input, 'Отправляю');
+        if (!desktop) {
+          tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+        }
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(send);
+        await tester.pumpAndSettle();
+        final field = tester.widget<TextField>(input);
+        final position = tester.getRect(input);
+        expect(field.focusNode!.hasFocus, isTrue);
+        final result = chat.sending = Completer<WriteOutcome>();
+        await tester.tap(send, kind: pointer);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(chat.sent.single.$1, 'Отправляю');
+        expect(field.controller!.text, isEmpty);
+        expect(field.focusNode!.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(tester.getRect(input), position);
+        tester.testTextInput.enterText('Второе');
+        await tester.pump();
+        await tester.tap(send, kind: pointer);
+        expect(chat.sent, hasLength(1));
+        result.complete(WriteOutcome.queued);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(SnackBar), findsNothing);
+        expect(tester.getRect(input), position);
+        expect(field.focusNode!.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(field.controller!.text, 'Второе');
+        expect(
+          await ChatDraftStorage.load(organizationId: 1, incidentId: 42),
+          'Второе',
+        );
+        await tester.tap(send, kind: pointer);
+        await tester.pumpAndSettle();
+        expect(chat.sent.last.$1, 'Второе');
+        expect(field.controller!.text, isEmpty);
+        expect(tester.getRect(input), position);
+        expect(find.byType(SnackBar), findsNothing);
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(
+          await ChatDraftStorage.load(organizationId: 1, incidentId: 42),
+          isEmpty,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.linux,
+      }),
+    );
+
+    testWidgets('Подтверждение не сдвигает сообщение, карточка = $detail', (
+      tester,
+    ) async {
+      await open(tester, const Size(420, 912), [
+        _message(-1, text: '?', status: 'pending'),
+      ], detail: detail);
+      if (detail) {
+        await tester.ensureVisible(find.byType(IncidentChatCard));
+        await tester.pumpAndSettle();
+      }
+      final before = tester.getRect(find.text('?'));
+      chat.stream.add([_message(1, text: '?')]);
+      await tester.pump();
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.text('?')), before);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('Отправка и пересылка в WhatsApp, карточка = $detail', (
       tester,
     ) async {

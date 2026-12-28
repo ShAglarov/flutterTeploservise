@@ -75,6 +75,14 @@ class _FakeRealtimeService extends RealtimeService {
   }
 }
 
+/// Имитируем открытый экран, пропустивший сигналы об изменении таблиц.
+class _SilentChatRepository extends SyncRepository {
+  _SilentChatRepository(super.db);
+
+  @override
+  Stream<void> get chatChanges => const Stream.empty();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -303,6 +311,216 @@ void main() {
       expect(finalMsgs[1].attachmentUrl, '/api/v1/incidents/77/comments/902/attachment');
     });
 
+    test('Подтверждённое сообщение остаётся в очереди до записи ответа в SQLite', () async {
+      final row = await outboxRepo.enqueue(
+        organizationId: 10, userId: 7, docId: 88,
+        operationType: OutboxOperationType.incidentChatMessage,
+        title: 'Чат', endpoint: '/incidents/88/comments/',
+        payload: {'incident_id': 88, 'text': 'Аууу'},
+      );
+      final adapter = FakeAdapter();
+      adapter.on('POST', '/api/v1/incidents/88/comments/', (req) => FakeReply(200, {
+        'id': 8, 'incident_id': 88, 'text': 'Аууу', 'user_id': 7,
+        'created_at': '2026-12-28T12:10:01Z',
+        'client_message_id': req.data['client_message_id'],
+      }));
+      final sender = OutboxSyncService(
+        repository: outboxRepo,
+        dio: fakeDio(adapter),
+        actorScope: () => const OutboxActorScope(organizationId: 10, userId: 7),
+        isServerUnreachable: () => false,
+        syncRepository: syncRepo,
+      );
+      addTearDown(sender.dispose);
+      await db.customStatement(
+        "CREATE TRIGGER reject_comment BEFORE INSERT ON incident_comments BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+      );
+      expect(await sender.syncNow(), 0);
+      expect((await outboxRepo.getById(row.id))!.status, OutboxStatus.pending);
+      expect(await syncRepo.watchComments(88).first, isEmpty);
+      await db.customStatement('DROP TRIGGER reject_comment');
+      expect(await sender.syncNow(), 1);
+      expect((await outboxRepo.getById(row.id))!.status, OutboxStatus.synced);
+      expect((await syncRepo.watchComments(88).first).single.id, 8);
+      expect(adapter.requests, hasLength(2));
+      for (final request in adapter.requests) {
+        expect(request.headers['Idempotency-Key'], row.idempotencyKey);
+        expect(request.data['client_message_id'], row.idempotencyKey);
+      }
+    });
+
+    for (final silent in [false, true]) {
+      test('Чат без эха WebSocket показывает пять отправок поверх семи старых, пропуск сигналов = $silent', () async {
+        if (silent) syncRepo = _SilentChatRepository(db);
+        const actor = OutboxActorScope(organizationId: 10, userId: 7);
+        final old = List.generate(7, (i) => IncidentComment(
+          id: i + 1, incidentId: 88, text: 'Строка $i',
+          createdAt: '2026-12-28T12:01:0${i}Z', userId: 7,
+        ));
+        await syncRepo.upsertComments(88, old);
+        await syncRepo.saveChatSyncedAt(88, DateTime.now());
+        final adapter = FakeAdapter();
+        const path = '/api/v1/incidents/88/comments/';
+        var posted = 0;
+        adapter.on('GET', path, (_) => const FakeReply(200, []));
+        adapter.on('POST', path, (req) => FakeReply(200, {
+          'id': 8 + posted++, 'incident_id': 88, 'text': req.data['text'],
+          'user_id': 7, 'client_message_id': req.data['client_message_id'],
+          'created_at': '2026-12-28T12:10:0${posted}Z',
+        }));
+        final dio = fakeDio(adapter);
+        final realtime = _FakeRealtimeService();
+        addTearDown(realtime.closeTestStreams);
+        final container = ProviderContainer.test(overrides: [
+          databaseProvider.overrideWithValue(db),
+          syncRepositoryProvider.overrideWithValue(syncRepo),
+          dioProvider.overrideWithValue(dio),
+          realtimeServiceProvider.overrideWithValue(realtime),
+          isOfflineProvider.overrideWithValue(false),
+          effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.online),
+          canEditOfflineProvider.overrideWithValue(true),
+          permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+          outboxActorScopeProvider.overrideWithValue(actor),
+          currentUserIdProvider.overrideWithValue(7),
+        ]);
+        final chat = incidentChatProvider(88);
+        final seen = <int>[];
+        final card = container.listen(chat, (_, next) {
+          if (next.hasValue) seen.add(next.requireValue.length);
+        });
+        final sender = container.read(outboxSyncServiceProvider);
+        expect(await container.read(chat.future), hasLength(7));
+        final notifier = container.read(chat.notifier);
+        final oldVersion = syncRepo.snapshotVersion('incident_comment');
+        for (var i = 0; i < 5; i++) {
+          if (i == 3) {
+            container.listen(chat, (_, _) {});
+            card.pause();
+          }
+          await notifier.sendComment('Аууу');
+          expect(await sender.syncNow(), 1);
+          await pumpEventQueue();
+          final visible = container.read(chat).requireValue;
+          expect(visible.map((row) => row.id), List.generate(i + 8, (j) => j + 1));
+          expect(visible.last.text, 'Аууу');
+          expect(visible.last.isPendingLocal, isFalse);
+        }
+        card.resume();
+        await pumpEventQueue();
+        expect(posted, 5);
+        expect(seen.last, 12);
+        expect(seen, orderedEquals([...seen]..sort()));
+        // Ответ на GET, начатый до отправки, не должен убрать новые сообщения.
+        final installed = await syncRepo.applySnapshotIfCurrent(
+          'incident_comment', oldVersion, () => syncRepo.replaceChatHistory(88, old),
+        );
+        expect(installed, isFalse);
+        expect(await syncRepo.watchComments(88).first, hasLength(12));
+        // Превью уже знает id=12, но внутри кэша пропущен комментарий.
+        final all = await syncRepo.watchComments(88).first;
+        await syncRepo.deleteComment(9);
+        adapter.on('GET', path, (req) => FakeReply(200, [
+          for (final row in all) row.toJson(),
+        ]));
+        expect(await notifier.catchUp(forceFull: true), 12);
+        await pumpEventQueue();
+        expect(adapter.requests.last.queryParameters.containsKey('after_id'), isFalse);
+        expect(container.read(chat).requireValue, hasLength(12));
+        expect(await syncRepo.watchComments(88).first, hasLength(12));
+      });
+    }
+
+    test('Первая история догружается после POST, следующий POST не скрывает пропущенный ответ', () async {
+      IncidentComment message(int id) => IncidentComment(
+        id: id, incidentId: 88, text: 'Строка $id', createdAt: '2026-12-28T12:01:00Z',
+      );
+      final realtime = _FakeRealtimeService();
+      addTearDown(realtime.closeTestStreams);
+      final cursors = <int?>[];
+      final ready = Completer<void>();
+      final dio = fakeDio(FakeAdapter());
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (req, handler) async {
+        if (req.path != '/incidents/88/comments/') return handler.next(req);
+        cursors.add(req.queryParameters['after_id'] as int?);
+        if (cursors.length == 1) {
+          await syncRepo.saveConfirmedComment(message(2));
+        }
+        handler.resolve(Response(requestOptions: req, statusCode: 200, data: [
+          if (cursors.length <= 2) message(1).toJson(),
+          if (cursors.length == 2) message(2).toJson(),
+          if (cursors.length > 2) ...[message(3).toJson(), message(4).toJson()],
+        ]));
+      }));
+      final container = ProviderContainer.test(overrides: [
+        databaseProvider.overrideWithValue(db),
+        syncRepositoryProvider.overrideWithValue(syncRepo),
+        dioProvider.overrideWithValue(dio),
+        realtimeServiceProvider.overrideWithValue(realtime),
+        isOfflineProvider.overrideWithValue(false),
+        effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.online),
+        outboxActorScopeProvider.overrideWithValue(
+          const OutboxActorScope(organizationId: 10, userId: 7),
+        ),
+      ]);
+      final chat = incidentChatProvider(88);
+      container.listen(chat, (_, next) {
+        if (!ready.isCompleted && next.value?.length == 2) ready.complete();
+      });
+      await ready.future.timeout(const Duration(seconds: 5));
+      expect(cursors, [null, null]);
+      await syncRepo.saveConfirmedComment(message(4));
+      expect(await syncRepo.chatHistoryCursor(88), 2);
+      final before = {
+        for (final scope in ['incident', 'incident_comment']) scope: syncRepo.snapshotVersion(scope),
+      };
+      expect(await container.read(chat.notifier).catchUp(), 2);
+      expect(cursors, [null, null, 2]);
+      expect(await syncRepo.chatHistoryCursor(88), 4);
+      for (final version in before.entries) {
+        expect(await syncRepo.applySnapshotIfCurrent(
+          version.key, version.value, () => syncRepo.replaceChatHistory(88, [message(1)]),
+        ), isFalse);
+      }
+      expect((await syncRepo.watchComments(88).first).map((c) => c.id), [1, 2, 3, 4]);
+      await syncRepo.deleteIncident(88);
+      expect(await syncRepo.getChatSyncedAt(88), isNull);
+      expect(await syncRepo.chatHistoryCursor(88), isNull);
+    });
+
+    test('Комментарий к офлайн-инциденту не пропадает при сбое замены временного ID', () async {
+      IncidentComment message(int id) => IncidentComment(
+        id: id, incidentId: 88, text: 'Комментарий', createdAt: '2026-12-28T12:01:00Z',
+      );
+      await syncRepo.upsertComments(88, [message(-1)]);
+      final version = syncRepo.snapshotVersion('incident_comment:88');
+      await db.customStatement(
+        "CREATE TRIGGER reject_reply BEFORE INSERT ON incident_comments BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+      );
+      await expectLater(syncRepo.replaceOfflineComment(-1, message(8)), throwsA(anything));
+      expect((await syncRepo.watchComments(88).first).single.id, -1);
+      await db.customStatement('DROP TRIGGER reject_reply');
+      await syncRepo.replaceOfflineComment(-1, message(8));
+      expect((await syncRepo.watchComments(88).first).single.id, 8);
+      expect(syncRepo.snapshotVersion('incident_comment:88'), greaterThan(version));
+    });
+
+    test('При появлении очереди строки с одинаковым временем не переставляются', () async {
+      final row = await outboxRepo.enqueue(
+        organizationId: 10, userId: 7, docId: 88,
+        operationType: OutboxOperationType.incidentChatMessage,
+        title: 'Чат', endpoint: '/incidents/88/comments/',
+        payload: {'incident_id': 88, 'text': 'Следующее сообщение'},
+      );
+      final comments = List.generate(34, (i) => IncidentComment(
+        id: i + 1, incidentId: 88, text: 'Строка $i',
+        createdAt: row.clientCreatedAt.subtract(const Duration(minutes: 1)).toIso8601String(),
+      ));
+      final merged = IncidentChat.mergeServerAndOutboxComments(
+        incidentId: 88, serverComments: comments, pendingOutbox: [row],
+      );
+      expect(merged.map((c) => c.id), [...comments.map((c) => c.id), -row.id]);
+    });
+
     test('реконнект WebSocket подтягивает пропущенные сообщения через GET ?after_id=maxId',
         () async {
       await syncRepo.upsertComments(88, [
@@ -507,6 +725,105 @@ void main() {
       expect(capturedKeys['PUT']!.isNotEmpty, isTrue);
       expect(capturedKeys['DELETE'], isNotNull);
       expect(capturedKeys['DELETE']!.isNotEmpty, isTrue);
+    });
+
+    testWidgets('Отправка чата онлайн не сдвигает экран, повтор и ошибка видны',
+        (tester) async {
+      final activity = StreamController<OutboxSyncActivity>.broadcast();
+      addTearDown(activity.close);
+      final heights = <double>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            outboxActorScopeProvider.overrideWithValue(
+              const OutboxActorScope(organizationId: 10, userId: 7),
+            ),
+            effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.online),
+            isOfflineProvider.overrideWithValue(false),
+            syncActivityProvider.overrideWith((_) => const Stream<SyncActivity>.empty()),
+            outboxSyncActivityProvider.overrideWith((_) => activity.stream),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topCenter,
+                child: ConnectivityBanner(
+                  includeTopPadding: true,
+                  onHeightChanged: heights.add,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ConnectivityBanner)),
+        listen: false,
+      );
+
+      Future<OfflineOutboxDb> enqueueChat() => outboxRepo.enqueue(
+            organizationId: 10,
+            userId: 7,
+            operationType: OutboxOperationType.incidentChatMessage,
+            title: 'Чат #12',
+            endpoint: '/incidents/12/comments/',
+            payload: {'incident_id': 12, 'text': 'В работе'},
+            docId: 12,
+          );
+
+      Future<void> expectQuiet({int pending = 0, int syncing = 0}) async {
+        await tester.pumpAndSettle();
+        final summary = container.read(outboxSummaryProvider).requireValue;
+        expect(summary.pending, pending);
+        expect(summary.syncing, syncing);
+        expect(heights, everyElement(0.0));
+        expect(find.textContaining('Связь восстановлена'), findsNothing);
+      }
+
+      await expectQuiet();
+      // События сервиса и снимки Drift приходят в разном порядке.
+      const start = OutboxSyncActivity(isSyncing: true);
+      const done = OutboxSyncActivity(lastSyncedCount: 1);
+      for (final serviceFirst in [true, false]) {
+        if (serviceFirst) {
+          activity.add(start);
+          await expectQuiet();
+        }
+        final message = await enqueueChat();
+        await expectQuiet(pending: 1);
+        await outboxRepo.markSyncing(message.id);
+        await expectQuiet(syncing: 1);
+        activity.add(serviceFirst ? done : start);
+        await expectQuiet(syncing: 1);
+        await outboxRepo.markSynced(message.id);
+        await expectQuiet();
+        if (!serviceFirst) {
+          activity.add(done);
+          await expectQuiet();
+        }
+      }
+
+      final retry = await enqueueChat();
+      await expectQuiet(pending: 1);
+      await outboxRepo.markPendingRetry(
+        retry.id,
+        retryCount: 0,
+        lastErrorRu: 'Сервер временно недоступен',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Ожидают отправки: 1'), findsOneWidget);
+      expect(heights.last, greaterThan(0));
+      await outboxRepo.markFailedNeedsReview(
+        retry.id,
+        retryCount: 1,
+        lastErrorRu: 'Сервер отклонил сообщение',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('banner_failed_chip')), findsOneWidget);
+      expect(find.text('Ошибка отправки: 1'), findsWidgets);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
     });
 
     testWidgets('ConnectivityBanner и SyncCenterSheet суммируют кассу + чат + pending_changes',

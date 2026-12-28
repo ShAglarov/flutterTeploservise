@@ -36,13 +36,16 @@ final chatFreshnessProvider =
 @riverpod
 class IncidentChat extends _$IncidentChat {
   static const _uuid = Uuid();
+  void Function()? _readLocal;
 
   @override
   Stream<List<IncidentComment>> build(int incidentId) {
     ref.watch(offlineIdentityProvider);
     final syncRepo = ref.watch(syncRepositoryProvider);
     final outboxRepo = ref.watch(offlineOutboxRepositoryProvider);
-    final scope = ref.watch(outboxActorScopeProvider);
+    final scope = ref.watch(outboxActorScopeProvider.select(
+      (actor) => (organizationId: actor.organizationId, userId: actor.userId),
+    ));
     final realtime = ref.watch(realtimeServiceProvider);
     ref.onDispose(syncRepo.trackActiveChat(incidentId));
 
@@ -60,55 +63,62 @@ class IncidentChat extends _$IncidentChat {
     });
 
     final controller = StreamController<List<IncidentComment>>();
-    var serverComments = <IncidentComment>[];
-    var pendingOutbox = <OfflineOutboxDb>[];
-    var hasServerSnapshot = false;
-
-    void emitMerged() {
-      if (controller.isClosed) return;
-      final merged = mergeServerAndOutboxComments(
-        incidentId: incidentId,
-        serverComments: serverComments,
-        pendingOutbox: pendingOutbox,
-      );
-      controller.add(merged);
+    // Читаем обе части истории после фиксации записи. Два независимых
+    // watch() могут убрать локальный пузырь до появления ответа сервера.
+    // Если во время чтения пришли изменения, дочитываем последнее состояние.
+    final session = ref;
+    var reading = false;
+    var dirty = false;
+    Future<void> readLocal() async {
+      dirty = true;
+      if (reading || !session.mounted) return;
+      reading = true;
+      try {
+        do {
+          dirty = false;
+          try {
+            // Очередь первой: при подтверждении между SELECT новая запись
+            // уже попадёт во второй запрос, а client_message_id уберёт дубль.
+            final pending = await outboxRepo.activeChatItems(
+              organizationId: scope.organizationId,
+              userId: scope.userId,
+              incidentId: incidentId,
+            ).get();
+            if (!session.mounted) return;
+            final comments = await syncRepo.commentsForIncident(incidentId).get();
+            if (!session.mounted) return;
+            controller.add(mergeServerAndOutboxComments(
+              incidentId: incidentId,
+              serverComments: comments,
+              pendingOutbox: pending,
+            ));
+          } catch (e, stack) {
+            if (session.mounted) controller.addError(e, stack);
+          }
+        } while (dirty && session.mounted);
+      } finally {
+        reading = false;
+      }
     }
 
-    final subServer = syncRepo.watchComments(incidentId).listen(
-      (list) {
-        serverComments = list;
-        hasServerSnapshot = true;
-        emitMerged();
-      },
-      onError: (Object e, StackTrace st) {
-        if (!controller.isClosed) controller.addError(e, st);
-      },
-    );
-
-    final subOutbox = outboxRepo
-        .watchActiveChatItemsForIncident(
-          organizationId: scope.organizationId,
-          userId: scope.userId,
-          incidentId: incidentId,
-        )
-        .listen(
-      (list) {
-        pendingOutbox = list;
-        if (hasServerSnapshot || list.isNotEmpty) {
-          emitMerged();
-        }
-      },
-      onError: (_) {
-        // Не ломаем чтение кэшированного чата из-за сбоя чтения outbox.
-      },
-    );
-
+    _readLocal = readLocal;
+    final changes = syncRepo.chatChanges.listen((_) => readLocal());
+    // У отправителя может не быть WS-эха. Сверяем запись после завершения
+    // отправки даже при пропуске уведомления локальной базы в фоне.
+    ref.listen(outboxSyncActivityProvider, (_, next) {
+      final activity = next.value;
+      if (activity != null && !activity.isSyncing && activity.lastSyncedCount > 0) {
+        unawaited(readLocal());
+      }
+    });
+    ref.onResume(readLocal);
     ref.onDispose(() {
+      _readLocal = null;
       reconnectSub.cancel();
-      subServer.cancel();
-      subOutbox.cancel();
+      changes.cancel();
       controller.close();
     });
+    unawaited(readLocal());
 
     _initialize(incidentId);
     return controller.stream;
@@ -166,7 +176,13 @@ class IncidentChat extends _$IncidentChat {
     merged.sort((a, b) {
       final da = DateTime.tryParse(a.createdAt) ?? DateTime.fromMillisecondsSinceEpoch(0);
       final db = DateTime.tryParse(b.createdAt) ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return da.compareTo(db);
+      final time = da.compareTo(db);
+      if (time != 0) return time;
+      // Drift хранит время с точностью до секунды. Не меняем порядок
+      // соседних сообщений при добавлении/удалении пузыря из очереди.
+      if (a.id > 0 && b.id > 0) return a.id.compareTo(b.id);
+      if (a.id > 0 || b.id > 0) return a.id > 0 ? -1 : 1;
+      return b.id.compareTo(a.id);
     });
     return merged;
   }
@@ -175,7 +191,7 @@ class IncidentChat extends _$IncidentChat {
     if (incidentId < 0) return;
     final session = ref;
     try {
-      await catchUp(fullIfEmpty: true);
+      await catchUp();
       if (session.mounted && !ref.read(isOfflineProvider)) {
         ref.read(realtimeServiceProvider).connect();
       }
@@ -186,41 +202,38 @@ class IncidentChat extends _$IncidentChat {
 
   /// Догоняющая догрузка пропущенных сообщений (`?after_id=maxId`).
   ///
-  /// Возвращает количество новых подгруженных сообщений.
-  Future<int> catchUp({bool fullIfEmpty = false}) async {
+  /// При ручном обновлении проверяем и пропуски до последнего известного ID.
+  Future<int> catchUp({bool forceFull = false}) async {
+    if (forceFull) _readLocal?.call();
     if (incidentId < 0 || ref.read(isOfflineProvider)) return 0;
     final session = ref;
     try {
       final commentService = ref.read(commentServiceProvider);
       final syncRepo = ref.read(syncRepositoryProvider);
 
-      final version = syncRepo.snapshotVersion('incident_comment');
-      // The incident list may contain just one last_comment. It is not a
-      // complete chat and must not be used as the initial catch-up cursor.
-      final synced = await syncRepo.getChatSyncedAt(incidentId);
-      final maxId = synced == null ? null : await syncRepo.getMaxCommentId(incidentId);
-      if (!session.mounted) return 0;
-      final List<IncidentComment> fetched;
-      if (maxId != null && maxId > 0) {
-        fetched = await commentService.getComments(incidentId, afterId: maxId);
-      } else if (fullIfEmpty || maxId == null) {
-        fetched = await commentService.getComments(incidentId);
-      } else {
-        fetched = const [];
+      final scope = 'incident_comment:$incidentId';
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final version = syncRepo.snapshotVersion(scope);
+        // Превью, WS и свой POST могут опередить пропущенный ответ коллеги.
+        // Курсор передвигает только успешная загрузка истории.
+        final after = forceFull ? null : await syncRepo.chatHistoryCursor(incidentId);
+        if (!session.mounted) return 0;
+        final fetched = await commentService.getComments(incidentId, afterId: after);
+        if (!session.mounted) return 0;
+        final saved = await syncRepo.applySnapshotIfCurrent(scope, version, () async {
+          if (after == null) {
+            await syncRepo.replaceChatHistory(incidentId, fetched);
+          } else {
+            await syncRepo.appendChatHistory(incidentId, after, fetched);
+          }
+        });
+        if (!session.mounted) return 0;
+        if (!saved) continue;
+        if (forceFull || fetched.isNotEmpty) _readLocal?.call();
+        ref.invalidate(chatFreshnessProvider(incidentId));
+        return fetched.length;
       }
-
-      if (!session.mounted) return 0;
-      final saved = await syncRepo.applySnapshotIfCurrent('incident_comment', version, () async {
-        if (maxId == null) {
-          await syncRepo.replaceChatHistory(incidentId, fetched);
-        } else {
-          await syncRepo.upsertComments(incidentId, fetched);
-          await syncRepo.saveChatSyncedAt(incidentId, DateTime.now());
-        }
-      });
-      if (!saved || !session.mounted) return 0;
-      ref.invalidate(chatFreshnessProvider(incidentId));
-      return fetched.length;
+      return 0;
     } catch (e) {
       dev.log('ChatProvider: catchUp skipped/failed: $e', name: 'Chat');
       return 0;
@@ -327,6 +340,7 @@ class IncidentChat extends _$IncidentChat {
           docId: incidentId,
         );
       });
+      if (session.mounted) _readLocal?.call();
       return WriteOutcome.queued;
     }
 
@@ -366,9 +380,8 @@ class IncidentChat extends _$IncidentChat {
         );
       }
 
-      await syncRepo.upsertComments(incidentId, [newComment]);
-      await syncRepo.saveChatSyncedAt(incidentId, DateTime.now());
-      if (session.mounted) ref.invalidate(chatFreshnessProvider(incidentId));
+      await syncRepo.saveConfirmedComment(newComment);
+      if (session.mounted) _readLocal?.call();
 
       // Успешно отправлено — локальная временная копия больше не нужна.
       if (permanentFilePath != null) {
@@ -423,9 +436,8 @@ class IncidentChat extends _$IncidentChat {
     final commentService = ref.read(commentServiceProvider);
     final syncRepo = ref.read(syncRepositoryProvider);
     final updated = await commentService.updateComment(incidentId, commentId, trimmed);
-    await syncRepo.upsertComments(incidentId, [updated]);
-    await syncRepo.saveChatSyncedAt(incidentId, DateTime.now());
-    if (session.mounted) ref.invalidate(chatFreshnessProvider(incidentId));
+    await syncRepo.saveConfirmedComment(updated);
+    if (session.mounted) _readLocal?.call();
     return updated;
   }
 

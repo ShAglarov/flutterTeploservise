@@ -1255,20 +1255,32 @@ class DataSyncService {
             ? await _syncRepo.cachedChats()
             : target.map(int.tryParse).whereType<int>().where((id) => id > 0).toSet();
         await pool.each(parents, (id) async {
+          final scope = 'incident_comment:$id';
           var unavailable =
               !permissions.hasPermission(PermissionKey.incidentCommentRead) ||
               !permissions.hasPermission(PermissionKey.incidentRead);
-          var comments = const <IncidentComment>[];
-          if (!unavailable) {
+          for (var attempt = 0; !unavailable; attempt++) {
+            final version = _syncRepo.snapshotVersion(scope);
+            final List<IncidentComment> comments;
             try {
               comments = await _ref.read(commentServiceProvider).getComments(id);
             } on DioException catch (e) {
               if (!_unavailable(e)) rethrow;
               unavailable = true;
+              break;
             }
+            ensureActive();
+            final applied = await _syncRepo.applySnapshotIfCurrent(
+              scope, version, () => _syncRepo.replaceChatHistory(id, comments),
+            );
+            if (applied) break;
+            // Если во время GET пришло подтверждение POST, перечитаем только этот чат.
+            if (attempt > 0) throw SnapshotSuperseded(scope);
           }
-          ensureActive();
-          await _syncRepo.replaceChatHistory(id, comments, unavailable: unavailable);
+          if (unavailable) {
+            ensureActive();
+            await _syncRepo.replaceChatHistory(id, const [], unavailable: true);
+          }
           rows.add('realtime:chat:$id');
         });
       }
@@ -1746,6 +1758,9 @@ class DataSyncService {
       if (id != null && id > 0) {
         final affectedIncidentId = await _syncRepo.deleteComment(id);
         final incId = affectedIncidentId ?? _parseInt(entityData?['incident_id']);
+        if (affectedIncidentId == null && incId != null) {
+          _syncRepo.invalidateSnapshot('incident_comment:$incId');
+        }
         if (incId != null && (_ref.read(unreadCountsProvider)[incId] ?? 0) > 0) {
           _ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
         }
@@ -1757,6 +1772,7 @@ class DataSyncService {
     if (entityData != null) {
       try {
         final comment = IncidentComment.fromJson(entityData);
+        _syncRepo.invalidateSnapshot('incident_comment:${comment.incidentId}');
         await _syncRepo.upsertComments(comment.incidentId, [comment]);
         _fireRefreshIfNotBatch();
 

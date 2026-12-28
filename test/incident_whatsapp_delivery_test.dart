@@ -12,6 +12,7 @@ import 'package:teploservice_flutter/services/realtime_transport.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 
+import 'incident_whatsapp_test_binding.dart';
 import 'offline/fake_adapter.dart';
 
 const _path = '/api/v1/incidents/42/whatsapp/deliveries';
@@ -30,6 +31,7 @@ IncidentComment _comment(
 );
 
 void main() {
+  installIncidentWhatsappTestBinding();
   late FakeAdapter api;
   late FakeReply reply;
   late Map<int, int> builds;

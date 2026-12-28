@@ -1,8 +1,14 @@
-import '../database/offline_identity.dart';
-import 'package:universal_io/universal_io.dart';
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:universal_io/universal_io.dart';
 import 'package:uuid/uuid.dart';
+
+import '../database/offline_identity.dart';
+import '../services/tenant_service.dart';
 import 'platform_info.dart';
 
 const chatAudioExtensions = ['ogg', 'opus', 'mp3', 'aac', 'm4a', 'wav', 'amr', 'flac'];
@@ -30,9 +36,10 @@ void checkChatAttachment(String name, int size) {
 /// КРИТИЧНО: никогда не полагаемся на системный `/tmp` или кэш камеры — ОС
 /// может очистить их в любой момент, пока телефон в офлайне.
 Future<Directory> pendingChatAttachmentsDirectory() async {
+  final account = OfflineIdentityNotifier.attachmentScope;
   final docs = await getApplicationDocumentsDirectory();
   final dir = Directory(
-    '${docs.path}${AppPlatform.pathSeparator}pending_chat_attachments${AppPlatform.pathSeparator}${OfflineIdentityNotifier.attachmentScope}',
+    '${docs.path}${AppPlatform.pathSeparator}pending_chat_attachments${AppPlatform.pathSeparator}$account',
   );
   if (!await dir.exists()) {
     await dir.create(recursive: true);
@@ -62,23 +69,40 @@ Future<String> copyChatAttachmentToPermanentStorage(
   return copied.path;
 }
 
-/// Сохранение и восстановление черновика сообщения чата инцидента.
-///
-/// Изолировано по `(organizationId, incidentId)`, чтобы набранный текст
-/// никогда не пропадал при переключении экранов или обрыве сети.
+/// Смена любого поля создаёт новый редактор, включая вложения и режим правки.
+typedef ChatDraftScope = ({
+  String owner,
+  int organizationId,
+  int incidentId,
+  int session,
+});
+
 class ChatDraftStorage {
   ChatDraftStorage._();
 
-  static String _key(int orgId, int incidentId) =>
-      'chat_draft_org${orgId}_inc$incidentId';
+  static ChatDraftScope watchScope(WidgetRef ref, int incidentId) => (
+    owner: ref.watch(offlineIdentityProvider.select((identity) => identity.folder)),
+    organizationId: ref.watch(currentOrganizationProvider) ?? 0,
+    incidentId: incidentId,
+    session: ref.watch(tenantSessionProvider),
+  );
+
+  // Старый ключ содержал только организацию и инцидент. Владелец такого
+  // черновика неизвестен, поэтому не открываем его первому вошедшему.
+  static String _key(int orgId, int incidentId, String? owner) {
+    final account = owner ?? OfflineIdentityNotifier.attachmentScope;
+    return 'chat_draft_${account}_org${orgId}_inc$incidentId';
+  }
 
   static Future<String> load({
     required int organizationId,
     required int incidentId,
+    String? owner,
   }) async {
     try {
+      final key = _key(organizationId, incidentId, owner);
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getString(_key(organizationId, incidentId)) ?? '';
+      return prefs.getString(key) ?? '';
     } catch (_) {
       return '';
     }
@@ -87,11 +111,12 @@ class ChatDraftStorage {
   static Future<void> save({
     required int organizationId,
     required int incidentId,
+    String? owner,
     required String text,
   }) async {
     try {
+      final key = _key(organizationId, incidentId, owner);
       final prefs = await SharedPreferences.getInstance();
-      final key = _key(organizationId, incidentId);
       if (text.trim().isEmpty) {
         await prefs.remove(key);
       } else {
@@ -103,10 +128,82 @@ class ChatDraftStorage {
   static Future<void> clear({
     required int organizationId,
     required int incidentId,
+    String? owner,
+    String? onlyIfText,
   }) async {
     try {
+      final key = _key(organizationId, incidentId, owner);
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_key(organizationId, incidentId));
+      if (onlyIfText != null && prefs.getString(key) != onlyIfText) return;
+      await prefs.remove(key);
     } catch (_) {}
+  }
+}
+
+/// Одно поле ввода принадлежит одному чату и сотруднику на весь срок жизни.
+/// Изменение выделения, правка отправленного сообщения и очистка перед POST
+/// не должны менять сохранённый черновик.
+class ChatDraftController extends TextEditingController {
+  ChatDraftController(this.scope) {
+    addListener(_changed);
+    unawaited(_restore());
+  }
+
+  final ChatDraftScope scope;
+  String _lastText = '';
+  bool _touched = false;
+  bool _editing = false;
+  bool _disposed = false;
+
+  Future<void> _restore() async {
+    final draft = await ChatDraftStorage.load(
+      owner: scope.owner,
+      organizationId: scope.organizationId,
+      incidentId: scope.incidentId,
+    );
+    if (_disposed || _touched || draft.isEmpty ||
+        scope.session != TenantService.sessionGeneration) {
+      return;
+    }
+    showText(draft);
+  }
+
+  void showText(String next, {bool editing = false}) {
+    _touched = true;
+    _editing = editing;
+    _lastText = next;
+    value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+  }
+
+  void _changed() {
+    if (text == _lastText) return;
+    _touched = true;
+    _lastText = text;
+    if (_editing || scope.session != TenantService.sessionGeneration) return;
+    unawaited(ChatDraftStorage.save(
+      owner: scope.owner,
+      organizationId: scope.organizationId,
+      incidentId: scope.incidentId,
+      text: text,
+    ));
+  }
+
+  Future<void> confirmSent(String draft) async {
+    if (_lastText.isNotEmpty) return;
+    await ChatDraftStorage.clear(
+      owner: scope.owner,
+      organizationId: scope.organizationId,
+      incidentId: scope.incidentId,
+      onlyIfText: draft,
+    );
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

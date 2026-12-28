@@ -507,16 +507,29 @@ class OutboxSyncService {
       );
     }
 
+    final sync = _syncRepository;
+    if (sync == null || resp.data is! Map) {
+      throw const FormatException('Нет подтверждения отправки сообщения');
+    }
+    final real = IncidentComment.fromJson(Map<String, dynamic>.from(resp.data as Map));
+    if (real.id <= 0 ||
+        real.incidentId != (item.docId ?? payload['incident_id']) ||
+        (real.clientMessageId != null && real.clientMessageId != clientMsgId)) {
+      throw const FormatException('Получено подтверждение другого сообщения');
+    }
+
     await cacheUploadedMedia(_repository.blobs, resp);
-    if (resp.data is Map) {
-      try {
-        final real = IncidentComment.fromJson(
-          Map<String, dynamic>.from(resp.data as Map),
-        );
-        await _syncRepository?.upsertComments(real.incidentId, [real]);
-      } catch (e) {
-        logDebug('⚠️ [OutboxSync] Failed to persist sent chat comment locally: $e');
-      }
+    // Убираем локальную копию из очереди только вместе с записью ответа.
+    // При сбое сохраняем и вложение, и исходный ключ идемпотентности.
+    try {
+      await _repository.transaction(() async {
+        await sync.saveConfirmedComment(real);
+        if (blobKey != null) await _repository.staging.discard(payload);
+        await _repository.markSynced(item.id);
+      });
+    } catch (_) {
+      // Текст ошибки SQLite может содержать сообщение и данные автора.
+      throw StateError('Не удалось сохранить подтверждение отправки на устройстве');
     }
 
     if (localPath != null && localPath.isNotEmpty) {
@@ -526,10 +539,6 @@ class OutboxSyncService {
       } catch (_) {}
     }
 
-    await _repository.transaction(() async {
-      if (blobKey != null) await _repository.staging.discard(payload);
-      await _repository.markSynced(item.id);
-    });
     logDebug(
       '✅ [OutboxSync] Synced chat #${item.id} key=${item.idempotencyKey}',
     );

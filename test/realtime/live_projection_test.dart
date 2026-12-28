@@ -700,6 +700,31 @@ void main() {
     },
   );
 
+  test('Запоздалый GET не отменяет отправку в открытом чате', () async {
+    final old = {
+      'id': 7, 'incident_id': 88, 'text': 'До отправки',
+      'created_at': '2026-12-28T12:01:00Z',
+    };
+    final sent = {...old, 'id': 8, 'text': 'Аууу'};
+    await repo.replaceChatHistory(88, [IncidentComment.fromJson(old)]);
+    var reads = 0;
+    container.read(dioProvider).interceptors.add(InterceptorsWrapper(
+      onRequest: (options, handler) async {
+        if (options.path != '/incidents/88/comments/') return handler.next(options);
+        if (++reads == 1) {
+          await repo.saveConfirmedComment(IncidentComment.fromJson(sent));
+        }
+        handler.resolve(Response(
+          requestOptions: options, statusCode: 200,
+          data: [old, if (reads > 1) sent],
+        ));
+      },
+    ));
+    await sync.applyCommittedScopes({'incident_comment'}, recovery: true);
+    expect(reads, 2);
+    expect((await repo.watchComments(88).first).map((row) => row.id), [7, 8]);
+  });
+
   test(
     'v3 снимок чата удаляет только серверные сообщения и защищён от старой страницы',
     () async {

@@ -819,7 +819,7 @@ class SyncWorker {
     if (tempId != null) {
       await _repository.replaceOfflineComment(tempId, real);
     } else {
-      await _repository.upsertComments(incidentId, [real]);
+      await _repository.saveConfirmedComment(real);
     }
   }
 

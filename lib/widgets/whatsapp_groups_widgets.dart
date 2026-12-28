@@ -8,10 +8,12 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/network_errors.dart';
 import '../utils/pulse_ai.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 import 'whatsapp_audio.dart';
+import 'whatsapp_chat_scroll.dart';
 import '../widgets/house_selection_dialog.dart';
 
 const Color _kGroupWaGreen = Color(0xFF25D366);
@@ -970,6 +972,9 @@ class _WhatsappGroupActivitySheetState
   bool _loading = true;
   String? _error;
   bool _sending = false;
+  final _scrollCtrl = WhatsappChatScrollController();
+  int _messageRevision = 0;
+  String? _sendError;
   final TextEditingController _msgCtrl = TextEditingController();
 
   @override
@@ -982,11 +987,12 @@ class _WhatsappGroupActivitySheetState
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _msgCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({int? confirmedMessageId}) async {
     final version = ++_version;
     setState(() {
       _loading = _activity == null;
@@ -997,6 +1003,11 @@ class _WhatsappGroupActivitySheetState
           .read(whatsappBroadcastServiceProvider)
           .getGroupActivity(widget.group.id);
       if (!mounted || version != _version) return;
+      // GET сразу после отправки может ещё не видеть подтверждённое сообщение.
+      if (confirmedMessageId != null &&
+          (act.messages.lastOrNull?.id ?? 0) < confirmedMessageId) {
+        return;
+      }
       setState(() {
         _activity = act;
         _loading = false;
@@ -1005,32 +1016,57 @@ class _WhatsappGroupActivitySheetState
       if (!mounted || version != _version) return;
       setState(() {
         _loading = false;
-        _error = 'Не удалось загрузить журнал группы: $e';
+        if (!isNetworkError(e)) _activity = null;
+        _error = 'Не удалось загрузить журнал группы: ${humanizeError(e)}';
       });
     }
   }
 
   Future<void> _send() async {
-    final txt = _msgCtrl.text.trim();
-    if (txt.isEmpty || _sending) return;
-    setState(() => _sending = true);
+    final draft = _msgCtrl.text;
+    final txt = draft.trim();
+    if (txt.isEmpty || _sending || !widget.canSend) return;
+    if (txt.runes.length > 4000) {
+      setState(() => _sendError = 'Сократите сообщение до 4000 символов.');
+      return;
+    }
+    final revision = _messageRevision;
+    setState(() {
+      _sendError = null;
+      _sending = true;
+    });
     try {
-      await ref
+      final sent = await ref
           .read(whatsappBroadcastServiceProvider)
           .sendGroupMessage(widget.group.id, txt);
       if (!mounted) return;
-      _msgCtrl.clear();
-      setState(() => _sending = false);
-      await _load();
+      if (revision == _messageRevision && _msgCtrl.text == draft) {
+        _msgCtrl.clear();
+      }
+      // Показываем реальный ответ шлюза сразу, даже если сеть пропадёт
+      // во время повторной загрузки. Событие realtime могло прийти раньше.
+      final current = _activity;
+      final confirmed = sent.groupChatId == widget.group.id && sent.id > 0;
+      setState(() {
+        _sending = false;
+        if (!confirmed) return;
+        final messages = current?.messages ?? const <WhatsappGroupMessageItem>[];
+        _activity = WhatsappGroupActivity(
+          group: current?.group ?? widget.group,
+          sessions: current?.sessions ?? const [],
+          messages: messages.any((m) => m.id == sent.id)
+              ? messages
+              : ([...messages, sent]..sort((a, b) => a.id.compareTo(b.id))),
+        );
+      });
+      _scrollCtrl.showLatestMessage();
+      await _load(confirmedMessageId: confirmed ? sent.id : null);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _sending = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Ошибка отправки в группу: $e'),
-          backgroundColor: AppTheme.red(context),
-        ),
-      );
+      setState(() {
+        _sending = false;
+        _sendError = 'Ошибка отправки в группу: ${humanizeError(e)}';
+      });
     }
   }
 
@@ -1203,7 +1239,7 @@ class _WhatsappGroupActivitySheetState
                 Expanded(
                   child: _loading
                       ? const Center(child: CircularProgressIndicator())
-                      : _error != null
+                      : _error != null && act == null
                           ? Center(
                               child: Padding(
                                 padding: const EdgeInsets.all(20),
@@ -1212,6 +1248,8 @@ class _WhatsappGroupActivitySheetState
                               ),
                             )
                           : ListView(
+                              controller: _scrollCtrl,
+                              physics: const WhatsappChatScrollPhysics(),
                               padding: const EdgeInsets.fromLTRB(
                                 14,
                                 12,
@@ -1219,6 +1257,8 @@ class _WhatsappGroupActivitySheetState
                                 16,
                               ),
                               children: [
+                              if (_error case final error?)
+                                Text(error, style: TextStyle(color: AppTheme.red(context))),
                               WhatsappGroupPulseStatus(
                                 group: act?.group.pulseHourlyStatus != null
                                     ? act!.group
@@ -1352,6 +1392,16 @@ class _WhatsappGroupActivitySheetState
               ),
               if (widget.canSend) ...[
                 const Divider(height: 1),
+                if (_sendError case final error?)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      error,
+                      maxLines: tightVertical ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: AppTheme.red(context)),
+                    ),
+                  ),
                 SafeArea(
                   top: false,
                   bottom: bottomInset == 0,
@@ -1367,6 +1417,12 @@ class _WhatsappGroupActivitySheetState
                         Expanded(
                           child: TextField(
                             controller: _msgCtrl,
+                            onChanged: (_) {
+                              _messageRevision++;
+                              if (_sendError != null) {
+                                setState(() => _sendError = null);
+                              }
+                            },
                             minLines: 1,
                             maxLines: tightVertical ? 2 : 3,
                             decoration: InputDecoration(
@@ -1384,24 +1440,26 @@ class _WhatsappGroupActivitySheetState
                           ),
                         ),
                         const SizedBox(width: 8),
-                        IconButton.filled(
-                          tooltip: 'Отправить в группу',
-                          onPressed: _sending ? null : _send,
-                          style: IconButton.styleFrom(
-                            backgroundColor: _kGroupWaDarkGreen,
-                            foregroundColor: Colors.white,
-                            minimumSize: const Size(44, 44),
+                        TextFieldTapRegion(
+                          child: IconButton.filled(
+                            tooltip: 'Отправить в группу',
+                            onPressed: _sending ? null : _send,
+                            style: IconButton.styleFrom(
+                              backgroundColor: _kGroupWaDarkGreen,
+                              foregroundColor: Colors.white,
+                              minimumSize: const Size(44, 44),
+                            ),
+                            icon: _sending
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.send_rounded, size: 18),
                           ),
-                          icon: _sending
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.send_rounded, size: 18),
                         ),
                       ],
                     ),
@@ -1465,7 +1523,7 @@ class _WhatsappGroupActivitySheetState
     final delivery = switch (m.deliveryStatus) {
       'queued' => 'В очереди на отправку',
       'sending' => 'Отправляется…',
-      'sent' when pulseReply => 'Отправлено в группу',
+      'sent' when pulseReply || m.senderType == 'operator' => 'Отправлено в группу',
       'superseded' => 'Отправка отменена',
       _ when pulseReply => 'Отправка не подтверждена',
       _ => null,

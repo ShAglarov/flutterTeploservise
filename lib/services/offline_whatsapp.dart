@@ -60,6 +60,8 @@ class OfflineWhatsapp {
           OfflineCollections.whatsappMessage,
           parentId: int.parse(id),
         );
+        // Снимок включает отменённые черновики бота, а API диалога их скрывает.
+        messages.removeWhere((m) => m['delivery_status'] == 'superseded');
         messages.sort((a, b) => _number(a['id']).compareTo(_number(b['id'])));
         return <String, dynamic>{...row, 'messages': messages};
       }

@@ -14,6 +14,7 @@ import '../services/realtime_transport.dart';
 import '../utils/network_errors.dart';
 import '../widgets/incident_ai_reply.dart';
 import '../widgets/whatsapp_audio.dart';
+import '../widgets/whatsapp_chat_scroll.dart';
 import 'resident_dossier_screen.dart';
 
 const Color _kDialogWaGreen = Color(0xFF25D366);
@@ -61,8 +62,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     // Пока приложение свёрнуто или вместо чата открыто досье, отложим её.
     final state = WidgetsBinding.instance.lifecycleState;
     if (!_pendingUpdate || !mounted || !_visible ||
-        (state != null && state != AppLifecycleState.resumed) || _opening || _loading ||
-        _sending || _busyAction || _silentRefreshing) {
+        (state != null && state != AppLifecycleState.resumed) || _opening ||
+        _writing || _silentRefreshing) {
       return;
     }
     _pendingUpdate = false;
@@ -71,13 +72,18 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
 
   final TextEditingController _replyCtrl = TextEditingController();
   int _replyRevision = 0;
-  final ScrollController _scrollCtrl = ScrollController();
+  final _scrollCtrl = WhatsappChatScrollController();
 
   WhatsappDialogItem? _dialog;
   bool _loading = true;
   bool _sending = false;
   bool _busyAction = false;
+  bool get _writing => _sending || _busyAction;
+  bool get _nearBottom =>
+      !_scrollCtrl.hasClients || _scrollCtrl.position.extentAfter < 120;
   bool _silentRefreshing = false;
+  String? _replyNotice;
+  bool _replyFailed = false;
   String? _error;
   Timer? _pollTimer;
 
@@ -128,7 +134,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     final msgSig = d.messages
         .map((m) => '${m.id}:${m.deliveryStatus}:${m.intent}:${m.text.hashCode}:${m.audio}:${m.errorMessage ?? ''}')
         .join(',');
-    return '${d.state}|${d.botPaused}|${d.needsOperator}|${d.ownerPhoneApplied}|${d.extractedOwnerPhone ?? ''}|$msgSig';
+    return '${d.updatedAt}|${d.state}|${d.botPaused}|${d.needsOperator}|${d.ownerPhoneApplied}|${d.extractedOwnerPhone ?? ''}|$msgSig';
   }
 
   WhatsappReplySource? _replySource(WhatsappDialogItem? dialog) {
@@ -152,29 +158,43 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     );
   }
 
+  void _showDialogData(WhatsappDialogItem dialog) {
+    _dialog = dialog;
+    _loading = false;
+    _error = null;
+  }
+
   Future<void> _refreshSilent() async {
     final revision = _dialogRevision;
     _silentRefreshing = true;
     try {
       final det = await widget.ref
           .read(whatsappBroadcastServiceProvider)
-          .getDialogDetail(widget.conversationId);
+          .getDialogDetail(
+            widget.conversationId,
+            previousDialog: _dialog,
+          );
       if (!mounted || revision != _dialogRevision) return;
       final prev = _dialog;
-      if (_dialogSignature(prev) != _dialogSignature(det) ||
+      if (_loading ||
+          _error != null ||
+          _dialogSignature(prev) != _dialogSignature(det) ||
           _replySource(prev) != _replySource(det)) {
-        final hasNewMessages = det.messages.length > (prev?.messages.length ?? 0);
-        final nearBottom = !_scrollCtrl.hasClients ||
-            (_scrollCtrl.position.maxScrollExtent - _scrollCtrl.position.pixels) <
-                120;
-        setState(() => _dialog = det);
+        final follow = _nearBottom &&
+            det.messages.lastOrNull?.id != prev?.messages.lastOrNull?.id;
+        setState(() => _showDialogData(det));
         widget.onChanged?.call();
-        if (hasNewMessages && nearBottom) {
-          _scrollToBottom();
-        }
+        if (follow) _scrollCtrl.showLatestMessage();
       }
-    } catch (_) {
-      // Тихое фоновое обновление — не перекрываем чат баннером ошибки
+    } catch (e) {
+      // Если отправка опередила первый GET и оба запроса завершились ошибкой,
+      // у новой загрузки истории не должно остаться вечного индикатора.
+      if (mounted && revision == _dialogRevision && _loading) {
+        setState(() {
+          _loading = false;
+          _error = humanizeError(e);
+        });
+      }
     } finally {
       _silentRefreshing = false;
       _flushUpdates();
@@ -182,6 +202,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
   }
 
   Future<void> _load() async {
+    if (_opening || _writing) return;
     final revision = ++_dialogRevision;
     _opening = true;
     setState(() {
@@ -191,17 +212,19 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     try {
       final det = await widget.ref
           .read(whatsappBroadcastServiceProvider)
-          .getDialogDetail(widget.conversationId);
+          .getDialogDetail(
+            widget.conversationId,
+            previousDialog: _dialog,
+          );
+      if (!mounted || revision != _dialogRevision) return;
+      final follow = _nearBottom;
+      setState(() => _showDialogData(det));
+      widget.onChanged?.call();
+      if (follow) _scrollCtrl.showLatestMessage();
+    } catch (e) {
       if (!mounted || revision != _dialogRevision) return;
       setState(() {
-        _dialog = det;
-        _loading = false;
-      });
-      widget.onChanged?.call();
-      _scrollToBottom();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
+        if (!isNetworkError(e)) _dialog = null;
         _error = humanizeError(e);
         _loading = false;
       });
@@ -211,66 +234,72 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     }
   }
 
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
-
   Future<void> _restoreReplyDraft() async {
     final owner = ref.read(whatsappDraftsProvider);
     if (owner == null) return;
+    final revision = _replyRevision;
     try {
       final draft = await owner.read(dialogId: widget.conversationId);
-      if (mounted && ref.read(whatsappDraftsProvider) == owner &&
-          draft != null && _replyCtrl.text.isEmpty) {
+      if (mounted &&
+          ref.read(whatsappDraftsProvider) == owner &&
+          !_sending &&
+          _replyRevision == revision &&
+          draft != null &&
+          _replyCtrl.text.isEmpty) {
         _replyCtrl.text = draft.message;
       }
     } catch (_) {
-      if (mounted) setState(() => _error = 'Не удалось открыть черновик ответа');
+      if (mounted && _replyRevision == revision) {
+        _showReplyNotice('Не удалось открыть черновик ответа');
+      }
     }
+  }
+
+  void _showReplyNotice(String notice, {bool failed = true}) {
+    setState(() {
+      _replyNotice = notice;
+      _replyFailed = failed;
+    });
   }
 
   Future<void> _saveReplyDraft() async {
     final owner = ref.read(whatsappDraftsProvider);
     if (owner == null || !widget.canCreate || _sending) return;
+    final revision = _replyRevision;
     try {
       await owner.save(_replyCtrl.text, dialogId: widget.conversationId);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Ответ сохранён на устройстве без отправки')),
-        );
+      if (mounted && revision == _replyRevision) {
+        _showReplyNotice('Ответ сохранён на устройстве без отправки', failed: false);
       }
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Проверьте текст ответа и свободное место на устройстве')),
-        );
+      if (mounted && revision == _replyRevision) {
+        _showReplyNotice('Проверьте текст ответа и свободное место на устройстве');
       }
     }
   }
 
   Future<void> _sendReply() async {
-    if (ref.read(isOfflineProvider)) return _saveReplyDraft();
-    final revision = _replyRevision;
     final draft = _replyCtrl.text;
     final text = draft.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty || _writing || !widget.canCreate) return;
+    if (ref.read(isOfflineProvider)) {
+      if (ref.read(whatsappDraftsProvider) == null) {
+        _showReplyNotice('Нет связи. Текст остался в поле ввода.');
+        return;
+      }
+      return _saveReplyDraft();
+    }
     if (text.runes.length > 4000) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Сократите ответ до 4000 символов.')),
-      );
+      _showReplyNotice('Сократите ответ до 4000 символов.');
       return;
     }
+    final revision = ++_replyRevision;
     ++_dialogRevision;
     if (_opening || _silentRefreshing) _pendingUpdate = true;
-    setState(() => _sending = true);
+    setState(() {
+      _replyNotice = null;
+      _sending = true;
+    });
     try {
       final updated = await widget.ref
           .read(whatsappBroadcastServiceProvider)
@@ -284,20 +313,18 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
         _replyCtrl.clear();
       }
       setState(() {
-        _dialog = updated;
+        _showDialogData(updated);
         _sending = false;
       });
       widget.onChanged?.call();
-      _scrollToBottom();
+      _scrollCtrl.showLatestMessage();
     } catch (e) {
       if (!mounted) return;
-      setState(() => _sending = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Не удалось отправить ответ: ${humanizeError(e)}'),
-          backgroundColor: AppTheme.red(context),
-        ),
-      );
+      setState(() {
+        _sending = false;
+        _replyNotice = 'Не удалось отправить ответ: ${humanizeError(e)}';
+        _replyFailed = true;
+      });
     } finally {
       _flushUpdates();
     }
@@ -305,7 +332,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
 
   Future<void> _toggleBotPaused() async {
     final d = _dialog;
-    if (d == null || _busyAction) return;
+    if (d == null || _writing) return;
     ++_dialogRevision;
     if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _busyAction = true);
@@ -314,12 +341,13 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
           .read(whatsappBroadcastServiceProvider)
           .updateDialogState(
             widget.conversationId,
+            previousDialog: d,
             botPaused: !d.botPaused,
             ifUnmodifiedSince: d.updatedAt,
           );
       if (!mounted) return;
       setState(() {
-        _dialog = updated;
+        _showDialogData(updated);
         _busyAction = false;
       });
       widget.onChanged?.call();
@@ -338,7 +366,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
   }
 
   Future<void> _closeDialog() async {
-    if (_busyAction) return;
+    if (_writing) return;
     ++_dialogRevision;
     if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _busyAction = true);
@@ -346,11 +374,14 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
       final updated = await widget.ref
           .read(whatsappBroadcastServiceProvider)
           .updateDialogState(
-            widget.conversationId, state: 'closed', ifUnmodifiedSince: _dialog?.updatedAt,
+            widget.conversationId,
+            previousDialog: _dialog,
+            state: 'closed',
+            ifUnmodifiedSince: _dialog?.updatedAt,
           );
       if (!mounted) return;
       setState(() {
-        _dialog = updated;
+        _showDialogData(updated);
         _busyAction = false;
       });
       widget.onChanged?.call();
@@ -370,7 +401,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
 
   Future<void> _applyOwnerPhone() async {
     final d = _dialog;
-    if (d == null || !d.hasPendingOwnerPhone || _busyAction) return;
+    if (d == null || !d.hasPendingOwnerPhone || _writing) return;
     ++_dialogRevision;
     if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _busyAction = true);
@@ -382,9 +413,9 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
       final convJson = res['conversation'];
       setState(() {
         if (convJson is Map) {
-          _dialog = WhatsappDialogItem.fromJson(
+          _showDialogData(WhatsappDialogItem.fromJson(
             Map<String, dynamic>.from(convJson),
-          );
+          ));
         }
         _busyAction = false;
       });
@@ -413,7 +444,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
 
   Future<void> _revertOwnerPhone() async {
     final d = _dialog;
-    if (d == null || !d.ownerPhoneApplied || _busyAction) return;
+    if (d == null || !d.ownerPhoneApplied || _writing) return;
     ++_dialogRevision;
     if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _busyAction = true);
@@ -425,9 +456,9 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
       final convJson = res['conversation'];
       setState(() {
         if (convJson is Map) {
-          _dialog = WhatsappDialogItem.fromJson(
+          _showDialogData(WhatsappDialogItem.fromJson(
             Map<String, dynamic>.from(convJson),
-          );
+          ));
         }
         _busyAction = false;
       });
@@ -591,7 +622,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                         vertical: 6,
                       ),
                       materialTapTargetSize: MaterialTapTargetSize.padded,
-                      onPressed: _busyAction ? null : _toggleBotPaused,
+                      onPressed: _writing ? null : _toggleBotPaused,
                     ),
                     if (d.state != 'closed')
                       ActionChip(
@@ -614,7 +645,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                           vertical: 6,
                         ),
                         materialTapTargetSize: MaterialTapTargetSize.padded,
-                        onPressed: _busyAction ? null : _closeDialog,
+                        onPressed: _writing ? null : _closeDialog,
                       ),
                     if (d.ownerPhoneApplied && d.accountId != null)
                       ActionChip(
@@ -639,7 +670,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                           vertical: 6,
                         ),
                         materialTapTargetSize: MaterialTapTargetSize.padded,
-                        onPressed: _busyAction ? null : _revertOwnerPhone,
+                        onPressed: _writing ? null : _revertOwnerPhone,
                       ),
                   ],
                 ),
@@ -819,7 +850,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                     final applyBtn = widget.canCreate && d.accountId != null
                         ? FilledButton(
                             key: const Key('wa_apply_owner_phone_btn'),
-                            onPressed: _busyAction ? null : _applyOwnerPhone,
+                            onPressed: _writing ? null : _applyOwnerPhone,
                             style: FilledButton.styleFrom(
                               backgroundColor: _kDialogWaDarkGreen,
                               foregroundColor: Colors.white,
@@ -978,7 +1009,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                           ),
                         ),
                         IconButton(
-                          onPressed: _load,
+                          onPressed: _writing ? null : _load,
                           tooltip: 'Обновить',
                           constraints: const BoxConstraints(
                             minWidth: 44,
@@ -1032,6 +1063,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                   Flexible(
                     child: CustomScrollView(
                       controller: _scrollCtrl,
+                      physics: const WhatsappChatScrollPhysics(),
                       slivers: [
                         if (scrollExtras && hasExtras)
                           SliverToBoxAdapter(
@@ -1079,8 +1111,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                                 ),
                               ),
                             ),
-                          )
-                        else
+                          ),
+                        if (d != null && d.messages.isNotEmpty)
                           SliverPadding(
                             padding: EdgeInsets.fromLTRB(
                               14,
@@ -1128,14 +1160,27 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                                   child: IncidentAiReplyButton.whatsapp(
                                     source: source,
                                     controller: _replyCtrl,
-                                    enabled: !_sending && !_busyAction,
+                                    enabled: !_writing,
                                   ),
                                 )
                               : IncidentAiReplyButton.whatsapp(
                                   source: source,
                                   controller: _replyCtrl,
-                                  enabled: !_sending && !_busyAction,
+                                  enabled: !_writing,
                                 ),
+                        ),
+                      ),
+                    if (_replyNotice case final notice?)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(
+                          notice,
+                          maxLines: tightVertical ? 1 : 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: _replyFailed ? AppTheme.red(context) : AppTheme.green(context),
+                          ),
                         ),
                       ),
                     SafeArea(
@@ -1147,71 +1192,80 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                           12,
                           tightVertical ? 6 : 10,
                         ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                key: const Key('wa_dialog_reply_input'),
-                                controller: _replyCtrl,
-                                minLines: 1,
-                                maxLines: tightVertical ? 2 : 4,
-                                textInputAction: TextInputAction.send,
-                                onChanged: (_) => _replyRevision++,
-                                onSubmitted: (_) => _sendReply(),
-                                decoration: InputDecoration(
-                                  hintText:
-                                      'Написать абоненту от имени оператора...',
-                                  hintMaxLines: tightVertical ? 1 : 2,
-                                  isDense: true,
-                                  filled: true,
-                                  fillColor: cs.surfaceContainerHighest
-                                      .withAlpha(isDark ? 95 : 130),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
+                        child: TextFieldTapRegion(
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  key: const Key('wa_dialog_reply_input'),
+                                  controller: _replyCtrl,
+                                  minLines: 1,
+                                  maxLines: tightVertical ? 2 : 4,
+                                  textInputAction: TextInputAction.send,
+                                  // Иначе iOS снимает фокус до вызова onSubmitted.
+                                  onEditingComplete: _replyCtrl.clearComposing,
+                                  onChanged: (_) {
+                                    _replyRevision++;
+                                    if (_replyNotice != null) {
+                                      setState(() => _replyNotice = null);
+                                    }
+                                  },
+                                  onSubmitted: (_) => _sendReply(),
+                                  decoration: InputDecoration(
+                                    hintText:
+                                        'Написать абоненту от имени оператора...',
+                                    hintMaxLines: tightVertical ? 1 : 2,
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: cs.surfaceContainerHighest
+                                        .withAlpha(isDark ? 95 : 130),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(18),
+                                      borderSide: BorderSide.none,
+                                    ),
                                   ),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(18),
-                                    borderSide: BorderSide.none,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              if (canDraft)
+                                IconButton(
+                                  key: const Key('wa_reply_draft_btn'),
+                                  tooltip: 'Сохранить черновик ответа',
+                                  constraints: const BoxConstraints(
+                                    minWidth: 44,
+                                    minHeight: 44,
                                   ),
+                                  onPressed: _sending ? null : _saveReplyDraft,
+                                  icon: const Icon(Icons.save_outlined),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            if (canDraft)
-                              IconButton(
-                                key: const Key('wa_reply_draft_btn'),
-                                tooltip: 'Сохранить черновик ответа',
-                                constraints: const BoxConstraints(
-                                  minWidth: 44,
-                                  minHeight: 44,
+                              if (!offline)
+                                FilledButton(
+                                  key: const Key('wa_dialog_reply_send_btn'),
+                                  onPressed: _writing ? null : _sendReply,
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: _kDialogWaDarkGreen,
+                                    foregroundColor: Colors.white,
+                                    shape: const CircleBorder(),
+                                    minimumSize: const Size(44, 44),
+                                    padding: const EdgeInsets.all(12),
+                                  ),
+                                  child: _sending
+                                      ? const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white,
+                                          ),
+                                        )
+                                      : const Icon(Icons.send_rounded, size: 18),
                                 ),
-                                onPressed: _sending ? null : _saveReplyDraft,
-                                icon: const Icon(Icons.save_outlined),
-                              ),
-                            if (!offline)
-                              FilledButton(
-                                key: const Key('wa_dialog_reply_send_btn'),
-                                onPressed: _sending ? null : _sendReply,
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: _kDialogWaDarkGreen,
-                                  foregroundColor: Colors.white,
-                                  shape: const CircleBorder(),
-                                  minimumSize: const Size(44, 44),
-                                  padding: const EdgeInsets.all(12),
-                                ),
-                                child: _sending
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: Colors.white,
-                                        ),
-                                      )
-                                    : const Icon(Icons.send_rounded, size: 18),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
