@@ -2,6 +2,7 @@
 
 #include <appmodel.h>
 #include <flutter/standard_method_codec.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <winrt/Windows.Data.Xml.Dom.h>
@@ -9,6 +10,7 @@
 #include <winrt/Windows.UI.Notifications.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <string>
 
 #include "../wns/bridge.h"
@@ -26,6 +28,44 @@ constexpr wchar_t kGroup[] = L"PulseDesktop";
 constexpr UINT kToastEvent = WM_APP + 0x310;
 constexpr UINT kTrayEvent = WM_APP + 0x311;
 constexpr size_t kMaxToasts = 128;
+
+std::string HResultCode(HRESULT code) {
+  char text[11]{};
+  std::snprintf(text, sizeof(text), "0x%08X", static_cast<unsigned int>(code));
+  return text;
+}
+
+bool CanShow(const ToastNotifier& notifier, bool packaged, std::string& reason) {
+  NotificationSetting setting;
+  try {
+    setting = notifier.Setting();
+  } catch (const winrt::hresult_error& error) {
+    // On Win32 the settings lookup may fail before Shell has indexed the
+    // shortcut. Show still enforces the user's settings and group policy.
+    if (packaged || static_cast<HRESULT>(error.code()) == E_ACCESSDENIED) throw;
+    return true;
+  }
+  switch (setting) {
+    case NotificationSetting::Enabled:
+      return true;
+    case NotificationSetting::DisabledForApplication:
+      reason = "disabled_app";
+      break;
+    case NotificationSetting::DisabledForUser:
+      reason = "disabled_user";
+      break;
+    case NotificationSetting::DisabledByGroupPolicy:
+      reason = "disabled_policy";
+      break;
+    case NotificationSetting::DisabledByManifest:
+      reason = "disabled_manifest";
+      break;
+    default:
+      reason = "unavailable";
+      break;
+  }
+  return false;
+}
 
 template <typename T>
 const T* Field(const EncodableMap& args, const char* name) {
@@ -99,11 +139,22 @@ DesktopNotifications::DesktopNotifications(HWND window,
                            : nullptr;
     bool success = false;
     if (call.method_name() == "show") {
+      std::string reason = "unavailable";
       try {
-        success = args && Show(*args);
+        success = args && Show(*args, reason);
+      } catch (const winrt::hresult_error& error) {
+        reason = HResultCode(static_cast<HRESULT>(error.code()));
       } catch (...) {
-        // Shell and WinRT may be unavailable. Never log message contents.
+        // Never forward message contents or OS error strings to the client.
       }
+      if (!success) {
+        result->Error("WINDOWS_NOTIFICATION", reason);
+        return;
+      }
+    } else if (call.method_name() == "playSound") {
+      // Only for the in-app banner. Background toasts use Windows audio.
+      success = PlaySoundW(L"Notification.Default", nullptr,
+                           SND_ALIAS | SND_ASYNC | SND_SYSTEM | SND_NODEFAULT) != FALSE;
     } else if (call.method_name() == "setTray") {
       const auto* enabled = args ? Field<bool>(*args, "enabled") : nullptr;
       success = enabled && SetTray(*enabled);
@@ -122,7 +173,7 @@ DesktopNotifications::~DesktopNotifications() {
   Clear();
 }
 
-bool DesktopNotifications::Show(const EncodableMap& args) {
+bool DesktopNotifications::Show(const EncodableMap& args, std::string& reason) {
   const auto* id = Field<std::string>(args, "id");
   const auto* title = Field<std::string>(args, "title");
   const auto* body = Field<std::string>(args, "body");
@@ -132,20 +183,29 @@ bool DesktopNotifications::Show(const EncodableMap& args) {
     return false;
   }
 
+  const bool packaged = IsPackaged();
   auto notifier =
-      IsPackaged() ? ToastNotificationManager::CreateToastNotifier()
-                   : ToastNotificationManager::CreateToastNotifier(kDesktopId);
-  if (notifier.Setting() != NotificationSetting::Enabled) return false;
+      packaged ? ToastNotificationManager::CreateToastNotifier()
+               : ToastNotificationManager::CreateToastNotifier(kDesktopId);
+  if (!CanShow(notifier, packaged, reason)) return false;
 
   XmlDocument xml;
-  xml.LoadXml(
-      L"<toast><visual><binding template=\"ToastGeneric\">"
-      L"<text/><text/></binding></visual></toast>");
-  xml.SelectSingleNode(L"//text[1]").InnerText(DisplayText(*title));
-  xml.SelectSingleNode(L"//text[2]").InnerText(DisplayText(*body));
+  const auto* silent = Field<bool>(args, "silent");
+  xml.LoadXml(L"<toast><visual><binding template=\"ToastGeneric\">"
+              L"<text/><text/></binding></visual><audio/></toast>");
+  const auto audio = xml.GetElementsByTagName(L"audio").Item(0)
+                         .as<winrt::Windows::Data::Xml::Dom::XmlElement>();
+  if (silent && *silent) {
+    audio.SetAttribute(L"silent", L"true");
+  } else {
+    audio.SetAttribute(L"src", L"ms-winsoundevent:Notification.Default");
+  }
+  const auto lines = xml.GetElementsByTagName(L"text");
+  lines.Item(0).InnerText(DisplayText(*title));
+  lines.Item(1).InnerText(DisplayText(*body));
 
   const WPARAM serial = ++next_serial_;
-  if (IsPackaged()) {
+  if (packaged) {
     xml.DocumentElement().SetAttribute(L"launch",
                                        L"pulse:" + std::to_wstring(serial));
   }

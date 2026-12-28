@@ -16,6 +16,13 @@ import 'wns_push_service.dart';
 
 export 'wns_push_service.dart' show WindowsDelivery;
 
+class WindowsBanner {
+  const WindowsBanner(this.title, this.body, this.open);
+  final String title;
+  final String body;
+  final VoidCallback? open;
+}
+
 final windowsNotificationServiceProvider = Provider<WindowsNotificationService>(
   (ref) {
     final service = WindowsNotificationService(
@@ -48,6 +55,12 @@ class WindowsNotificationService {
   final _delivery = ValueNotifier<WindowsDelivery?>(null);
   final _failed = ValueNotifier(false);
   final _trayEnabled = ValueNotifier(false);
+  final _banner = ValueNotifier<WindowsBanner?>(null);
+  ValueListenable<WindowsBanner?> get banner => _banner;
+  Timer? _bannerTimer;
+  bool Function()? _isForeground;
+  String? _failureReason;
+  String? get failureReason => _failureReason;
   ValueListenable<WindowsDelivery?> get delivery => _delivery;
   ValueListenable<bool> get failed => _failed;
   ValueListenable<bool> get trayEnabled => _trayEnabled;
@@ -71,18 +84,21 @@ class WindowsNotificationService {
     required Stream<Map<String, dynamic>> messages,
     required Future<PermissionSnapshot> Function() permissions,
     required void Function(Map<String, dynamic>) onOpen,
+    bool Function()? isForeground,
   }) {
     stop();
     final lifetime = Object();
     _lifetime = lifetime;
     bool valid() => identical(lifetime, _lifetime) && current();
     _current = valid;
+    _isForeground = isForeground;
     _trayKey = 'windows.tray.$profile';
     _channel.setMethodCallHandler((call) async {
       final id = call.arguments;
       if (!valid() || id is! String || !_targets.containsKey(id)) return;
       if (call.method == 'failed') {
         _targets.remove(id);
+        _failureReason = null;
         _failed.value = true;
       } else if (call.method == 'activated') {
         final data = _targets.remove(id);
@@ -105,11 +121,15 @@ class WindowsNotificationService {
           'data': Map<String, dynamic> data,
         }) {
           final recipients = data['recipient_ids'];
-          if (org != session.organization ||
+          if (org <= 0 ||
+              user <= 0 ||
+              org != session.organization ||
               user != session.user ||
+              data['organization_id'] is! int ||
               data['organization_id'] != org ||
               recipients is! List ||
               recipients.length != 1 ||
+              recipients.first is! int ||
               recipients.first != user) {
             return;
           }
@@ -141,23 +161,29 @@ class WindowsNotificationService {
           }
           if (_events.length > 512) _events.remove(_events.first);
           final subtitle = message['subtitle'];
-          await _show(
-            title,
-            subtitle is String && subtitle.isNotEmpty
-                ? '$subtitle\n$body'
-                : body,
-            {
-              'type': data['type'],
-              switch (target.destination) {
-                PushDestination.residentRequests => 'resident_id',
-                PushDestination.boilerJournal => 'boiler_house_id',
-                _ => 'incident_id',
-              }: target.id,
-              'organization_id': org,
-              'recipient_ids': [user],
-              'action_user_id': data['action_user_id'],
-            },
-          );
+          final content = subtitle is String && subtitle.isNotEmpty
+              ? '$subtitle\n$body'
+              : body;
+          final route = <String, dynamic>{
+            'type': data['type'],
+            switch (target.destination) {
+              PushDestination.residentRequests => 'resident_id',
+              PushDestination.boilerJournal => 'boiler_house_id',
+              _ => 'incident_id',
+            }: target.id,
+            'organization_id': org,
+            'recipient_ids': [user],
+            'action_user_id': data['action_user_id'],
+          };
+          // Отдельное окно Windows может не показать всплывающий баннер.
+          // В активном Pulse рисуем его сами, без второго системного тоста.
+          if (_isForeground?.call() == true) {
+            _presentBanner(title, content, () {
+              if (valid()) onOpen(route);
+            });
+          } else {
+            await _show(title, content, route);
+          }
         }
       } catch (error) {
         logDebug('Уведомление Windows пропущено (${error.runtimeType})');
@@ -207,25 +233,66 @@ class WindowsNotificationService {
     }
   }
 
-  Future<bool> showTest() => _show(
-    'Pulse',
-    'Проверка уведомлений. Этот пример видите только вы.',
-    null,
-  );
+  void _presentBanner(String title, String body, VoidCallback? open) {
+    dismissBanner();
+    unawaited(_native('playSound'));
+    _banner.value = WindowsBanner(title, body, open);
+    _bannerTimer = Timer(const Duration(seconds: 7), dismissBanner);
+  }
+
+  void dismissBanner() {
+    _bannerTimer?.cancel();
+    _bannerTimer = null;
+    _banner.value = null;
+  }
+
+  Future<bool> showTest() {
+    final inApp = _current?.call() == true && _isForeground?.call() == true;
+    if (inApp) {
+      _presentBanner(
+        'Проверка в Pulse',
+        'Так выглядит баннер в открытом окне.',
+        null,
+      );
+    }
+    return _show(
+      'Pulse',
+      'Проверка уведомлений Windows. Этот пример видите только вы.',
+      null,
+      silent: inApp,
+    );
+  }
 
   Future<bool> _show(
     String title,
     String body,
-    Map<String, dynamic>? target,
-  ) async {
+    Map<String, dynamic>? target, {
+    bool silent = false,
+  }) async {
     final valid = _current;
     if (valid == null || !valid()) return false;
     final id = const Uuid().v4().replaceAll('-', '').substring(0, 16);
     _targets[id] = target;
     if (_targets.length > 128) _targets.remove(_targets.keys.first);
-    final ok = await _native('show', {'id': id, 'title': title, 'body': body});
+    bool ok = false;
+    String? reason;
+    try {
+      ok =
+          await _channel.invokeMethod<bool>('show', {
+            'id': id,
+            'title': title,
+            'body': body,
+            if (silent) 'silent': true,
+          }) ==
+          true;
+    } on PlatformException catch (error) {
+      if (error.code == 'WINDOWS_NOTIFICATION') reason = error.message;
+    } catch (error) {
+      logDebug('Windows show (${error.runtimeType})');
+    }
     if (!valid() || !_targets.containsKey(id)) return false;
     if (!ok) _targets.remove(id);
+    _failureReason = reason;
     _failed.value = !ok;
     return ok;
   }
@@ -270,6 +337,9 @@ class WindowsNotificationService {
     if (_lifetime == null) return;
     _lifetime = null;
     _current = null;
+    _isForeground = null;
+    _failureReason = null;
+    dismissBanner();
     _cancelRequest();
     unawaited(_messages?.cancel());
     unawaited(_mode?.cancel());
@@ -287,5 +357,6 @@ class WindowsNotificationService {
     _delivery.dispose();
     _failed.dispose();
     _trayEnabled.dispose();
+    _banner.dispose();
   }
 }

@@ -1,0 +1,139 @@
+name: Pulse 5.1.149 Windows EXE
+
+on:
+  push:
+    branches: [ "windows/exe-notifications-5.1.149" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Ensure unzip is available (Windows)
+        shell: pwsh
+        run: |
+          $cmd = Get-Command unzip -ErrorAction SilentlyContinue
+          if (-not $cmd) {
+            choco install unzip -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+            $cmd = Get-Command unzip -ErrorAction SilentlyContinue
+          }
+          if ($cmd) {
+            Split-Path -Parent $cmd.Source | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } elseif (Test-Path "C:\ProgramData\chocolatey\bin\unzip.exe") {
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } else {
+            Write-Error "unzip.exe not found after installation"
+            exit 1
+          }
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.41.2'
+
+      - name: Check version
+        run: python tool/sync_version.py --tag v5.1.149 --check
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Check Windows notifications and navigation
+        run: >-
+          flutter test --no-pub --reporter expanded
+          test/windows_notification_service_test.dart test/windows_notification_settings_panel_test.dart
+          test/windows_notification_loopback_test.dart test/incident_push_navigation_test.dart
+
+      - name: Build Windows Release
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: flutter build windows --release
+
+      - name: Compile Windows Installer
+        shell: pwsh
+        run: |
+          if (Test-Path "installer.iss") {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            $iscc = if ($cmd) { $cmd.Source } else { $null }
+            if (-not $iscc) {
+              $iscc = @(
+                "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+                "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+              ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            }
+            if (-not $iscc) {
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+              $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+              $iscc = if ($cmd) { $cmd.Source } else { $null }
+              if (-not $iscc) {
+                $iscc = @(
+                  "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+                  "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+                ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+              }
+            }
+            if (-not $iscc) {
+              Write-Error "Inno Setup Compiler (ISCC.exe) not found"
+              exit 1
+            }
+            & $iscc installer.iss
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path "installer\*.exe")) {
+              Write-Error "Expected installer/*.exe was not generated"
+              exit 1
+            }
+          }
+
+      - name: Verify the EXE notification files
+        shell: pwsh
+        run: |
+          $bin = 'build\windows\x64\runner\Release'
+          foreach ($file in @('Pulse.exe', 'data\flutter_assets\assets\icon\app_icon.png', 'data\app.so')) {
+            if (!(Test-Path (Join-Path $bin $file))) { throw "Missing $file" }
+          }
+          if (!(Test-Path 'installer\Pulse_Installer.exe')) { throw 'Missing EXE installer' }
+          Get-FileHash 'installer\Pulse_Installer.exe' -Algorithm SHA256 | Format-List
+      - name: Save installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-windows-exe-5.1.149
+          path: installer/Pulse_Installer.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/windows/exe-notifications-5.1.149' && github.repository == 'aglarov05-art/flutterTeploservise'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pulse-windows-exe-5.1.149
+      - name: Publish this Windows-only version and keep the multi-platform release as Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -s Pulse_Installer.exe
+          sha256sum Pulse_Installer.exe
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v5.1.149" --jq '.[] | select(.ref == "refs/tags/v5.1.149") | .object.sha')
+          test -z "$ref"
+          gh release create v5.1.149 ./Pulse_Installer.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "Pulse v5.1.149 — Windows" \
+            --notes "Установщик для Windows x64. В активном окне Pulse показывает баннер со звуком, в фоне уведомления показывает Windows. Уведомления учитывают организацию и права сотрудника. Чтобы получать их после закрытия окна, включите сворачивание в трей."

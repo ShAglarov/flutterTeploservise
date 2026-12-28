@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,6 +15,7 @@ import 'package:teploservice_flutter/services/realtime_transport.dart'
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/windows_notification_service.dart';
 import 'package:teploservice_flutter/services/wns_push_service.dart';
+import 'package:teploservice_flutter/widgets/windows_notification_banner.dart';
 
 class _Storage extends SecureStorageService {
   @override
@@ -56,20 +59,24 @@ void main() {
   late List<Map<String, dynamic>> opens;
   late List<CancelToken> registrations;
   late bool active, show, register;
+  bool foreground = false;
   late Future<PermissionSnapshot> Function() permissions;
+  int sounds() => calls.where((c) => c.method == 'playSound').length;
   List<Map> shown() => calls
       .where((c) => c.method == 'show')
       .map((c) => c.arguments as Map)
       .toList();
-  void start([String profile = 'server_17_8']) => service.start(
-    session: (user: 8, organization: 17, generation: 1),
-    profile: profile,
-    current: () => active,
-    gate: gate,
-    messages: messages.stream,
-    permissions: permissions,
-    onOpen: opens.add,
-  );
+  void start([String profile = 'server_17_8', int org = 17, int user = 8]) =>
+      service.start(
+        session: (user: user, organization: org, generation: 1),
+        profile: profile,
+        current: () => active,
+        isForeground: () => foreground,
+        gate: gate,
+        messages: messages.stream,
+        permissions: permissions,
+        onOpen: opens.add,
+      );
 
   Future<void> callback(String method, String id) async {
     await messenger.handlePlatformMessage(
@@ -85,6 +92,7 @@ void main() {
     opens = [];
     registrations = [];
     active = show = register = true;
+    foreground = false;
     permissions = () async => _rights;
     messages = StreamController.broadcast();
     gate = BackgroundProcessGate(initialMode: BackgroundProcessMode.active);
@@ -99,6 +107,7 @@ void main() {
       return switch (call.method) {
         'clear' => null,
         'setTray' => true,
+        'playSound' => true,
         'show' => show,
         _ => throw MissingPluginException(),
       };
@@ -112,6 +121,136 @@ void main() {
     messenger.setMockMethodCallHandler(_wns, null);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets(
+    'В активном окне WhatsApp даёт один баннер, в фоне один системный тост',
+    (tester) async {
+      foreground = true;
+      start();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            windowsNotificationServiceProvider.overrideWithValue(service),
+          ],
+          child: const MaterialApp(
+            home: Stack(
+              children: [
+                Scaffold(body: Text('Чат инцидента')),
+                Positioned.fill(child: WindowsNotificationBanner()),
+              ],
+            ),
+          ),
+        ),
+      );
+      messages.add(_event({'action_user_id': 8}));
+      messages.add(_event({'organization_id': 2}));
+      await tester.pump();
+      expect(service.banner.value, isNull);
+      expect(sounds(), 0);
+      final incoming = _event({'action_user_id': 0});
+      messages.add(incoming);
+      messages.add(incoming);
+      await tester.pumpAndSettle();
+      expect(find.text('Диспетчер'), findsOneWidget);
+      expect(shown(), isEmpty);
+      expect(sounds(), 1);
+      await tester.tap(find.text('Диспетчер'));
+      await tester.pumpAndSettle();
+      expect(opens.single['incident_id'], 55);
+      expect(find.text('Диспетчер'), findsNothing);
+      messages.add(_event({'event_id': 'next'}));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Закрыть уведомление'));
+      await tester.pumpAndSettle();
+      expect(service.banner.value, isNull);
+      expect(opens, hasLength(1));
+      foreground = false;
+      messages.add(_event({'event_id': 'third'}));
+      await tester.pumpAndSettle();
+      expect(shown(), hasLength(1));
+      expect(shown().single.containsKey('silent'), isFalse);
+      expect(sounds(), 2);
+      expect(service.banner.value, isNull);
+      service.stop();
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Проверка двух баннеров воспроизводит один сигнал', (
+    tester,
+  ) async {
+    foreground = true;
+    start();
+    expect(await service.showTest(), isTrue);
+    expect(sounds(), 1);
+    expect(shown().single['silent'], isTrue);
+    service.stop();
+  });
+
+  testWidgets(
+    'Смена организации и сотрудника отменяет старые баннеры и звуки',
+    (tester) async {
+      foreground = true;
+      final pending = Completer<PermissionSnapshot>();
+      permissions = () => pending.future;
+      start();
+      messages.add(_event());
+      await tester.pump();
+      permissions = () async => _rights;
+      start('server_22_8', 22);
+      pending.complete(_rights);
+      messages.add(_event());
+      messages.add(_event({'organization_id': 22}));
+      messages.add(_event()..['organization_id'] = 22);
+      await tester.pump();
+      expect(sounds(), 0);
+      expect(service.banner.value, isNull);
+      final current = _event({'organization_id': 22})..['organization_id'] = 22;
+      messages.add(current);
+      await tester.pump();
+      final previous = service.banner.value!;
+      expect(sounds(), 1);
+      start('server_22_9', 22, 9);
+      previous.open!();
+      messages.add(current);
+      await tester.pump();
+      expect(opens, isEmpty);
+      expect(service.banner.value, isNull);
+      expect(sounds(), 1);
+      service.stop();
+    },
+  );
+
+  testWidgets(
+    'Баннер Pulse независим от отказа Windows и очищается при смене аккаунта',
+    (tester) async {
+      foreground = true;
+      start();
+      messenger.setMockMethodCallHandler(_desktop, (call) async {
+        if (call.method == 'show') {
+          throw PlatformException(
+            code: 'WINDOWS_NOTIFICATION',
+            message: 'disabled_app',
+          );
+        }
+        return true;
+      });
+      expect(await service.showTest(), isFalse);
+      expect(service.failureReason, 'disabled_app');
+      expect(service.banner.value?.title, 'Проверка в Pulse');
+      await tester.pump(const Duration(seconds: 8));
+      expect(service.banner.value, isNull);
+      messages.add(_event());
+      await tester.pump();
+      final previous = service.banner.value!;
+      start('other');
+      expect(service.banner.value, isNull);
+      expect(service.failureReason, isNull);
+      previous.open!();
+      expect(opens, isEmpty);
+      service.stop();
+    },
+  );
 
   testWidgets(
     'Заявка, предупреждение и эскалация адресованы сотрудникам с разными правами',
@@ -215,6 +354,11 @@ void main() {
           'recipient_ids': [8, 3],
         },
         {'organization_id': 45},
+        {'organization_id': null},
+        {'organization_id': 17.0},
+        {
+          'recipient_ids': [8.0],
+        },
         {'event_id': null},
         {'incident_id': -1},
         {'type': 'sync'},

@@ -8,6 +8,7 @@
 
 #include <map>
 #include <memory>
+#include <string>
 
 class DesktopNotifications final {
  public:
@@ -20,7 +21,7 @@ class DesktopNotifications final {
 
  private:
   struct Toast;
-  bool Show(const flutter::EncodableMap& args);
+  bool Show(const flutter::EncodableMap& args, std::string& reason);
   void Clear() noexcept;
   void OnToastEvent(WPARAM serial, bool activated);
   bool SetTray(bool enabled);

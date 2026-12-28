@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v5.1.149' # Standalone Windows EXE
 
 permissions:
   contents: read

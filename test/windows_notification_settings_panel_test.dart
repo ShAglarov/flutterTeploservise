@@ -16,6 +16,8 @@ class _Notifications extends Fake implements WindowsNotificationService {
       ValueNotifier<WindowsDelivery?>(null);
   @override
   final ValueNotifier<bool> failed = ValueNotifier(false);
+  @override
+  String? failureReason;
   int tests = 0;
   bool trayAvailable = true;
 
@@ -87,6 +89,30 @@ void main() {
     expect(find.textContaining('не удалось показать'), findsOneWidget);
     expect(find.textContaining('передано Windows'), findsNothing);
   });
+
+  testWidgets(
+    'Причина ошибки Windows не раскрывает произвольный текст исключений',
+    (tester) async {
+      await mount(tester);
+      service.failureReason = 'disabled_app';
+      service.failed.value = true;
+      await tester.pump();
+      expect(
+        find.textContaining('Разрешите уведомления для Pulse'),
+        findsOneWidget,
+      );
+      service.failureReason = '0x80070005';
+      service.failed.value = false;
+      service.failed.value = true;
+      await tester.pump();
+      expect(find.textContaining('0x80070005'), findsOneWidget);
+      service.failureReason = 'internal details';
+      service.failed.value = false;
+      service.failed.value = true;
+      await tester.pump();
+      expect(find.textContaining('internal details'), findsNothing);
+    },
+  );
 
   testWidgets('Только подтверждённый канал WNS показывает фоновую доставку', (
     tester,

@@ -5,6 +5,21 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/realtime_service.dart';
 import '../services/windows_notification_service.dart';
 
+String _windowsError(String? code) {
+  const prefix = 'Windows не удалось показать уведомление.';
+  final hint = switch (code) {
+    'disabled_app' => 'Разрешите уведомления для Pulse в параметрах Windows.',
+    'disabled_user' => 'Включите уведомления в параметрах Windows.',
+    'disabled_policy' => 'Уведомления отключены политикой организации.',
+    'disabled_manifest' =>
+      'Windows не распознала регистрацию приложения. Переустановите Pulse.',
+    _ when code != null && RegExp(r'^0x[0-9A-Fa-f]{8}$').hasMatch(code) =>
+      'Код ошибки $code. Запустите Pulse без прав администратора.',
+    _ => 'Проверьте параметры уведомлений.',
+  };
+  return '$prefix $hint';
+}
+
 class WindowsNotificationSettingsPanel extends ConsumerStatefulWidget {
   const WindowsNotificationSettingsPanel({super.key});
 
@@ -78,7 +93,7 @@ class _WindowsNotificationSettingsPanelState
                   WindowsDelivery.wns =>
                     'Канал Windows (WNS) зарегистрирован. Windows сможет показывать уведомления и после закрытия Pulse. При выходе из учётной записи доставка отключается.',
                   WindowsDelivery.live =>
-                    'Уведомления приходят, пока Pulse открыт или свёрнут. Для доставки после закрытия нужна версия MSIX с активным каналом WNS.',
+                    'В активном окне баннер показывает Pulse. Если окно свёрнуто или вы работаете в другой программе, уведомление показывает Windows. Для доставки после закрытия нужна версия MSIX с активным каналом WNS.',
                   WindowsDelivery.liveRetry =>
                     'Уведомления доступны, пока Pulse открыт или свёрнут. Повторим подключение к WNS автоматически.',
                   null => 'Для фоновой доставки нужен канал Windows (WNS).',
@@ -108,9 +123,9 @@ class _WindowsNotificationSettingsPanelState
           ),
           const Divider(height: 24),
           const Text(
-            'Кнопка проверки показывает баннер только на этом компьютере. '
-            'Если он не появился, проверьте режим «Не беспокоить» '
-            'и разрешите уведомления для Pulse в параметрах Windows.',
+            'Проверка покажет пример внутри Pulse и отправит отдельное уведомление Windows на этот компьютер. '
+            'Если видно только пример в Pulse, проверьте режим «Не беспокоить» '
+            'и разрешите баннеры для Pulse в параметрах Windows.',
           ),
           const SizedBox(height: 12),
           Wrap(
@@ -151,7 +166,7 @@ class _WindowsNotificationSettingsPanelState
                 children: [
                   if (failed || _testResult == false)
                     Text(
-                      'Windows не удалось показать уведомление. Проверьте параметры уведомлений.',
+                      _windowsError(service.failureReason),
                       style: TextStyle(color: theme.colorScheme.error),
                     )
                   else if (_testResult == true)

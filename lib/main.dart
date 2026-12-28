@@ -58,6 +58,7 @@ import 'services/tenant_service.dart';
 import 'utils/app_logger.dart';
 import 'utils/global_snack.dart' show scaffoldMessengerKey;
 import 'widgets/connectivity_banner.dart';
+import 'widgets/windows_notification_banner.dart';
 import 'widgets/auto_dismiss_scaffold_messenger.dart';
 
 export 'utils/global_snack.dart' show scaffoldMessengerKey;
@@ -435,6 +436,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _windowsNotifications?.dismissBanner();
+    }
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _pausedAt ??= DateTime.now();
     }
@@ -658,13 +662,22 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         final windows = ref.read(windowsNotificationServiceProvider);
         _windowsNotifications = windows;
         windows.start(
+          isForeground: () =>
+              WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
           session: (user: identity.user!, organization: identity.org, generation: epoch),
           profile: identity.folder,
           current: currentSession,
           gate: gate,
           messages: realtimeService.onDesktopNotification,
           permissions: () => _pushPermissions(currentSession),
-          onOpen: (data) => unawaited(_openPush(data, identity, currentSession)),
+          onOpen: (data) {
+            final generation = gate.generation;
+            bool stillSignedIn() => currentSession() &&
+                gate.generation == generation &&
+                (gate.mode == BackgroundProcessMode.active ||
+                    gate.mode == BackgroundProcessMode.offline);
+            unawaited(_openPush(data, identity, stillSignedIn));
+          },
         );
       }
       final dataSyncService = ref.read(dataSyncServiceProvider);
@@ -1041,6 +1054,8 @@ class _SafeAreaBannerOverlayState extends State<_SafeAreaBannerOverlay> {
             },
           ),
         ),
+        if (AppPlatform.isWindows)
+          const Positioned.fill(child: WindowsNotificationBanner()),
       ],
     );
   }
