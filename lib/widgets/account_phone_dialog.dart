@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/whatsapp_broadcast_models.dart';
 import '../services/whatsapp_broadcast_service.dart';
-import '../utils/app_theme.dart';
 import '../utils/ru_phone_formatter.dart';
 import 'ios_ui.dart';
 
@@ -71,6 +70,7 @@ class _AccountExtraPhoneEditorDialogState
   late final TextEditingController _phoneCtrl;
   late final TextEditingController _labelCtrl;
   late final TextEditingController _noteCtrl;
+  final ScrollController _scrollCtrl = ScrollController();
   late String _relationType;
   late bool _isPrimary;
   bool _saving = false;
@@ -91,6 +91,7 @@ class _AccountExtraPhoneEditorDialogState
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _phoneCtrl.dispose();
     _labelCtrl.dispose();
     _noteCtrl.dispose();
@@ -161,8 +162,14 @@ class _AccountExtraPhoneEditorDialogState
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    const waGreen = Color(0xFF25D366);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    const saveBtnGreen = Color(0xFF0F766E);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final isCompact = screenW < 460;
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
     final isEdit = widget.existing != null;
     final imported = widget.existing?.isGisImport == true;
     final matched = widget.existing?.isGisOwnerMatch == true;
@@ -171,177 +178,420 @@ class _AccountExtraPhoneEditorDialogState
     final losesMatch = matched && !confirmsNumber &&
         normalizeRuPhoneForApi(_phoneCtrl.text) != normalizeRuPhoneForApi(widget.existing!.phone);
 
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: Text(
-        isEdit ? 'Изменить контактный номер' : 'Дополнительный номер',
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-      ),
-      content: SizedBox(
-        width: 390,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (matched) ...[
-                Text(widget.existing!.relationLabel, style: Theme.of(context).textTheme.titleSmall),
-                if (!losesMatch && !confirmsNumber)
-                  if (widget.existing!.gisWhatsappStatus case final status?)
-                    Text(status, style: Theme.of(context).textTheme.labelMedium),
-                const SizedBox(height: 6),
-                const Text(
-                  '$gisOwnerMatchHint Смена роли или назначение основным подтверждает номер вручную.',
-                  style: TextStyle(fontSize: 13),
-                ),
-                const SizedBox(height: 12),
-              ] else if (imported) ...[
-                Text(
-                  'Это номер из ГИС ЖКХ. Проверьте, кому он принадлежит. '
-                  'При смене роли или назначении основным номер станет подтверждённым и сможет участвовать в рассылках.',
-                  style: TextStyle(color: cs.error, fontSize: 13, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 12),
-              ],
-              Text(
-                'Чей это номер:',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: cs.onSurface.withAlpha(165),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  if (imported)
-                    ChoiceChip(
-                      label: Text(
-                        matched && !losesMatch ? 'По адресу и ФИО' : 'Не подтверждён',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      selected: !confirmsNumber,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) => setState(() {
-                        _relationType = widget.existing!.relationType;
-                        _isPrimary = false;
-                      }),
-                    ),
-                  for (final (key, lbl) in kAccountPhoneRelationPresets)
-                    ChoiceChip(
-                      key: Key('extra_phone_rel_$key'),
-                      label: Text(lbl, style: const TextStyle(fontSize: 12)),
-                      selected: _relationType == key,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) => setState(() => _relationType = key),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('extra_phone_number_input'),
-                controller: _phoneCtrl,
-                autofocus: !isEdit,
-                onChanged: matched ? (_) => setState(() {}) : null,
-                keyboardType: TextInputType.phone,
-                inputFormatters: const [RuPhoneInputFormatter()],
-                decoration: InputDecoration(
-                  labelText: 'Номер телефона',
-                  hintText: '+7 (999) 123-45-67',
-                  prefixIcon: const Icon(Icons.phone_rounded, color: waGreen, size: 20),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              if (losesMatch)
-                Text(
-                  'После изменения номера контакт вернётся в очередь ручной проверки.',
-                  style: TextStyle(color: cs.error, fontSize: 13),
-                ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const Key('extra_phone_label_input'),
-                controller: _labelCtrl,
-                minLines: 1,
-                maxLines: imported ? 4 : 1,
-                keyboardType: TextInputType.text,
-                decoration: InputDecoration(
-                  labelText: 'Имя / подпись (необязательно)',
-                  hintText: 'Например: Мама Аминат или Брат Руслан',
-                  prefixIcon: const Icon(Icons.person_outline_rounded, size: 20),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _noteCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Комментарий (необязательно)',
-                  hintText: 'Например: звонить после 18:00',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 6),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: const Text(
-                  'Сделать основным номером Л/С',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                ),
-                value: _isPrimary,
-                onChanged: (v) => setState(() => _isPrimary = v),
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                  _error!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.red(context),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ],
+    final secondaryTextColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+    final hintTextColor =
+        isDark ? const Color(0xFFA8B4C4) : const Color(0xFF4B5565);
+    final dangerFg =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB71C1C);
+    final dangerBg =
+        isDark ? const Color(0xFF361D22) : const Color(0xFFFEF2F2);
+    final dangerBorder = isDark
+        ? const Color(0xFFFF8A80).withAlpha(130)
+        : const Color(0xFFF87171);
+    final phoneIconColor =
+        isDark ? const Color(0xFF34D399) : const Color(0xFF0B6B60);
+    final cancelFg =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final cancelBorder = cs.outline.withAlpha(isDark ? 145 : 130);
+    final sectionSurfaceBg =
+        isDark ? const Color(0xFF1E2534) : const Color(0xFFF8FAFC);
+    final sectionBorder = cs.outline.withAlpha(isDark ? 95 : 85);
+
+    final selectedChipBg =
+        isDark ? const Color(0xFF1E3A5F) : const Color(0xFFDBEAFE);
+    final selectedChipFg =
+        isDark ? const Color(0xFFE0F2FE) : const Color(0xFF0B3D91);
+    final selectedChipBorder = isDark
+        ? const Color(0xFF60A5FA).withAlpha(160)
+        : const Color(0xFF3B82F6).withAlpha(150);
+    final unselectedChipBg =
+        isDark ? const Color(0xFF1C2331) : cs.surface;
+    final unselectedChipFg =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final unselectedChipBorder =
+        cs.outline.withAlpha(isDark ? 120 : 105);
+
+    final titleStyle =
+        (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
+      fontSize: 17,
+      fontWeight: FontWeight.w700,
+      height: 1.24,
+      color: cs.onSurface,
+    );
+    final sectionLabelStyle =
+        (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      height: 1.25,
+      color: cs.onSurface,
+    );
+    final hintStyle =
+        (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+      fontSize: 14,
+      color: hintTextColor,
+    );
+    final chipTextStyle =
+        (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+    );
+    final helpTextStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 13,
+      height: 1.35,
+      color: secondaryTextColor,
+    );
+    final actionBtnTextStyle =
+        (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      height: 1.2,
+    );
+    const actionBtnPadding =
+        EdgeInsets.symmetric(horizontal: 14, vertical: 11);
+    final actionBtnShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+    );
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+    );
+
+    Widget buildRoleChip({
+      Key? key,
+      required String label,
+      required bool selected,
+      required ValueChanged<bool> onSelected,
+    }) {
+      return ChoiceChip(
+        key: key,
+        label: Text(
+          label,
+          style: chipTextStyle.copyWith(
+            color: selected ? selectedChipFg : unselectedChipFg,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.pop(context),
-          child: const Text('Отмена'),
+        selected: selected,
+        selectedColor: selectedChipBg,
+        backgroundColor: unselectedChipBg,
+        checkmarkColor: selectedChipFg,
+        visualDensity: const VisualDensity(horizontal: -2, vertical: -2),
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        side: BorderSide(
+          color: selected ? selectedChipBorder : unselectedChipBorder,
         ),
-        FilledButton(
-          key: const Key('extra_phone_save_btn'),
-          onPressed: _saving ? null : _save,
-          style: FilledButton.styleFrom(
-            backgroundColor: waGreen,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
+        onSelected: onSelected,
+      );
+    }
+
+    final cancelBtn = OutlinedButton(
+      onPressed: _saving ? null : () => Navigator.pop(context),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: cancelFg,
+        side: BorderSide(color: cancelBorder),
+        padding: actionBtnPadding,
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: actionBtnTextStyle,
+        shape: actionBtnShape,
+      ),
+      child: const Text('Отмена'),
+    );
+
+    final saveBtn = FilledButton(
+      key: const Key('extra_phone_save_btn'),
+      onPressed: _saving ? null : _save,
+      style: FilledButton.styleFrom(
+        backgroundColor: saveBtnGreen,
+        foregroundColor: Colors.white,
+        padding: actionBtnPadding,
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: actionBtnTextStyle,
+        shape: actionBtnShape,
+      ),
+      child: _saving
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : Text(
+              !confirmsNumber
+                  ? 'Сохранить'
+                  : matched
+                      ? 'Подтвердить вручную'
+                      : 'Подтвердить номер',
+            ),
+    );
+
+    return Dialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isCompact ? 14 : 24,
+        vertical: 16,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: isCompact ? 340 : 440),
+        child: Scrollbar(
+          controller: _scrollCtrl,
+          child: SingleChildScrollView(
+            controller: _scrollCtrl,
+            padding: EdgeInsets.all(isCompact ? 16 : 20),
+            child: LayoutBuilder(
+              builder: (_, constraints) {
+                final stackActions = constraints.maxWidth < 310 * textScale;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      isEdit ? 'Изменить контактный номер' : 'Дополнительный номер',
+                      style: titleStyle,
+                    ),
+                    const SizedBox(height: 12),
+                    if (matched) ...[
+                      Text(
+                        widget.existing!.relationLabel,
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      if (!losesMatch && !confirmsNumber)
+                        if (widget.existing!.gisWhatsappStatus case final status?)
+                          Text(
+                            status,
+                            style: (theme.textTheme.labelMedium ??
+                                    const TextStyle())
+                                .copyWith(color: secondaryTextColor),
+                          ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '$gisOwnerMatchHint Смена роли или назначение основным подтверждает номер вручную.',
+                        style: helpTextStyle,
+                      ),
+                      const SizedBox(height: 12),
+                    ] else if (imported) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: dangerBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: dangerBorder, width: 0.7),
+                        ),
+                        child: Text(
+                          'Это номер из ГИС ЖКХ. Проверьте, кому он принадлежит. '
+                          'При смене роли или назначении основным номер станет подтверждённым и сможет участвовать в рассылках.',
+                          style: (theme.textTheme.bodySmall ??
+                                  const TextStyle())
+                              .copyWith(
+                            color: dangerFg,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    Text('Чей это номер:', style: sectionLabelStyle),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (imported)
+                          buildRoleChip(
+                            label: matched && !losesMatch
+                                ? 'По адресу и ФИО'
+                                : 'Не подтверждён',
+                            selected: !confirmsNumber,
+                            onSelected: (_) => setState(() {
+                              _relationType = widget.existing!.relationType;
+                              _isPrimary = false;
+                            }),
+                          ),
+                        for (final (key, lbl) in kAccountPhoneRelationPresets)
+                          buildRoleChip(
+                            key: Key('extra_phone_rel_$key'),
+                            label: lbl,
+                            selected: _relationType == key,
+                            onSelected: (_) =>
+                                setState(() => _relationType = key),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text('Номер телефона', style: sectionLabelStyle),
+                    const SizedBox(height: 6),
+                    TextField(
+                      key: const Key('extra_phone_number_input'),
+                      controller: _phoneCtrl,
+                      autofocus: !isEdit,
+                      onChanged: matched ? (_) => setState(() {}) : null,
+                      keyboardType: TextInputType.phone,
+                      inputFormatters: const [RuPhoneInputFormatter()],
+                      decoration: InputDecoration(
+                        hintText: '+7 (999) 123-45-67',
+                        hintStyle: hintStyle,
+                        prefixIcon: Icon(
+                          Icons.phone_rounded,
+                          color: phoneIconColor,
+                          size: 20,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                        border: fieldBorder,
+                      ),
+                    ),
+                    if (losesMatch) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'После изменения номера контакт вернётся в очередь ручной проверки.',
+                        style: (theme.textTheme.bodySmall ?? const TextStyle())
+                            .copyWith(color: dangerFg, fontSize: 13),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Text(
+                      'Имя / подпись (необязательно)',
+                      style: sectionLabelStyle,
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      key: const Key('extra_phone_label_input'),
+                      controller: _labelCtrl,
+                      minLines: 1,
+                      maxLines: imported ? 4 : 1,
+                      keyboardType: TextInputType.text,
+                      decoration: InputDecoration(
+                        hintText: 'Например: Мама Аминат или Брат Руслан',
+                        hintStyle: hintStyle,
+                        hintMaxLines: 2,
+                        prefixIcon: Icon(
+                          Icons.person_outline_rounded,
+                          size: 20,
+                          color: secondaryTextColor,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                        border: fieldBorder,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Комментарий (необязательно)',
+                      style: sectionLabelStyle,
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _noteCtrl,
+                      decoration: InputDecoration(
+                        hintText: 'Например: звонить после 18:00',
+                        hintStyle: hintStyle,
+                        hintMaxLines: 2,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                        border: fieldBorder,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: sectionSurfaceBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: sectionBorder, width: 0.8),
+                      ),
+                      child: SwitchListTile.adaptive(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 2,
+                        ),
+                        dense: true,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        title: Text(
+                          'Сделать основным номером Л/С',
+                          style: (theme.textTheme.bodyMedium ??
+                                  const TextStyle())
+                              .copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.28,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        value: _isPrimary,
+                        onChanged: (v) => setState(() => _isPrimary = v),
+                      ),
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: dangerBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: dangerBorder, width: 0.7),
+                        ),
+                        child: Text(
+                          _error!,
+                          style: (theme.textTheme.bodySmall ??
+                                  const TextStyle())
+                              .copyWith(
+                            fontSize: 12.5,
+                            color: dangerFg,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    if (stackActions)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          cancelBtn,
+                          const SizedBox(height: 8),
+                          saveBtn,
+                        ],
+                      )
+                    else
+                      SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [cancelBtn, saveBtn],
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
-          child: _saving
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : Text(!confirmsNumber ? 'Сохранить'
-                  : matched ? 'Подтвердить вручную' : 'Подтвердить номер'),
         ),
-      ],
+      ),
     );
   }
 }
@@ -386,6 +636,7 @@ class _AccountPhoneDialog extends StatefulWidget {
 
 class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
   late final TextEditingController _ctrl;
+  final ScrollController _scrollCtrl = ScrollController();
   String? _currentPrimaryPhone;
   String? _accountVersion;
   bool _versionConflict = false;
@@ -407,6 +658,7 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     _ctrl.dispose();
     super.dispose();
   }
@@ -531,272 +783,519 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    const waGreen = Color(0xFF25D366);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    const waBrandGreen = Color(0xFF25D366);
+    const saveBtnGreen = Color(0xFF0F766E);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final isCompact = screenW < 460;
+    final textScale =
+        (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 2.0);
     final hasExisting = _currentPrimaryPhone != null &&
         _currentPrimaryPhone!.trim().isNotEmpty;
 
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      title: Row(
-        children: [
-          const IosSquircleIcon(
-            icon: Icons.phone_rounded,
-            color: waGreen,
-            size: 36,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  hasExisting ? 'Телефоны абонента' : 'Добавить телефон',
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                if (widget.accountLabel != null &&
-                    widget.accountLabel!.isNotEmpty)
-                  Text(
-                    widget.accountLabel!,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: cs.onSurface.withAlpha(155),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
+    final secondaryTextColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF3E4554);
+    final hintTextColor =
+        isDark ? const Color(0xFFA8B4C4) : const Color(0xFF4B5565);
+    final actionBlue =
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF005FCC);
+    final addBtnBg =
+        isDark ? const Color(0xFF162338) : const Color(0xFFEFF6FF);
+    final addBtnBorder = isDark
+        ? const Color(0xFF60A5FA).withAlpha(95)
+        : const Color(0xFF93C5FD);
+    final dangerFg =
+        isDark ? const Color(0xFFFF8A80) : const Color(0xFFB71C1C);
+    final dangerBg =
+        isDark ? const Color(0xFF361D22) : const Color(0xFFFEF2F2);
+    final dangerBorder = isDark
+        ? const Color(0xFFFF8A80).withAlpha(130)
+        : const Color(0xFFF87171);
+    final primaryBadgeColor =
+        isDark ? const Color(0xFF34D399) : const Color(0xFF0B6B60);
+    final cancelFg =
+        isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1F2937);
+    final cancelBorder = cs.outline.withAlpha(isDark ? 145 : 130);
+    final extraCardBg =
+        isDark ? const Color(0xFF1E2534) : const Color(0xFFF8FAFC);
+    final extraCardBorder = cs.outline.withAlpha(isDark ? 95 : 85);
+
+    final titleStyle =
+        (theme.textTheme.titleMedium ?? const TextStyle()).copyWith(
+      fontSize: 17,
+      fontWeight: FontWeight.w700,
+      height: 1.24,
+      color: cs.onSurface,
+    );
+    final accountLabelStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+      height: 1.32,
+      color: secondaryTextColor,
+    );
+    final helpStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12.5,
+      height: 1.38,
+      color: secondaryTextColor,
+    );
+    final fieldLabelStyle =
+        (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      height: 1.25,
+      color: cs.onSurface,
+    );
+    final sectionTitleStyle =
+        (theme.textTheme.titleSmall ?? const TextStyle()).copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w700,
+      height: 1.28,
+      color: cs.onSurface,
+    );
+    final extraPhoneNumberStyle =
+        (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w500,
+      color: secondaryTextColor,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final actionBtnTextStyle =
+        (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      height: 1.2,
+    );
+    const actionBtnPadding =
+        EdgeInsets.symmetric(horizontal: 14, vertical: 11);
+    final actionBtnShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+    );
+
+    final deleteBtn = hasExisting
+        ? OutlinedButton(
+            onPressed: _saving || _loadingExtras || _versionConflict
+                ? null
+                : () => _save(clear: true),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: dangerFg,
+              backgroundColor: dangerBg,
+              side: BorderSide(color: dangerBorder),
+              padding: actionBtnPadding,
+              minimumSize: const Size(0, 44),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: actionBtnTextStyle,
+              shape: actionBtnShape,
             ),
-          ),
-        ],
+            child: const Text('Удалить'),
+          )
+        : null;
+
+    final cancelBtn = OutlinedButton(
+      onPressed: _saving
+          ? null
+          : () => Navigator.pop(
+                context,
+                _extrasChanged
+                    ? AccountPhoneEditResult(
+                        phone: _currentPrimaryPhone,
+                        phoneDisplay:
+                            formatRuPhoneDisplay(_currentPrimaryPhone),
+                        extraPhonesChanged: true,
+                      )
+                    : null,
+              ),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: cancelFg,
+        side: BorderSide(color: cancelBorder),
+        padding: actionBtnPadding,
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: actionBtnTextStyle,
+        shape: actionBtnShape,
       ),
-      content: SizedBox(
-        width: 390,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Основной номер сохранится в Л/С; ниже можно привязать сколько угодно доп. номеров (мать, отец, брат, родственники).',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: cs.onSurface.withAlpha(175),
-                  height: 1.35,
-                ),
+      child: const Text('Отмена'),
+    );
+
+    final saveBtn = FilledButton(
+      key: const Key('account_phone_save_btn'),
+      onPressed: _saving || _loadingExtras || _versionConflict
+          ? null
+          : () => _save(),
+      style: FilledButton.styleFrom(
+        backgroundColor: saveBtnGreen,
+        foregroundColor: Colors.white,
+        padding: actionBtnPadding,
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: actionBtnTextStyle,
+        shape: actionBtnShape,
+      ),
+      child: _saving
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
               ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('account_phone_input'),
-                controller: _ctrl,
-                autofocus: true,
-                keyboardType: TextInputType.phone,
-                inputFormatters: const [RuPhoneInputFormatter()],
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _saving ? null : _save(),
-                decoration: InputDecoration(
-                  labelText: 'Основной телефон (WhatsApp)',
-                  hintText: '+7 (999) 123-45-67',
-                  prefixIcon: const Icon(Icons.chat_rounded, color: waGreen, size: 20),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Дополнительные номера (${_extraPhones.length})',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: cs.onSurface.withAlpha(170),
-                      ),
-                    ),
-                  ),
-                  TextButton.icon(
-                    key: const Key('account_add_extra_phone_btn'),
-                    onPressed: _saving ? null : () => _addOrEditExtra(),
-                    icon: const Icon(Icons.add_rounded, size: 16),
-                    label: const Text('Добавить', style: TextStyle(fontSize: 12)),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    ),
-                  ),
-                ],
-              ),
-              if (_extraPhones.any((ep) => ep.isGisCandidate))
-                Text(gisApplicantPhoneHint, style: Theme.of(context).textTheme.bodySmall),
-              if (_extraPhones.any((ep) => ep.isGisOwnerMatch))
-                Text(gisOwnerMatchHint, style: Theme.of(context).textTheme.bodySmall),
-              if (_loadingExtras)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 6),
-                  child: LinearProgressIndicator(minHeight: 2),
-                )
-              else if (_extraPhones.isEmpty)
-                Text(
-                  'Нет доп. номеров (можно добавить номер матери, отца, брата, родственника)',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: cs.onSurface.withAlpha(125),
-                  ),
-                )
-              else
-                ..._extraPhones.map(
-                  (ep) => Container(
-                    margin: const EdgeInsets.only(top: 6),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerHighest.withAlpha(110),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: cs.onSurface.withAlpha(24),
-                        width: 0.7,
-                      ),
-                    ),
-                    child: Row(
+            )
+          : const Text('Сохранить'),
+    );
+
+    final addExtraBtn = TextButton.icon(
+      key: const Key('account_add_extra_phone_btn'),
+      onPressed: _saving ? null : () => _addOrEditExtra(),
+      icon: const Icon(Icons.add_rounded, size: 16),
+      label: const Text('Добавить'),
+      style: TextButton.styleFrom(
+        foregroundColor: actionBlue,
+        backgroundColor: addBtnBg,
+        side: BorderSide(color: addBtnBorder, width: 0.8),
+        minimumSize: const Size(0, 36),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        textStyle: (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+
+    return Dialog(
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: isCompact ? 14 : 24,
+        vertical: 16,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: isCompact ? 340 : 440),
+        child: Scrollbar(
+          controller: _scrollCtrl,
+          child: SingleChildScrollView(
+            controller: _scrollCtrl,
+            padding: EdgeInsets.all(isCompact ? 16 : 20),
+            child: LayoutBuilder(
+              builder: (_, constraints) {
+                final stackActions = constraints.maxWidth < 330 * textScale;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
+                        const IosSquircleIcon(
+                          icon: Icons.phone_rounded,
+                          color: waBrandGreen,
+                          size: 36,
+                        ),
+                        const SizedBox(width: 10),
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      ep.displayTitle,
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                      overflow: ep.isGisImport ? TextOverflow.visible : TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  if (ep.isPrimary) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical: 1,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: waGreen.withAlpha(32),
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: const Text(
-                                        'Основной',
-                                        style: TextStyle(
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: waGreen,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              Text(
-                                ep.phoneDisplay ?? ep.phone,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: cs.onSurface.withAlpha(190),
-                                ),
-                              ),
-                              if (ep.gisWhatsappStatus case final status?)
-                                Text(status, style: Theme.of(context).textTheme.labelMedium),
-                              if (ep.isGisImport && ep.note?.isNotEmpty == true)
-                                Text(ep.note!, style: Theme.of(context).textTheme.bodySmall),
-                            ],
+                          child: Text(
+                            hasExisting
+                                ? 'Телефоны абонента'
+                                : 'Добавить телефон',
+                            style: titleStyle,
                           ),
-                        ),
-                        IconButton(
-                          tooltip: 'Изменить',
-                          icon: const Icon(Icons.edit_outlined, size: 17),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _saving ? null : () => _addOrEditExtra(ep),
-                        ),
-                        IconButton(
-                          tooltip: 'Удалить',
-                          icon: Icon(
-                            Icons.delete_outline_rounded,
-                            size: 17,
-                            color: AppTheme.red(context),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _saving ? null : () => _deleteExtra(ep),
                         ),
                       ],
                     ),
-                  ),
-                ),
-              if (_error != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.red(context),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ],
+                    if (widget.accountLabel != null &&
+                        widget.accountLabel!.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: extraCardBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: extraCardBorder,
+                            width: 0.7,
+                          ),
+                        ),
+                        child: Text(
+                          widget.accountLabel!.replaceAllMapped(
+                            RegExp(r'№\s+'),
+                            (_) => '№\u00A0',
+                          ),
+                          style: accountLabelStyle,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Text(
+                      'Основной номер сохранится в Л/С; ниже можно привязать сколько угодно доп. номеров (мать, отец, брат, родственники).',
+                      style: helpStyle,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Основной телефон (WhatsApp)',
+                      style: fieldLabelStyle,
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      key: const Key('account_phone_input'),
+                      controller: _ctrl,
+                      autofocus: true,
+                      keyboardType: TextInputType.phone,
+                      inputFormatters: const [RuPhoneInputFormatter()],
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _saving ? null : _save(),
+                      decoration: InputDecoration(
+                        hintText: '+7 (999) 123-45-67',
+                        hintStyle: (theme.textTheme.bodyMedium ??
+                                const TextStyle())
+                            .copyWith(color: hintTextColor),
+                        prefixIcon: Icon(
+                          Icons.chat_rounded,
+                          color: primaryBadgeColor,
+                          size: 20,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          Text(
+                            'Дополнительные номера (${_extraPhones.length})',
+                            style: sectionTitleStyle,
+                          ),
+                          addExtraBtn,
+                        ],
+                      ),
+                    ),
+                    if (_extraPhones.any((ep) => ep.isGisCandidate)) ...[
+                      const SizedBox(height: 6),
+                      Text(gisApplicantPhoneHint, style: helpStyle),
+                    ],
+                    if (_extraPhones.any((ep) => ep.isGisOwnerMatch)) ...[
+                      const SizedBox(height: 6),
+                      Text(gisOwnerMatchHint, style: helpStyle),
+                    ],
+                    if (_loadingExtras)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: LinearProgressIndicator(minHeight: 2),
+                      )
+                    else if (_extraPhones.isEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Нет доп. номеров (можно добавить номер матери, отца, брата, родственника)',
+                        style: helpStyle,
+                      ),
+                    ] else
+                      ..._extraPhones.map(
+                        (ep) => Container(
+                          margin: const EdgeInsets.only(top: 8),
+                          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                          decoration: BoxDecoration(
+                            color: extraCardBg,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: extraCardBorder,
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          ep.displayTitle,
+                                          style: (theme.textTheme.bodyMedium ??
+                                                  const TextStyle())
+                                              .copyWith(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: cs.onSurface,
+                                          ),
+                                        ),
+                                        if (ep.isPrimary)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: primaryBadgeColor
+                                                  .withAlpha(isDark ? 36 : 24),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: primaryBadgeColor
+                                                    .withAlpha(80),
+                                                width: 0.6,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              'Основной',
+                                              style: (theme.textTheme
+                                                          .labelSmall ??
+                                                      const TextStyle())
+                                                  .copyWith(
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: primaryBadgeColor,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      ep.phoneDisplay ?? ep.phone,
+                                      style: extraPhoneNumberStyle,
+                                    ),
+                                    if (ep.gisWhatsappStatus
+                                        case final status?) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        status,
+                                        style: (theme.textTheme.labelMedium ??
+                                                const TextStyle())
+                                            .copyWith(
+                                          color: secondaryTextColor,
+                                        ),
+                                      ),
+                                    ],
+                                    if (ep.isGisImport &&
+                                        ep.note?.isNotEmpty == true) ...[
+                                      const SizedBox(height: 2),
+                                      Text(ep.note!, style: helpStyle),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Изменить',
+                                icon: Icon(
+                                  Icons.edit_outlined,
+                                  size: 18,
+                                  color: secondaryTextColor,
+                                ),
+                                style: IconButton.styleFrom(
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                constraints: const BoxConstraints(
+                                  minWidth: 38,
+                                  minHeight: 38,
+                                ),
+                                onPressed:
+                                    _saving ? null : () => _addOrEditExtra(ep),
+                              ),
+                              IconButton(
+                                tooltip: 'Удалить',
+                                icon: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                  color: dangerFg,
+                                ),
+                                style: IconButton.styleFrom(
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                constraints: const BoxConstraints(
+                                  minWidth: 38,
+                                  minHeight: 38,
+                                ),
+                                onPressed:
+                                    _saving ? null : () => _deleteExtra(ep),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: dangerBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: dangerBorder, width: 0.7),
+                        ),
+                        child: Text(
+                          _error!,
+                          style: (theme.textTheme.bodySmall ??
+                                  const TextStyle())
+                              .copyWith(
+                            fontSize: 12.5,
+                            color: dangerFg,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    if (stackActions)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (deleteBtn != null) ...[
+                            deleteBtn,
+                            const SizedBox(height: 8),
+                          ],
+                          cancelBtn,
+                          const SizedBox(height: 8),
+                          saveBtn,
+                        ],
+                      )
+                    else
+                      SizedBox(
+                        width: double.infinity,
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ?deleteBtn,
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [cancelBtn, saveBtn],
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
           ),
         ),
       ),
-      actions: [
-        if (hasExisting)
-          TextButton(
-            onPressed: _saving || _loadingExtras || _versionConflict ? null : () => _save(clear: true),
-            style: TextButton.styleFrom(foregroundColor: AppTheme.red(context)),
-            child: const Text('Удалить'),
-          ),
-        TextButton(
-          onPressed: _saving
-              ? null
-              : () => Navigator.pop(
-                    context,
-                    _extrasChanged
-                        ? AccountPhoneEditResult(
-                            phone: _currentPrimaryPhone,
-                            phoneDisplay:
-                                formatRuPhoneDisplay(_currentPrimaryPhone),
-                            extraPhonesChanged: true,
-                          )
-                        : null,
-                  ),
-          child: const Text('Отмена'),
-        ),
-        FilledButton(
-          key: const Key('account_phone_save_btn'),
-          onPressed: _saving || _loadingExtras || _versionConflict ? null : () => _save(),
-          style: FilledButton.styleFrom(
-            backgroundColor: waGreen,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-          child: _saving
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Text('Сохранить'),
-        ),
-      ],
     );
   }
 }

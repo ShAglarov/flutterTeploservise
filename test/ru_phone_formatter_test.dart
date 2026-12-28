@@ -53,6 +53,49 @@ void main() {
     expect(_apply(fmt, '', '+7 988 888-88-88').text, '+7 (988) 888-88-88');
   });
 
+  test('RuPhoneInputFormatter: ввод/вставка 8988 и +7988 поверх +7, сохранение городских 872', () {
+    // Посимвольный ввод 8988 поверх уже стоящего "+7"
+    var val = const TextEditingValue(
+      text: '+7',
+      selection: TextSelection.collapsed(offset: 2),
+    );
+    for (final ch in '89882088888'.split('')) {
+      val = _apply(fmt, val.text, '${val.text}$ch');
+    }
+    expect(val.text, '+7 (988) 208-88-88');
+
+    // Посимвольный ввод "+7988..." начиная с "+"
+    var plusVal = const TextEditingValue();
+    for (final ch in '+79882088888'.split('')) {
+      plusVal = _apply(fmt, plusVal.text, '${plusVal.text}$ch');
+    }
+    expect(plusVal.text, '+7 (988) 208-88-88');
+
+    // Частичная вставка 8988 и 7988 поверх "+7"
+    expect(_apply(fmt, '+7', '+78988').text, '+7 (988');
+    expect(_apply(fmt, '+7', '+77988').text, '+7 (988');
+
+    // Городской код 872 (Дагестан) и 800 не ломаются
+    var landline = const TextEditingValue();
+    for (final ch in '88722123456'.split('')) {
+      landline = _apply(fmt, landline.text, '${landline.text}$ch');
+    }
+    expect(landline.text, '+7 (872) 212-34-56');
+
+    // Удаление ведущей 9 из +7 (989) ... не съедает следующую 8
+    final edited = fmt.formatEditUpdate(
+      const TextEditingValue(
+        text: '+7 (989) 208-88-88',
+        selection: TextSelection.collapsed(offset: 5),
+      ),
+      const TextEditingValue(
+        text: '+7 (89) 208-88-88',
+        selection: TextSelection.collapsed(offset: 4),
+      ),
+    );
+    expect(edited.text, '+7 (892) 088-88-8');
+  });
+
   test('RuPhoneInputFormatter: Backspace свободно удаляет до пустой строки', () {
     var text = '+7 (988) 208-88-88';
     for (var i = 0; i < 20 && text.isNotEmpty; i++) {

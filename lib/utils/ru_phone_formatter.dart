@@ -121,8 +121,16 @@ class RuPhoneInputFormatter extends TextInputFormatter {
     }
 
     // Разбираем национальные цифры (до 10 цифр после кода страны +7)
-    var national = _toNational(rawNewDigits);
     final oldNational = _toNational(rawOldDigits);
+    final stripDoublePrefix = _shouldStripDoublePrefix(
+      rawNewDigits,
+      isDeleting: isDeleting,
+      oldNationalLength: oldNational.length,
+    );
+    var national = _toNational(
+      rawNewDigits,
+      stripDoublePrefix: stripDoublePrefix,
+    );
 
     // Вычисляем, сколько национальных цифр было до курсора в новом вводе
     final cursorOffset = newValue.selection.end.clamp(0, newText.length);
@@ -131,6 +139,7 @@ class RuPhoneInputFormatter extends TextInputFormatter {
     var targetNationalIndex = _nationalCountBeforeCursor(
       rawNewDigits,
       digitsBeforeCursor,
+      stripDoublePrefix: stripDoublePrefix,
     );
 
     // Если пользователь удалил только разделитель (`-`, `)`, пробел) через Backspace —
@@ -171,12 +180,34 @@ class RuPhoneInputFormatter extends TextInputFormatter {
     );
   }
 
-  static String _toNational(String digits) {
-    if (digits.isEmpty) return '';
-    // Вставка 8988... или 7988... после уже имеющегося +7 (12 цифр: 7 + 8/7 + 10)
+  static bool _shouldStripDoublePrefix(
+    String digits, {
+    required bool isDeleting,
+    required int oldNationalLength,
+  }) {
     if (digits.length >= 12 &&
         digits.startsWith('7') &&
         (digits[1] == '7' || digits[1] == '8')) {
+      return true;
+    }
+    // Ввод или вставка `89...` / `79...` поверх уже стоящего `+7`:
+    // в российском плане нумерации кодов `+7 (89x)` / `+7 (79x)` нет,
+    // при этом городские `+7 (872)` и `800` не затрагиваются.
+    return !isDeleting &&
+        oldNationalLength <= 1 &&
+        (digits.startsWith('789') || digits.startsWith('779'));
+  }
+
+  static String _toNational(
+    String digits, {
+    bool stripDoublePrefix = false,
+  }) {
+    if (digits.isEmpty) return '';
+    // Вставка/ввод `89...` или `79...` после уже имеющегося `+7`
+    if (stripDoublePrefix ||
+        (digits.length >= 12 &&
+            digits.startsWith('7') &&
+            (digits[1] == '7' || digits[1] == '8'))) {
       final rest = digits.substring(2);
       return rest.length > 10 ? rest.substring(0, 10) : rest;
     }
@@ -190,12 +221,14 @@ class RuPhoneInputFormatter extends TextInputFormatter {
 
   static int _nationalCountBeforeCursor(
     String allDigits,
-    String digitsBeforeCursor,
-  ) {
+    String digitsBeforeCursor, {
+    bool stripDoublePrefix = false,
+  }) {
     if (digitsBeforeCursor.isEmpty) return 0;
-    if (allDigits.length >= 12 &&
-        allDigits.startsWith('7') &&
-        (allDigits[1] == '7' || allDigits[1] == '8')) {
+    if (stripDoublePrefix ||
+        (allDigits.length >= 12 &&
+            allDigits.startsWith('7') &&
+            (allDigits[1] == '7' || allDigits[1] == '8'))) {
       return (digitsBeforeCursor.length - 2).clamp(0, 10);
     }
     if (allDigits.startsWith('7') || allDigits.startsWith('8')) {
