@@ -117,7 +117,7 @@ class _OperationState extends State<_Operation> {
       : p['decision']?['method'] ?? 'direct';
   String _reference = '';
   String _conditions = '';
-  int? _buyer, _account;
+  int? _buyer, _account, _controlId;
   _Json? _entry;
 
   Future<void> _load() async {
@@ -252,6 +252,12 @@ class _OperationState extends State<_Operation> {
         throw const _Validation('Укажите конкретную причину.');
       }
       data['reason'] = _reason.trim();
+    }
+    if (action == 'control') {
+      if (_controlId == null) {
+        throw const _Validation('Выберите ответственного за контроль.');
+      }
+      data['control_id'] = _controlId;
     }
     if (action == 'submit') {
       if (_rows(p['similar']).isNotEmpty && _reason.trim().isEmpty) {
@@ -730,6 +736,12 @@ class _OperationState extends State<_Operation> {
                   ? 'Похожая заявка уже существует'
                   : 'Основание',
               [
+                if (action == 'control')
+                  ControlRecipient(
+                    api: api,
+                    purchaseId: p['id'],
+                    onChanged: (id) => _controlId = id,
+                  ),
                 _Field(
                   action == 'submit'
                       ? 'Зачем нужна ещё одна закупка'

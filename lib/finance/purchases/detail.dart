@@ -228,9 +228,13 @@ class _DetailState extends State<_Detail> {
             icon: const Icon(Icons.mark_email_read_outlined),
             label: const Text('Отметить уведомление прочитанным'),
           ),
-        if (p['exception'] == true)
+        if (p['exception'] == true || p['control_id'] != null)
           _Hint(
-            'Отдельный контроль${p['control_id'] == null ? '' : ' · сотрудник № ${p['control_id']}'}',
+            [
+              'Отдельный контроль',
+              if ((p['control_name'] ?? '') != '') p['control_name'],
+              if (p['control_id'] != null) '№ ${p['control_id']}',
+            ].join(' · '),
           ),
         if (p['correction'] != null)
           _Hint('Запрос исправления · ${p['correction']}', warning: true),
@@ -449,6 +453,8 @@ class _DetailState extends State<_Detail> {
               '${event['action']} · ${event['actor_name']} · ${_day(event['created_at'])}',
             ),
             if ((event['reason'] ?? '') != '') Text(event['reason']),
+            if ((event['control_name'] ?? '') != '')
+              Text('Ответственный за контроль · ${event['control_name']}'),
             if (event['decision'] case final _Json snapshot)
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,

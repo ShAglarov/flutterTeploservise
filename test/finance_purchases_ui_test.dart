@@ -78,6 +78,7 @@ class _Api extends FinanceApi {
   }
 
   late _Json order;
+  final List<_Json> others = [];
   bool loseAnswer = false;
   bool managerOnly = false;
   bool legacy = false;
@@ -137,9 +138,17 @@ class _Api extends FinanceApi {
           },
         ];
       case '/purchases':
-        return [order];
+        return [order, ...others];
       case '/purchases/52':
         return order;
+      case '/purchases/52/controllers':
+        return [
+          <String, dynamic>{
+            'id': 87,
+            'name': 'Елена Сергеева',
+            'position': 'Бухгалтер',
+          },
+        ];
       case '/purchases/incident/418':
         return <String, dynamic>{
           'id': 418,
@@ -176,6 +185,25 @@ class _Api extends FinanceApi {
         requestOptions: request,
         response: Response(requestOptions: request, statusCode: 409),
       );
+    }
+    if (path == '/purchases/52/control') {
+      order = {
+        ...order,
+        'version': 6,
+        'control_id': body['control_id'],
+        'control_name': 'Елена Сергеева',
+        'exception': true,
+        'actions': <String>[],
+        'history': [
+          <String, dynamic>{
+            'action': 'Передано на отдельный контроль',
+            'actor_name': 'Мастер',
+            'reason': body['reason'],
+            'control_name': 'Елена Сергеева',
+            'created_at': _day,
+          },
+        ],
+      };
     }
     if (path == '/purchases/52/buy') {
       order = {
@@ -273,6 +301,67 @@ Future<void> _approve(WidgetTester tester, _Api api, {String? method}) async {
 }
 
 void main() {
+  testWidgets('На моём контроле только назначенные мне поручения', (
+    tester,
+  ) async {
+    final api = _Api();
+    api.order.addAll({
+      'control_id': 7,
+      'control_name': 'Ольга',
+      'on_my_control': true,
+    });
+    api.others.add({
+      ...api.order,
+      'id': 53,
+      'title': 'Кабель',
+      'control_id': 9,
+      'control_name': 'Пётр',
+      'on_my_control': false,
+    });
+    await _build(tester, api, screen: const PurchasesScreen());
+    expect(find.text('На контроле · Пётр · № 9'), findsOneWidget);
+    await _tap(tester, find.text('На моём контроле'));
+    expect(find.text('На контроле · Ольга · № 7'), findsOneWidget);
+    expect(find.text('На контроле · Пётр · № 9'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Передача закупки требует явного выбора ответственного и причины',
+    (tester) async {
+      final api = _Api();
+      api.order['actions'] = ['control'];
+      await _build(tester, api);
+      const label = 'Передать на отдельный контроль';
+      await _tap(tester, find.text(label));
+      final submit = find.widgetWithText(FilledButton, label);
+      expect(api.reads.last, '/purchases/52/controllers');
+      await _tap(tester, submit);
+      expect(find.text('Укажите конкретную причину.'), findsOneWidget);
+      await _edit(tester, _field('Причина и пояснения'), 'Ожидаем акт');
+      await _tap(tester, submit);
+      expect(find.text('Выберите ответственного за контроль.'), findsOneWidget);
+      expect(api.writes, isEmpty);
+      await _tap(tester, find.text('Ответственный за контроль'));
+      await _tap(tester, find.text('Елена Сергеева · Бухгалтер · № 87').last);
+      await _tap(tester, submit);
+      expect(api.writes.single.$1, '/purchases/52/control');
+      expect(api.writes.single.$2, {
+        'version': 5,
+        'control_id': 87,
+        'reason': 'Ожидаем акт',
+      });
+      expect(
+        find.text('Отдельный контроль · Елена Сергеева · № 87'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Ответственный за контроль · Елена Сергеева'),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('Настройка по одному finance.manage не читает ни одной заявки', (
     tester,
   ) async {
