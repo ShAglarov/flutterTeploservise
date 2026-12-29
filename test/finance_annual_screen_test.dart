@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -7,12 +8,79 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/annual/screens.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
 typedef _Json = Map<String, dynamic>;
 
+const _draftKey = 'ui/annual/7/2025';
+
+class _FakeSync extends FinanceSync {
+  _FakeSync(_Api api, {Map<String, _Json>? storage})
+    : persisted = storage ?? {} {
+    bindFinanceSync(api, this);
+    addTearDown(dispose);
+  }
+
+  final Map<String, _Json> persisted;
+  final reads = <String>[];
+  final writes = <String>[];
+  final deletes = <String>[];
+  bool failWrites = false;
+  _Json get local => persisted[_draftKey]!['local'] as _Json;
+  String get amount => local['amounts']['1150'][0] as String;
+
+  @override
+  bool offline = false;
+  @override
+  bool denied = false;
+  @override
+  int get pending => 0;
+  @override
+  DateTime? get snapshotTime => null;
+
+  void signal({bool? offline, bool? denied}) {
+    this.offline = offline ?? this.offline;
+    this.denied = denied ?? this.denied;
+    notifyListeners();
+    changed();
+  }
+
+  // Копируем снимки, чтобы мутация карты редактора не выглядела записью на диск.
+  _Json _copy(_Json value) => jsonDecode(jsonEncode(value)) as _Json;
+
+  @override
+  Future<_Json?> readDraft(String key) async {
+    reads.add(key);
+    final data = persisted[key];
+    return data == null ? null : _copy(data);
+  }
+
+  @override
+  Future<void> saveDraft(String key, _Json value) async {
+    writes.add(key);
+    if (failWrites) throw StateError('Ошибка записи');
+    persisted[key] = _copy(value);
+  }
+
+  @override
+  Future<void> deleteDraft(String key) async {
+    deletes.add(key);
+    if (failWrites) throw StateError('Ошибка удаления');
+    persisted.remove(key);
+  }
+
+  @override
+  void reconnect() => signal(offline: false);
+
+  @override
+  void openQueue(BuildContext context) {}
+}
+
 class _Api extends FinanceApi {
-  _Api({this.name = 'Учебная УК'}) : super(Dio());
+  _Api({this.name = 'Учебная УК', this.organizationId = 7}) : super(Dio());
+
+  final int organizationId;
 
   final String name;
   final queries = <_Json>[];
@@ -23,6 +91,8 @@ class _Api extends FinanceApi {
   final loadedIds = <int>[];
   int startYear = 2025;
   int? failure;
+  bool missingSnapshot = false;
+  Completer<void>? posting;
   List<String> issues = [];
   _Json suggested = {};
   Completer<Uint8List>? pending;
@@ -39,6 +109,7 @@ class _Api extends FinanceApi {
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     if (failure != null) throw _failure(failure!);
     if (path.startsWith('/annual/versions/')) {
+      if (missingSnapshot) throw _failure(503);
       final id = int.parse(path.split('/').last);
       loadedIds.add(id);
       return versions[id];
@@ -72,7 +143,7 @@ class _Api extends FinanceApi {
       ],
     };
     return {
-      'organization_id': 7,
+      'organization_id': organizationId,
       'today': '2026-03-10',
       'year': year,
       'mode': simple ? 'simple' : 'full',
@@ -126,11 +197,34 @@ class _Api extends FinanceApi {
   Future<dynamic> post(String path, [Object? data]) async {
     final payload = data as _Json;
     posts.add((path, payload));
+    if (posting != null) await posting!.future;
     if (failure != null) throw _failure(failure!);
     if (path == '/annual/check') {
       return {'issues': issues, 'suggested': suggested};
     }
     expect(path, '/annual/versions');
+    return _store(payload);
+  }
+
+  // Новая редакция, сохранённая другим бухгалтером, не является POST клиента.
+  void publish(int amount) {
+    _store({
+      'organization_id': organizationId,
+      'year': startYear,
+      'status': 'draft',
+      'mode': 'full',
+      'capital': true,
+      'cashflow': true,
+      'fields': {'name': name},
+      'codes': <String, String>{},
+      'refs': <String, String>{},
+      'amounts': {
+        '1150': [amount, null, null],
+      },
+    });
+  }
+
+  _Json _store(_Json payload) {
     final id = 100 + history.length;
     final version =
         history.where((e) => e['year'] == payload['year']).length + 1;
@@ -213,6 +307,34 @@ Future<void> _enter(WidgetTester tester, String key, String value) async {
   await tester.ensureVisible(field);
   await tester.enterText(field, value);
   await tester.pumpAndSettle();
+}
+
+Future<void> _flush(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 600));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tapContaining(WidgetTester tester, String label) async {
+  final target = find.textContaining(label).first;
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+// Действие может скрываться или оставаться отключённым в режиме без сети.
+Future<void> _attempt(WidgetTester tester, String label) async {
+  final target = find.text(label);
+  if (target.evaluate().isEmpty) return;
+  await tester.ensureVisible(target.first);
+  await tester.tap(target.first, warnIfMissed: false);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _unmount(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  await _flush(tester);
 }
 
 Future<_Api> _previous() async {
@@ -581,4 +703,301 @@ void main() {
     expect(find.textContaining('Шрифт PDF'), findsOneWidget);
     expect(find.textContaining('выгрузите XLSX'), findsOneWidget);
   });
+
+  testWidgets(
+    'Событие синхронизации обновляет чистую форму и историю на месте без цикла',
+    (tester) async {
+      final api = _Api()..publish(411);
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      await _tap(tester, 'Баланс');
+      expect(find.text('411'), findsOneWidget);
+      api.publish(422);
+      sync.changed();
+      await _flush(tester);
+      expect(find.text('422'), findsOneWidget);
+      expect(find.text('411'), findsNothing);
+      expect(api.loadedIds.last, 101);
+      await _tap(tester, 'История');
+      api.publish(433);
+      sync.changed();
+      await _flush(tester);
+      expect(find.textContaining('версия 3'), findsOneWidget);
+      expect(find.textContaining('версия 2'), findsOneWidget);
+      final reads = (api.queries.length, api.loadedIds.length);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect((api.queries.length, api.loadedIds.length), reads);
+      expect(api.posts, isEmpty);
+      expect(sync.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Локальный черновик хранит ввод до валидации и восстанавливается по выбору',
+    (tester) async {
+      final api = _Api();
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      await _enter(tester, 'name', 'Местная редакция');
+      await _tap(tester, 'Баланс');
+      await _enter(tester, 'ref-1150', '2, 4.1');
+      await _enter(tester, 'amount-1150-0', '17,');
+      await _flush(tester);
+      expect(sync.amount, '17,');
+      expect(sync.local['refs']['1150'], '2, 4.1');
+      expect(sync.local['fields']['name'], 'Местная редакция');
+      expect(sync.persisted.keys, [_draftKey]);
+      await _unmount(tester);
+      await _mount(tester, api);
+      expect(find.textContaining('Восстановить черновик'), findsOneWidget);
+      expect(find.textContaining('Удалить черновик'), findsOneWidget);
+      expect(find.text('Местная редакция'), findsNothing);
+      expect(sync.deletes, isEmpty);
+      await _tapContaining(tester, 'Восстановить черновик');
+      expect(find.text('Местная редакция'), findsOneWidget);
+      await _tap(tester, 'Баланс');
+      expect(find.text('17,'), findsOneWidget);
+      expect(find.text('2, 4.1'), findsOneWidget);
+      expect(api.posts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Без сети доступны локальные правки без отправки, проверки и скачивания',
+    (tester) async {
+      final api = _Api()..publish(501);
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      sync.signal(offline: true);
+      await _flush(tester);
+      expect(find.textContaining('Без сети'), findsWidgets);
+      await _tap(tester, 'Баланс');
+      await _enter(tester, 'amount-1150-0', '512');
+      await _tapContaining(tester, 'Сохранить на устройстве');
+      await _flush(tester);
+      expect(sync.amount, '512');
+      await _attempt(tester, 'Сохранить черновик');
+      await _attempt(tester, 'Проверить');
+      await _tap(tester, 'История');
+      expect(find.textContaining('версия 1'), findsOneWidget);
+      await _attempt(tester, 'PDF');
+      await _attempt(tester, 'XLSX');
+      sync.signal(offline: false);
+      await _flush(tester);
+      expect(api.posts, isEmpty);
+      expect(api.downloads, isEmpty);
+      expect(sync.amount, '512');
+    },
+  );
+
+  testWidgets(
+    'Чужая версия при редактировании сигнализирует о конфликте и сохраняет ввод',
+    (tester) async {
+      final api = _Api()..publish(611);
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      await _tap(tester, 'Баланс');
+      await _enter(tester, 'amount-1150-0', '622');
+      api.publish(633);
+      sync.changed();
+      await _flush(tester);
+      expect(find.textContaining('На сервере новая версия'), findsWidgets);
+      expect(find.textContaining('Сверить версии'), findsOneWidget);
+      expect(find.text('622'), findsOneWidget);
+      expect(find.text('633'), findsNothing);
+      expect(sync.amount, '622');
+      expect(sync.persisted[_draftKey]!['base_id'], 100);
+      expect(api.posts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Ошибка записи не затирает прошлый снимок и сохраняет ввод до повторной попытки',
+    (tester) async {
+      final api = _Api();
+      final sync = _FakeSync(api)..offline = true;
+      await _mount(tester, api);
+      await _tap(tester, 'Баланс');
+      await _enter(tester, 'amount-1150-0', '711');
+      await _flush(tester);
+      final good = jsonEncode(sync.persisted[_draftKey]);
+      expect(sync.amount, '711');
+      sync.failWrites = true;
+      await _enter(tester, 'amount-1150-0', '722');
+      await _flush(tester);
+      expect(
+        find.textContaining('Не удалось сохранить черновик'),
+        findsWidgets,
+      );
+      expect(find.text('722'), findsOneWidget);
+      expect(jsonEncode(sync.persisted[_draftKey]), good);
+      sync.failWrites = false;
+      await _tapContaining(tester, 'Сохранить на устройстве');
+      await _flush(tester);
+      expect(sync.amount, '722');
+      expect(sync.deletes, isEmpty);
+      expect(api.posts, isEmpty);
+    },
+  );
+
+  testWidgets('Отзыв прав и другая УК не открывают и не затирают черновик', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _FakeSync(api);
+    await _mount(tester, api);
+    await _enter(tester, 'name', 'Только первая УК');
+    await _flush(tester);
+    final good = jsonEncode(sync.persisted[_draftKey]);
+    expect(sync.local['fields']['name'], 'Только первая УК');
+    sync.signal(denied: true);
+    await _flush(tester);
+    expect(find.text('Только первая УК'), findsNothing);
+    expect(find.textContaining('Восстановить черновик'), findsNothing);
+    await _unmount(tester);
+    final reader = _Api();
+    final readOnly = _FakeSync(reader, storage: sync.persisted);
+    await _mount(tester, reader, manage: false);
+    expect(find.textContaining('Восстановить черновик'), findsNothing);
+    expect(find.textContaining('Удалить черновик'), findsNothing);
+    expect(find.text('Только первая УК'), findsNothing);
+    expect(readOnly.writes, isEmpty);
+    expect(readOnly.deletes, isEmpty);
+    await _unmount(tester);
+    final other = _Api(organizationId: 8, name: 'Вторая УК');
+    final next = _FakeSync(other, storage: sync.persisted);
+    await _mount(tester, other);
+    expect(find.textContaining('Восстановить черновик'), findsNothing);
+    expect(find.text('Только первая УК'), findsNothing);
+    await _enter(tester, 'name', 'Черновик другой УК');
+    await _flush(tester);
+    expect(
+      next.persisted['ui/annual/8/2025']!['local']['fields']['name'],
+      'Черновик другой УК',
+    );
+    expect(jsonEncode(next.persisted[_draftKey]), good);
+    expect(next.reads, isNot(contains(_draftKey)));
+  });
+
+  testWidgets(
+    'После закрытия импорта видна версия из события, пришедшего поверх формы',
+    (tester) async {
+      final api = _Api()..publish(811);
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      await _tap(tester, 'Баланс');
+      await _tap(tester, 'Вставить таблицу');
+      await _enter(tester, 'csv', '1150;822');
+      api.publish(833);
+      sync.changed();
+      await _flush(tester);
+      expect(find.text('1150;822'), findsOneWidget);
+      await tester.pageBack();
+      await _flush(tester);
+      expect(find.text('833'), findsOneWidget);
+      expect(find.text('811'), findsNothing);
+      expect(api.posts, isEmpty);
+      expect(sync.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Восстановление и явная сверка по ячейкам меняют базу только после решения',
+    (tester) async {
+      final api = _Api()..publish(411);
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      await _tap(tester, 'Баланс');
+      await _enter(tester, 'amount-1150-0', '412');
+      await _enter(tester, 'amount-1150-2', '41');
+      await _unmount(tester);
+      api.publish(413);
+      api.versions[101]!['report']['amounts']['1150'][1] = 87;
+      await _mount(tester, api);
+      await _tap(tester, 'Восстановить черновик');
+      await _tap(tester, 'Баланс');
+      await _tap(tester, 'Сверить версии');
+      expect(find.text('Осталось выбрать — 1'), findsOneWidget);
+      await _tap(tester, 'Отмена');
+      expect(sync.persisted[_draftKey]!['base_id'], 100);
+      expect(find.text('412'), findsOneWidget);
+      await _tap(tester, 'Сверить версии');
+      await _tap(tester, 'Моя правка');
+      await _tap(tester, 'Объединить');
+      expect(sync.persisted[_draftKey]!['base_id'], 101);
+      expect(sync.local['amounts']['1150'], ['412', '87', '41']);
+      expect(api.posts, isEmpty);
+      await _tap(tester, 'Сохранить черновик');
+      expect(api.posts.single.$2['base_id'], 101);
+      expect(api.posts.single.$2['amounts']['1150'], [412, 87, 41]);
+      expect(sync.persisted, isEmpty);
+      expect(sync.deletes, [_draftKey]);
+    },
+  );
+
+  testWidgets(
+    'Если GET последней версии отсутствует в кэше, незавершённый ввод доступен',
+    (tester) async {
+      final api = _Api()..publish(1);
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      await _enter(tester, 'name', 'Офлайн ввод');
+      await _unmount(tester);
+      api.missingSnapshot = true;
+      sync.offline = true;
+      await _mount(tester, api);
+      await _tap(tester, 'Восстановить черновик');
+      expect(find.text('Офлайн ввод'), findsOneWidget);
+      await _enter(tester, 'name', 'Вторая правка');
+      expect(sync.local['fields']['name'], 'Вторая правка');
+      expect(sync.persisted[_draftKey]!['base_id'], 100);
+      expect(api.posts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'События во время проверки объединяются и догоняют результат без потери ввода',
+    (tester) async {
+      final api = _Api()..publish(111);
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      await _tap(tester, 'Баланс');
+      await _enter(tester, 'amount-1150-0', '222');
+      api.posting = Completer<void>();
+      await tester.tap(find.text('Проверить'));
+      await tester.pump();
+      api.publish(333);
+      sync.changed();
+      sync.changed();
+      await tester.pump();
+      expect(api.queries.length, 1);
+      api.posting!.complete();
+      await _flush(tester);
+      expect(api.queries.length, 2);
+      expect(find.textContaining('На сервере новая версия'), findsOneWidget);
+      expect(sync.amount, '222');
+      expect(sync.deletes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Удаление локальной версии требует подтверждения и не меняет сервер',
+    (tester) async {
+      final api = _Api();
+      final sync = _FakeSync(api);
+      await _mount(tester, api);
+      await _enter(tester, 'name', 'Локальный ввод');
+      await _unmount(tester);
+      await _mount(tester, api);
+      await _tap(tester, 'Удалить черновик');
+      await _tap(tester, 'Отмена');
+      expect(sync.deletes, isEmpty);
+      await _tap(tester, 'Удалить черновик');
+      await tester.tap(find.text('Удалить черновик').last);
+      await _flush(tester);
+      expect(sync.deletes, [_draftKey]);
+      expect(api.posts, isEmpty);
+    },
+  );
 }

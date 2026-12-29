@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +8,7 @@ import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
 import '../../utils/money_format.dart' show formatDateRu;
 import '../finance_api.dart';
+import '../finance_sync.dart';
 
 // У документа и чека могут быть одинаковые номера в разных организациях.
 final cashierSessionProvider = Provider.autoDispose(
@@ -33,16 +35,52 @@ const cashierPauseNotice =
 // Сохраняем только известную паузу в текущем сеансе. Потеря связи сама по себе
 // не снимает паузу и не мешает автономной работе остальных кассиров.
 class _CashierPaused extends Notifier<bool> {
+  bool serverPaused = false;
+
   @override
   bool build() {
     ref.watch(cashierSessionProvider);
-    return false;
+    serverPaused = false;
+    ref.listen(_sourceReviewProvider, (_, review) {
+      state = serverPaused || review;
+    });
+    return ref.read(_sourceReviewProvider);
   }
 
   void updateFrom(Map data) {
-    if (data['enabled'] is bool) state = data['enabled'] == false;
+    if (data['enabled'] is bool) {
+      serverPaused = data['enabled'] == false;
+      state = serverPaused || ref.read(_sourceReviewProvider);
+    }
   }
 }
+
+// Панель сверяет cashierPausedProvider перед любой отправкой, включая
+// горячую клавишу. Подтверждение нового выбора не снимает паузу организации.
+class _SourceReview extends Notifier<bool> {
+  Object? _owner;
+
+  @override
+  bool build() {
+    ref.watch(financeApiProvider);
+    return false;
+  }
+
+  void requireCheck(Object owner) {
+    _owner = owner;
+    state = true;
+  }
+
+  void clear([Object? owner]) {
+    if (!ref.mounted || owner != null && !identical(_owner, owner)) return;
+    _owner = null;
+    state = false;
+  }
+}
+
+final _sourceReviewProvider = NotifierProvider<_SourceReview, bool>(
+  _SourceReview.new,
+);
 
 final cashierPausedProvider = NotifierProvider<_CashierPaused, bool>(
   _CashierPaused.new,
@@ -92,6 +130,7 @@ class PaymentSources {
   const PaymentSources({
     this.shifts = const {},
     this.banks = const {},
+    this.shiftAccounts = const {},
     this.transfers = const [],
     this.today,
     this.firstPayment = false,
@@ -99,6 +138,7 @@ class PaymentSources {
 
   final Map<int, String> shifts;
   final Map<int, String> banks;
+  final Map<int, int?> shiftAccounts;
   final List<PaymentAllocation> transfers;
   final String? today;
   final bool firstPayment;
@@ -111,6 +151,10 @@ class PaymentSources {
     return PaymentSources(
       shifts: names('shifts'),
       banks: names('banks'),
+      shiftAccounts: {
+        for (final item in data['shifts'] as List)
+          item['id'] as int: item['account_id'] as int?,
+      },
       transfers: [
         for (final item in data['transfers'] as List? ?? const [])
           (
@@ -132,6 +176,9 @@ final paymentSourcesProvider = FutureProvider.autoDispose<PaymentSources>((
 ) async {
   final api = ref.watch(financeApiProvider);
   if (ref.watch(isOfflineProvider)) return const PaymentSources();
+  if (financeIsOffline(api) || financeSyncFor(api)?.denied == true) {
+    throw StateError('Источники оплаты недоступны');
+  }
   final data = await api.get('/receipts/sources') as Map;
   final sources = PaymentSources.fromJson(data);
   if (ref.mounted) ref.read(cashierPausedProvider.notifier).updateFrom(data);
@@ -159,7 +206,7 @@ int acceptedCashierCents(
   return offered < debt ? offered : debt;
 }
 
-class PaymentSourcePicker extends ConsumerWidget {
+class PaymentSourcePicker extends ConsumerStatefulWidget {
   const PaymentSourcePicker({
     super.key,
     required this.bank,
@@ -180,10 +227,82 @@ class PaymentSourcePicker extends ConsumerWidget {
   final ValueChanged<PaymentAllocation?> onAllocate;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PaymentSourcePicker> createState() =>
+      _PaymentSourcePickerState();
+}
+
+class _PaymentSourcePickerState extends ConsumerState<PaymentSourcePicker>
+    with FinanceLiveState<PaymentSourcePicker> {
+  PaymentSources? _previous;
+  final _owner = Object();
+  late final _SourceReview _review;
+
+  @override
+  void initState() {
+    super.initState();
+    _review = ref.read(_sourceReviewProvider.notifier);
+  }
+
+  @override
+  void dispose() {
+    // Riverpod запрещает менять соседний виджет внутри dispose.
+    Future.microtask(() => _review.clear(_owner));
+    super.dispose();
+  }
+
+  Future<void> _refresh(FinanceApi api) async {
+    if (ref.read(isOfflineProvider)) return;
+    final previous = _previous;
+    final next = await ref.refresh(paymentSourcesProvider.future);
+    if (!mounted ||
+        ref.read(financeApiProvider) != api ||
+        ref.read(isOfflineProvider) ||
+        financeIsOffline(api) ||
+        !identical(ref.read(paymentSourcesProvider).asData?.value, next)) {
+      return;
+    }
+    _previous = next;
+    if (previous == null ||
+        ref.read(cashierPausedProvider.notifier).serverPaused) {
+      return;
+    }
+    final changed = widget.allocation != null
+        ? !next.transfers.contains(widget.allocation)
+        : widget.bank
+        ? !mapEquals(previous.banks, next.banks)
+        : !mapEquals(previous.shifts, next.shifts) ||
+              !mapEquals(previous.shiftAccounts, next.shiftAccounts);
+    if (changed ||
+        previous.firstPayment != next.firstPayment ||
+        previous.today != next.today) {
+      _review.requireCheck(_owner);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final PaymentSourcePicker(
+      :bank,
+      :selected,
+      :onSelect,
+      :busy,
+      :paymentDate,
+      :allocation,
+      :onAllocate,
+    ) = widget;
+    final api = ref.watch(financeApiProvider);
+    watchFinance(api, () => _refresh(api));
     final result = ref.watch(paymentSourcesProvider);
     final offline = ref.watch(isOfflineProvider);
-    if (ref.watch(cashierPausedProvider)) {
+    ref.listen(isOfflineProvider, (_, offline) {
+      if (offline) _review.clear(_owner);
+    });
+    final review = ref.watch(_sourceReviewProvider);
+    ref.watch(cashierPausedProvider);
+    if (!offline && !result.isLoading && result.asData != null) {
+      _previous = result.asData!.value;
+    }
+    if (ref.read(cashierPausedProvider.notifier).serverPaused) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -302,6 +421,39 @@ class PaymentSourcePicker extends ConsumerWidget {
               ],
               onChanged: busy ? null : onSelect,
             ),
+          if (review) ...[
+            Text(
+              'Источники оплаты изменились. Проверьте кассу, счёт или чек для переноса. Введённые суммы сохранены.',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+            TextButton(
+              key: const Key('cashier_confirm_sources'),
+              onPressed:
+                  busy ||
+                      offline ||
+                      result.isLoading ||
+                      data == null ||
+                      stale ||
+                      financeIsOffline(api) ||
+                      financeSyncFor(api)?.denied == true ||
+                      (current == null &&
+                          options.isNotEmpty &&
+                          !options.containsKey(selected))
+                  ? null
+                  : () {
+                      if (!ref.read(paymentSourcesProvider).isLoading &&
+                          identical(
+                            ref.read(paymentSourcesProvider).asData?.value,
+                            data,
+                          ) &&
+                          !financeIsOffline(api) &&
+                          financeSyncFor(api)?.denied != true) {
+                        _review.clear();
+                      }
+                    },
+              child: const Text('Выбор проверен'),
+            ),
+          ],
           if (bank && options.isNotEmpty)
             const Text(
               'Зачисление подтвердит бухгалтер по выписке. Наличные не изменятся. '

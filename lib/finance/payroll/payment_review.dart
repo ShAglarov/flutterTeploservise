@@ -9,7 +9,8 @@ class PaymentReviewScreen extends ConsumerStatefulWidget {
   ConsumerState<PaymentReviewScreen> createState() => _PaymentReviewState();
 }
 
-class _PaymentReviewState extends ConsumerState<PaymentReviewScreen> {
+class _PaymentReviewState extends ConsumerState<PaymentReviewScreen>
+    with FinanceLiveState<PaymentReviewScreen> {
   late final _api = ref.read(financeApiProvider);
   String get _path => '/payroll/payment-reviews/${widget.reviewId}';
   _Json? _data;
@@ -17,15 +18,31 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen> {
   String? _error;
   bool _checked = false;
   bool _busy = false;
+  bool _queued = false;
+  bool _visible = true;
+  bool _changed = false;
+  bool _active = true;
+  String? _stamp;
+
+  Future<void> _refresh() async {
+    if (!_active || financeSyncFor(_api)?.denied == true) return;
+    if (_busy || !_visible) {
+      _queued = true;
+      return;
+    }
+    await _load();
+  }
 
   @override
   void initState() {
     super.initState();
+    _active = ref.read(permissionStateProvider).hasPermission('payroll.manage');
     _load();
   }
 
   Future<void> _load({bool resolve = false}) async {
-    if (_busy) return;
+    if (_busy || !_active || financeSyncFor(_api)?.denied == true) return;
+    if (resolve && (!_online(_api) || _changed)) return;
     if (resolve &&
         (!_checked || _outcome == null || _data?['outcome'] != null)) {
       return;
@@ -44,20 +61,42 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen> {
           : await _api.get(_path);
       if (!mounted) return;
       setState(() {
+        if (resolve && !_online(_api)) {
+          _error = _networkRequired;
+          return;
+        }
+        final stamp = jsonEncode([
+          result['version'],
+          result['outcome'],
+          result['found'],
+          result['request_key'],
+        ]);
         _data = result as _Json;
-        _outcome = result['found'] == true ? 'recorded' : null;
+        if (_stamp != null && _stamp != stamp && !resolve) {
+          _changed = true;
+        }
+        if (_stamp == null || _stamp != stamp) {
+          if (result['found'] == true) {
+            _outcome = 'recorded';
+          } else if (_outcome == 'recorded') {
+            _outcome = null;
+          }
+        }
+        _stamp = stamp;
       });
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _error = financeError(error);
-        _data = null;
+        if (error is DioException &&
+            [401, 403, 404].contains(error.response?.statusCode)) {
+          _data = null;
+        }
       });
     } finally {
       if (mounted) {
         setState(() {
           _busy = false;
-          _checked = false;
         });
       }
     }
@@ -82,7 +121,7 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen> {
         ),
       ),
     );
-    if (mounted) await _load();
+    if (mounted) await _refresh();
   }
 
   @override
@@ -90,17 +129,47 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen> {
     final active =
         identical(ref.watch(financeApiProvider), _api) &&
         ref.watch(permissionStateProvider).hasPermission('payroll.manage');
+    _active = active;
+    _visible =
+        ModalRoute.isCurrentOf(context) != false &&
+        TickerMode.valuesOf(context).enabled;
+    watchFinance(_api, _refresh);
+    if (_visible && _queued && !_busy && active) {
+      _queued = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refresh();
+      });
+    }
+    return _access(_api, _screen);
+  }
+
+  Widget _screen() {
     final data = _data;
     final outcome = data?['outcome'];
     final found = data?['found'] == true;
     return Scaffold(
       appBar: AppBar(title: Text('Сверка № ${widget.reviewId}')),
-      body: !active
+      body: !_active
           ? const Center(child: Text('Сеанс или права изменились.'))
-          : _busy
+          : _busy && data == null
           ? const Center(child: CircularProgressIndicator())
           : _List(
+              api: _api,
               children: [
+                if (_changed)
+                  const Text(
+                    'Состояние сверки изменилось. Проверьте обновлённые данные.',
+                  ),
+                if (_changed && outcome == null)
+                  OutlinedButton(
+                    onPressed: _busy || !_online(_api)
+                        ? null
+                        : () => setState(() {
+                            _changed = false;
+                            _checked = false;
+                          }),
+                    child: const Text('Проверить обновлённую версию'),
+                  ),
                 if (_error != null) Text(_error!),
                 if (data != null) ...[
                   Text(
@@ -111,7 +180,9 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen> {
                     'Последняя проверка · ${_timestamp(DateTime.parse(data['checked_at']))} по времени устройства',
                   ),
                   Text(
-                    found
+                    !_online(_api)
+                        ? 'Для проверки по исходному номеру требуется связь с сервером.'
+                        : found
                         ? 'Сервер подтвердил проведение по исходному номеру.'
                         : 'Запись по исходному номеру не найдена.',
                   ),
@@ -136,7 +207,7 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen> {
                   ),
                 ] else ...[
                   OutlinedButton(
-                    onPressed: _load,
+                    onPressed: _busy || !_online(_api) ? null : _load,
                     child: const Text('Проверить результат'),
                   ),
                   if (data != null) ...[
@@ -172,13 +243,20 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen> {
                       ),
                     CheckboxListTile(
                       value: _checked,
-                      onChanged: _outcome == null
+                      onChanged:
+                          _busy ||
+                              _changed ||
+                              !_online(_api) ||
+                              _outcome == null
                           ? null
                           : (value) => setState(() => _checked = value == true),
                       title: const Text('Факт передачи проверен по документам'),
                     ),
                     FilledButton(
-                      onPressed: _checked ? () => _load(resolve: true) : null,
+                      onPressed:
+                          _checked && !_busy && !_changed && _online(_api)
+                          ? () => _load(resolve: true)
+                          : null,
                       child: const Text('Завершить сверку'),
                     ),
                   ],

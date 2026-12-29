@@ -9,10 +9,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/permission_service.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 
 part 'analytics.dart';
 part 'data.dart';
 part 'filters.dart';
+part 'preferences.dart';
 part 'operations.dart';
 part 'purchases.dart';
 part 'reconciliation.dart';
@@ -39,26 +41,54 @@ class ReportsScreen extends ConsumerWidget {
       );
     }
     final api = ref.watch(financeApiProvider);
-    return _ReportPage(key: ValueKey((api, _canReadPayroll(rights))), api: api);
+    return _Scoped(
+      api,
+      _ReportPage(key: ValueKey((api, _canReadPayroll(rights))), api: api),
+      root: true,
+    );
   }
 }
 
 // A pushed drill-down, form or calendar must not outlive the session that
 // provided its values, or reuse its old IDs with a different organisation.
 class _Scoped extends ConsumerWidget {
-  const _Scoped(this.api, this.child);
+  const _Scoped(this.api, this.child, {this.root = false});
   final FinanceApi api;
   final Widget child;
+  final bool root;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (identical(ref.watch(financeApiProvider), api) &&
-        ref.watch(permissionStateProvider).hasPermission('finance.read')) {
-      return KeyedSubtree(
-        key: ValueKey(_canReadPayroll(ref.watch(permissionStateProvider))),
-        child: child,
-      );
+    final rights = ref.watch(permissionStateProvider);
+    final valid =
+        identical(ref.watch(financeApiProvider), api) &&
+        rights.hasPermission('finance.read');
+    final sync = financeSyncFor(api);
+    if (!valid) {
+      return root ? const SizedBox.shrink() : _close(context);
     }
+    final content = KeyedSubtree(
+      key: ValueKey(_canReadPayroll(rights)),
+      child: child,
+    );
+    if (sync == null) return content;
+    return ListenableBuilder(
+      listenable: sync,
+      child: content,
+      builder: (context, child) {
+        if (!sync.denied) return child!;
+        if (!root) return _close(context);
+        return Scaffold(
+          appBar: AppBar(title: const Text('Отчёты')),
+          body: SafeArea(
+            child: ListView(children: [FinanceSyncBar(api: api)]),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _close(BuildContext context) {
     final route = ModalRoute.of(context);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (route != null && route.isActive) route.navigator?.removeRoute(route);
@@ -86,29 +116,57 @@ class _ReportPage extends ConsumerStatefulWidget {
 }
 
 class _ReportPageState extends ConsumerState<_ReportPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, FinanceLiveState<_ReportPage> {
   late final TabController _tabs;
   final _scroll = ScrollController(keepScrollOffset: false);
   _Report? _report;
   String? _error;
   bool _busy = false;
   bool _stale = false;
+  bool _verified = false;
+  bool _pending = false;
+  bool _scheduled = false;
+  bool _visible = true;
+  String? _preferenceError;
+  late _Json _request = widget.initial;
+  late final _ReportPreferences _preferences = _ReportPreferences(widget.api);
+  late final FinanceSync? _sync = financeSyncFor(widget.api);
   String _dimension = 'day';
   int? _selectedEntry;
+
+  bool get _online =>
+      !financeIsOffline(widget.api) &&
+      _sync?.snapshotTime == null &&
+      _sync?.denied != true;
+
+  bool get _canExport =>
+      _online &&
+      _verified &&
+      !_pending &&
+      !_stale &&
+      _allowed('finance.export');
+
+  // Returning online alone does not confirm the visible snapshot. Re-enable
+  // exports only after the current selection has been verified by the server.
+  void _invalidateOffline() {
+    if (!_online) _verified = false;
+  }
 
   @override
   void initState() {
     super.initState();
+    _sync?.addListener(_invalidateOffline);
     _tabs = TabController(
       vsync: this,
       length: _View.values.length,
       initialIndex: widget.details ? _View.entries.index : 0,
     )..addListener(_changeTab);
-    _load(widget.initial);
+    _load(widget.initial, restoring: !widget.details);
   }
 
   @override
   void dispose() {
+    _sync?.removeListener(_invalidateOffline);
     _tabs.dispose();
     _scroll.dispose();
     super.dispose();
@@ -130,17 +188,19 @@ class _ReportPageState extends ConsumerState<_ReportPage>
       return false;
     }
     final rights = ref.read(permissionStateProvider);
-    return rights.hasPermission('finance.read') &&
+    return financeSyncFor(widget.api)?.denied != true &&
+        rights.hasPermission('finance.read') &&
         (permission == null || rights.hasPermission(permission));
   }
 
-  void _failed(Object error) {
+  void _failed(Object error, {bool silent = false}) {
     final status = error is DioException ? error.response?.statusCode : null;
     setState(() {
       if (status == 401 || status == 403) {
         _report = null;
         _selectedEntry = null;
       }
+      _verified = false;
       _stale = status == 409 || (_stale && _report != null);
       _error = switch (status) {
         413 =>
@@ -149,17 +209,90 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         _ => financeError(error),
       };
     });
-    _top();
+    if (!silent) _top();
   }
 
-  Future<void> _load(_Json query, {bool append = false}) async {
+  Future<void> _liveUpdate() async {
+    if (!_allowed()) return;
+    if (_busy || !_visible) {
+      // Changed while paging, exporting or editing. Coalesce queued events.
+      setState(() {
+        _pending = true;
+        _verified = false;
+      });
+      return;
+    }
+    await _load(_request, live: true);
+  }
+
+  void _catchUp() {
+    if (!_pending || _scheduled || _busy || !_visible) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (mounted && _pending && _visible && !_busy) _liveUpdate();
+    });
+  }
+
+  void _finish() {
+    if (!mounted) return;
+    setState(() => _busy = false);
+    _catchUp();
+  }
+
+  bool _safeReport(_Report data, _Report? previous) {
+    final wrongOrganisation =
+        previous != null && previous.organisationId != data.organisationId;
+    final unsafePayroll =
+        !_online &&
+        !_canReadPayroll(ref.read(permissionStateProvider)) &&
+        (data.rows.whereType<_Movement>().any((r) => r.source == 'payroll') ||
+            (data.privacyNote == null &&
+                (data.groups['source']?.any((g) => g.key == 'payroll') ??
+                    false)));
+    if (!wrongOrganisation && !unsafePayroll) return true;
+    setState(() {
+      _report = null;
+      _selectedEntry = null;
+      _verified = false;
+      _error = wrongOrganisation
+          ? 'Организация изменилась. Откройте отчёты заново.'
+          : 'Для проверки доступа к отчёту подключитесь к сети.';
+    });
+    return false;
+  }
+
+  bool _samePage(_Report first, _Report next, dynamic offset) =>
+      next.snapshot == first.snapshot &&
+      next.totals.count == first.totals.count &&
+      offset == first.rows.length &&
+      next.rows.isNotEmpty &&
+      next.rows.length + first.rows.length <= first.totals.count;
+
+  Future<void> _load(
+    _Json query, {
+    bool append = false,
+    bool live = false,
+    bool remember = false,
+    bool restoring = false,
+  }) async {
     if (_busy || !_allowed()) return;
     final previous = _report;
     setState(() {
       _busy = true;
+      if (!append) _pending = false;
       _error = null;
     });
     try {
+      if (restoring) {
+        try {
+          query = await _preferences.read() ?? query;
+        } catch (_) {
+          _preferenceError = 'Не удалось прочитать фильтры отчёта.';
+        }
+        if (!_allowed()) return;
+        _request = query;
+      }
       final result = await widget.api.get(
         '/reports',
         query: {
@@ -169,48 +302,87 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         },
       );
       if (!_allowed()) return;
+      var verified = _online;
       final data = _Report(result as _Json, query);
-      if (previous != null && data.organisationId != previous.organisationId) {
-        setState(() {
-          _report = null;
-          _error = 'Организация изменилась. Откройте отчёты заново.';
-        });
-        return;
-      }
+      if (!_safeReport(data, previous)) return;
       if (append) {
-        if (previous == null ||
-            data.snapshot != previous.snapshot ||
-            data.totals.count != previous.totals.count ||
-            result['offset'] != previous.rows.length ||
-            data.rows.isEmpty) {
-          setState(() {
-            _stale = true;
-            _error = 'Список изменился. Обновите отчёт.';
-          });
-          _top();
+        if (previous == null || !_samePage(previous, data, result['offset'])) {
+          _pageChanged();
           return;
         }
+        verified = verified && _verified;
         data.rows.insertAll(0, previous.rows);
+      } else if (live && previous != null) {
+        // Keep loaded pages only for the exact same server selection.
+        if (previous.snapshot == data.snapshot &&
+            previous.totals.count == data.totals.count &&
+            previous.rows.length > data.rows.length) {
+          data.rows.addAll(previous.rows.skip(data.rows.length));
+        } else {
+          final target = min(previous.rows.length, data.totals.count);
+          while (data.rows.length < target) {
+            final next = await widget.api.get(
+              '/reports',
+              query: {...data.frozen, 'offset': data.rows.length},
+            );
+            if (!_allowed()) return;
+            final page = _Report(next as _Json, data.query);
+            if (!_safeReport(page, data)) return;
+            if (!_samePage(data, page, next['offset'])) {
+              _pageChanged();
+              return;
+            }
+            verified = verified && _online;
+            data.rows.addAll(page.rows);
+          }
+        }
+        if (!data.rows.any((row) => row.id == _selectedEntry)) {
+          _selectedEntry = null;
+        }
       } else {
         _top();
         _selectedEntry = null;
       }
       setState(() {
         _report = data;
+        if (!append) _request = query;
+        _verified = verified && !_pending;
         _stale = false;
       });
+      if (remember && !widget.details) {
+        try {
+          await _preferences.write(query, previous);
+          if (_allowed()) setState(() => _preferenceError = null);
+        } catch (_) {
+          if (_allowed()) {
+            setState(
+              () => _preferenceError = 'Не удалось сохранить фильтры отчёта.',
+            );
+          }
+        }
+      }
     } catch (error) {
-      if (_allowed()) _failed(error);
+      if (_allowed()) _failed(error, silent: live);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _finish();
     }
   }
 
-  void _refresh() => _load(_report?.query ?? widget.initial);
+  void _pageChanged() {
+    setState(() {
+      _stale = true;
+      _verified = false;
+      _error = 'Список изменился. Обновите отчёт.';
+    });
+    _top();
+  }
+
+  void _refresh() => _load(_request);
+  void _apply(_Json query) => _load(query, remember: true);
 
   Future<void> _export(String extension) async {
     final report = _report;
-    if (report == null || _busy || _stale || !_allowed('finance.export')) {
+    if (report == null || _busy || !_canExport) {
       return;
     }
     setState(() {
@@ -223,9 +395,17 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         '/reports/export/$extension',
         query: report.frozen,
       );
-      if (!_allowed('finance.export') ||
-          !mounted ||
-          ModalRoute.isCurrentOf(context) != true) {
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      if (!_canExport) {
+        if (_allowed('finance.export')) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Данные изменились или связь прервалась. Повторите выгрузку после обновления.',
+              ),
+            ),
+          );
+        }
         return;
       }
       final fileName = 'Движение_${report.start}_${report.end}.$extension';
@@ -249,7 +429,7 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         );
         if (saved == null) return;
       }
-      if (mounted && _allowed('finance.export')) {
+      if (mounted && _canExport) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(kIsWeb ? 'Файл передан браузеру.' : 'Файл сохранён.'),
@@ -265,18 +445,34 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         _failed(error);
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _finish();
     }
+  }
+
+  Widget _exportMenu() {
+    Widget menu() => PopupMenuButton<String>(
+      tooltip: 'Выгрузить отчёт',
+      icon: const Icon(Icons.file_download_outlined),
+      enabled: !_busy && _canExport,
+      onSelected: _export,
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: 'xlsx', child: Text('XLSX · Все операции')),
+        PopupMenuItem(value: 'pdf', child: Text('PDF · Сводка')),
+      ],
+    );
+    if (_sync == null) return menu();
+    return ListenableBuilder(listenable: _sync, builder: (_, _) => menu());
   }
 
   Future<void> _edit(_Report report) async {
     if (_busy || !_allowed()) return;
     final query = await Navigator.of(context).push<_Json>(
       MaterialPageRoute(
-        builder: (_) => _Scoped(widget.api, _FilterForm(report)),
+        builder: (_) =>
+            _Scoped(widget.api, _FilterForm(report, api: widget.api)),
       ),
     );
-    if (mounted && query != null) _load(query);
+    if (mounted && query != null) _apply(query);
   }
 
   void _drill(_Json changes) {
@@ -310,6 +506,9 @@ class _ReportPageState extends ConsumerState<_ReportPage>
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(widget.api, _liveUpdate);
+    _visible = ModalRoute.isCurrentOf(context) ?? true;
+    _catchUp();
     final report = _report;
     final rights = ref.watch(permissionStateProvider);
     final view = _View.values[_tabs.index];
@@ -326,7 +525,9 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         actions: [
           IconButton(
             tooltip: 'Годовые отчёты',
-            onPressed: _busy ? null : () => Navigator.pushNamed(context, '/finance/year'),
+            onPressed: _busy
+                ? null
+                : () => Navigator.pushNamed(context, '/finance/year'),
             icon: const Icon(Icons.calendar_month_outlined),
           ),
           IconButton(
@@ -335,19 +536,7 @@ class _ReportPageState extends ConsumerState<_ReportPage>
             icon: const Icon(Icons.refresh_rounded),
           ),
           if (report != null && rights.hasPermission('finance.export'))
-            PopupMenuButton<String>(
-              tooltip: 'Выгрузить отчёт',
-              icon: const Icon(Icons.file_download_outlined),
-              enabled: !_busy && !_stale,
-              onSelected: _export,
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'xlsx',
-                  child: Text('XLSX · Все операции'),
-                ),
-                PopupMenuItem(value: 'pdf', child: Text('PDF · Сводка')),
-              ],
-            ),
+            _exportMenu(),
         ],
         bottom: report == null
             ? null
@@ -377,6 +566,13 @@ class _ReportPageState extends ConsumerState<_ReportPage>
                         child: CustomScrollView(
                           controller: _scroll,
                           slivers: [
+                            SliverToBoxAdapter(
+                              child: FinanceSyncBar(api: widget.api),
+                            ),
+                            if (_preferenceError case final message?)
+                              SliverToBoxAdapter(
+                                child: _Panel(children: [Text(message)]),
+                              ),
                             if (_error != null)
                               SliverToBoxAdapter(
                                 child: _Panel(
@@ -393,6 +589,15 @@ class _ReportPageState extends ConsumerState<_ReportPage>
                                       Text(
                                         'Показан предыдущий отчёт от ${report.updated}.',
                                       ),
+                                    if (report == null &&
+                                        !widget.details &&
+                                        _request.isNotEmpty)
+                                      TextButton(
+                                        onPressed: _busy
+                                            ? null
+                                            : () => _apply({}),
+                                        child: const Text('Сбросить фильтры'),
+                                      ),
                                     TextButton(
                                       onPressed: _busy ? null : _refresh,
                                       child: const Text('Обновить'),
@@ -406,7 +611,7 @@ class _ReportPageState extends ConsumerState<_ReportPage>
                                   report,
                                   api: widget.api,
                                   busy: _busy,
-                                  apply: _load,
+                                  apply: _apply,
                                   edit: () => _edit(report),
                                 ),
                               ),

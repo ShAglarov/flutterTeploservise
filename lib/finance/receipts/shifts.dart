@@ -96,6 +96,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
     final pending = cashier ? _pendingHere(ref) : 0;
     final api = widget.api;
     return _Page(
+      api: api,
       title: 'Кассовые смены',
       load: () => _loadShift(ref, api, _shiftPath),
       content: (data, reload) {
@@ -143,6 +144,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  FinanceSyncBar(api: api),
                   if (paused) const _Warning(cashierPauseNotice),
                   if (cashier && accounts.any((a) => a['opening_date'] == null))
                     OutlinedButton.icon(
@@ -274,11 +276,17 @@ class _ShiftDetail extends ConsumerWidget {
     final permissions = ref.watch(permissionStateProvider);
     final mayRead = permissions.hasPermission('finance.read');
     return _Page(
+      api: api,
       title: 'Смена № $id',
       load: () async {
-        final shift = await _loadShift(ref, api, '$_shiftPath/$id');
-        final contacts = directory ?? await api.get(_shiftPath) as _Row;
-        return (shift, contacts);
+        final values = await Future.wait([
+          if (directory != null && financeIsOffline(api))
+            Future.value(directory!)
+          else
+            api.get(_shiftPath),
+          _loadShift(ref, api, '$_shiftPath/$id'),
+        ]);
+        return (values.last as _Row, values.first as _Row);
       },
       content: (data, reload) {
         final (shift, directory) = data as (_Row, _Row);
@@ -296,6 +304,7 @@ class _ShiftDetail extends ConsumerWidget {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            FinanceSyncBar(api: api),
             Text(
               shift['name'],
               style: Theme.of(context).textTheme.headlineSmall,
@@ -445,6 +454,8 @@ enum _Action {
   final String label;
 }
 
+enum _ShiftDraft { read, save, delete }
+
 class _ShiftForm extends ConsumerStatefulWidget {
   const _ShiftForm(
     this.api,
@@ -462,7 +473,196 @@ class _ShiftForm extends ConsumerStatefulWidget {
   ConsumerState<_ShiftForm> createState() => _ShiftFormState();
 }
 
-class _ShiftFormState extends ConsumerState<_ShiftForm> {
+class _ShiftFormState extends ConsumerState<_ShiftForm>
+    with FinanceLiveState<_ShiftForm> {
+  late _Row shift = {...widget.shift};
+  late List<_Row> cashiers = widget.cashiers;
+  late List<_Row> reviewers = widget.reviewers;
+  bool checking = false;
+  bool changed = false;
+  String? liveError;
+
+  FinanceSync? get sync => financeSyncFor(widget.api);
+  bool get current =>
+      mounted &&
+      identical(widget.api, ref.read(financeApiProvider)) &&
+      sync?.denied != true;
+  bool get permitted =>
+      shift['enabled'] != false && shift['can_${widget.action.name}'] == true;
+
+  // Поступление может изменить остаток без изменения версии смены.
+  String _revision(_Row item) => jsonEncode([
+    for (final key in const [
+      'id',
+      'account_id',
+      'cashier_id',
+      'status',
+      'version',
+      'last_entry_id',
+      'pending_count',
+      'late_count',
+      'counted_cents',
+      'expected_cents',
+      'opening_cents',
+      'income_cents',
+      'expense_cents',
+      'refund_income_cents',
+      'refund_expense_cents',
+      'transfer_in_cents',
+      'transfer_out_cents',
+      'in_transit_cents',
+      'correction_cents',
+      'receiver_id',
+      'reviewer_id',
+      'received_at',
+      'needs_review',
+    ])
+      item[key],
+    item['enabled'] != false,
+    item['can_${widget.action.name}'] == true,
+  ]);
+
+  int? _available(List<_Row> people, Object? id) =>
+      id is int && id != shift['cashier_id'] && people.any((r) => r['id'] == id)
+      ? id
+      : null;
+
+  Future<void> _refresh() async {
+    if (checking || !current || financeIsOffline(widget.api)) return;
+    setState(() => checking = true);
+    try {
+      final next = await _loadShift(
+        ref,
+        widget.api,
+        '$_shiftPath/${shift['id']}',
+      );
+      if (!current) return;
+      var nextCashiers = cashiers;
+      var nextReviewers = reviewers;
+      if (widget.action == _Action.close && next['can_close'] == true) {
+        final directory = await _loadShift(ref, widget.api, _shiftPath);
+        if (!current) return;
+        nextCashiers = _rows(
+          _rows(directory['accounts'])
+              .where((a) => a['id'] == next['account_id'])
+              .firstOrNull?['cashiers'],
+        );
+        nextReviewers = _rows(directory['reviewers']);
+      }
+      final newReceiver = _available(nextCashiers, receiver);
+      final newReviewer = _available(nextReviewers, reviewer);
+      changed =
+          changed ||
+          _revision(shift) != _revision(next) ||
+          newReceiver != receiver ||
+          newReviewer != reviewer;
+      shift = {...next};
+      cashiers = nextCashiers;
+      reviewers = nextReviewers;
+      receiver = newReceiver;
+      reviewer = newReviewer;
+      liveError = null;
+    } catch (error) {
+      if (current) liveError = financeError(error);
+    } finally {
+      if (mounted) setState(() => checking = false);
+    }
+  }
+
+  String get draftKey =>
+      'ui/receipts/shift/${widget.shift['id']}/${widget.action.name}';
+  _Row? draft;
+  String? draftError;
+  String? draftNotice;
+  bool saving = false;
+  bool missingDocument = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (sync != null) _draftOperation(_ShiftDraft.read);
+  }
+
+  Future<void> _draftOperation(_ShiftDraft action) async {
+    final storage = sync;
+    if (storage == null || !current || saving) return;
+    setState(() => saving = true);
+    try {
+      switch (action) {
+        case _ShiftDraft.read:
+          draft = await storage.readDraft(draftKey);
+        case _ShiftDraft.save:
+          final value = {
+            'revision': _revision(shift),
+            'changed': changed,
+            'counted': countedInput.text,
+            'comment': commentInput.text,
+            'devices': devicesInput.text,
+            'reviewer': ?reviewer,
+            'receiver': ?receiver,
+            'had_document': document != null || missingDocument,
+          };
+          await storage.saveDraft(draftKey, value);
+          draft = value;
+          draftNotice =
+              'Черновик сохранён на устройстве. Он не отправляется автоматически.';
+        case _ShiftDraft.delete:
+          await storage.deleteDraft(draftKey);
+          draft = null;
+          draftNotice = null;
+      }
+      draftError = null;
+    } catch (_) {
+      draftError = switch (action) {
+        _ShiftDraft.save => 'Не удалось сохранить черновик на устройстве.',
+        _ShiftDraft.delete => 'Не удалось удалить локальный черновик.',
+        _ => 'Не удалось прочитать локальный черновик.',
+      };
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  Future<void> _restore() async {
+    final saved = draft;
+    if (saved == null || saving) return;
+    if ([
+          countedInput,
+          commentInput,
+          devicesInput,
+        ].any((c) => c.text.isNotEmpty) ||
+        receiver != null ||
+        reviewer != null ||
+        document != null) {
+      if (!await _confirm(
+        context,
+        widget.api,
+        'Восстановить черновик',
+        'Введённые данные заменятся локальным черновиком. Файл придётся выбрать заново.',
+      )) {
+        return;
+      }
+    }
+    if (!current) return;
+    setState(() {
+      countedInput.text = saved['counted'] ?? '';
+      commentInput.text = saved['comment'] ?? '';
+      devicesInput.text = saved['devices'] ?? '';
+      receiver = _available(cashiers, saved['receiver']);
+      reviewer = _available(reviewers, saved['reviewer']);
+      changed =
+          changed ||
+          saved['changed'] == true ||
+          saved['revision'] != _revision(shift) ||
+          receiver != saved['receiver'] ||
+          reviewer != saved['reviewer'];
+      document = null;
+      fileError = null;
+      missingDocument = saved['had_document'] == true;
+      draftNotice = 'Черновик восстановлен. Проверьте данные перед отправкой.';
+    });
+  }
+
   final countedInput = TextEditingController();
   final devicesInput = TextEditingController();
   final commentInput = TextEditingController();
@@ -496,6 +696,7 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
         } else {
           fileError = null;
           document = file;
+          missingDocument = false;
         }
       });
     } catch (_) {
@@ -509,7 +710,8 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
 
   @override
   Widget build(BuildContext context) {
-    final shift = widget.shift;
+    watchFinance(widget.api, _refresh);
+    final storage = sync;
     final close = widget.action == _Action.close;
     final receive = widget.action == _Action.receive;
     final api = widget.api;
@@ -530,16 +732,17 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
         (difference != 0 && difference != null ||
             note.isNotEmpty ||
             shift['pending_count'] > 0);
-    final reviewerOptions = widget.reviewers
+    final reviewerOptions = reviewers
         .where((r) => r['id'] != shift['cashier_id'])
         .toList();
-    final receivers = widget.cashiers
+    final receivers = cashiers
         .where((r) => r['id'] != shift['cashier_id'])
         .toList();
     final ready = switch (widget.action) {
       _Action.close =>
         actual != null &&
             fileError == null &&
+            !missingDocument &&
             (!review || reviewer != null && comment.trim().isNotEmpty),
       _Action.receive => difference == 0,
       _Action.review => comment.trim().isNotEmpty,
@@ -547,7 +750,7 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
     final label = review
         ? 'Закрыть с передачей на сверку'
         : widget.action.label;
-    return Scaffold(
+    final form = Scaffold(
       appBar: AppBar(title: Text(widget.action.label)),
       body: SafeArea(
         child: Center(
@@ -559,6 +762,56 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
                   child: ListView(
                     padding: const EdgeInsets.all(16),
                     children: [
+                      FinanceSyncBar(api: api),
+                      if (checking) const LinearProgressIndicator(),
+                      if (liveError != null)
+                        _Warning(liveError!, onRetry: _refresh),
+                      if (!permitted)
+                        const _Warning(
+                          'Смена или полномочия изменились. Это действие больше недоступно.',
+                        )
+                      else if (changed) ...[
+                        const _Warning(
+                          'Смена изменилась. Сверьте новые суммы и ответственных. Введённые данные сохранены в форме.',
+                        ),
+                        TextButton(
+                          onPressed: checking || liveError != null
+                              ? null
+                              : () => setState(() => changed = false),
+                          child: const Text('Новые данные проверены'),
+                        ),
+                      ],
+                      if (sync != null) ...[
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            if (draft != null)
+                              TextButton(
+                                onPressed: saving ? null : _restore,
+                                child: const Text('Восстановить черновик'),
+                              ),
+                            TextButton(
+                              onPressed: saving
+                                  ? null
+                                  : () => _draftOperation(_ShiftDraft.save),
+                              child: const Text('Сохранить черновик'),
+                            ),
+                            if (draft != null)
+                              TextButton(
+                                onPressed: saving
+                                    ? null
+                                    : () => _draftOperation(_ShiftDraft.delete),
+                                child: const Text('Удалить черновик'),
+                              ),
+                          ],
+                        ),
+                        if (draftNotice != null) Text(draftNotice!),
+                        if (draftError != null) _Warning(draftError!),
+                        if (close && (document != null || missingDocument))
+                          const Text(
+                            'Документ не сохраняется в черновике. При восстановлении выберите его заново.',
+                          ),
+                      ],
                       Text(
                         '${shift['name']} · № ${shift['id']}',
                         style: Theme.of(context).textTheme.titleLarge,
@@ -653,10 +906,17 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
                           label: Text(document?.name ?? 'Приложить документ'),
                         ),
                         if (fileError != null) _Warning(fileError!),
-                        if (fileError != null || document != null)
+                        if (missingDocument)
+                          const _Warning(
+                            'Выберите документ заново или уберите его из формы.',
+                          ),
+                        if (fileError != null ||
+                            document != null ||
+                            missingDocument)
                           TextButton(
                             onPressed: () => setState(() {
                               document = null;
+                              missingDocument = false;
                               fileError = null;
                             }),
                             child: const Text('Убрать файл'),
@@ -685,7 +945,13 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
                   child: _Submit(
                     api,
                     label,
-                    enabled: ready,
+                    enabled:
+                        ready &&
+                        permitted &&
+                        !checking &&
+                        !changed &&
+                        !saving &&
+                        liveError == null,
                     summary: [
                       '${shift['name']} · смена № ${shift['id']}',
                       if (actual != null) 'Пересчитано ${formatMoney(actual)}',
@@ -699,6 +965,13 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
                     ].join('\n'),
                     check: () => Navigator.pop(context),
                     submit: () async {
+                      if (!current ||
+                          checking ||
+                          changed ||
+                          !permitted ||
+                          liveError != null) {
+                        return;
+                      }
                       await api.post(
                         '$_shiftPath/${shift['id']}/${widget.action.name}',
                         {
@@ -722,6 +995,17 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
                             'decision': comment.trim(),
                         },
                       );
+                      if (!current) return;
+                      if (draft != null) {
+                        await _draftOperation(_ShiftDraft.delete);
+                        if (context.mounted && draftError != null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Операция проведена. $draftError'),
+                            ),
+                          );
+                        }
+                      }
                       if (context.mounted) Navigator.pop(context);
                     },
                   ),
@@ -732,5 +1016,12 @@ class _ShiftFormState extends ConsumerState<_ShiftForm> {
         ),
       ),
     );
+    return storage == null
+        ? form
+        : ListenableBuilder(
+            listenable: storage,
+            child: form,
+            builder: (_, child) => storage.denied ? _unavailable() : child!,
+          );
   }
 }

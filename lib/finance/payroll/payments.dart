@@ -11,6 +11,7 @@ import '../../services/permission_service.dart';
 import '../../services/secure_storage_service.dart';
 import '../../services/tenant_service.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 
 part 'payment_draft.dart';
 part 'payment_action.dart';
@@ -34,6 +35,29 @@ String _timestamp(DateTime date) {
 
 const _paymentsPath = '/payroll/payments';
 const _accountsPath = '/payroll/payment-accounts';
+
+bool _online(FinanceApi api) {
+  final sync = financeSyncFor(api);
+  return sync == null ||
+      (!sync.offline && !sync.denied && sync.snapshotTime == null);
+}
+
+const _networkRequired =
+    'Для подтверждения нужен ответ сервера. Проверьте связь.';
+
+Widget _access(FinanceApi api, Widget Function() build) {
+  final sync = financeSyncFor(api);
+  if (sync == null) return build();
+  return ListenableBuilder(
+    listenable: sync,
+    builder: (context, _) => sync.denied
+        ? Scaffold(
+            appBar: AppBar(),
+            body: _List(api: api, children: const []),
+          )
+        : build(),
+  );
+}
 
 /// С договором открывается подготовка, с номером выплаты — её карточка.
 class PayrollPaymentsScreen extends ConsumerWidget {
@@ -86,7 +110,7 @@ class PayrollPaymentsScreen extends ConsumerWidget {
       scope: this,
       receipts: scope == null
           ? null
-          : _Receipts(scope, ref.watch(payrollStorageLockProvider)),
+          : _Receipts(scope, ref.watch(payrollStorageLockProvider), api),
       organization: organization,
       canPrepare: prepare && !readOnly,
       journal: has('finance.read'),
@@ -116,7 +140,57 @@ class _Desk extends StatefulWidget {
   State<_Desk> createState() => _DeskState();
 }
 
-class _DeskState extends State<_Desk> {
+class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
+  var _historyLoader = GlobalKey<_LoadState<_Rows>>();
+  bool _checkQueued = false;
+  bool _querying = false;
+  bool _visible = true;
+
+  // A live event can inform the operator but must never dismiss recovery or
+  // consume the secure receipt. Only explicit online verification can do that.
+  Future<void> _refreshPending() async {
+    final command = _pending;
+    if (command == null || _reported) return;
+    if (_querying || _unknown == null || !_visible || !_online(widget.api)) {
+      _checkQueued = true;
+      return;
+    }
+    _querying = true;
+    _checkQueued = false;
+    try {
+      final rows = _rows(
+        await widget.api.get(
+          _paymentsPath,
+          query: {'request_key': command.body['request_key']},
+        ),
+      );
+      if (!mounted ||
+          command != _pending ||
+          _unknown == null ||
+          _reported ||
+          !_online(widget.api)) {
+        return;
+      }
+      if (rows.isNotEmpty) {
+        setState(() {
+          _unknown =
+              'Сервер нашёл запись. Проверьте результат по исходному номеру.';
+          _notFound = false;
+          _checkedAt = _timestamp(DateTime.now());
+        });
+      }
+    } catch (error) {
+      if (mounted &&
+          error is DioException &&
+          [401, 403].contains(error.response?.statusCode)) {
+        setState(() => _denied = true);
+      }
+    } finally {
+      _querying = false;
+      if (mounted && _checkQueued && command == _pending) _refreshPending();
+    }
+  }
+
   late bool _draft =
       widget.canPrepare &&
       widget.scope.contractId != null &&
@@ -143,10 +217,11 @@ class _DeskState extends State<_Desk> {
       _leaveDraft = _draft = false;
       _pending = null;
       _unknown = _error = _checkedAt = null;
-      _notFound = _reported = false;
+      _checkQueued = _notFound = _reported = false;
       _selected = _retry = null;
       _action = null;
       _focus = {for (final row in changed ?? const <_Json>[]) row['id'] as int};
+      _historyLoader = GlobalKey<_LoadState<_Rows>>();
       _revision++;
     });
   }
@@ -158,6 +233,8 @@ class _DeskState extends State<_Desk> {
   });
 
   void _restore(_Receipt receipt) {
+    // A prior receipt can appear during reserve. Adopt its original key even
+    // if connectivity disappeared while secure storage was locked.
     _pending = (
       path: null,
       body: {
@@ -172,7 +249,7 @@ class _DeskState extends State<_Desk> {
   }
 
   void _submit(String path, _Json body) async {
-    if (_pending != null) return;
+    if (_pending != null || !_online(widget.api)) return;
     FocusScope.of(context).unfocus();
     final data = {'request_key': const Uuid().v4(), ...body};
     final _Receipt? receipt = body['action'] == 'paid'
@@ -188,10 +265,7 @@ class _DeskState extends State<_Desk> {
         final storage = widget.receipts;
         if (storage == null) throw const FormatException();
         final prior = await storage.reserve(receipt);
-        if (!mounted) {
-          if (prior == null) await storage.clear(receipt);
-          return;
-        }
+        if (!mounted) return;
         if (prior != null) {
           _restore(prior);
           return;
@@ -211,6 +285,13 @@ class _DeskState extends State<_Desk> {
 
   Future<void> _send({bool check = false, bool report = false}) async {
     if (_pending == null || ((check || report) && _unknown == null)) return;
+    if (!_online(widget.api)) {
+      setState(() {
+        _unknown = _networkRequired;
+        _checkedAt = _timestamp(DateTime.now());
+      });
+      return;
+    }
     final command = _pending!;
     final storage = widget.receipts;
     if (!check && !report && command.path == null) return;
@@ -228,12 +309,15 @@ class _DeskState extends State<_Desk> {
                   'version': command.body['version'],
                 })
                 as _Json;
+        if (!mounted) return;
+        if (!_online(widget.api)) throw const FormatException();
         if (response['payment_id'] != receipt.payment ||
             !const {'recorded', 'open', 'closed'}.contains(response['state'])) {
           throw const FormatException();
         }
         await storage!.clear(receipt);
         if (!mounted) return;
+        if (!_online(widget.api)) throw const FormatException();
         setState(() {
           _checkedAt = _timestamp(DateTime.parse(response['checked_at']));
           _reported = true;
@@ -255,6 +339,7 @@ class _DeskState extends State<_Desk> {
             )
           : await widget.api.post(command.path!, command.body);
       if (!mounted) return;
+      if (!_online(widget.api)) throw const FormatException();
       final rows = result is List ? _rows(result) : [result as _Json];
       if (receipt != null &&
           (!check || rows.isNotEmpty) &&
@@ -274,12 +359,14 @@ class _DeskState extends State<_Desk> {
       } else {
         if (receipt != null) await storage!.clear(receipt);
         if (!mounted) return;
+        if (!_online(widget.api)) throw const FormatException();
         _history(rows);
       }
     } catch (error) {
       if (!mounted) return;
       final status = error is DioException ? error.response?.statusCode : null;
-      if (!check &&
+      if (_online(widget.api) &&
+          !check &&
           !report &&
           receipt != null &&
           const [400, 401, 403, 404, 409, 422, 429].contains(status)) {
@@ -290,14 +377,17 @@ class _DeskState extends State<_Desk> {
         if (status == 401 || status == 403) {
           _denied = true;
           _pending = null;
-        } else if (!check &&
+        } else if (_online(widget.api) &&
+            !check &&
             !report &&
             [400, 404, 409, 422, 429].contains(status)) {
           _error = financeError(error);
           _pending = null;
         } else {
           _checkedAt = _timestamp(DateTime.now());
-          _unknown = financeError(error);
+          _unknown = _online(widget.api)
+              ? financeError(error)
+              : _networkRequired;
         }
       });
     }
@@ -308,6 +398,7 @@ class _DeskState extends State<_Desk> {
       return const Center(child: CircularProgressIndicator());
     }
     return _List(
+      api: widget.api,
       children: [
         const Icon(Icons.sync_problem, size: 40),
         Text(
@@ -321,12 +412,12 @@ class _DeskState extends State<_Desk> {
         Text('Последняя проверка · $_checkedAt по времени устройства'),
         if (!_reported)
           FilledButton(
-            onPressed: () => _send(check: true),
+            onPressed: _online(widget.api) ? () => _send(check: true) : null,
             child: const Text('Проверить результат'),
           ),
         if (_notFound && _pending!.body['action'] == 'paid')
           OutlinedButton(
-            onPressed: () => _send(report: true),
+            onPressed: _online(widget.api) ? () => _send(report: true) : null,
             child: const Text('Передать бухгалтеру на сверку'),
           ),
         TextButton(
@@ -339,6 +430,24 @@ class _DeskState extends State<_Desk> {
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(widget.api, _refreshPending);
+    _visible = ModalRoute.isCurrentOf(context) != false;
+    return _access(widget.api, _desk);
+  }
+
+  Widget _desk() {
+    if (_checkQueued &&
+        _visible &&
+        _pending != null &&
+        _unknown != null &&
+        !_reported &&
+        !_querying &&
+        _online(widget.api)) {
+      _checkQueued = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshPending();
+      });
+    }
     if (_denied) {
       return Scaffold(
         appBar: AppBar(),
@@ -366,9 +475,9 @@ class _DeskState extends State<_Desk> {
                 : 'Выплата № ${_selected!['id']}',
           ),
           actions: [
-            if (history)
+            if (history && _pending == null)
               IconButton(
-                onPressed: _history,
+                onPressed: () => _historyLoader.currentState?.refresh(),
                 icon: const Icon(Icons.refresh),
                 tooltip: 'Проверить результат',
               ),
@@ -378,65 +487,69 @@ class _DeskState extends State<_Desk> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Offstage(
-                offstage: _pending != null,
-                child: Column(
-                  children: [
-                    if (history && _focus.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Text(
-                          _focus.length == 1
-                              ? 'Выплата № ${_focus.single} сохранена'
-                              : 'Сохранено строк · ${_focus.length}',
-                          style: Theme.of(context).textTheme.titleMedium,
+              TickerMode(
+                enabled: _pending == null,
+                child: Offstage(
+                  offstage: _pending != null,
+                  child: Column(
+                    children: [
+                      if (history && _focus.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text(
+                            _focus.length == 1
+                                ? 'Выплата № ${_focus.single} сохранена'
+                                : 'Сохранено строк · ${_focus.length}',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
                         ),
-                      ),
-                    if (_error != null)
-                      MaterialBanner(
-                        content: Text(_error!),
-                        actions: [
-                          TextButton(
-                            onPressed: () => setState(() => _error = null),
-                            child: const Text('Исправить'),
-                          ),
-                          TextButton(
-                            onPressed: _history,
-                            child: const Text('Обновить'),
-                          ),
-                        ],
-                      ),
-                    Expanded(
-                      child: history
-                          ? _History(
-                              key: ValueKey(_revision),
-                              desk: widget,
-                              focus: _focus,
-                              onDraft: _compose,
-                              onRecovery: _restore,
-                              onAction: (row, action) => setState(() {
-                                _selected = row;
-                                _action = action;
-                              }),
-                            )
-                          : _draft
-                          ? _Draft(
-                              api: widget.api,
-                              contractId:
-                                  _retry?['contract_id'] ??
-                                  widget.scope.contractId,
-                              userId: widget.scope.userId,
-                              retry: _retry,
-                              submit: _submit,
-                            )
-                          : _Action(
-                              desk: widget,
-                              original: _selected!,
-                              action: _action!,
-                              submit: _submit,
+                      if (_error != null)
+                        MaterialBanner(
+                          content: Text(_error!),
+                          actions: [
+                            TextButton(
+                              onPressed: () => setState(() => _error = null),
+                              child: const Text('Исправить'),
                             ),
-                    ),
-                  ],
+                            TextButton(
+                              onPressed: _history,
+                              child: const Text('Обновить'),
+                            ),
+                          ],
+                        ),
+                      Expanded(
+                        child: history
+                            ? _History(
+                                key: ValueKey(_revision),
+                                desk: widget,
+                                loader: _historyLoader,
+                                focus: _focus,
+                                onDraft: _compose,
+                                onRecovery: _restore,
+                                onAction: (row, action) => setState(() {
+                                  _selected = row;
+                                  _action = action;
+                                }),
+                              )
+                            : _draft
+                            ? _Draft(
+                                api: widget.api,
+                                contractId:
+                                    _retry?['contract_id'] ??
+                                    widget.scope.contractId,
+                                userId: widget.scope.userId,
+                                retry: _retry,
+                                submit: _submit,
+                              )
+                            : _Action(
+                                desk: widget,
+                                original: _selected!,
+                                action: _action!,
+                                submit: _submit,
+                              ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               if (_pending != null) _checking(),
@@ -449,7 +562,8 @@ class _DeskState extends State<_Desk> {
 }
 
 class _List extends StatelessWidget {
-  const _List({super.key, required this.children});
+  const _List({super.key, required this.api, required this.children});
+  final FinanceApi api;
   final List<Widget> children;
 
   @override
@@ -461,9 +575,14 @@ class _List extends StatelessWidget {
         child: ListView.separated(
           padding: const EdgeInsets.all(16),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          itemCount: children.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 12),
-          itemBuilder: (_, i) => children[i],
+          itemCount: children.length + 1,
+          separatorBuilder: (_, i) => SizedBox(height: i == 0 ? 0 : 12),
+          itemBuilder: (_, i) => i == 0
+              ? Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: FinanceSyncBar(api: api),
+                )
+              : children[i - 1],
         ),
       ),
     );
@@ -471,37 +590,98 @@ class _List extends StatelessWidget {
 }
 
 class _Load<T> extends StatefulWidget {
-  const _Load({required this.load, required this.child});
+  const _Load({
+    super.key,
+    required this.api,
+    required this.load,
+    required this.child,
+    this.paused = false,
+  });
+  final FinanceApi api;
   final Future<T> Function() load;
   final Widget Function(T data) child;
+  final bool paused;
 
   @override
   State<_Load<T>> createState() => _LoadState<T>();
 }
 
-class _LoadState<T> extends State<_Load<T>> {
-  late Future<T> _future = widget.load();
+/// Coalesce changes while loading, editing a dialog or awaiting a payment.
+/// Keep the existing list subtree mounted during background reads.
+class _LoadState<T> extends State<_Load<T>> with FinanceLiveState<_Load<T>> {
+  T? _data;
+  Object? _error;
+  bool _busy = false, _queued = false, _visible = true;
+
   @override
-  Widget build(BuildContext context) => FutureBuilder<T>(
-    future: _future,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return const Center(child: CircularProgressIndicator());
-      }
-      if (snapshot.hasError) {
-        return _List(
-          children: [
-            Text(financeError(snapshot.error!)),
-            OutlinedButton(
-              onPressed: () => setState(() => _future = widget.load()),
-              child: const Text('Повторить'),
-            ),
-          ],
-        );
-      }
-      return widget.child(snapshot.requireData);
-    },
-  );
+  void initState() {
+    super.initState();
+    refresh();
+  }
+
+  Future<void> refresh() async {
+    if (_busy ||
+        !_visible ||
+        widget.paused ||
+        financeSyncFor(widget.api)?.denied == true) {
+      _queued = true;
+      return;
+    }
+    _busy = true;
+    try {
+      do {
+        _queued = false;
+        try {
+          final data = await widget.load();
+          if (!mounted) return;
+          setState(() {
+            _data = data;
+            _error = null;
+          });
+        } catch (error) {
+          if (!mounted) return;
+          setState(() {
+            if (_data == null ||
+                error is DioException &&
+                    [401, 403, 404].contains(error.response?.statusCode)) {
+              _data = null;
+              _error = error;
+            }
+          });
+        }
+      } while (_queued &&
+          _visible &&
+          !widget.paused &&
+          financeSyncFor(widget.api)?.denied != true);
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    watchFinance(widget.api, refresh);
+    _visible =
+        ModalRoute.isCurrentOf(context) != false &&
+        TickerMode.valuesOf(context).enabled;
+    if (_queued && !_busy && !widget.paused && _visible) {
+      _queued = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) refresh();
+      });
+    }
+    if (_data != null) return widget.child(_data as T);
+    if (_error != null) {
+      return _List(
+        api: widget.api,
+        children: [
+          Text(financeError(_error!)),
+          OutlinedButton(onPressed: refresh, child: const Text('Повторить')),
+        ],
+      );
+    }
+    return const Center(child: CircularProgressIndicator());
+  }
 }
 
 String _status(_Json row) => switch (row['status']) {
@@ -530,11 +710,13 @@ class _History extends StatefulWidget {
     required this.desk,
     required this.focus,
     required this.onDraft,
+    required this.loader,
     required this.onRecovery,
     required this.onAction,
   });
   final _Desk desk;
   final Set<int> focus;
+  final GlobalKey<_LoadState<_Rows>> loader;
   final void Function([_Json?]) onDraft;
   final void Function(_Receipt receipt) onRecovery;
   final void Function(_Json row, String action) onAction;
@@ -577,6 +759,8 @@ class _HistoryState extends State<_History> {
 
   @override
   Widget build(BuildContext context) => _Load<_Rows>(
+    key: widget.loader,
+    api: widget.desk.api,
     load: _load,
     child: (rows) {
       final journal = widget.desk.scope.entryId != null;
@@ -612,6 +796,7 @@ class _HistoryState extends State<_History> {
       }
       final focused = visible.where((row) => widget.focus.contains(row['id']));
       return _List(
+        api: widget.desk.api,
         children: [
           if (_storageUnavailable)
             const Text(
@@ -743,7 +928,9 @@ class _HistoryState extends State<_History> {
             ),
             SelectableText('Код запроса ${receipt.key}'),
             FilledButton(
-              onPressed: () => widget.onRecovery(receipt),
+              onPressed: _online(widget.desk.api)
+                  ? () => widget.onRecovery(receipt)
+                  : null,
               child: const Text('Проверить выдачу по номеру'),
             ),
           ],

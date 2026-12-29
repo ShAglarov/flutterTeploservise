@@ -19,63 +19,71 @@ class _BankRequisites extends StatefulWidget {
   State<_BankRequisites> createState() => _BankRequisitesState();
 }
 
-class _BankRequisitesState extends State<_BankRequisites> {
-  Future<_Records>? _request;
-
-  void _fetch() => setState(() {
-    _request = widget.api.get('/journal/bank-requisites').then(_rows);
-  });
+class _BankRequisitesState extends State<_BankRequisites>
+    with
+        FinanceLiveState<_BankRequisites>,
+        _LiveRead<_BankRequisites, _Records> {
+  bool _requested = false;
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<_Records>(
-    future: _request,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState == ConnectionState.waiting) {
-        return const LinearProgressIndicator();
-      }
-      final rows = snapshot.data;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (snapshot.hasError)
-            Text(financeError(snapshot.error!))
-          else if (rows != null) ...[
-            if (rows.isEmpty)
-              const Text(
-                'В реквизитах УК нет заполненных банковских счетов. Введите данные вручную.',
-              )
-            else
-              const Text('Выберите реквизиты УК для заполнения полей банка.'),
-            for (final item in rows)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  '${item['bank_name']} · ${_shortNumber(item['bank_account'])}',
-                ),
-                subtitle: Text(
-                  item['exists'] == true
-                      ? 'Уже добавлен. Проверьте также архив.'
-                      : item['is_default'] == true
-                      ? 'Основные реквизиты УК'
-                      : 'Реквизиты УК',
-                ),
-                enabled: item['exists'] != true,
-                onTap: item['exists'] == true
-                    ? null
-                    : () => widget.choose(item),
+  bool get _canRead =>
+      mounted && _requested && financeSyncFor(widget.api)?.denied != true;
+
+  @override
+  Future<_Records> _fetch() =>
+      widget.api.get('/journal/bank-requisites').then(_rows);
+
+  Future<void> _request() async {
+    if (!_requested) setState(() => _requested = true);
+    await _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Stay lazy until the user asks for suggestions. A refresh never chooses
+    // an item for them or changes any fields in the enclosing account form.
+    watchFinance(widget.api, _refresh);
+    final rows = _data;
+    if (_requested && rows == null && _loadError == null) {
+      return const LinearProgressIndicator();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_loadError != null)
+          Text(financeError(_loadError!))
+        else if (rows != null) ...[
+          if (rows.isEmpty)
+            const Text(
+              'В реквизитах УК нет заполненных банковских счетов. Введите данные вручную.',
+            )
+          else
+            const Text('Выберите реквизиты УК для заполнения полей банка.'),
+          for (final item in rows)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                '${item['bank_name']} · ${_shortNumber(item['bank_account'])}',
               ),
-          ],
-          OutlinedButton.icon(
-            onPressed: _fetch,
-            icon: const Icon(Icons.account_balance_outlined),
-            label: Text(
-              _request == null
-                  ? 'Заполнить из реквизитов УК'
-                  : 'Обновить реквизиты',
+              subtitle: Text(
+                item['exists'] == true
+                    ? 'Уже добавлен. Проверьте также архив.'
+                    : item['is_default'] == true
+                    ? 'Основные реквизиты УК'
+                    : 'Реквизиты УК',
+              ),
+              enabled: item['exists'] != true,
+              onTap: item['exists'] == true ? null : () => widget.choose(item),
             ),
-          ),
         ],
-      );
-    },
-  );
+        OutlinedButton.icon(
+          onPressed: _request,
+          icon: const Icon(Icons.account_balance_outlined),
+          label: Text(
+            _requested ? 'Обновить реквизиты' : 'Заполнить из реквизитов УК',
+          ),
+        ),
+      ],
+    );
+  }
 }

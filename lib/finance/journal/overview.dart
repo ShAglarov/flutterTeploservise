@@ -54,7 +54,7 @@ class _OverviewState extends _ReadState<_Overview> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget buildScreen(BuildContext context) {
     final can = ref.watch(permissionStateProvider).hasPermission;
     return Scaffold(
       appBar: AppBar(
@@ -256,6 +256,7 @@ class _OverviewState extends _ReadState<_Overview> {
         ),
     ];
     return [
+      FinanceSyncBar(api: api),
       if (loading) const LinearProgressIndicator(),
       if (error != null) _Failure(error!, refresh),
       Wrap(

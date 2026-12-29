@@ -12,6 +12,9 @@ class _EntryPage extends ConsumerStatefulWidget {
 
 class _EntryPageState extends _ReadState<_EntryPage> {
   @override
+  bool get fullScreen => widget.close == null;
+
+  @override
   Future<_Data> fetch() async =>
       await ref.read(financeApiProvider).get('/journal/entries/${widget.id}')
           as _Data;
@@ -22,7 +25,7 @@ class _EntryPageState extends _ReadState<_EntryPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget buildScreen(BuildContext context) {
     final can = ref.watch(permissionStateProvider).hasPermission;
     if (data?['source'] == 'payroll' && !_canViewPayouts(can)) {
       return const _Unavailable('Запись не найдена или больше недоступна.');
@@ -126,6 +129,7 @@ class _EntryPageState extends _ReadState<_EntryPage> {
         ),
     ];
     return [
+      if (fullScreen) FinanceSyncBar(api: api),
       if (loading) const LinearProgressIndicator(),
       if (error != null) _Failure(error!, refresh),
       Text(row['organization_name'], style: theme.textTheme.titleSmall),

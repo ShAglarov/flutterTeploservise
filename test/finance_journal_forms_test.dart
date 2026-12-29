@@ -8,8 +8,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/journal/forms.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+
+import 'finance_journal_sync_support.dart';
 
 class _Permissions extends PermissionStateNotifier {
   final bool readOnly;
@@ -50,6 +53,7 @@ class _Api extends FinanceApi {
 
   final bool newCash;
   bool mayConfirm;
+  bool canReceive = true;
   int version = 3;
   Map<String, dynamic> bankDetails = {};
   static const openingCount = {
@@ -178,7 +182,7 @@ class _Api extends FinanceApi {
         'can_refund': true,
         'refundable_cents': 2050,
         'occurred_on': '2026-04-10',
-        'can_confirm': true,
+        'can_confirm': canReceive,
         'transfer_id': 25,
       },
       '/journal/periods' => [
@@ -478,6 +482,67 @@ void main() {
     expect(api.writes.single.$1, '/journal/entries/7/reverse');
     expect(api.writes.single.$2['amount_cents'], 2050);
   });
+
+  testWidgets(
+    'Зачисленный другим сотрудником перевод нельзя подтвердить ещё раз',
+    (t) async {
+      final api = _Api();
+      final sync = JournalTestSync();
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _open(
+        t,
+        const JournalForm(action: 'confirm', entry: {'id': 7}),
+        injected: api,
+      );
+      await _fill(t, {'document': 'Выписка 123'});
+      await _tap(t, 'Проверить');
+      api.canReceive = false;
+      sync.changed();
+      await t.pumpAndSettle();
+      expect(find.text('Выписка 123'), findsOneWidget);
+      expect(find.textContaining('Действие больше недоступно'), findsOneWidget);
+      final button = find.widgetWithText(
+        FilledButton,
+        'Подтвердить зачисление',
+      );
+      expect(t.widget<FilledButton>(button).onPressed, isNull);
+      expect(
+        api.gets.where((path) => path == '/journal/entries/7'),
+        hasLength(2),
+      );
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Изменение версии кассы сохраняет акт и блокирует устаревший остаток',
+    (t) async {
+      final api = _Api(
+        newCash: true,
+        mayConfirm: true,
+        details: const {'opening_count': _Api.openingCount},
+      );
+      final sync = JournalTestSync();
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _open(t, const AccountsScreen(), injected: api);
+      await _tap(t, 'Касса участка');
+      await _tap(t, 'Подтвердить остаток');
+      await _fill(t, {'opening_document': 'Акт № 123'});
+      await _tap(t, 'Проверить');
+      api.version++;
+      sync.changed();
+      await t.pumpAndSettle();
+      expect(find.textContaining('Счёт уже изменился'), findsOneWidget);
+      expect(find.text('Акт № 123'), findsOneWidget);
+      final button = find.widgetWithText(FilledButton, 'Подтвердить');
+      expect(t.widget<FilledButton>(button).onPressed, isNull);
+      await _tap(t, 'Изменить');
+      expect(find.text('Акт № 123'), findsOneWidget);
+      expect(api.writes, isEmpty);
+    },
+  );
 
   testWidgets(
     'Подтверждение перевода использует номер перевода, без второй суммы',

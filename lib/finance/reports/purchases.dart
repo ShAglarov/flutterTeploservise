@@ -25,6 +25,10 @@ class _PurchaseReport extends ConsumerStatefulWidget {
   ConsumerState<_PurchaseReport> createState() => _PurchaseReportState();
 }
 
+class _SelectionChanged implements Exception {
+  const _SelectionChanged();
+}
+
 class _PurchasePage {
   _PurchasePage(_Json json)
     : organisation = json['organization_id'],
@@ -56,7 +60,15 @@ class _PurchasePage {
   _Json get dates => {'from_date': start, 'to_date': end};
 }
 
-class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
+class _PurchaseReportState extends ConsumerState<_PurchaseReport>
+    with FinanceLiveState<_PurchaseReport> {
+  static const _draftKey = 'ui/reports/purchases';
+  static const _own = ['q', 'status', 'comparison', 'incident_id'];
+  late final _sync = financeSyncFor(widget.api);
+  bool _denied = false;
+  bool _queued = false;
+  bool _visible = true;
+  String? _draftError;
   final _scroll = ScrollController(keepScrollOffset: false);
   // Search terms and status codes in the ledger refer to different entities.
   static const _sharedFilters = {
@@ -81,7 +93,10 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
       _PurchaseReport._grants.where(rights.hasPermission).join(',');
 
   bool _allowed() {
-    if (!mounted || !identical(ref.read(financeApiProvider), widget.api)) {
+    if (!mounted ||
+        _denied ||
+        _sync?.denied == true ||
+        !identical(ref.read(financeApiProvider), widget.api)) {
       return false;
     }
     final rights = ref.read(permissionStateProvider);
@@ -91,11 +106,82 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
   @override
   void initState() {
     super.initState();
-    _load(_query);
+    _sync?.addListener(_checkAccess);
+    _restore();
+  }
+
+  void _checkAccess() {
+    if (mounted && !_denied && _sync?.denied == true) {
+      setState(() {
+        _denied = true;
+        _page = null;
+        _query = {};
+        _queued = false;
+      });
+    }
+  }
+
+  Future<void> _restore() async {
+    if (!_allowed()) return;
+    if (_sync != null) {
+      _busy = true;
+      try {
+        final saved = await _sync.readDraft(_draftKey);
+        if (!_allowed()) return;
+        _query = {
+          if (saved != null)
+            for (final key in _own)
+              if (saved[key] != null) key: saved[key],
+          ..._query,
+        };
+      } catch (_) {
+        _draftError = 'Не удалось прочитать сохранённые фильтры закупок.';
+      } finally {
+        _busy = false;
+      }
+    }
+    if (_allowed()) await _load(_query);
+  }
+
+  Future<void> _persist() async {
+    if (_sync == null || !_allowed()) return;
+    final own = {
+      for (final key in _own)
+        if (_query[key] != null &&
+            (key != 'incident_id' || _query[key] != widget.query[key]))
+          key: _query[key],
+    };
+    try {
+      if (own.isEmpty) {
+        await _sync.deleteDraft(_draftKey);
+      } else {
+        await _sync.saveDraft(_draftKey, own);
+      }
+      if (_allowed()) setState(() => _draftError = null);
+    } catch (_) {
+      if (_allowed()) {
+        setState(
+          () => _draftError = own.isEmpty
+              ? 'Не удалось удалить сохранённые фильтры закупок.'
+              : 'Не удалось сохранить фильтры закупок.',
+        );
+      }
+    }
+  }
+
+  Future<void> _refresh() async {
+    _checkAccess();
+    if (!_allowed()) return;
+    if (_busy || !_visible) {
+      _queued = true;
+      return;
+    }
+    await _load(_query, refresh: true);
   }
 
   @override
   void dispose() {
+    _sync?.removeListener(_checkAccess);
     _scroll.dispose();
     super.dispose();
   }
@@ -104,79 +190,87 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
+  Future<_PurchasePage> _fetch(_Json query, [_PurchasePage? previous]) async {
+    final data = await widget.api.get(
+      '/reports/purchases',
+      query: {
+        ...query,
+        if (previous != null) 'offset': previous.rows.length,
+        if (previous != null) 'snapshot': previous.snapshot,
+      },
+    );
+    final page = _PurchasePage(data);
+    if (page.organisation != widget.report.organisationId ||
+        page.offset != (previous?.rows.length ?? 0) ||
+        page.offset + page.rows.length > page.count ||
+        (previous != null &&
+            (page.snapshot != previous.snapshot ||
+                page.count != previous.count ||
+                page.rows.isEmpty))) {
+      throw const _SelectionChanged();
+    }
+    return page;
+  }
+
   Future<void> _load(
     _Json query, {
     bool append = false,
-    bool returning = false,
+    bool refresh = false,
   }) async {
     if (_busy || !_allowed()) return;
     final old = _page;
+    final persist = !append && !refresh && !identical(_query, query);
     setState(() {
       _error = null;
       _busy = true;
+      _queued = false;
     });
     try {
-      final result = await widget.api.get(
-        '/reports/purchases',
-        query: {
-          ...query,
-          if (append) 'offset': old!.rows.length,
-          if (append) 'snapshot': old!.snapshot,
-        },
-      );
+      final page = await _fetch(query, append ? old : null);
       if (!_allowed()) return;
-      final page = _PurchasePage(result);
-      if (page.organisation != widget.report.organisationId) {
-        setState(() {
-          _page = null;
-          _error = 'Организация изменилась. Откройте отчёты заново.';
-        });
-        return;
-      }
-      final unchanged =
-          old != null &&
-          page.snapshot == old.snapshot &&
-          page.count == old.count;
       if (append) {
-        if (!unchanged || page.offset != old.rows.length || page.rows.isEmpty) {
-          setState(() {
-            _page = null;
-            _error = 'Заявки изменились. Обновите отчёт.';
-          });
-          _top();
-          return;
+        page.rows.insertAll(0, old!.rows);
+      } else if (refresh && old != null) {
+        // Keep the list and form mounted. Never mix pages of different snapshots.
+        if (page.snapshot == old.snapshot && page.count == old.count) {
+          page.rows.addAll(old.rows.skip(page.rows.length));
+        } else {
+          final target = min(old.rows.length, page.count);
+          while (page.rows.length < target) {
+            final next = await _fetch(query, page);
+            if (!_allowed()) return;
+            page.rows.addAll(next.rows);
+          }
         }
-        page.rows.insertAll(0, old.rows);
-      } else if (returning && unchanged) {
-        // Preserve the position after viewing a decision, but only if access
-        // and assignments still give exactly the same server selection.
-        page.rows
-          ..clear()
-          ..addAll(old.rows);
       } else {
         _query = {...query, ...page.dates};
         _top();
       }
       setState(() => _page = page);
+      if (persist) await _persist();
     } catch (error) {
       if (!_allowed()) return;
       final code = error is DioException ? error.response?.statusCode : null;
+      final stale = code == 409 || error is _SelectionChanged;
       setState(() {
-        if (const {401, 403, 404, 409}.contains(code)) _page = null;
-        _error = code == 409
+        if (stale || const {401, 403, 404}.contains(code)) _page = null;
+        _error = stale
             ? 'Заявки изменились. Обновите отчёт.'
             : financeError(error);
       });
-      _top();
+      if (!refresh || _page == null) _top();
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_queued && _visible) await _refresh();
+      }
     }
   }
 
   Future<void> _open(int id) async {
     if (!_allowed() || _busy) return;
     await Navigator.of(context).pushNamed('/finance/purchase', arguments: id);
-    if (_allowed()) _load(_query, returning: true);
+    if (_allowed()) await _refresh();
   }
 
   Future<void> _calendar(_PurchasePage page) async {
@@ -246,8 +340,18 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(widget.api, _refresh);
+    _visible = ModalRoute.isCurrentOf(context) ?? true;
+    if (_queued && _visible && !_busy) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _queued && _visible && !_busy) _refresh();
+      });
+    }
     final rights = ref.watch(permissionStateProvider);
-    if (!_PurchaseReport.canRead(rights) || _grants != _access(rights)) {
+    if (_denied ||
+        _sync?.denied == true ||
+        !_PurchaseReport.canRead(rights) ||
+        _grants != _access(rights)) {
       return Scaffold(
         appBar: AppBar(),
         body: const Center(
@@ -266,7 +370,7 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
           IconButton(
             tooltip: 'Обновить закупки',
             icon: const Icon(Icons.refresh_rounded),
-            onPressed: _busy ? null : () => _load(_query),
+            onPressed: _busy ? null : _refresh,
           ),
         ],
       ),
@@ -284,6 +388,13 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
                     keyboardDismissBehavior:
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     slivers: [
+                      SliverToBoxAdapter(
+                        child: FinanceSyncBar(api: widget.api),
+                      ),
+                      if (_draftError != null)
+                        SliverToBoxAdapter(
+                          child: _Panel(children: [Text(_draftError!)]),
+                        ),
                       if (_error != null)
                         SliverToBoxAdapter(
                           child: _Panel(
@@ -299,7 +410,7 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
                                   'Показан предыдущий отчёт от ${page.stamp}.',
                                 ),
                               TextButton(
-                                onPressed: _busy ? null : () => _load(_query),
+                                onPressed: _busy ? null : _refresh,
                                 child: const Text('Обновить'),
                               ),
                               if (page == null && _query.length > 2)
@@ -317,6 +428,7 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport> {
                         ),
                       if (page != null) ...[
                         SliverToBoxAdapter(
+                          key: const ValueKey('purchase-controls'),
                           child: _Panel(
                             children: [
                               Text('Обновлено ${page.stamp}'),
@@ -438,8 +550,19 @@ class _PurchaseFilters extends StatefulWidget {
 class _PurchaseFiltersState extends State<_PurchaseFilters> {
   late final _draft = {...widget.query};
   final _form = GlobalKey<FormState>();
+  bool _edited = false;
+  bool _updated = false;
+
+  @override
+  void didUpdateWidget(_PurchaseFilters oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_edited && oldWidget.page.snapshot != widget.page.snapshot) {
+      _updated = true;
+    }
+  }
 
   void _set(String key, Object? value) {
+    _edited = true;
     if (value == null || value == '') {
       _draft.remove(key);
     } else {
@@ -452,6 +575,12 @@ class _PurchaseFiltersState extends State<_PurchaseFilters> {
     final options = widget.page.options;
     return ExpansionTile(
       title: const Text('Фильтры закупок'),
+      subtitle: _updated
+          ? const Text(
+              'Данные закупок обновились. Введённые фильтры сохранены.',
+            )
+          : null,
+      maintainState: true,
       tilePadding: EdgeInsets.zero,
       children: [
         Form(

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/finance_home.dart';
 import 'package:teploservice_flutter/finance/destinations.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
@@ -14,6 +15,8 @@ import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/finance/payroll/payments.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
+
+import 'finance_payroll_sync_fake.dart';
 
 typedef _Map = Map<String, dynamic>;
 
@@ -34,6 +37,8 @@ class _Api extends FinanceApi {
   _Api() : super(Dio());
   final calls = <(String, _Map)>[];
   final reads = <(String, _Map?)>[];
+  int contractVersion = 2;
+  int reviewVersion = 1;
   bool failAfterPosting = false;
   bool failBeforePosting = false;
   String? savedBeforePost;
@@ -69,6 +74,14 @@ class _Api extends FinanceApi {
     if (failBeforePosting && query?['request_key'] != null) return <_Map>[];
     return switch (path) {
       '/context' => {'today': '2026-06-02', 'organization_id': 1},
+      '/payroll/payment-reviews/3' => {
+        'version': reviewVersion,
+        'payment_id': 20,
+        'sheet_id': 8,
+        'request_key': 'review-01',
+        'found': false,
+        'checked_at': '2026-06-02T10:00:0$reviewVersion.000Z',
+      },
       '/payroll/payment-accounts' => [
         {'id': 4, 'kind': 'bank', 'name': 'Банк', 'cashiers': []},
         {'id': 6, 'kind': 'transit', 'name': 'В пути', 'cashiers': []},
@@ -79,7 +92,7 @@ class _Api extends FinanceApi {
         'contracts': [
           {
             'id': 7,
-            'version': 2,
+            'version': contractVersion,
             'number': 'Р-3',
             'kind': 'staff',
             'user_id': 5,
@@ -176,6 +189,7 @@ Future<void> _open(
   int org = 1,
   int user = 7,
   bool platformLock = false,
+  Future<T> Function<T>(Future<T> Function())? storageLock,
   _Rights? rights,
 }) async {
   tester.view.physicalSize = narrow
@@ -188,7 +202,9 @@ Future<void> _open(
       overrides: [
         financeApiProvider.overrideWithValue(api),
         if (!platformLock)
-          payrollStorageLockProvider.overrideWithValue(_isolated),
+          payrollStorageLockProvider.overrideWithValue(
+            storageLock ?? _isolated,
+          ),
         currentOrganizationProvider.overrideWithBuild((_, _) => org),
         offlineIdentityProvider.overrideWithBuild(
           (_, _) =>
@@ -233,8 +249,271 @@ Future<void> _enter(WidgetTester tester, String label, String value) async {
   await tester.pumpAndSettle();
 }
 
+PayrollSyncFake _sync(_Api api) {
+  final sync = PayrollSyncFake();
+  bindFinanceSync(api, sync);
+  addTearDown(sync.dispose);
+  return sync;
+}
+
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets(
+    'Потеря сети под блокировкой сохраняет исходную квитанцию без повторной выдачи',
+    (tester) async {
+      final prior = _Api()..failAfterPosting = true;
+      await _open(tester, prior);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      await _tap(tester, 'Подтвердить операцию');
+      final key = prior.calls.single.$2['request_key'];
+      final saved = Map.of(await appSecureStorage.readAll());
+      await tester.pumpWidget(const SizedBox.shrink());
+      await appSecureStorage.deleteAll();
+
+      final api = _Api();
+      final sync = _sync(api);
+      bool disconnect = false;
+      Future<T> lock<T>(Future<T> Function() task) async {
+        final result = await task();
+        if (disconnect) sync.update(offline: true);
+        return result;
+      }
+
+      await _open(tester, api, storageLock: lock);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      await appSecureStorage.write(
+        key: saved.keys.single,
+        value: saved.values.single,
+      );
+      disconnect = true;
+      await _tap(tester, 'Подтвердить операцию');
+      expect(api.calls, isEmpty);
+      expect(find.textContaining(key), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      sync.update(denied: true);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(key), findsNothing);
+      expect(await appSecureStorage.readAll(), saved);
+    },
+  );
+
+  testWidgets(
+    'Пока открыт календарь, обновления объединяются и догоняют после закрытия',
+    (tester) async {
+      final api = _Api();
+      final sync = _sync(api);
+      await _open(tester, api);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Дата факта');
+      final before = api.reads.length;
+      sync.changed();
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.reads, hasLength(before));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(api.reads, hasLength(before + 2));
+      expect(find.text('Б-33'), findsOneWidget);
+      expect(api.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Событие меняет выплаты без сброса поиска и закрывает доступ при запрете',
+    (tester) async {
+      final api = _Api();
+      final sync = _sync(api);
+      await _open(tester, api, register: true);
+      await _enter(tester, 'Получатель, статус, счёт или номер', 'Мира');
+      api.payment = {...api.payment, 'name': 'Мира Обновлённая'};
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Мира'), findsOneWidget);
+      expect(find.textContaining('Мира Обновлённая'), findsOneWidget);
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      sync.update(offline: true, pending: 1);
+      await tester.pumpAndSettle();
+      expect(find.text('Без сети'), findsOneWidget);
+      await _tap(tester, 'На проверке · 1');
+      expect(sync.queueOpens, 1);
+      sync.update(denied: true);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Мира Обновлённая'), findsNothing);
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(api.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Обновление ведомости сохраняет сумму и поясняет изменение условий только при новой версии',
+    (tester) async {
+      final api = _Api();
+      final sync = _sync(api);
+      await _open(tester, api, draft: true);
+      await _enter(tester, 'Основание ведомости', 'Апрель');
+      await _tap(tester, 'Часть суммы');
+      await _enter(tester, 'Сумма, ₽', '1650,20');
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Данные ведомости изменились'), findsNothing);
+      api.contractVersion++;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Данные ведомости изменились'),
+        findsOneWidget,
+      );
+      expect(find.text('Апрель'), findsOneWidget);
+      expect(find.text('1650,20'), findsOneWidget);
+      sync.update(offline: true);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Проверить распределение'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(api.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Введённый документ и подтверждение сохраняются, новая версия запрещает отправку',
+    (tester) async {
+      final api = _Api();
+      final sync = _sync(api);
+      await _open(tester, api);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+      expect(find.textContaining('Данные выплаты изменились'), findsNothing);
+      sync.update(offline: true);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Подтвердить операцию'),
+            )
+            .onPressed,
+        isNull,
+      );
+      api.payment = {...api.payment, 'version': 4};
+      sync.update(offline: false);
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Данные выплаты изменились'), findsOneWidget);
+      expect(find.text('Б-33'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Подтвердить операцию'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(api.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Синхронизация проверяет код, квитанцию снимает только явная проверка онлайн',
+    (tester) async {
+      final api = _Api()..failAfterPosting = true;
+      final sync = _sync(api);
+      await _open(tester, api);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      await _tap(tester, 'Подтвердить операцию');
+      final key = api.calls.single.$2['request_key'];
+      final saved = Map.of(await appSecureStorage.readAll());
+      sync.update(offline: true);
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.reads.where((r) => r.$2?['request_key'] == key), isEmpty);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Проверить результат'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(await appSecureStorage.readAll(), saved);
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      sync.update(offline: false);
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining(key), findsOneWidget);
+      expect(api.reads.any((r) => r.$2?['request_key'] == key), isTrue);
+      expect(await appSecureStorage.readAll(), saved);
+      await _tap(tester, 'Проверить результат');
+      expect(await appSecureStorage.readAll(), isEmpty);
+      expect(api.calls, hasLength(1));
+    },
+  );
+
+  testWidgets('Проверка по номеру не сбрасывает выбор при повторном чтении', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _sync(api);
+    tester.view.physicalSize = const Size(1000, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          financeApiProvider.overrideWithValue(api),
+          permissionStateProvider.overrideWith(
+            () => _Rights({'payroll.manage': true}),
+          ),
+        ],
+        child: const MaterialApp(home: PaymentReviewScreen(reviewId: 3)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Деньги не передавались');
+    await _tap(tester, 'Факт передачи проверен по документам');
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(api.reads, hasLength(2));
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
+    expect(find.byType(FinanceSyncBar), findsOneWidget);
+    sync.update(offline: true);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Завершить сверку'),
+          )
+          .onPressed,
+      isNull,
+    );
+    sync.update(offline: false);
+    api.reviewVersion++;
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Состояние сверки изменилось'), findsOneWidget);
+    expect(api.calls, isEmpty);
+  });
 
   testWidgets(
     'Без подтверждённого владельца защищённого хранилища выдача не отправляется',
@@ -264,7 +543,7 @@ void main() {
       expect(jsonDecode(api.savedBeforePost!), [
         {'payment_id': 20, 'version': 3, 'request_key': key},
       ]);
-      final saved = await appSecureStorage.readAll();
+      final saved = Map.of(await appSecureStorage.readAll());
       expect(saved.values.single, api.savedBeforePost);
       for (final (org, user) in [(2, 7), (1, 8)]) {
         await tester.pumpWidget(const SizedBox.shrink());
