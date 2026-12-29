@@ -51,6 +51,7 @@ class _DetailState extends State<_Detail> {
           ? await session.api.post('$path/seen', {'version': _data!['version']})
           : await session.api.get(path);
       if (!mounted || serial != _serial) return;
+      unawaited(_clearAfterDecision(session, result as _Json));
       setState(() {
         _data = result;
         _busy = false;

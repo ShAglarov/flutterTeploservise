@@ -85,7 +85,62 @@ class _OperationState extends State<_Operation> {
   int? _buyer, _account;
   _Json? _entry;
 
+  late final _draft = op != 'buy'
+      ? null
+      : _Draft(
+          _draftKey(widget.session, 'buy', p['incident_id'], p),
+          p['version'],
+          () => {
+            'prices': _prices,
+            'date': _date,
+            'time': _time,
+            'supplier': _supplier,
+            'reference': _reference,
+            'reason': _reason,
+          },
+        );
+
+  void _edit(VoidCallback change) {
+    setState(change);
+    _draft?.changed();
+  }
+
+  @override
+  void dispose() {
+    _draft?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _verify(String action) async {
+    await _verifyAccess(widget.session, 'purchase.buy');
+    if (!mounted) throw const _Validation('Форма закрыта.');
+    await _verifyOrder(widget.session, p, action);
+  }
+
+  Future<_Json> _check() async {
+    final session = widget.session;
+    final current = await api.get(path) as _Json;
+    await _clearAfterDecision(session, current);
+    return current;
+  }
+
   Future<void> _load() async {
+    if (op == 'buy') {
+      final saved = await _draft!.restore(context, () => _verify('buy'));
+      if (!mounted || saved == null) return;
+      final prices = (saved['prices'] as List).cast<String>();
+      if (prices.length != _items.length) {
+        throw const _Validation('Изменился состав закупки.');
+      }
+      _prices.setAll(0, prices);
+      _date = saved['date'];
+      _time = saved['time'];
+      _supplier = saved['supplier'];
+      _reference = saved['reference'];
+      _reason = saved['reason'];
+      // Never restore an old link to a ledger entry. Pick it again from current expenses.
+      _entry = null;
+    }
     if (op == 'approve' || op == 'refund') {
       _allAccounts = _rows(await api.get('/accounts'));
       if (!mounted) return;
@@ -126,7 +181,7 @@ class _OperationState extends State<_Operation> {
       ),
     );
     if (!mounted || time == null) return;
-    setState(() => _time = '${_two(time.hour)}:${_two(time.minute)}');
+    _edit(() => _time = '${_two(time.hour)}:${_two(time.minute)}');
   }
 
   Future<void> _link(int total) async {
@@ -211,7 +266,24 @@ class _OperationState extends State<_Operation> {
         if (_method == 'link') 'entry_id': _entry!['id'],
       });
     }
-    return await api.post('$path/$action', data);
+    if (op == 'buy') {
+      await _draft!.flush(force: true);
+      if (!mounted) throw const _Validation('Форма закрыта.');
+      await _verify(action);
+      if (!mounted) throw const _Validation('Форма закрыта.');
+    }
+    final session = widget.session;
+    final draft = _draft;
+    final result = await api.post('$path/$action', data) as _Json;
+    if (draft != null) {
+      await draft.clear();
+    } else if (action == 'submit') {
+      // Submitting increments revision. Delete the estimate at its previous key.
+      await _clearAfterDecision(session, p, submitted: true);
+    } else {
+      await _clearAfterDecision(session, result);
+    }
+    return result;
   }
 
   Widget _approval() {
@@ -289,7 +361,7 @@ class _OperationState extends State<_Operation> {
         _Field(
           'Цена за единицу',
           _prices[index],
-          (v) => setState(() {
+          (v) => _edit(() {
             _prices[index] = v;
             _entry = null;
           }),
@@ -314,7 +386,7 @@ class _OperationState extends State<_Operation> {
           warning: true,
         ),
       if (!over) ...[
-        _Field('Поставщик', _supplier, (v) => _supplier = v),
+        _Field('Поставщик', _supplier, (v) => _edit(() => _supplier = v)),
         OutlinedButton.icon(
           onPressed: _pickTime,
           icon: const Icon(Icons.schedule),
@@ -373,6 +445,9 @@ class _OperationState extends State<_Operation> {
     future: _loaded,
     builder: (context, snap) {
       if (snap.hasError || snap.connectionState != ConnectionState.done) {
+        if (ModalRoute.isCurrentOf(context) == false) {
+          return const SizedBox.shrink();
+        }
         return Scaffold(
           appBar: AppBar(),
           body: _Loading(snap.error, () => setState(() => _loaded = _load())),
@@ -426,7 +501,10 @@ class _OperationState extends State<_Operation> {
             if (op == 'resolve') Text(p['correction'] ?? ''),
           ]),
           if (op == 'approve') _approval(),
-          if (op == 'buy') ..._purchase(total, over),
+          if (op == 'buy') ...[
+            _DraftNotice(_draft!),
+            ..._purchase(total, over),
+          ],
           if (op == 'issue' || op == 'refund_request')
             _Section('Сумма', [
               _Field(
@@ -448,7 +526,7 @@ class _OperationState extends State<_Operation> {
               _Date(
                 'Дата факта',
                 _date,
-                (v) => setState(() => _date = v),
+                (v) => _edit(() => _date = v),
                 first: switch (op) {
                   'buy' || 'issue' =>
                     p['decision']?['issue']?['occurred_on'] ??
@@ -463,7 +541,7 @@ class _OperationState extends State<_Operation> {
               _Field(
                 'Подтверждающий документ',
                 _reference,
-                (v) => _reference = v,
+                (v) => _edit(() => _reference = v),
                 helper:
                     'Укажите вид, номер и дату чека, накладной или платёжного документа.',
               ),
@@ -481,7 +559,7 @@ class _OperationState extends State<_Operation> {
                       ? 'Зачем нужна ещё одна закупка'
                       : 'Причина и пояснения',
                   _reason,
-                  (v) => _reason = v,
+                  (v) => _edit(() => _reason = v),
                   lines: 3,
                 ),
               ],
@@ -489,7 +567,7 @@ class _OperationState extends State<_Operation> {
         ],
         _label(action, total),
         disabled ? null : () => _submit(action),
-        check: () async => await api.get(path),
+        check: _check,
         info: total != null && over ? 'Фактически ${formatMoney(total)}' : null,
       );
     },
