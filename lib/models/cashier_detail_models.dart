@@ -337,6 +337,7 @@ class CashierLedgerEvent {
 
 class CashierOperationItem {
   final int id;
+  final int? paymentId;
   final String operationType;
   final String operationLabel;
   final String? service;
@@ -364,6 +365,7 @@ class CashierOperationItem {
 
   const CashierOperationItem({
     required this.id,
+    this.paymentId,
     required this.operationType,
     required this.operationLabel,
     this.service,
@@ -394,6 +396,7 @@ class CashierOperationItem {
     final recId =
         j['reconcile_item_id'] != null ? _toInt(j['reconcile_item_id']) : null;
     return CashierOperationItem(
+      paymentId: j['payment_id'] as int?,
       id: _toInt(j['id']),
       operationType: (j['operation_type'] ?? '').toString(),
       operationLabel: (j['operation_label'] ?? j['operation_type'] ?? '').toString(),
@@ -754,7 +757,11 @@ class CashierDocumentDetails {
           isPendingLocal: true,
         ));
       } else if (op.operationType == OutboxOperationType.cashierPayAuto) {
-        final amt = _toDouble(payload['total_amount'] ?? op.amount);
+        // Сдача не погашает долг и не становится авансом в локальной кассе.
+        final accepted = payload['offline_accepted_cents'];
+        final amt = accepted is int
+            ? accepted / 100
+            : _toDouble(payload['total_amount'] ?? op.amount);
         if (amt > 0.004) {
           // Пропорционально раскладываем по положительным долгам строк
           final positiveDebt = updatedServices
@@ -1880,6 +1887,7 @@ class ReceiptDataModel {
   }
 
   final int docId;
+  final int? paymentId;
   final String receiptScope; // operation | document
   final String receiptNumber;
   final String? txGroupId;
@@ -1920,6 +1928,7 @@ class ReceiptDataModel {
   final bool targetedPayment;
 
   const ReceiptDataModel({
+    this.paymentId,
     required this.docId,
     required this.receiptScope,
     required this.receiptNumber,
@@ -2025,6 +2034,7 @@ class ReceiptDataModel {
     }
     return ReceiptDataModel(
       docId: _toInt(j['doc_id']),
+      paymentId: j['payment_id'] as int?,
       receiptScope: (j['receipt_scope'] ?? 'document').toString(),
       receiptNumber: (j['receipt_number'] ?? 'Ч-${j['doc_id'] ?? 0}').toString(),
       txGroupId: j['tx_group_id']?.toString(),
@@ -2331,6 +2341,7 @@ class ReceiptDataModel {
     final cleaned = nextCashierName?.trim();
     return ReceiptDataModel(
       docId: docId,
+      paymentId: paymentId,
       receiptScope: receiptScope,
       receiptNumber: receiptNumber,
       txGroupId: txGroupId,

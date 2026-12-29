@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../finance/receipts/payment_reversal.dart';
+import '../../finance/receipts/payment_sources.dart';
 import '../../models/cashier_detail_models.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../services/cashier_service.dart';
@@ -36,6 +38,7 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
   final ReceiptDataModel? preloadedData;
   final CashierDocumentDetails? fallbackDetails;
   final bool hasPendingOfflinePayments;
+  final bool fromFinance;
 
   const CashierReceiptDialog({
     super.key,
@@ -47,6 +50,7 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
     this.preloadedData,
     this.fallbackDetails,
     this.hasPendingOfflinePayments = false,
+    this.fromFinance = false,
   });
 
   @override
@@ -56,6 +60,7 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
 
 class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     with RealtimeScreenMixin<CashierReceiptDialog> {
+  late final (int?, int) _session;
   int _request = 0;
   bool _removed = false;
   ReceiptDataModel? _data;
@@ -70,6 +75,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   ReceiptDisplayStyle _activeStyle = ReceiptDisplayStyle.detailed;
   Printer? _selectedPrinter;
   final TextEditingController _cashierCtrl = TextEditingController();
+
+  bool get _showPaymentLink => !widget.fromFinance && !_loading &&
+      _data?.receiptScope == 'operation' && _data?.paymentId != null &&
+      _data?.isOfflinePending != true;
 
   bool get _hasExplicitOperation =>
       widget.initialTxGroupId != null || widget.initialOperationId != null;
@@ -98,6 +107,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   @override
   void initState() {
     super.initState();
+    _session = ref.read(cashierSessionProvider);
     // По кнопке «Выдать чек» по документу (!_hasExplicitOperation) всегда
     // открываем сводный чек «Весь месяц» (все оплаченные услуги, напр.
     // Техобслуживание + ОДН), иначе последовательная оплата услуг по одной
@@ -388,6 +398,16 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(cashierSessionProvider) != _session) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive && !route.isFirst) {
+          route.navigator?.removeRoute(route);
+        }
+      });
+      return const SizedBox.shrink();
+    }
     final size = MediaQuery.sizeOf(context);
     final isMobile = size.width < 680;
     if (isMobile) {
@@ -473,6 +493,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             ),
             const Divider(height: 1),
 
+            if (_showPaymentLink) CashPaymentLink(paymentId: _data!.paymentId!),
             // Содержимое
             Expanded(
               child: _loading
@@ -631,6 +652,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               ),
             ),
 
+            if (_showPaymentLink) CashPaymentLink(paymentId: _data!.paymentId!),
             // Строка 2 (если есть переключение оплаты / месяца) — на всю ширину
             if (_canSwitchScope)
               Padding(
