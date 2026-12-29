@@ -24,6 +24,7 @@ class _Permissions extends PermissionStateNotifier {
       'finance.reconcile': !readOnly,
       'finance.manage': !readOnly,
       'finance.close': !readOnly,
+      'finance.reopen': !readOnly,
       'finance.correct': !readOnly,
     },
   );

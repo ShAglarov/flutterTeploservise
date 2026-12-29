@@ -68,7 +68,8 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
   bool permitted(PermissionSnapshot access) =>
       access.hasPermission('finance.read') ||
       access.hasPermission('finance.manage') ||
-      access.hasPermission('finance.close');
+      access.hasPermission('finance.close') ||
+      (widget is PeriodsScreen && access.hasPermission('finance.reopen'));
 
   Widget? action(PermissionSnapshot access) => null;
   Widget row(_Row data, _Records all, PermissionSnapshot access);
@@ -608,8 +609,7 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
               ),
           ],
           if (latest?['id'] == data['id'] &&
-              access.hasPermission('finance.close') &&
-              access.hasPermission('finance.correct'))
+              access.hasPermission('finance.reopen'))
             OutlinedButton(
               onPressed: () => open<int>(_PeriodEdit(data)),
               child: const Text('Открыть повторно'),
@@ -633,8 +633,7 @@ class _PeriodEditState extends _EditState<_PeriodEdit> {
   String get title => _reopen ? 'Открыть период повторно' : 'Закрыть период';
   @override
   bool permitted(PermissionSnapshot access) =>
-      access.hasPermission('finance.close') &&
-      (!_reopen || access.hasPermission('finance.correct'));
+      access.hasPermission(_reopen ? 'finance.reopen' : 'finance.close');
 
   @override
   Future<void> load() async {

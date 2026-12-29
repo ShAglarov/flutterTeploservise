@@ -235,13 +235,48 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     }
     if (delta.isEmpty) return;
 
+    String? reason;
+    if (delta.keys.any(PermissionKey.financeKeys.contains)) {
+      final original = _originalValues;
+      final request = _request;
+      final dio = ref.read(dioProvider);
+      String draft = '';
+      reason = await showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, refresh) => AlertDialog(
+            title: const Text('Изменение финансовых прав'),
+            content: SingleChildScrollView(
+              child: TextField(
+                autofocus: true,
+                minLines: 2,
+                maxLines: 5,
+                maxLength: 500,
+                decoration: const InputDecoration(labelText: 'Основание изменения'),
+                onChanged: (value) => refresh(() => draft = value.trim()),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+              FilledButton(
+                onPressed: draft.length >= 3 ? () => Navigator.pop(ctx, draft) : null,
+                child: const Text('Применить права'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (!mounted || reason == null || request != _request ||
+          !identical(original, _originalValues) || !identical(dio, ref.read(dioProvider)) ||
+          ref.read(isOfflineProvider) || _isSaving) return;
+    }
     setState(() => _isSaving = true);
 
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.put(
         '/permissions/${widget.userId}',
-        data: {'permissions': delta},
+        data: {'permissions': delta, if (reason != null) 'reason': reason},
       );
 
       // Ответ PUT содержит матрицу КАК В БАЗЕ — ею и обновляем экран, чтобы
@@ -938,7 +973,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       PermissionKey.financePost: 'Проведение операций',
       PermissionKey.financeCorrect: 'Исправления и возвраты',
       PermissionKey.financeExport: 'Выгрузка отчётов',
-      PermissionKey.financeClose: 'Закрытие и открытие периодов',
+      PermissionKey.financeClose: 'Закрытие периодов',
+      PermissionKey.financeReopen: 'Повторное открытие периода',
       PermissionKey.financeReconcile: 'Сверка с банком',
       PermissionKey.financeCashier: 'Кассовые смены',
       PermissionKey.purchaseRead: 'Просмотр закупок',
