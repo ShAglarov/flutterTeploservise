@@ -1,0 +1,476 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/payroll/screens.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+
+import 'offline/fake_adapter.dart';
+
+const _base = '/api/v1/finance';
+const _cards = '$_base/payroll/cards';
+const _person = {'id': 42, 'name': 'Елена Иванова', 'position': 'Мастер'};
+const _month = '2024-02-01';
+
+class _Rights extends PermissionStateNotifier {
+  _Rights(this.permissions);
+  final List<String> permissions;
+
+  @override
+  PermissionSnapshot build() => PermissionSnapshot(
+    isAdmin: true,
+    isLoaded: true,
+    permissions: {for (final p in permissions) p: true},
+  );
+
+  void revoke() =>
+      state = const PermissionSnapshot(isAdmin: true, isLoaded: true);
+}
+
+Map<String, dynamic> _contract({bool act = false}) => {
+  'id': 7,
+  'user_id': 42,
+  'name': _person['name'],
+  'position': _person['position'],
+  'number': 'Т-82',
+  'kind': act ? 'gph' : 'staff',
+  'workplace': 'Участок 2',
+  'subject': act ? 'Диагностика' : '',
+  'direction': 'uk',
+  'accountant_id': 1,
+  'starts_on': _month,
+  'tracking_from': _month,
+  'version': 3,
+  'debt_cents': 600000,
+  'overdue_cents': 600000,
+  'reserved_cents': 200000,
+  'paid_cents': 2000000,
+  'available_cents': 400000,
+  'opening_cents': 0,
+  'expected_cents': 2500000,
+  'overpaid_cents': 0,
+  'advance_cents': 0,
+  'terms': [
+    {
+      'effective_on': _month,
+      'gross_cents': 8000000,
+      'source': 'Табель',
+      'first_end_day': 15,
+      'first_pay_day': 25,
+      'final_pay_day': 10,
+      'due_days': 5,
+    },
+  ],
+  'forecast': [
+    if (!act)
+      {
+        'part': 'final',
+        'starts_on': '2024-03-16',
+        'ends_on': '2024-03-31',
+        'accrued_on': '2024-03-31',
+        'due_on': '2024-04-10',
+        'expected_cents': 8000000,
+        'reason': 'Нужен подтверждённый расчёт',
+        'gross_only': true,
+      },
+  ],
+  'periods': [
+    {
+      'id': 8,
+      'version': 4,
+      'month': _month,
+      'part': act ? 'act' : 'final',
+      'starts_on': act ? _month : '2024-02-16',
+      'ends_on': '2024-02-29',
+      'accrued_on': '2024-02-29',
+      'due_on': act ? null : '2024-03-07',
+      'status': 'waiting',
+      'remaining_cents': 2500000,
+      'reason': 'Нужна проверка',
+      'documents': [
+        if (act) {'id': 73, 'filename': 'Акт.pdf'},
+      ],
+    },
+  ],
+  'accruals': [
+    if (!act)
+      {
+        'id': 9,
+        'month': _month,
+        'part': 'first',
+        'net_cents': 2600000,
+        'paid_cents': 2000000,
+        'reserved_cents': 200000,
+        'basis': 'Табель № 1',
+        'accrued_on': '2024-02-15',
+        'due_on': '2024-02-22',
+      },
+  ],
+};
+
+Future<({FakeAdapter adapter, _Rights rights})> _show(
+  WidgetTester tester, {
+  List<String> permissions = const ['payroll.manage'],
+  int? userId = 42,
+  bool act = false,
+  bool empty = false,
+  bool large = false,
+}) async {
+  final adapter = FakeAdapter();
+  adapter.on(
+    'GET',
+    _cards,
+    (_) => FakeReply(200, {
+      'today': '2024-03-11',
+      'contracts': [if (!empty) _contract(act: act)],
+      'unconfigured': [if (empty) _person],
+      'last_run': <String, dynamic>{},
+    }),
+  );
+  adapter.on('GET', '$_base/accounts', (_) => const FakeReply(200, []));
+  adapter.on('GET', '$_base/staff', (_) => const FakeReply(200, [_person]));
+  adapter.on(
+    'GET',
+    '$_base/context',
+    (_) => const FakeReply(200, {
+      'organization_id': 1,
+      'timezone': 'Europe/Moscow',
+    }),
+  );
+  final rights = _Rights(permissions);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        financeApiProvider.overrideWithValue(FinanceApi(fakeDio(adapter))),
+        permissionStateProvider.overrideWith(() => rights),
+      ],
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(large ? 1.65 : 1)),
+          child: child!,
+        ),
+        home: PayrollScreen(userId: userId),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (adapter: adapter, rights: rights);
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final finder = find.text(label);
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _enter(WidgetTester tester, String key, String input) async {
+  final field = find.byKey(ValueKey(key));
+  await tester.ensureVisible(field);
+  await tester.enterText(field, input);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('admin without explicit rights never requests payroll', (
+    tester,
+  ) async {
+    final session = await _show(tester, permissions: []);
+    expect(find.text('Нет доступа к расчётам'), findsOneWidget);
+    expect(session.adapter.calls, isEmpty);
+  });
+
+  testWidgets(
+    'monthly final preview subtracts accrued first part, sends cumulative net',
+    (tester) async {
+      final session = await _show(tester);
+      final server = session.adapter;
+      expect(server.requests.single.queryParameters, {'user_id': 42});
+      const path = '$_base/payroll/periods/8/confirm';
+      server.on('POST', path, (_) => const FakeReply(200, {'id': 21}));
+      await _tap(tester, 'Подтвердить расчёт');
+      await _enter(tester, 'basis', 'Табель № 2');
+      await _enter(tester, 'net_cents', '60 000,00');
+      await _enter(tester, 'gross_cents', '70000');
+      await _tap(tester, 'Добавить удержание');
+      await _enter(tester, 'type_0', 'По ведомости');
+      await _enter(tester, 'amount_0', '10000');
+      await _tap(tester, 'Проверить начисление');
+      expect(find.text('Начислить ${formatMoney(3400000)}'), findsOneWidget);
+      expect(server.calls, ['GET $_cards']);
+      await _tap(tester, 'Подтвердить');
+      expect(server.calls, ['GET $_cards', 'POST $path', 'GET $_cards']);
+      expect(server.requests[1].data, {
+        'version': 4,
+        'net_cents': 6000000,
+        'gross_cents': 7000000,
+        'deductions': {'По ведомости': 1000000},
+        'basis': 'Табель № 2',
+        'accrued_on': '2024-02-29',
+        'due_on': '2024-03-07',
+      });
+    },
+  );
+
+  testWidgets(
+    'unsigned act cannot be accepted and revocation dismisses open form',
+    (tester) async {
+      final session = await _show(tester, act: true);
+      await _tap(tester, 'Принять этап');
+      await _enter(tester, 'stage', '1');
+      await _enter(tester, 'parties', 'Договор № Т-82');
+      await _enter(tester, 'result', 'Диагностика выполнена');
+      await _enter(tester, 'basis', 'Акт № 5');
+      await _enter(tester, 'net_cents', '15000');
+      await _tap(tester, 'Проверить начисление');
+      expect(
+        find.text('Проверьте и подтвердите подписи на акте'),
+        findsOneWidget,
+      );
+      expect(session.adapter.calls, ['GET $_cards']);
+      session.rights.revoke();
+      await tester.pumpAndSettle();
+      expect(find.text('Нет доступа к расчётам'), findsOneWidget);
+      expect(find.text('Акт № 5', skipOffstage: false), findsNothing);
+      expect(find.textContaining('Иванова', skipOffstage: false), findsNothing);
+    },
+  );
+
+  testWidgets('new contract requires review before saving even on overlap', (
+    tester,
+  ) async {
+    final session = await _show(tester, empty: true);
+    final server = session.adapter;
+    const path = '$_base/payroll/contracts';
+    server.on(
+      'POST',
+      '$path/preview',
+      (_) => const FakeReply(200, {
+        'name': 'Елена Иванова',
+        'overlap': true,
+        'periods': [],
+      }),
+    );
+    server.on('POST', path, (_) => const FakeReply(200, {'id': 21}));
+    await _tap(tester, 'Настроить оплату');
+    await _enter(tester, 'number', 'Т-149');
+    await _enter(tester, 'workplace', 'Север');
+    await _enter(tester, 'gross_cents', '85000,01');
+    await _enter(tester, 'source', 'Табель');
+    await _tap(tester, 'Проверить расчёт');
+    expect(find.textContaining('уже есть договор'), findsOneWidget);
+    expect(server.calls.last, 'POST $path/preview');
+    final json = server.requests.last.data;
+    expect(json['terms']['gross_cents'], 8500001);
+    expect(json['terms']['net_cents'], isNull);
+    expect(json['user_id'], 42);
+    await _tap(tester, 'Подтвердить условия');
+    expect(server.calls.where((v) => v == 'POST $path'), hasLength(1));
+    expect(server.requests[server.requests.length - 2].data, json);
+  });
+
+  testWidgets(
+    'read-only report filters person, cannot change terms or export',
+    (tester) async {
+      final session = await _show(tester, permissions: ['payroll.read']);
+      expect(find.text('Изменить условия'), findsNothing);
+      expect(find.text('Подтвердить расчёт'), findsNothing);
+      expect(find.text('Выплатить'), findsNothing);
+      session.adapter.on(
+        'GET',
+        '$_base/payroll/report',
+        (_) => const FakeReply(200, {
+          'rows': [],
+          'totals': {
+            'opening_cents': 4000000,
+            'accrued_cents': 6000000,
+            'adjustments_cents': 0,
+            'paid_cents': 7000000,
+            'returned_cents': 0,
+            'closing_cents': 3000000,
+          },
+        }),
+      );
+      await _tap(tester, 'Персональный отчёт');
+      expect(find.text('Сохранить CSV'), findsNothing);
+      expect(find.text(formatMoney(3000000)), findsOneWidget);
+      expect(session.adapter.requests.last.queryParameters, {
+        'user_id': 42,
+        'from_date': '2024-03-01',
+        'to_date': '2024-03-11',
+      });
+    },
+  );
+
+  testWidgets(
+    'wide directory searches people and reports a clear empty state',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _show(tester, userId: null, large: true);
+      expect(find.text('Штат № Т-82'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Петров');
+      await tester.pumpAndSettle();
+      expect(find.text('Нет подходящих сотрудников'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Т-82');
+      await tester.pumpAndSettle();
+      expect(find.text('Штат № Т-82'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'signed partial acceptance uses the exact act, period and server date',
+    (tester) async {
+      final session = await _show(tester, act: true);
+      const path = '$_base/payroll/periods/8/confirm';
+      session.adapter.on('POST', path, (_) => const FakeReply(200, {'id': 87}));
+      await _tap(tester, 'Принять этап');
+      await _enter(tester, 'stage', '1');
+      await _enter(tester, 'parties', 'Договор № Т-82');
+      await _enter(tester, 'result', 'Диагностика выполнена');
+      await _tap(
+        tester,
+        'Проверены подписи, номер договора, период и сумма акта',
+      );
+      await _enter(tester, 'basis', 'Акт № 5');
+      await _enter(tester, 'net_cents', '25000,01');
+      await _tap(tester, 'Проверить начисление');
+      expect(
+        find.text('Сумма превышает непринятый остаток по договору'),
+        findsOneWidget,
+      );
+      await _enter(tester, 'net_cents', '15000');
+      await _tap(tester, 'Проверить начисление');
+      expect(
+        find.text('Останется к приёмке ${formatMoney(1000000)}'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Подтвердить');
+      expect(session.adapter.calls, [
+        'GET $_cards',
+        'POST $path',
+        'GET $_cards',
+      ]);
+      expect(session.adapter.requests[1].data, {
+        'version': 4,
+        'stage': '1',
+        'signed': true,
+        'document_id': 73,
+        'net_cents': 1500000,
+        'accrued_on': '2024-03-11',
+        'basis': 'Акт № 5',
+        'deductions': <String, int>{},
+        'parties': 'Договор № Т-82',
+        'result': 'Диагностика выполнена',
+      });
+    },
+  );
+
+  testWidgets('pay-only rights do not show confidential history or report', (
+    tester,
+  ) async {
+    await _show(tester, permissions: ['payroll.pay']);
+    expect(find.text('История условий'), findsNothing);
+    expect(find.text('Персональный отчёт'), findsNothing);
+    expect(find.text('Выплатить'), findsOneWidget);
+    expect(find.textContaining('Табель'), findsNothing);
+  });
+
+  testWidgets(
+    'catch-up refreshes the directory and opens the matching contracts',
+    (tester) async {
+      final session = await _show(tester, userId: null);
+      session.adapter.on(
+        'POST',
+        '$_base/payroll/run',
+        (_) => const FakeReply(200, {}),
+      );
+      session.adapter.on(
+        'GET',
+        _cards,
+        (_) => FakeReply(200, {
+          'today': '2024-03-11',
+          'contracts': [
+            _contract(),
+            {..._contract(), 'id': 8, 'user_id': 53, 'name': 'Елена Петрова'},
+          ],
+          'last_run': {
+            'date': '2024-03-11',
+            'checked': 2,
+            'checked_ids': [7, 8],
+            'waiting': 1,
+            'waiting_ids': [7],
+            'automatic': 1,
+            'automatic_ids': [8],
+            'closed': 0,
+            'closed_ids': [],
+          },
+        }),
+      );
+      await _tap(tester, 'Проверить пропущенные периоды');
+      expect(session.adapter.calls, [
+        'GET $_cards',
+        'POST $_base/payroll/run',
+        'GET $_cards',
+      ]);
+      await _tap(tester, 'Ожидают 1');
+      expect(find.text('Сотрудников найдено 1'), findsOneWidget);
+      expect(find.text('Елена Иванова · № 42'), findsOneWidget);
+      expect(find.text('Елена Петрова · № 53'), findsNothing);
+      await _tap(tester, 'Елена Иванова · № 42');
+      expect(find.text('Прогноз · в долг не включён'), findsOneWidget);
+      expect(
+        find.textContaining('До удержаний ${formatMoney(8000000)}'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'a new finance session removes a pending confirmation and private values',
+    (tester) async {
+      final old = await _show(tester);
+      await _tap(tester, 'Подтвердить расчёт');
+      await _enter(tester, 'basis', 'Ведомость № 75');
+      await _enter(tester, 'net_cents', '60000');
+      await _tap(tester, 'Проверить начисление');
+      expect(find.text('Проверка начисления'), findsOneWidget);
+      final next = await _show(tester, empty: true);
+      expect(old.adapter.calls, ['GET $_cards']);
+      expect(next.adapter.calls, ['GET $_cards']);
+      expect(find.text('Настроить оплату'), findsOneWidget);
+      expect(
+        find.textContaining('Ведомость № 75', skipOffstage: false),
+        findsNothing,
+      );
+      expect(
+        find.text('Проверка начисления', skipOffstage: false),
+        findsNothing,
+      );
+      expect(find.text('Штат № Т-82', skipOffstage: false), findsNothing);
+    },
+  );
+
+  testWidgets('the narrow phone layout supports a large accessibility font', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(340, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _show(tester, large: true);
+    await tester.scrollUntilVisible(
+      find.text('Штат № Т-82'),
+      320,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Изменить условия');
+    await _enter(tester, 'source', 'Соглашение № 12');
+    expect(find.text('Проверить и сохранить'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}

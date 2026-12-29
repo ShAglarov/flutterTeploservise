@@ -1,0 +1,408 @@
+part of 'screens.dart';
+
+class _NewContract extends StatefulWidget {
+  const _NewContract(this.data, this.person);
+  final _Data data;
+  final _Row person;
+
+  @override
+  State<_NewContract> createState() => _NewContractState();
+}
+
+class _NewContractState extends State<_NewContract> {
+  late Future<List<dynamic>> _load = _options();
+
+  Future<List<dynamic>> _options() {
+    final api = widget.data.scope.api;
+    return Future.wait([
+      api.get('/staff'),
+      api.get('/accounts'),
+      api.get('/context'),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<dynamic>>(
+    future: _load,
+    builder: (context, snapshot) {
+      final result = snapshot.data;
+      if (result == null) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('Новый договор')),
+          body: snapshot.hasError
+              ? _Retry(
+                  snapshot.error!,
+                  () => setState(() {
+                    _load = _options();
+                  }),
+                )
+              : const Center(child: CircularProgressIndicator()),
+        );
+      }
+      final person = widget.person;
+      final data = widget.data;
+      final month = '${data.today.substring(0, 7)}-01';
+      final userId = person['user_id'] ?? person['id'];
+      return _Editor(
+        title: 'Новый договор',
+        action: 'Проверить расчёт',
+        today: data.today,
+        initial: {
+          ..._termDefaults(null),
+          'kind': 'staff',
+          'direction': 'uk',
+          'accountant_id': 0,
+          'account_id': 0,
+          'starts_on': month,
+          'tracking_from': month,
+        },
+        fields: (e) {
+          final staff = e.value('kind') == 'staff';
+          return [
+            Text(
+              _person(person),
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            Text(
+              'Организация № ${result[2]['organization_id']} · ${result[2]['timezone']}',
+            ),
+            e.choice('kind', 'Вид договора', {'staff': 'Штат', 'gph': 'ГПХ'}),
+            e.input('number', 'Номер договора'),
+            e.date('starts_on', 'Начало договора'),
+            e.date('ends_on', 'Окончание договора', optional: true),
+            e.date('tracking_from', 'Начало учёта'),
+            const Text(
+              'Входящий долг по месяцам можно внести после сохранения договора.',
+            ),
+            e.choice('direction', 'Направление', _directions),
+            e.input('workplace', 'Место работы или подразделение'),
+            if (!staff) e.input('subject', 'Предмет договора'),
+            e.choice<int>('accountant_id', 'Ответственный бухгалтер', {
+              0: 'Я',
+              for (final row in _rows(result[0])) row['id']: _person(row),
+            }),
+            e.choice<int>('account_id', 'Предпочтительный источник', {
+              0: 'Выбрать при выплате',
+              for (final row in _rows(result[1]))
+                if (row['active'] == true &&
+                    const {'cash', 'bank'}.contains(row['kind']))
+                  row['id']: row['name'],
+            }),
+            ..._termFields(e, staff, creating: true),
+          ];
+        },
+        submit: (e) async {
+          final staff = e.value('kind') == 'staff';
+          if (e.value('ends_on').isNotEmpty &&
+              e.value('ends_on').compareTo(e.value('starts_on')) < 0) {
+            throw const _InputError('Окончание договора раньше начала');
+          }
+          final body = <String, dynamic>{
+            'user_id': userId,
+            'kind': e.value('kind'),
+            'number': e.value('number'),
+            'direction': e.value('direction'),
+            'workplace': e.value('workplace'),
+            if (!staff) 'subject': e.value('subject'),
+            'starts_on': e.value('starts_on'),
+            'ends_on': e.values['ends_on'],
+            'tracking_from': e.value('tracking_from'),
+            if (e.number('accountant_id') != 0)
+              'accountant_id': e.number('accountant_id'),
+            if (e.number('account_id') != 0)
+              'account_id': e.number('account_id'),
+            'allow_advance':
+                !staff &&
+                e.value('mode') == 'act' &&
+                e.values['fixed'] == true &&
+                e.values['allow_advance'] == true,
+            'terms': _terms(e, staff),
+          };
+          final api = data.scope.api;
+          final _Row preview = await api.post(
+            '/payroll/contracts/preview',
+            body,
+          );
+          if (!e.mounted) return false;
+          final accepted = await _ask(e.context, 'Проверка условий', [
+            Text('${preview['name']} · № $userId'),
+            Text(_contractLabel(body)),
+            Text(
+              'Учёт с ${_day(body['tracking_from'])} · ${e.value('source')}',
+            ),
+            if (preview['overlap'] == true)
+              const Text(
+                'У сотрудника уже есть договор на эти даты. Новый договор будет учитываться отдельно.',
+              ),
+            if (_rows(preview['periods']).isEmpty)
+              const Text(
+                'В пределах договора нет периодов для автоматического расчёта.',
+              ),
+            for (final p in _rows(preview['periods']))
+              Text(
+                '${_parts[p['part']]} · ${_day(p['starts_on'])} – ${_day(p['ends_on'])}\n'
+                'Ожидается ${formatMoney(p['expected_cents'])}\n'
+                'Начисление ${_day(p['accrued_on'])} · срок ${_day(p['due_on'])}\n'
+                '${p['reason']}',
+              ),
+          ], 'Подтвердить условия');
+          if (!e.mounted || !accepted) return false;
+          await api.post('/payroll/contracts', body);
+          return true;
+        },
+      );
+    },
+  );
+}
+
+_Row _termDefaults(_Row? version) => {
+  'fixed': version?['net_cents'] != null,
+  for (final field in ['gross_cents', 'net_cents', 'first_cents'])
+    if (version?[field] != null) field: _rubles(version![field]),
+  'first_end_day': version?['first_end_day'] ?? 15,
+  'first_pay_day': version?['first_pay_day'] ?? 25,
+  'final_pay_day': version?['final_pay_day'] ?? 10,
+  'mode': version?['mode'] ?? 'calendar',
+  'accrual_day': version?['accrual_day'] ?? 31,
+  'due_days': version?['due_days'] ?? 5,
+  for (final field in ['holidays', 'workdays'])
+    field: List<String>.from(version?[field] ?? const []),
+};
+
+List<Widget> _termFields(
+  _EditorState e,
+  bool staff, {
+  bool creating = false,
+}) => [
+  e.input(
+    'gross_cents',
+    staff ? 'Оклад за месяц' : 'Вознаграждение за месяц',
+    cash: true,
+  ),
+  e.toggle('fixed', 'Сумма к выдаче подтверждена внешним расчётом'),
+  if (e.values['fixed'] == true) ...[
+    e.input('net_cents', 'К выплате за полный месяц', cash: true),
+    if (staff) e.input('first_cents', 'Первая часть к выдаче', cash: true),
+  ] else
+    const Text('До подтверждения суммы бухгалтером это только прогноз.'),
+  e.input('source', 'Основание или источник подтверждения'),
+  if (staff) ...[
+    e.input('first_end_day', 'Последний день первой части', min: 1, max: 27),
+    e.input('first_pay_day', 'День первой выплаты', min: 1, max: 31),
+    e.input(
+      'final_pay_day',
+      'День выплаты в следующем месяце',
+      min: 1,
+      max: 15,
+    ),
+    const Text(
+      'Суббота и воскресенье считаются выходными. Срок выплаты переносится на предыдущий рабочий день.',
+    ),
+    _calendarDays(e, 'holidays', 'Праздничные и нерабочие дни'),
+    _calendarDays(e, 'workdays', 'Дополнительные рабочие дни'),
+  ] else ...[
+    e.choice('mode', 'Основание выплаты', {
+      'calendar': 'По календарю',
+      'act': 'Подписанный акт',
+    }),
+    if (e.value('mode') == 'calendar')
+      e.input(
+        'accrual_day',
+        'День начисления',
+        min: 1,
+        max: 31,
+        hint: '31 означает последний день месяца',
+      ),
+    e.input(
+      'due_days',
+      'Дней до оплаты',
+      min: 0,
+      max: 366,
+      hint: e.value('mode') == 'act' ? 'От даты приёмки' : 'От даты начисления',
+    ),
+    if (creating && e.value('mode') == 'act' && e.values['fixed'] == true)
+      e.toggle('allow_advance', 'Договор разрешает предоплату'),
+  ],
+];
+
+Widget _calendarDays(_EditorState e, String field, String label) {
+  final days = e.values[field] as List<String>;
+  return Wrap(
+    spacing: 6,
+    children: [
+      OutlinedButton.icon(
+        icon: const Icon(Icons.add),
+        label: Text(label),
+        onPressed: () async {
+          final day = await _pickDate(e.context, e.widget.today);
+          if (!e.mounted || day == null || days.contains(day)) return;
+          e.change(field, [...days, day]..sort());
+        },
+      ),
+      for (final day in days)
+        InputChip(
+          label: Text(_day(day)),
+          onDeleted: () => e.change(field, [...days]..remove(day)),
+        ),
+    ],
+  );
+}
+
+_Row _terms(_EditorState e, bool staff) {
+  final fixed = e.values['fixed'] == true;
+  if (fixed && e.money('net_cents')! > e.money('gross_cents')!) {
+    throw const _InputError('К выплате указано больше начисленного');
+  }
+  if (staff) {
+    if (fixed && e.money('first_cents')! >= e.money('net_cents')!) {
+      throw const _InputError('Первая часть должна быть меньше итога месяца');
+    }
+    final interval = e.number('first_pay_day') - e.number('first_end_day');
+    if (interval < 0 || interval > 15) {
+      throw const _InputError(
+        'Первая выплата должна быть в пределах 15 дней после первой части',
+      );
+    }
+    final holidays = e.values['holidays'] as List<String>;
+    if (holidays.any((e.values['workdays'] as List<String>).contains)) {
+      throw const _InputError('Рабочий день совпадает с выходным');
+    }
+  }
+  return {
+    'gross_cents': e.money('gross_cents'),
+    'source': e.value('source'),
+    if (fixed) 'net_cents': e.money('net_cents'),
+    if (staff) ...{
+      if (fixed) 'first_cents': e.money('first_cents'),
+      'first_end_day': e.number('first_end_day'),
+      'first_pay_day': e.number('first_pay_day'),
+      'final_pay_day': e.number('final_pay_day'),
+      'holidays': e.values['holidays'],
+      'workdays': e.values['workdays'],
+    } else ...{
+      'mode': e.value('mode'),
+      if (e.value('mode') == 'calendar') 'accrual_day': e.number('accrual_day'),
+      'due_days': e.number('due_days'),
+    },
+  };
+}
+
+enum _Change {
+  terms('Изменить условия'),
+  exceptions('Отклонение или пауза'),
+  opening('Внести начальный долг'),
+  end('Завершить договор'),
+  adjustments('Корректировка начисления');
+
+  const _Change(this.title);
+  final String title;
+}
+
+Widget _changeForm(_Data data, _Row c, _Change command, [_Row? accrual]) {
+  final today = DateTime.parse(data.today);
+  final tracking = DateTime.parse(c['tracking_from']);
+  final previous = _rows(c['terms']).last;
+  final staff = c['kind'] == 'staff';
+  return _Editor(
+    title: command.title,
+    action: 'Проверить и сохранить',
+    today: data.today,
+    initial: {
+      if (command == _Change.terms) ..._termDefaults(previous),
+      'effective_on': _iso(DateTime(today.year, today.month + 1)),
+      'kind': 'review',
+      'starts_on': data.today,
+      'ends_on': data.today,
+      'month': _iso(DateTime(tracking.year, tracking.month - 1)),
+      'due_on': _iso(DateTime(tracking.year, tracking.month, 0)),
+      'sign': -1,
+    },
+    fields: (e) => [
+      Text('${_person(c)} · ${_contractLabel(c)}'),
+      if (command == _Change.terms) ...[
+        e.date('effective_on', 'Действуют с'),
+        const Text('Смена условий внутри месяца потребует проверки расчёта.'),
+        ..._termFields(e, staff),
+      ],
+      if (command == _Change.exceptions) ...[
+        e.choice('kind', 'Действие', {
+          'review': 'Запросить расчёт',
+          'pause': 'Приостановить',
+        }),
+        e.date('starts_on', 'Начало'),
+      ],
+      if (command == _Change.exceptions || command == _Change.end) ...[
+        e.date('ends_on', 'Последний день'),
+        e.input('reason', 'Причина'),
+      ],
+      if (command == _Change.opening) ...[
+        Text(
+          'Долг до начала учёта ${_day(c['tracking_from'])}. Расход при переносе не создаётся.',
+        ),
+        e.date('month', 'Месяц долга', month: true),
+        e.date('due_on', 'Исходный срок выплаты'),
+        e.input('net_cents', 'Остаток к выплате', cash: true),
+        e.input('basis', 'Подтверждающий документ'),
+      ],
+      if (command == _Change.adjustments) ...[
+        Text(
+          '${_month(accrual!['month'])} · к выплате ${formatMoney(accrual['net_cents'])}',
+        ),
+        e.choice('sign', 'Изменение', {-1: 'Уменьшить', 1: 'Увеличить'}),
+        e.input('delta_cents', 'Сумма изменения', cash: true),
+        e.input('basis', 'Документ и обоснование'),
+      ],
+    ],
+    submit: (e) async {
+      final delta = (e.money('delta_cents') ?? 0) * e.number('sign');
+      final body = {
+        'version': c['version'],
+        if (command == _Change.terms) ...{
+          'effective_on': e.value('effective_on'),
+          ..._terms(e, staff),
+        },
+        if (command == _Change.exceptions) ...{
+          'starts_on': e.value('starts_on'),
+          'kind': e.value('kind'),
+        },
+        if (command == _Change.exceptions || command == _Change.end) ...{
+          'ends_on': e.value('ends_on'),
+          'reason': e.value('reason'),
+        },
+        if (command == _Change.opening) ...{
+          'month': e.value('month'),
+          'due_on': e.value('due_on'),
+          'net_cents': e.money('net_cents'),
+          'basis': e.value('basis'),
+        },
+        if (command == _Change.adjustments) ...{
+          'accrual_id': accrual!['id'],
+          'accrual_version': accrual['version'],
+          'delta_cents': delta,
+          'basis': e.value('basis'),
+        },
+      };
+      final ok = await _ask(e.context, command.title, [
+        Text('${_person(c)} · ${_contractLabel(c)}'),
+        Text(switch (command) {
+          _Change.terms =>
+            'С ${_day(body['effective_on'])} · ${formatMoney(body['gross_cents'])} за месяц',
+          _Change.end =>
+            'Последний день ${_day(body['ends_on'])}. История и долги сохранятся.',
+          _Change.exceptions =>
+            '${_day(body['starts_on'])} – ${_day(body['ends_on'])} · ${body['reason']}',
+          _Change.adjustments =>
+            'Изменение ${formatMoney(delta)} · ${body['basis']}',
+          _Change.opening =>
+            '${_month(body['month'])} · ${formatMoney(body['net_cents'])} · ${body['basis']}',
+        }),
+      ], 'Сохранить');
+      if (!ok || !e.mounted) return false;
+      await data.scope.api.post(
+        '/payroll/contracts/${c['id']}/${command.name}',
+        body,
+      );
+      return true;
+    },
+  );
+}
