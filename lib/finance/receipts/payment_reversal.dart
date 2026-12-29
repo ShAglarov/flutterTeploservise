@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../services/permission_service.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 import 'payment_sources.dart';
 
 /// null — пользователь передумал. Пустая карта — исходная операция не
@@ -17,6 +18,12 @@ Future<Map<String, dynamic>?> confirmPaymentReversal(
   required String reason,
 }) async {
   final api = ref.read(financeApiProvider);
+  if (financeIsOffline(api) || financeSyncFor(api)?.denied == true) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Проверьте связь и доступ к оплате.')),
+    );
+    return null;
+  }
   final Map receipt;
   try {
     receipt = await api.get('/receipts/operation/$operationId') as Map;
@@ -43,14 +50,36 @@ Future<Map<String, dynamic>?> confirmPaymentReversal(
   }
   return showDialog<Map<String, dynamic>>(
     context: context,
-    builder: (_) => _ConfirmReversal(
-      key: ObjectKey(api),
-      api: api,
-      receipt: receipt,
-      operationId: operationId,
-      undo: undo,
-      reason: reason,
-    ),
+    builder: (dialog) {
+      final sync = financeSyncFor(api);
+      final form = _ConfirmReversal(
+        key: ObjectKey(api),
+        api: api,
+        receipt: receipt,
+        operationId: operationId,
+        undo: undo,
+        reason: reason,
+      );
+      if (sync == null) return form;
+      return ListenableBuilder(
+        listenable: sync,
+        child: form,
+        builder: (_, child) => sync.denied
+            ? AlertDialog(
+                scrollable: true,
+                content: const Text(
+                  'Изменились права. Откройте оплату заново.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialog),
+                    child: const Text('Назад'),
+                  ),
+                ],
+              )
+            : child!,
+      );
+    },
   );
 }
 
@@ -74,7 +103,54 @@ class _ConfirmReversal extends ConsumerStatefulWidget {
   ConsumerState<_ConfirmReversal> createState() => _ConfirmReversalState();
 }
 
-class _ConfirmReversalState extends ConsumerState<_ConfirmReversal> {
+class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
+    with FinanceLiveState<_ConfirmReversal> {
+  bool _checking = false;
+  bool _stale = false;
+  bool _balanceChanged = false;
+  String? _error;
+  late int? _balance = widget.receipt['balance_cents'] as int?;
+
+  Future<void> _refresh() async {
+    if (_checking || _stale) return;
+    final api = widget.api;
+    if (financeIsOffline(api) ||
+        ref.read(isOfflineProvider) ||
+        financeSyncFor(api)?.denied == true) {
+      setState(() => _error = 'Не удалось проверить актуальность оплаты.');
+      return;
+    }
+    setState(() => _checking = true);
+    try {
+      final result =
+          await api.get('/receipts/operation/${widget.operationId}') as Map;
+      if (!mounted || ref.read(financeApiProvider) != api) return;
+      if (financeIsOffline(api) || financeSyncFor(api)?.denied == true) {
+        _error = 'Не удалось проверить актуальность оплаты.';
+        return;
+      }
+      _error = null;
+      // Версию, основание и сумму не подменяем без согласия кассира.
+      _stale = const [
+        'payment_id',
+        'version',
+        'entry_id',
+        'method',
+        'status',
+        'amount_cents',
+        'channel',
+      ].any((key) => widget.receipt[key] != result[key]);
+      if (!_stale && _balance != result['balance_cents']) {
+        _balance = result['balance_cents'] as int?;
+        _balanceChanged = true;
+      }
+    } catch (error) {
+      if (mounted) _error = financeError(error);
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
   late String _reason = widget.reason;
   String _recipient = '';
   late String _action = widget.receipt['status'] == 'refunded'
@@ -93,17 +169,26 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal> {
       });
       return const SizedBox.shrink();
     }
+    watchFinance(widget.api, _refresh);
     final row = widget.receipt;
     final amount = row['amount_cents'] as int;
-    final balance = row['balance_cents'] as int?;
+    final balance = _balance;
     final refunded = row['status'] == 'refunded';
     final bank = row['method'] == 'bank' || row['status'] == 'bank';
     final canRefund = ref.watch(cashierFinanceEnabledProvider);
     final refund = _action == 'refund';
     final mandatory = refund || _action == 'technical';
-    final offline = ref.watch(isOfflineProvider);
+    final offline =
+        ref.watch(isOfflineProvider) || financeIsOffline(widget.api);
+    final denied = financeSyncFor(widget.api)?.denied == true;
     final valid =
         !offline &&
+        !denied &&
+        !_stale &&
+        !_checking &&
+        !_balanceChanged &&
+        _error == null &&
+        (!refund || canRefund) &&
         (!mandatory || _reason.trim().length >= 3) &&
         (!refund || _recipient.trim().length >= 2);
     final affectsCash =
@@ -124,6 +209,21 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal> {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (offline) const Text('Для подтверждения нужна связь с сервером.'),
+          if (denied)
+            const Text('Изменились права. Откройте оплату заново.')
+          else if (_stale)
+            const Text(
+              'Оплата изменилась. Действие заблокировано. Откройте оплату заново и проверьте историю.',
+            )
+          else if (_checking)
+            const Text('Проверяем оплату…')
+          else if (_error != null && !offline) ...[
+            Text(_error!),
+            TextButton(
+              onPressed: _refresh,
+              child: const Text('Проверить оплату'),
+            ),
+          ],
           if (widget.undo && row['status'] == 'posted') ...[
             Wrap(
               spacing: 6,
@@ -174,6 +274,18 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal> {
                 'Остаток кассы  ${formatMoney(balance)} → ${formatMoney(after)}',
               ),
             ),
+          if (_balanceChanged && !_stale && !denied) ...[
+            const Text(
+              'Остаток кассы изменился. Проверьте сумму перед подтверждением.',
+            ),
+            TextButton(
+              key: const Key('cashier_confirm_new_balance'),
+              onPressed: offline || _checking || _error != null
+                  ? null
+                  : () => setState(() => _balanceChanged = false),
+              child: const Text('Остаток проверен'),
+            ),
+          ],
           if (refund)
             TextFormField(
               key: const Key('cashier_refund_recipient'),
@@ -203,13 +315,25 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal> {
         FilledButton(
           key: const Key('cashier_reversal_confirm'),
           onPressed: valid
-              ? () => Navigator.of(context).pop({
-                  'finance_action': _action,
-                  'expected_operation_id': widget.operationId,
-                  'receipt_version': row['version'] as int,
-                  if (refund) 'recipient': _recipient.trim(),
-                  if (_reason.trim().isNotEmpty) 'reason': _reason.trim(),
-                })
+              ? () {
+                  if (_checking ||
+                      _stale ||
+                      _balanceChanged ||
+                      _error != null ||
+                      financeIsOffline(widget.api) ||
+                      ref.read(isOfflineProvider) ||
+                      financeSyncFor(widget.api)?.denied == true ||
+                      ref.read(financeApiProvider) != widget.api) {
+                    return;
+                  }
+                  Navigator.of(context).pop({
+                    'finance_action': _action,
+                    'expected_operation_id': widget.operationId,
+                    'receipt_version': row['version'] as int,
+                    if (refund) 'recipient': _recipient.trim(),
+                    if (_reason.trim().isNotEmpty) 'reason': _reason.trim(),
+                  });
+                }
               : null,
           child: const Text('Подтвердить'),
         ),

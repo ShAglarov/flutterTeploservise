@@ -58,6 +58,7 @@ class _PaymentListState extends ConsumerState<_PaymentList> {
         .watch(permissionStateProvider)
         .hasPermission('finance.reconcile');
     return _Page(
+      api: api,
       key: ValueKey((review, offset)),
       title: shift == null ? 'Оплаты жильцов' : 'Оплаты смены № $shift',
       load: () => api.get(
@@ -79,6 +80,7 @@ class _PaymentListState extends ConsumerState<_PaymentList> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  FinanceSyncBar(api: api),
                   if (shift == null && canReconcile)
                     _Submit(
                       api,
@@ -175,6 +177,7 @@ class _PaymentDetail extends ConsumerWidget {
     final can = ref.watch(permissionStateProvider).hasPermission;
     final journal = can('finance.read');
     return _Page(
+      api: api,
       title: 'Оплата № $id',
       load: () => api.get('$_paymentPath/$id'),
       content: (data, reload) {
@@ -218,6 +221,7 @@ class _PaymentDetail extends ConsumerWidget {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            FinanceSyncBar(api: api),
             Text(
               formatMoney(amount),
               style: Theme.of(context).textTheme.headlineMedium,
@@ -347,6 +351,27 @@ class _PaymentDetail extends ConsumerWidget {
   }
 }
 
+bool _paymentChanged(_Row before, _Row after) {
+  // Состояние банка и доступность исправления меняются и без правки чека.
+  for (final key in const [
+    'version',
+    'amount_cents',
+    'status',
+    'entry_id',
+    'account_id',
+    'needs_review',
+    'can_review',
+    'can_post',
+    'can_allocate',
+    'can_attach_bank_proof',
+    'candidate_status',
+  ]) {
+    if (before[key] != after[key]) return true;
+  }
+  return jsonEncode(before['allowed_directions']) !=
+      jsonEncode(after['allowed_directions']);
+}
+
 class _PaymentReview extends StatefulWidget {
   const _PaymentReview(this.api, this.row);
   final FinanceApi api;
@@ -404,15 +429,23 @@ class _PaymentReviewState extends State<_PaymentReview> {
     final post = action == 'post';
     final reason = reasonInput.text.trim();
     return _Page(
+      api: api,
+      editPayment: row,
       title: 'Сверка оплаты № $id',
       load: _options,
       content: (data, reload) {
         final accounts = _rows(data['accounts']);
         final point = accounts.where((a) => a['id'] == account).firstOrNull;
         final date = day?.toIso8601String().substring(0, 10);
+        final validDate =
+            date != null &&
+            point != null &&
+            date.compareTo(point['opening_date']) >= 0 &&
+            date.compareTo(data['today']) <= 0;
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            FinanceSyncBar(api: api),
             _amount(
               'ЛС ${row['account_number'] ?? '—'}',
               row['amount_cents'],
@@ -454,6 +487,10 @@ class _PaymentReviewState extends State<_PaymentReview> {
                   day = null;
                 }),
               ),
+              if (account != null && point == null)
+                const _Warning('Выбранная касса недоступна. Проверьте выбор.')
+              else if (date != null && !validDate)
+                const _Warning('Проверьте дату проведения по выбранной кассе.'),
               OutlinedButton.icon(
                 icon: const Icon(Icons.event),
                 label: Text(
@@ -466,7 +503,7 @@ class _PaymentReviewState extends State<_PaymentReview> {
                         final selected = await showDatePicker(
                           context: context,
                           firstDate: DateTime.parse(point['opening_date']),
-                          initialDate: day ?? today,
+                          initialDate: validDate ? day : today,
                           lastDate: today,
                           currentDate: today,
                           builder: (_, child) => _inSession(api, child!),
@@ -484,13 +521,28 @@ class _PaymentReviewState extends State<_PaymentReview> {
               decoration: const InputDecoration(labelText: 'Основание решения'),
               onChanged: (_) => setState(() {}),
             ),
+            _PaymentDraft(
+              api,
+              row,
+              'review',
+              fields: () => {
+                'reason': reasonInput.text,
+                'action': action,
+                'account': account,
+                'day': date,
+              },
+              restore: (values) => setState(() {
+                reasonInput.text = values['reason'] ?? '';
+                action = values['action'];
+                account = values['account'];
+                day = DateTime.tryParse(values['day'] ?? '');
+              }),
+            ),
             _Submit(
               api,
               post ? 'Подтвердить приход' : 'Завершить сверку',
               enabled:
-                  action != null &&
-                  reason.length >= 3 &&
-                  (!post || point != null && date != null),
+                  action != null && reason.length >= 3 && (!post || validDate),
               summary: [
                 'Оплата № $id · ${formatMoney(row['amount_cents'])}',
                 if (post)
@@ -507,7 +559,9 @@ class _PaymentReviewState extends State<_PaymentReview> {
                   'action': action,
                   if (post) ...{'account_id': account, 'occurred_on': date},
                 });
-                if (context.mounted) Navigator.pop(context);
+                if (context.mounted) {
+                  await _finishPayment(context, api, row, 'review');
+                }
               },
             ),
           ],
@@ -577,106 +631,117 @@ class _DirectionFormState extends State<_DirectionForm> {
         parts.entries.any((e) => initial[e.key] != e.value);
     final complete = invalid.isEmpty && remaining == 0 && parts.isNotEmpty;
     final validReason = basis.runes.length >= 3 && basis.runes.length <= 500;
-    return Scaffold(
-      appBar: AppBar(title: Text('Распределение оплаты № ${row['id']}')),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 700),
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                _amount('Сумма чека', amount, bold: true),
-                for (final service in _rows(row['services']))
-                  _amount(service['label'], service['amount_cents']),
-                const SizedBox(height: 8),
-                const Text(
-                  'Введите доли в рублях. Неиспользуемые поля оставьте пустыми. В журнале останется одно поступление.',
-                ),
-                for (final field in inputs.entries)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: TextField(
-                      key: ValueKey('receipt-direction-${field.key}'),
-                      controller: field.value,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      onChanged: (_) => setState(() {}),
-                      decoration: InputDecoration(
-                        labelText: _directions[field.key],
-                        suffixText: '₽',
-                        errorText: invalid.contains(field.key)
-                            ? 'Введите положительную сумму в пределах чека с точностью до копейки'
-                            : null,
-                        errorMaxLines: 3,
-                        suffixIcon: field.value.text.isNotEmpty
-                            ? IconButton(
-                                tooltip: 'Очистить · ${_directions[field.key]}',
-                                onPressed: () => setState(field.value.clear),
-                                icon: const Icon(Icons.clear),
-                              )
-                            : remaining > 0 && invalid.isEmpty
-                            ? TextButton(
-                                onPressed: () => setState(
-                                  () => field.value.text = _rubles(remaining),
-                                ),
-                                child: const Text('Остаток'),
-                              )
-                            : null,
-                      ),
-                    ),
-                  ),
-                if (invalid.isEmpty)
-                  _heading(context, switch (remaining) {
-                    0 => 'Сумма совпадает с чеком',
-                    > 0 => 'Осталось распределить ${formatMoney(remaining)}',
-                    _ => 'Сверх суммы чека ${formatMoney(-remaining)}',
-                  }),
-                TextField(
-                  key: const ValueKey('receipt-allocation-reason'),
-                  controller: reason,
-                  maxLines: null,
-                  maxLength: 500,
-                  decoration: InputDecoration(
-                    labelText: 'Причина распределения',
-                    errorText: reason.text.isNotEmpty && !validReason
-                        ? 'Укажите от 3 до 500 символов'
-                        : null,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-                _Submit(
-                  widget.api,
-                  'Сохранить распределение',
-                  enabled: complete && changed && validReason,
-                  summary: [
-                    'Оплата № ${row['id']} · ${formatMoney(amount)}',
-                    for (final part in parts.entries)
-                      '${_directions[part.key]} · ${formatMoney(part.value)}',
-                    basis,
-                    'Остаток кассы не изменится.',
-                  ].join('\n'),
-                  check: () => Navigator.pop(context),
-                  submit: () async {
-                    await widget.api.post(
-                      '$_paymentPath/${row['id']}/directions',
-                      {
-                        'version': row['version'],
-                        'reason': basis,
-                        'allocations': [
-                          for (final part in parts.entries)
-                            {'direction': part.key, 'amount_cents': part.value},
-                        ],
-                      },
-                    );
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                ),
-              ],
-            ),
+    return _Page(
+      title: 'Распределение оплаты № ${row['id']}',
+      api: widget.api,
+      editPayment: row,
+      load: () async => null,
+      content: (_, _) => ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          FinanceSyncBar(api: widget.api),
+          _amount('Сумма чека', amount, bold: true),
+          for (final service in _rows(row['services']))
+            _amount(service['label'], service['amount_cents']),
+          const SizedBox(height: 8),
+          const Text(
+            'Введите доли в рублях. Неиспользуемые поля оставьте пустыми. В журнале останется одно поступление.',
           ),
-        ),
+          for (final field in inputs.entries)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: TextField(
+                key: ValueKey('receipt-direction-${field.key}'),
+                controller: field.value,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  labelText: _directions[field.key],
+                  suffixText: '₽',
+                  errorText: invalid.contains(field.key)
+                      ? 'Введите положительную сумму в пределах чека с точностью до копейки'
+                      : null,
+                  errorMaxLines: 3,
+                  suffixIcon: field.value.text.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Очистить · ${_directions[field.key]}',
+                          onPressed: () => setState(field.value.clear),
+                          icon: const Icon(Icons.clear),
+                        )
+                      : remaining > 0 && invalid.isEmpty
+                      ? TextButton(
+                          onPressed: () => setState(
+                            () => field.value.text = _rubles(remaining),
+                          ),
+                          child: const Text('Остаток'),
+                        )
+                      : null,
+                ),
+              ),
+            ),
+          if (invalid.isEmpty)
+            _heading(context, switch (remaining) {
+              0 => 'Сумма совпадает с чеком',
+              > 0 => 'Осталось распределить ${formatMoney(remaining)}',
+              _ => 'Сверх суммы чека ${formatMoney(-remaining)}',
+            }),
+          TextField(
+            key: const ValueKey('receipt-allocation-reason'),
+            controller: reason,
+            maxLines: null,
+            maxLength: 500,
+            decoration: InputDecoration(
+              labelText: 'Причина распределения',
+              errorText: reason.text.isNotEmpty && !validReason
+                  ? 'Укажите от 3 до 500 символов'
+                  : null,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          _PaymentDraft(
+            widget.api,
+            row,
+            'directions',
+            fields: () => {
+              'reason': reason.text,
+              for (final field in inputs.entries) field.key: field.value.text,
+            },
+            restore: (values) => setState(() {
+              reason.text = values['reason'] ?? '';
+              for (final field in inputs.entries) {
+                field.value.text = values[field.key] ?? '';
+              }
+            }),
+          ),
+          _Submit(
+            widget.api,
+            'Сохранить распределение',
+            enabled: complete && changed && validReason,
+            summary: [
+              'Оплата № ${row['id']} · ${formatMoney(amount)}',
+              for (final part in parts.entries)
+                '${_directions[part.key]} · ${formatMoney(part.value)}',
+              basis,
+              'Остаток кассы не изменится.',
+            ].join('\n'),
+            check: () => Navigator.pop(context),
+            submit: () async {
+              await widget.api.post('$_paymentPath/${row['id']}/directions', {
+                'version': row['version'],
+                'reason': basis,
+                'allocations': [
+                  for (final part in parts.entries)
+                    {'direction': part.key, 'amount_cents': part.value},
+                ],
+              });
+              if (context.mounted) {
+                await _finishPayment(context, widget.api, row, 'directions');
+              }
+            },
+          ),
+        ],
       ),
     );
   }

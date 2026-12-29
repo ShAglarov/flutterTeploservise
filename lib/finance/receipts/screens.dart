@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -14,11 +15,13 @@ import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 import 'payment_sources.dart';
 
 part 'shifts.dart';
 part 'payments.dart';
 part 'bank_proof.dart';
+part 'payment_draft.dart';
 
 typedef _Row = Map<String, dynamic>;
 List<_Row> _rows(dynamic value) => (value as List? ?? []).cast<_Row>();
@@ -94,18 +97,28 @@ class _CashReceiptScreenState extends ConsumerState<CashReceiptScreen> {
   }
 }
 
-Widget _unavailable() => Scaffold(
+Widget _unavailable([FinanceApi? api]) => Scaffold(
   appBar: AppBar(title: const Text('Касса')),
-  body: const Center(
-    child: Text('Проверьте выбранную организацию и права доступа.'),
-  ),
+  body: api != null
+      ? ListView(children: [FinanceSyncBar(api: api)])
+      : const Center(
+          child: Text('Проверьте выбранную организацию и права доступа.'),
+        ),
 );
 
 // Вложенные маршруты (в том числе документы и диалоги) переживают замену
 // родительского экрана в Navigator. Не показывать там прежние суммы.
 Widget _inSession(FinanceApi api, Widget child) => Consumer(
-  builder: (context, ref, _) =>
-      identical(ref.watch(financeApiProvider), api) ? child : _unavailable(),
+  builder: (context, ref, _) {
+    if (!identical(ref.watch(financeApiProvider), api)) return _unavailable();
+    final sync = financeSyncFor(api);
+    if (sync == null) return child;
+    return ListenableBuilder(
+      listenable: sync,
+      child: child,
+      builder: (_, page) => sync.denied ? _unavailable(api) : page!,
+    );
+  },
 );
 
 Future<void> _open(BuildContext context, FinanceApi api, Widget page) =>
@@ -146,30 +159,136 @@ Future<bool> _confirm(
 class _Page extends StatefulWidget {
   const _Page({
     super.key,
+    required this.api,
     required this.title,
     required this.load,
     required this.content,
+    this.editPayment,
   });
+  final FinanceApi api;
   final String title;
   final Future<dynamic> Function() load;
   final Widget Function(dynamic data, VoidCallback reload) content;
+  final _Row? editPayment;
 
   @override
   State<_Page> createState() => _PageState();
 }
 
-class _PageState extends State<_Page> {
-  late Future<dynamic> result = widget.load();
+class _PageState extends State<_Page> with FinanceLiveState<_Page> {
+  dynamic data;
+  bool loaded = false;
+  bool changed = false;
+  Object? error;
+  Future<void>? running;
+  bool again = false;
+  bool hidden = false;
+  bool deferred = false;
+  int loads = 0;
+  int loadsWhenHidden = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    reload();
+  }
+
   void reload() {
-    if (!mounted) return;
-    final request = widget.load();
-    setState(() {
-      result = request;
-    });
+    if (!mounted || financeSyncFor(widget.api)?.denied == true) return;
+    deferred = false;
+    loads++;
+    if (running != null) {
+      again = true;
+      return;
+    }
+    running = _refresh();
+  }
+
+  Future<void> _refresh() async {
+    do {
+      again = false;
+      try {
+        final row = widget.editPayment;
+        final check = row != null && loaded;
+        final results = await Future.wait<dynamic>([
+          widget.load(),
+          if (check) widget.api.get('$_paymentPath/${row['id']}'),
+        ]);
+        if (!mounted) return;
+        if (check) {
+          final current = results.last as _Row;
+          changed = _paymentChanged(row, current);
+        }
+        data = results.first;
+        loaded = true;
+        error = null;
+      } catch (e) {
+        if (!mounted) return;
+        error = e;
+      }
+    } while (again);
+    running = null;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _live() async {
+    // Фоновый список догоняет изменения после возврата, без повторного
+    // чтения той же оплаты под формой или в открытом диалоге.
+    if (hidden) {
+      deferred = true;
+      return;
+    }
+    reload();
+    await running;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final wasHidden = hidden;
+    hidden = ModalRoute.isCurrentOf(context) == false;
+    if (!wasHidden && hidden) loadsWhenHidden = loads;
+    if (wasHidden && !hidden && financeSyncFor(widget.api) != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !hidden && (deferred || loads == loadsWhenHidden)) {
+          reload();
+        }
+      });
+    }
+  }
+
+  Future<bool> verify() async {
+    if (deferred) reload();
+    if (running != null) {
+      await running;
+      // Обновлённый список мог убрать действие (например, кассу уже открыли).
+      if (mounted) await WidgetsBinding.instance.endOfFrame;
+    }
+    return mounted && !changed && error == null;
   }
 
   @override
   Widget build(BuildContext context) {
+    final api = widget.api;
+    watchFinance(api, _live);
+    Widget content;
+    if (error != null) {
+      content = ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          FinanceSyncBar(api: api),
+          _Warning(financeError(error!), onRetry: reload),
+        ],
+      );
+    } else if (!loaded) {
+      content = const Center(child: CircularProgressIndicator());
+    } else {
+      content = _EditingStatus(
+        changed: changed,
+        child: widget.content(data, reload),
+      );
+    }
+    final sync = financeSyncFor(api);
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.title),
@@ -185,28 +304,33 @@ class _PageState extends State<_Page> {
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 840),
-            child: FutureBuilder<dynamic>(
-              future: result,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (snapshot.hasError) {
-                  return Center(
-                    child: _Warning(
-                      financeError(snapshot.error!),
-                      onRetry: reload,
-                    ),
-                  );
-                }
-                return widget.content(snapshot.data, reload);
-              },
-            ),
+            child: sync == null
+                ? content
+                : ListenableBuilder(
+                    listenable: sync,
+                    child: content,
+                    builder: (_, child) => sync.denied
+                        ? ListView(children: [FinanceSyncBar(api: api)])
+                        : child!,
+                  ),
           ),
         ),
       ),
     );
   }
+}
+
+class _EditingStatus extends InheritedWidget {
+  const _EditingStatus({required this.changed, required super.child});
+  final bool changed;
+
+  static bool stale(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_EditingStatus>()?.changed ??
+      false;
+
+  @override
+  bool updateShouldNotify(_EditingStatus oldWidget) =>
+      changed != oldWidget.changed;
 }
 
 class _Warning extends StatelessWidget {
@@ -264,8 +388,13 @@ class _SubmitState extends State<_Submit> {
   bool busy = false;
   String? error;
 
+  bool get offline =>
+      financeIsOffline(widget.api) ||
+      financeSyncFor(widget.api)?.denied == true;
+
   Future<void> _send() async {
-    if (busy) return;
+    if (busy || offline) return;
+    final page = context.findAncestorStateOfType<_PageState>();
     final summary = widget.summary;
     setState(() {
       busy = true;
@@ -276,6 +405,8 @@ class _SubmitState extends State<_Submit> {
           !mounted) {
         return;
       }
+      if (page != null && !await page.verify()) return;
+      if (!mounted || offline) return;
       if (!widget.enabled || widget.summary != summary) {
         setState(
           () => error =
@@ -292,13 +423,30 @@ class _SubmitState extends State<_Submit> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) {
+    final sync = financeSyncFor(widget.api);
+    final stale = _EditingStatus.stale(context);
+    return sync == null
+        ? _button(stale)
+        : ListenableBuilder(
+            listenable: sync,
+            builder: (_, _) => _button(stale),
+          );
+  }
+
+  Widget _button(bool stale) => Column(
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (stale)
+        const _Warning(
+          'Оплата изменилась. Введённые данные сохранены на экране. Перед подтверждением заново откройте карточку.',
+        ),
+      if (offline)
+        const Text('Подтвердить действие можно после подключения к серверу.'),
       if (error != null) _Warning(error!, onRetry: widget.check),
       FilledButton(
-        onPressed: !busy && widget.enabled ? _send : null,
+        onPressed: !busy && !stale && !offline && widget.enabled ? _send : null,
         child: Text(
           busy ? 'Проверяем…' : widget.label,
           textAlign: TextAlign.center,

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/receipts/screens.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -91,6 +92,43 @@ final _posted = {
 const _correct = ['finance.read', 'finance.correct'];
 const _card = CashReceiptScreen(paymentId: 22);
 
+class FakeSync extends FinanceSync {
+  final drafts = <String, _Json>{};
+  bool failSave = false;
+  bool queueOpened = false;
+  @override
+  bool offline = false;
+  @override
+  bool denied = false;
+  @override
+  DateTime? snapshotTime;
+  @override
+  int pending = 0;
+  @override
+  Future<Map<String, dynamic>?> readDraft(String key) async => drafts[key];
+  @override
+  Future<void> saveDraft(String key, Map<String, dynamic> value) async {
+    if (failSave) throw StateError('storage unavailable');
+    drafts[key] = {...value};
+  }
+
+  @override
+  Future<void> deleteDraft(String key) async => drafts.remove(key);
+  @override
+  void openQueue(BuildContext context) => queueOpened = true;
+  @override
+  void reconnect() {
+    offline = false;
+    notifyListeners();
+    changed();
+  }
+
+  void revoke() {
+    denied = true;
+    notifyListeners();
+  }
+}
+
 class _Api extends FinanceApi {
   _Api({this.shift = _openShift, this.payment = _payment}) : super(Dio());
   _Json? shift;
@@ -99,10 +137,15 @@ class _Api extends FinanceApi {
   final writes = <(String, _Json)>[];
   _Json? queryParams;
   bool loseReply = false;
+  bool failRead = false;
+  List<_Json> reviewers = [
+    {'id': 6, 'name': 'Бухгалтер'},
+  ];
 
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     reads.add(path);
+    if (failRead) throw StateError('read failed');
     if (query != null) queryParams = query;
     return switch (path) {
       '/receipts/shifts' => {
@@ -110,9 +153,7 @@ class _Api extends FinanceApi {
           _account,
           {'id': 9, 'name': 'Запасная', 'opening_date': null},
         ],
-        'reviewers': [
-          {'id': 6, 'name': 'Бухгалтер'},
-        ],
+        'reviewers': reviewers,
         'shifts': [?shift],
       },
       '/receipts/shifts/13' => shift!,
@@ -701,4 +742,203 @@ void main() {
     expect(find.textContaining('Направления повторяются'), findsOneWidget);
     expect(find.text('Распределить по направлениям'), findsNothing);
   });
+
+  FakeSync bind(_Api api) {
+    final sync = FakeSync();
+    addTearDown(sync.dispose);
+    bindFinanceSync(api, sync);
+    return sync;
+  }
+
+  bool canSend(WidgetTester tester) =>
+      tester.widget<FilledButton>(find.byType(FilledButton)).onPressed != null;
+
+  testWidgets(
+    'Список обновляет отобранные смены, сохраняет фильтр и открывает общую очередь',
+    (tester) async {
+      final api = _Api();
+      final sync = bind(api)..pending = 2;
+      await _show(tester, api);
+      await _tap(tester, 'На проверке · 2');
+      expect(sync.queueOpened, isTrue);
+      await _tap(tester, 'Требуют внимания');
+      expect(find.text('Касса № 2 · № 13'), findsNothing);
+      api.shift = {..._openShift, 'needs_review': true};
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Касса № 2 · № 13'), findsOneWidget);
+      expect(
+        tester.widget<FilterChip>(find.byType(FilterChip)).selected,
+        isTrue,
+      );
+      await _tap(tester, 'Касса № 2 · № 13');
+      api.shift = {..._openShift, 'expected_cents': 460055};
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text(formatMoney(460055)), findsOneWidget);
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Кассовая операция во время подтверждения не затирает пересчёт и блокирует старую версию',
+    (tester) async {
+      final api = _Api();
+      final sync = bind(api);
+      await _show(tester, api, home: const CashShiftsScreen(shiftId: 13));
+      await _tap(tester, 'Закрыть смену');
+      await tester.enterText(find.byKey(const ValueKey('counted')), '3500');
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'Пересчёт в офисе');
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(canSend(tester), isTrue);
+      await tester.tap(find.byType(FilledButton));
+      await tester.pumpAndSettle();
+      api.shift = {
+        ..._openShift,
+        'expected_cents': 350001,
+        'last_entry_id': 138,
+      };
+      sync.changed();
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Подтвердить');
+      expect(api.writes, isEmpty);
+      expect(find.textContaining('Смена изменилась.'), findsOneWidget);
+      expect(find.text('3500'), findsOneWidget);
+      expect(find.text('Пересчёт в офисе'), findsOneWidget);
+      expect(find.text('Недостача ${formatMoney(1)}'), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('counted')), '3500,01');
+      await tester.pumpAndSettle();
+      expect(canSend(tester), isFalse);
+      await _tap(tester, 'Новые данные проверены');
+      await tester.tap(find.byType(FilledButton));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Подтвердить');
+      expect(api.writes.single.$2['last_entry_id'], 138);
+      expect(api.writes.single.$2['expected_cents'], 350001);
+    },
+  );
+
+  testWidgets(
+    'Локальный черновик закрытия без файла, восстановление и явное подтверждение после подключения',
+    (tester) async {
+      final api = _Api();
+      final sync = bind(api)..offline = true;
+      await _show(tester, api, home: const CashShiftsScreen(shiftId: 13));
+      await _tap(tester, 'Закрыть смену');
+      expect(find.text('Без сети'), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('counted')), '3450');
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Бухгалтер');
+      await tester.enterText(find.byType(TextField).last, 'Подсчитано дважды');
+      await _tap(tester, 'Петрова');
+      await _tap(tester, 'Сохранить черновик');
+      expect(sync.drafts.keys.single, 'ui/receipts/shift/13/close');
+      final saved = sync.drafts.values.single;
+      expect(saved['reviewer'], 6);
+      expect(saved['receiver'], 8);
+      expect(saved['counted'], '3450');
+      expect(saved.containsKey('document_name'), isFalse);
+      expect(saved.containsKey('document_base64'), isFalse);
+      expect(canSend(tester), isFalse);
+      saved['had_document'] = true;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Закрыть смену');
+      await _tap(tester, 'Восстановить черновик');
+      expect(find.text('Подсчитано дважды'), findsOneWidget);
+      expect(find.textContaining('Выберите документ заново'), findsOneWidget);
+      sync.reconnect();
+      await tester.pumpAndSettle();
+      expect(api.writes, isEmpty);
+      expect(canSend(tester), isFalse);
+      await _tap(tester, 'Убрать файл');
+      expect(canSend(tester), isTrue);
+      await _tap(tester, 'Закрыть с передачей на сверку');
+      await _tap(tester, 'Подтвердить');
+      expect(api.writes.single.$2['reviewer_id'], 6);
+      expect(api.writes.single.$2['receiver_id'], 8);
+      expect(sync.drafts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Обновление справочника снимает недоступного проверяющего, ошибка видна',
+    (tester) async {
+      final api = _Api();
+      final sync = bind(api)..failSave = true;
+      await _show(tester, api);
+      await _tap(tester, 'Касса № 2 · № 13');
+      api.reviewers = [
+        {'id': 7, 'name': 'Второй бухгалтер'},
+      ];
+      sync.changed();
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Закрыть смену');
+      await tester.enterText(find.byKey(const ValueKey('counted')), '3499');
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Второй бухгалтер');
+      await tester.enterText(find.byType(TextField).last, 'Требуется проверка');
+      await _tap(tester, 'Сохранить черновик');
+      expect(
+        find.textContaining('Не удалось сохранить черновик'),
+        findsOneWidget,
+      );
+      api.failRead = true;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Проверить результат'), findsOneWidget);
+      expect(canSend(tester), isFalse);
+      api.failRead = false;
+      api.reviewers = [];
+      await _tap(tester, 'Проверить результат');
+      expect(find.textContaining('Нет доступных проверяющих'), findsOneWidget);
+      expect(find.text('Требуется проверка'), findsOneWidget);
+      expect(canSend(tester), isFalse);
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  for (final receive in [true, false]) {
+    final action = receive ? 'receive' : 'review';
+    testWidgets(
+      'Обновление смены блокирует $action, отзыв доступа скрывает форму',
+      (tester) async {
+        final api = _Api(
+          shift: {
+            ..._openShift,
+            'status': 'closed',
+            'counted_cents': 350000,
+            'difference_cents': 0,
+            'can_close': false,
+            'can_$action': true,
+          },
+        );
+        final sync = bind(api);
+        await _show(tester, api, home: const CashShiftsScreen(shiftId: 13));
+        await _tap(tester, receive ? 'Принять кассу' : 'Подтвердить сверку');
+        final text = receive ? '3500' : 'Проверили документы';
+        await tester.enterText(find.byType(TextField), text);
+        await tester.pumpAndSettle();
+        expect(canSend(tester), isTrue);
+        await _tap(tester, 'Сохранить черновик');
+        expect(sync.drafts.keys.single, 'ui/receipts/shift/13/$action');
+        api.shift = {...api.shift!, 'version': 3, 'can_$action': false};
+        sync.changed();
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('действие больше недоступно'),
+          findsOneWidget,
+        );
+        expect(find.text(text), findsOneWidget);
+        expect(canSend(tester), isFalse);
+        sync.revoke();
+        await tester.pumpAndSettle();
+        expect(find.byType(TextField), findsNothing);
+        expect(api.writes, isEmpty);
+      },
+    );
+  }
 }
