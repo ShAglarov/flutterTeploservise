@@ -180,6 +180,7 @@ class _PaymentDetail extends ConsumerWidget {
       api: api,
       title: 'Оплата № $id',
       load: () => api.get('$_paymentPath/$id'),
+      loadFresh: () => api.getFresh('$_paymentPath/$id'),
       content: (data, reload) {
         final row = data as _Row;
         final bank = row['method'] == 'bank';
@@ -354,6 +355,7 @@ class _PaymentDetail extends ConsumerWidget {
 bool _paymentChanged(_Row before, _Row after) {
   // Состояние банка и доступность исправления меняются и без правки чека.
   for (final key in const [
+    'id',
     'version',
     'amount_cents',
     'status',
@@ -394,14 +396,12 @@ class _PaymentReviewState extends State<_PaymentReview> {
 
   String? action;
 
-  Future<_Row> _options() async {
+  Future<_Row> _options({bool verify = false}) async {
     if (widget.row['can_post'] != true || widget.row['method'] != 'cashier') {
       return {};
     }
-    final result = await Future.wait([
-      widget.api.get('/context'),
-      widget.api.get('/accounts'),
-    ]);
+    final read = verify ? widget.api.getFresh : widget.api.get;
+    final result = await Future.wait([read('/context'), read('/accounts')]);
     return {
       'today': result.first['today'],
       'accounts': _rows(result.last)
@@ -433,6 +433,7 @@ class _PaymentReviewState extends State<_PaymentReview> {
       editPayment: row,
       title: 'Сверка оплаты № $id',
       load: _options,
+      loadFresh: () => _options(verify: true),
       content: (data, reload) {
         final accounts = _rows(data['accounts']);
         final point = accounts.where((a) => a['id'] == account).firstOrNull;

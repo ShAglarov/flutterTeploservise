@@ -156,6 +156,30 @@ Future<void> _fill(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets('Снимок без отключения сети не разрешает отправку', (t) async {
+    final api = _Api();
+    api.sync.snapshotTime = DateTime(2026, 4, 7);
+    await _show(t, api);
+    await _fill(t);
+    expect(_enabled(t, _save), isFalse);
+    expect(find.text('По договору'), findsOneWidget);
+    expect(api.posts, isEmpty);
+  });
+
+  testWidgets('Перед отправкой сверяем права даже без сигнала об изменении', (
+    t,
+  ) async {
+    final api = _Api();
+    await _show(t, api);
+    await _fill(t);
+    await _tap(t, _save);
+    api.row['can_allocate'] = false;
+    await _tap(t, 'Подтвердить');
+    expect(api.posts, isEmpty);
+    expect(find.textContaining('Оплата изменилась'), findsOneWidget);
+    expect(find.text('По договору'), findsOneWidget);
+  });
+
   testWidgets(
     'События во время загрузки догоняются без потери карточки и без цикла',
     (t) async {

@@ -179,9 +179,14 @@ final paymentSourcesProvider = FutureProvider.autoDispose<PaymentSources>((
   if (financeIsOffline(api) || financeSyncFor(api)?.denied == true) {
     throw StateError('Источники оплаты недоступны');
   }
-  final data = await api.get('/receipts/sources') as Map;
+  final data = await api.getFresh('/receipts/sources') as Map;
+  if (!ref.mounted ||
+      financeIsOffline(api) ||
+      financeSyncFor(api)?.denied == true) {
+    throw StateError('Источники оплаты недоступны');
+  }
   final sources = PaymentSources.fromJson(data);
-  if (ref.mounted) ref.read(cashierPausedProvider.notifier).updateFrom(data);
+  ref.read(cashierPausedProvider.notifier).updateFrom(data);
   return sources;
 }, retry: (count, error) => null);
 

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_sync.dart';
+import 'package:teploservice_flutter/finance/receipts/payment_sources.dart';
 import 'package:teploservice_flutter/finance/receipts/screens.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -752,6 +753,63 @@ void main() {
 
   bool canSend(WidgetTester tester) =>
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed != null;
+
+  testWidgets('Сохранённая карточка не снимает известную паузу кассы', (
+    tester,
+  ) async {
+    final api = _Api(shift: {..._openShift, 'enabled': false});
+    final sync = bind(api);
+    await _show(tester, api, home: const CashShiftsScreen(shiftId: 13));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(CashShiftsScreen)),
+      listen: false,
+    );
+    expect(container.read(cashierPausedProvider), isTrue);
+    api.shift = {..._openShift, 'enabled': true};
+    sync.snapshotTime = DateTime(2026, 4, 4);
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(find.text('Смена № 13'), findsOneWidget);
+    expect(container.read(cashierPausedProvider), isTrue);
+    sync.snapshotTime = null;
+    sync.reconnect();
+    await tester.pumpAndSettle();
+    expect(container.read(cashierPausedProvider), isFalse);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets('Открытие сверяет занятость кассы без сигнала об изменении', (
+    tester,
+  ) async {
+    final api = _Api(shift: null);
+    bind(api);
+    await _show(tester, api);
+    await _tap(tester, 'Касса № 2');
+    await _tap(tester, 'Открыть смену');
+    api.shift = _openShift;
+    await _tap(tester, 'Подтвердить');
+    expect(api.writes, isEmpty);
+    expect(find.text('Касса № 2 · № 13'), findsOneWidget);
+  });
+
+  testWidgets('Перед закрытием сверяем остаток даже без уведомления', (
+    tester,
+  ) async {
+    final api = _Api();
+    bind(api);
+    await _show(tester, api, home: const CashShiftsScreen(shiftId: 13));
+    await _tap(tester, 'Закрыть смену');
+    await tester.enterText(find.byKey(const ValueKey('counted')), '3500');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    api.shift = {..._openShift, 'expected_cents': 350001, 'last_entry_id': 138};
+    await _tap(tester, 'Подтвердить');
+    expect(api.writes, isEmpty);
+    expect(find.textContaining('Смена изменилась.'), findsOneWidget);
+    expect(find.text('3500'), findsOneWidget);
+    expect(canSend(tester), isFalse);
+  });
 
   testWidgets(
     'Список обновляет отобранные смены, сохраняет фильтр и открывает общую очередь',
