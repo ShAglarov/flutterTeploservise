@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -7,6 +11,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/permission_service.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
+
+part 'drafts.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -25,7 +32,17 @@ class BuildingYearScreen extends ConsumerWidget {
       );
     }
     final api = ref.watch(financeApiProvider);
-    return _Page(api, key: ObjectKey(api));
+    final sync = financeSyncFor(api);
+    if (sync == null) return _Page(api, key: ObjectKey(api));
+    return ListenableBuilder(
+      listenable: sync,
+      builder: (context, _) => sync.denied
+          ? Scaffold(
+              appBar: AppBar(title: const Text('Годовой отчёт по дому')),
+              body: ListView(children: [FinanceSyncBar(api: api)]),
+            )
+          : _Page(api, key: ObjectKey(api)),
+    );
   }
 }
 
@@ -37,7 +54,25 @@ class _Page extends ConsumerStatefulWidget {
   ConsumerState<_Page> createState() => _PageState();
 }
 
-class _PageState extends ConsumerState<_Page> {
+class _PageState extends ConsumerState<_Page>
+    with FinanceLiveState<_Page>, WidgetsBindingObserver {
+  bool _queued = false, _refreshing = false, _conflict = false;
+  int _request = 0, _revision = 0;
+  bool _draftSaved = false, _readFailed = false;
+  String? _draftError;
+  String _baseline = '';
+  _Row? _draft;
+  Timer? _timer;
+  _DraftStore? get _store => _DraftStore.forApi(widget.api);
+  String get _draftKey => 'ui/activity/building-year/$_house/$_year';
+  bool get _offline => financeIsOffline(widget.api);
+  bool get _staleDraft =>
+      _draft != null &&
+      (_draft!['version'] != _version ||
+          (_draft!['base'] != null && _draft!['base'] != _baseline) ||
+          _archived ||
+          _old);
+
   List<_Row> _houses = [];
   int? _house;
   int _lastYear = 2025, _year = 2025, _epoch = 0;
@@ -64,10 +99,17 @@ class _PageState extends ConsumerState<_Page> {
 
   bool get _archived =>
       _report?['archived'] == true || _archiveYears.isNotEmpty;
-  bool get _edit => !_old && !_archived && _allowed('finance.manage');
+  bool get _edit =>
+      !_old &&
+      !_archived &&
+      !_readFailed &&
+      _draft == null &&
+      _allowed('finance.manage');
 
   bool _allowed([String? key]) {
-    if (!mounted || !identical(ref.read(financeApiProvider), widget.api)) {
+    if (!mounted ||
+        !identical(ref.read(financeApiProvider), widget.api) ||
+        financeSyncFor(widget.api)?.denied == true) {
       return false;
     }
     final rights = ref.read(permissionStateProvider);
@@ -78,16 +120,82 @@ class _PageState extends ConsumerState<_Page> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load(houses: true);
   }
 
+  @override
+  void dispose() {
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive && _timer?.isActive == true) {
+      unawaited(_storeDraft());
+    }
+  }
+
+  void _finish() {
+    if (!mounted) return;
+    setState(() => _busy = false);
+    _resume();
+  }
+
+  void _resume() {
+    if (_queued &&
+        !_busy &&
+        !_refreshing &&
+        _allowed() &&
+        ModalRoute.isCurrentOf(context) == true) {
+      _queued = false;
+      unawaited(_live());
+    }
+  }
+
+  void _validate(_Row data) {
+    if (data['house_id'] != _house ||
+        data['year'] != _year ||
+        data['version'] is! int ||
+        data['form'] is! _Row) {
+      throw const FormatException();
+    }
+  }
+
+  void _apply(_Row data) {
+    _validate(data);
+    final base = _fingerprint(data['form']);
+    if (!_dirty && _report != null && _baseline == base) {
+      // Сохраняем идентичность полей, фокус и выделение при фоновой проверке.
+      data = {...data, 'form': _form};
+    } else {
+      _epoch++;
+      data = {...data, 'form': _copy(data['form'])};
+    }
+    _baseline = base;
+    _report = data;
+    _dirty = _conflict = false;
+  }
+
+  Future<_Row> _getReport(int? version) async =>
+      await widget.api.get(
+            _path,
+            query: version == null ? null : {'version': version},
+          )
+          as _Row;
+
   Future<void> _load({bool houses = false, int? version}) async {
     if (_busy || !_allowed()) return;
+    _request++;
+    _timer?.cancel();
+    _revision++;
     setState(() {
       _busy = true;
-      _error = null;
-      _report = null;
-      _dirty = false;
+      _error = _draftError = null;
+      _report = _draft = null;
+      _dirty = _conflict = _readFailed = _draftSaved = false;
     });
     try {
       if (houses) {
@@ -103,49 +211,255 @@ class _PageState extends ConsumerState<_Page> {
       if (years.isNotEmpty && !years.contains(_year)) {
         _year = years.first;
       }
-      final data =
-          await widget.api.get(
-                _path,
-                query: version == null ? null : {'version': version},
-              )
-              as _Row;
-      if (_allowed()) _apply(data);
+      final data = await _getReport(version);
+      if (!_allowed()) return;
+      _apply(data);
+      await _readDraft();
     } catch (e) {
       if (_allowed()) _error = financeError(e);
     } finally {
-      if (_allowed()) setState(() => _busy = false);
+      _finish();
     }
   }
 
-  void _apply(_Row data) {
-    if (data['house_id'] != _house || data['year'] != _year) {
-      throw const FormatException();
+  bool _changedOnServer(_Row data) =>
+      data['version'] != _version ||
+      data['archived'] == true ||
+      _fingerprint(data['form']) != _baseline;
+
+  Future<void> _live() async {
+    if (!_allowed()) return;
+    if (_busy || _refreshing || ModalRoute.isCurrentOf(context) != true) {
+      _queued = true;
+      return;
     }
-    _epoch++;
-    _report = data;
-    _dirty = false;
+    final token = _request;
+    bool current() => _allowed() && token == _request && !_busy;
+    _refreshing = true;
+    try {
+      final index = await widget.api.get('$_base/houses') as _Row;
+      if (!mounted || !current()) return;
+      if (ModalRoute.isCurrentOf(context) != true) {
+        _queued = true;
+        return;
+      }
+      final options = (index['houses'] as List).cast<_Row>();
+      final selected = options.where((h) => h['id'] == _house).firstOrNull;
+      if (selected == null ||
+          (selected['archived'] == true &&
+              !(selected['years'] as List).contains(_year))) {
+        if (_dirty || _draft != null) {
+          setState(() => _conflict = true);
+        } else {
+          setState(() {
+            _lastYear = index['year'];
+            if (_houses.isEmpty && _house == null) {
+              _year = _lastYear > 2025 ? _lastYear - 1 : 2025;
+            }
+            _houses = options;
+            _house = options.length == 1 ? options.first['id'] : null;
+            _report = null;
+            _error = null;
+          });
+          if (_house != null) await _load();
+        }
+        return;
+      }
+      if (_report == null) {
+        _houses = options;
+        _lastYear = index['year'];
+        await _load();
+        return;
+      }
+      final data = await _getReport(_old ? _version : null);
+      if (!current()) return;
+      _validate(data);
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) {
+        _queued = true;
+        return;
+      }
+      if (_dirty) {
+        final changed = _changedOnServer(data);
+        setState(() {
+          _conflict |= changed;
+          if (!changed) {
+            _houses = options;
+            _lastYear = index['year'];
+            _report = {...data, 'form': _form};
+          }
+        });
+      } else {
+        setState(() {
+          _houses = options;
+          _lastYear = index['year'];
+          _apply(data);
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (!current()) return;
+      final status = e is DioException ? e.response?.statusCode : null;
+      setState(() {
+        if (status == 401 || status == 403) {
+          _timer?.cancel();
+          _revision++;
+          _report = _draft = null;
+          _houses = [];
+          _house = null;
+          _dirty = false;
+        } else if (status == 404 || status == 409) {
+          _conflict = true;
+        }
+        _error = financeError(e);
+      });
+    } finally {
+      _refreshing = false;
+      if (mounted) _resume();
+    }
+  }
+
+  Future<void> _readDraft() async {
+    final store = _store;
+    if (store == null || _old || _archived || !_allowed('finance.manage')) {
+      return;
+    }
+    try {
+      final data = await store.read(_draftKey);
+      if (!_allowed('finance.manage') || data == null) return;
+      if (data['house_id'] != _house ||
+          data['year'] != _year ||
+          data['version'] is! int ||
+          !_validForm(data['form'])) {
+        throw const FormatException();
+      }
+      _draft = data;
+    } catch (_) {
+      if (!_allowed('finance.manage')) return;
+      _readFailed = true;
+      _draftError =
+          'Не удалось прочитать черновик. Обновите отчёт перед вводом.';
+    }
+  }
+
+  void _changed() {
+    _revision++;
+    _timer?.cancel();
+    if (!_dirty || _draftSaved) {
+      setState(() {
+        _dirty = true;
+        _draftSaved = false;
+      });
+    }
+    if (_store != null) {
+      _timer = Timer(
+        const Duration(milliseconds: 400),
+        () => unawaited(_storeDraft()),
+      );
+    }
+  }
+
+  Future<bool> _storeDraft() async {
+    _timer?.cancel();
+    final store = _store;
+    if (store == null || !_dirty || !_allowed('finance.manage')) return false;
+    if (_draftSaved) return true;
+    final id = _revision;
+    try {
+      await store.save(_draftKey, {
+        'house_id': _house,
+        'year': _year,
+        'version': _version,
+        'base': _baseline,
+        'form': _copy(_form),
+      });
+      if (!_allowed('finance.manage') || id != _revision) return false;
+      setState(() {
+        _draftSaved = true;
+        _draftError = null;
+      });
+      return true;
+    } catch (_) {
+      if (_allowed('finance.manage') && id == _revision) {
+        setState(
+          () => _draftError = 'Не удалось сохранить черновик на устройстве.',
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<bool> _deleteDraft() async {
+    _timer?.cancel();
+    _revision++;
+    if (!_allowed('finance.manage')) return false;
+    try {
+      await _store?.remove(_draftKey);
+      if (!_allowed('finance.manage')) return false;
+      setState(() {
+        _draft = null;
+        _draftError = null;
+        _draftSaved = false;
+      });
+      return true;
+    } catch (_) {
+      if (_allowed('finance.manage')) {
+        setState(
+          () => _draftError = 'Не удалось удалить черновик с устройства.',
+        );
+      }
+      return false;
+    }
+  }
+
+  void _restore() {
+    if (_draft == null ||
+        _staleDraft ||
+        _busy ||
+        _conflict ||
+        !_allowed('finance.manage')) {
+      return;
+    }
+    setState(() {
+      _report = {..._report!, 'form': _copy(_draft!['form'])};
+      _draft = null;
+      _dirty = _draftSaved = true;
+      _epoch++;
+    });
   }
 
   Future<bool> _discard() async {
     if (!_dirty) return true;
-    final result = await showDialog<bool>(
+    final canKeep = _store != null;
+    final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Сбросить изменения?'),
-        content: const Text('Несохранённые данные формы будут потеряны.'),
+        title: const Text('В отчёте есть изменения'),
+        content: const Text('Версия на сервере ещё не сохранена.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(context),
             child: const Text('Продолжить ввод'),
           ),
+          if (canKeep)
+            TextButton(
+              onPressed: () => Navigator.pop(context, 'keep'),
+              child: const Text('Оставить черновик'),
+            ),
           TextButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(context, 'discard'),
             child: const Text('Сбросить'),
           ),
         ],
       ),
     );
-    return _allowed() && result == true;
+    if (!_allowed('finance.manage') || result == null) return false;
+    setState(() => _busy = true);
+    try {
+      final ok = result == 'keep' ? await _storeDraft() : await _deleteDraft();
+      return ok && _allowed('finance.manage');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   void _notify(String message) {
@@ -155,23 +469,57 @@ class _PageState extends ConsumerState<_Page> {
   }
 
   Future<void> _save() async {
-    if (_busy || !_edit) return;
+    if (_busy || !_edit || _offline || _conflict) return;
+    _queued |= _refreshing;
+    _request++;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      if (_store != null) {
+        if (_dirty) await _storeDraft();
+        if (!_edit || _offline || _conflict) return;
+        // Возвращение сети не означает, что сохранённая копия ещё актуальна.
+        // Для версии 0 могли поменяться реквизиты без новой записи в истории.
+        final current = await _getReport(null);
+        if (!_edit || _offline) return;
+        _validate(current);
+        if (_changedOnServer(current)) {
+          _conflict = true;
+          return;
+        }
+      }
+      if (!_edit || _offline || _conflict) return;
       final result =
-          await widget.api.put(_path, {'version': _version, 'form': _form})
+          await widget.api.put(_path, {
+                'version': _version,
+                'form': _copy(_form),
+              })
               as _Row;
       if (!_edit) return;
+      if (_offline ||
+          result['version'] is! int ||
+          result['version'] <= 0 ||
+          result['version'] < _version) {
+        _error =
+            'Нет подтверждения сервера. Проверьте версию после подключения.';
+        return;
+      }
       _apply(result);
+      final cleared = await _deleteDraft();
+      if (!_allowed('finance.manage')) return;
       _notify(
-        'Версия № $_version сохранена. Проверьте разделы перед выгрузкой.',
+        cleared
+            ? 'Версия № $_version сохранена. Проверьте разделы перед выгрузкой.'
+            : 'Версия № $_version сохранена. Не удалось удалить локальный черновик.',
       );
     } catch (e) {
       if (!_allowed()) return;
       _error = financeError(e);
+      if (e is DioException && e.response?.statusCode == 409) {
+        _conflict = true;
+      }
       if (e is DioException && e.response?.statusCode == 422) {
         final body = e.response?.data;
         final details = body is Map ? body['detail'] : null;
@@ -186,12 +534,22 @@ class _PageState extends ConsumerState<_Page> {
       }
       _notify(_error!);
     } finally {
-      if (_allowed()) setState(() => _busy = false);
+      _finish();
     }
   }
 
   Future<void> _export() async {
-    if (_busy || _dirty || _version == 0 || !_allowed('finance.export')) return;
+    if (_busy ||
+        _offline ||
+        _draft != null ||
+        _dirty ||
+        _conflict ||
+        _version == 0 ||
+        !_allowed('finance.export')) {
+      return;
+    }
+    _queued |= _refreshing;
+    _request++;
     setState(() => _busy = true);
     var saving = false;
     try {
@@ -200,9 +558,13 @@ class _PageState extends ConsumerState<_Page> {
         query: {'version': _version},
       );
       if (!mounted ||
+          _offline ||
           !_allowed('finance.export') ||
           ModalRoute.isCurrentOf(context) != true) {
         return;
+      }
+      if (String.fromCharCodes(bytes.take(5)) != '%PDF-') {
+        throw const FormatException();
       }
       saving = true;
       final name = 'МКД_${_house}_${_year}_v$_version.pdf';
@@ -218,7 +580,7 @@ class _PageState extends ConsumerState<_Page> {
         );
         if (file == null) return;
       }
-      if (_allowed('finance.export')) {
+      if (_allowed('finance.export') && !_offline) {
         _notify(kIsWeb ? 'PDF передан браузеру.' : 'PDF сохранён.');
       }
     } catch (e) {
@@ -226,7 +588,7 @@ class _PageState extends ConsumerState<_Page> {
         _notify(saving ? 'Не удалось сохранить файл.' : financeError(e));
       }
     } finally {
-      if (_allowed()) setState(() => _busy = false);
+      _finish();
     }
   }
 
@@ -287,17 +649,23 @@ class _PageState extends ConsumerState<_Page> {
         ),
         onChanged: (value) {
           target[key] = value;
-          if (!_dirty) setState(() => _dirty = true);
+          _changed();
         },
       ),
     );
   }
 
-  Widget _section(String title, List<Widget> children, {bool open = false}) {
+  final _expanded = <String>{};
+
+  Widget _section(String title, List<Widget> children) {
+    final id = '$_path-$title';
     return Card(
       child: ExpansionTile(
+        key: ValueKey(id),
         title: Text(title),
-        initiallyExpanded: open,
+        initiallyExpanded: _expanded.contains(id),
+        onExpansionChanged: (open) =>
+            open ? _expanded.add(id) : _expanded.remove(id),
         childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
         children: children,
@@ -320,8 +688,8 @@ class _PageState extends ConsumerState<_Page> {
     setState(() {
       rows.add(entry);
       _form['no_$key'] = false;
-      _dirty = true;
     });
+    _changed();
     if (origin != null) {
       _notify('Строка добавлена. Проверьте цену, объём и основание.');
     }
@@ -341,10 +709,10 @@ class _PageState extends ConsumerState<_Page> {
           value: _form['no_$key'] == true,
           onChanged: !_edit || _busy
               ? null
-              : (v) => setState(() {
-                  _form['no_$key'] = v == true;
-                  _dirty = true;
-                }),
+              : (v) {
+                  setState(() => _form['no_$key'] = v == true);
+                  _changed();
+                },
         ),
       for (int i = 0; i < rows.length; i++) ...[
         const Divider(),
@@ -361,10 +729,10 @@ class _PageState extends ConsumerState<_Page> {
           TextButton(
             onPressed: _busy
                 ? null
-                : () => setState(() {
-                    rows.removeAt(i);
-                    _dirty = true;
-                  }),
+                : () {
+                    setState(() => rows.removeAt(i));
+                    _changed();
+                  },
             child: const Text('Убрать строку'),
           ),
       ],
@@ -523,10 +891,101 @@ class _PageState extends ConsumerState<_Page> {
     ];
   }
 
+  Widget _draftStatus() {
+    final draft = _draft;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_conflict || _staleDraft)
+          const Text(
+            'На сервере новая версия или изменились исходные данные. '
+            'Сверьте изменения перед продолжением. Черновик не заменит новую версию.',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+        if (_draftError != null)
+          Text(
+            _draftError!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        if (draft != null && _allowed('finance.manage'))
+          Card.outlined(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'На устройстве есть черновик к версии № ${draft['version']}.',
+                  ),
+                  ExpansionTile(
+                    title: const Text('Посмотреть черновик'),
+                    children: [SelectableText(_draftText(draft['form']))],
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      if (!_staleDraft && !_conflict)
+                        FilledButton(
+                          onPressed: _busy ? null : _restore,
+                          child: const Text('Восстановить'),
+                        ),
+                      TextButton(
+                        onPressed: _busy
+                            ? null
+                            : () async {
+                                setState(() => _busy = true);
+                                try {
+                                  await _deleteDraft();
+                                } finally {
+                                  _finish();
+                                }
+                              },
+                        child: const Text('Удалить черновик'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (_dirty && _store != null) ...[
+          if (_draftSaved)
+            const Text(
+              'Черновик сохранён на устройстве. На сервер не отправлен.',
+            )
+          else if (_draftError != null)
+            TextButton(
+              onPressed: _busy ? null : _storeDraft,
+              child: const Text('Повторить сохранение черновика'),
+            )
+          else
+            const Text('Сохраняем черновик на устройстве…'),
+        ],
+        if (_offline)
+          const Text(
+            'Сохранить версию на сервере и скачать PDF можно после подключения.',
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    watchFinance(widget.api, _live);
+    final current = ModalRoute.isCurrentOf(context) == true;
+    if (current && _queued && !_busy && !_refreshing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _resume();
+      });
+    }
     final rights = ref.watch(permissionStateProvider);
-    final frozen = _busy || _dirty || _version == 0;
+    final frozen =
+        _busy ||
+        _dirty ||
+        _draft != null ||
+        _offline ||
+        _conflict ||
+        _version == 0;
     return PopScope(
       canPop: !_dirty,
       onPopInvokedWithResult: (popped, _) async {
@@ -545,7 +1004,10 @@ class _PageState extends ConsumerState<_Page> {
                   ? null
                   : () async {
                       if (await _discard() && _allowed()) {
-                        _load(houses: _house == null);
+                        _load(
+                          houses: _house == null,
+                          version: _old ? _version : null,
+                        );
                       }
                     },
               icon: const Icon(Icons.refresh),
@@ -560,9 +1022,16 @@ class _PageState extends ConsumerState<_Page> {
                   alignment: WrapAlignment.center,
                   spacing: 10,
                   children: [
-                    if (_edit)
+                    if (!_old &&
+                        !_archived &&
+                        rights.hasPermission('finance.manage'))
                       FilledButton(
-                        onPressed: _busy || (!_dirty && _version != 0)
+                        onPressed:
+                            !_edit ||
+                                _busy ||
+                                _offline ||
+                                _conflict ||
+                                (!_dirty && _version != 0)
                             ? null
                             : _save,
                         child: const Text('Сохранить версию'),
@@ -583,6 +1052,7 @@ class _PageState extends ConsumerState<_Page> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                FinanceSyncBar(api: widget.api),
                 const Text('Отчёт о деятельности по управлению МКД'),
                 const Text('Приказ Минстроя России № 728/пр · Приложение № 2'),
                 const SizedBox(height: 14),
@@ -639,7 +1109,7 @@ class _PageState extends ConsumerState<_Page> {
                       v['version']:
                           '№ ${v['version']} · ${v['created_at'].toString().split('T').first} · сотрудник № ${v['actor_id']}',
                   }, (v) => _load(version: v)),
-                if (_report != null) ..._sections(),
+                if (_report != null) ...[_draftStatus(), ..._sections()],
               ],
             ),
           ),
