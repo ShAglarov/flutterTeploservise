@@ -56,6 +56,7 @@ class _Cashier {
   bool active = true;
   bool offline = false;
   bool allocation = false;
+  Object? shiftId;
 
   Future<void> disconnect(WidgetTester tester) async {
     offline = true;
@@ -150,7 +151,10 @@ class _Cashier {
         ],
         child: MaterialApp(
           routes: {
-            '/finance/shifts': (_) => const Scaffold(body: Text('Смены')),
+            '/finance/shifts': (context) {
+              shiftId = ModalRoute.of(context)!.settings.arguments;
+              return const Scaffold(body: Text('Смены'));
+            },
             '/finance/payment': (context) => Scaffold(
               body: Text(
                 'Платёж ${ModalRoute.of(context)!.settings.arguments}',
@@ -217,6 +221,7 @@ void main() {
     expect(find.textContaining('будущая дата'), findsOneWidget);
     await _tap(tester, find.text('Кассовые смены'));
     expect(find.text('Смены'), findsOneWidget);
+    expect(cashier.shiftId, 12);
     cashier.active = false;
     Navigator.of(tester.element(find.text('Смены'))).pop();
     await tester.pumpAndSettle();
@@ -237,6 +242,11 @@ void main() {
     expect(find.textContaining('Выберите счёт получателя'), findsOneWidget);
     await _tap(tester, find.byType(DropdownButtonFormField<int>));
     await _tap(tester, find.text('Зачисления УК · №28').last);
+    await _tap(tester, find.text('Кассовые смены'));
+    expect(find.text('Смены'), findsOneWidget);
+    expect(cashier.shiftId, isNull);
+    Navigator.of(tester.element(find.text('Смены'))).pop();
+    await tester.pumpAndSettle();
     await _pay(tester, '650');
     final request = cashier.writes.single;
     expect(request.path, '/payment-documents/42/pay');

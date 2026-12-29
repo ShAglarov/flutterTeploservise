@@ -1070,8 +1070,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
             IosCircleIconButton(
               icon: Icons.account_balance_wallet_outlined,
               iconColor: _readableTone(context, Colors.teal),
-              tooltip: 'Доходы и расходы',
-              onPressed: () => Navigator.of(context).pushNamed('/finance/overview'),
+              tooltip: 'Журнал доходов и расходов',
+              onPressed: () => Navigator.of(context).pushNamed('/finance/journal'),
             ),
           IosCircleIconButton(
             icon: Icons.table_view_rounded,
