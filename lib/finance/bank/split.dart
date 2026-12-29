@@ -19,6 +19,7 @@ class _Share {
   _Share([this.accountId]);
   int? accountId;
   int? amount;
+  String? amountText;
   int edits = 0;
 }
 
@@ -37,6 +38,72 @@ class _SplitState extends State<_Split> {
   String reason = '';
   int get total => widget.row['remaining_cents'];
   int get left => total - parts.fold<int>(0, (sum, p) => sum + (p.amount ?? 0));
+
+  _Json _capture() => {
+    'candidate_id': widget.row['id'],
+    'revision': widget.row['revision'],
+    'account_id': widget.row['account_id'],
+    'remaining_cents': total,
+    'reason': reason,
+    'parts': [
+      for (final p in parts)
+        <String, dynamic>{
+          'account_id': p.accountId,
+          'amount_cents': p.amount,
+          if (p.amountText != null) 'amount_text': p.amountText,
+        },
+    ],
+  };
+
+  void _restore(_Json data) {
+    final original = widget.row['account_id'];
+    if (data['candidate_id'] != widget.row['id'] ||
+        data['revision'] != widget.row['revision'] ||
+        !data.containsKey('account_id') ||
+        data['account_id'] != original ||
+        data['remaining_cents'] != total) {
+      throw const FormatException(
+        'Квитанция изменилась. Проверьте счёт и остаток.',
+      );
+    }
+    final saved = data['parts'];
+    if (saved is! List ||
+        saved.length < 2 ||
+        saved.length > 20 ||
+        saved.length > widget.accounts.length ||
+        saved.length > total) {
+      throw const FormatException('Проверьте число частей в черновике.');
+    }
+    final used = <int>{};
+    final restored = <_Share>[];
+    for (final item in saved) {
+      if (item is! _Json || !item.containsKey('account_id')) {
+        throw const FormatException('В черновике отсутствуют реквизиты части.');
+      }
+      final id = item['account_id'];
+      if (restored.isEmpty && original != null && id != original ||
+          id != null &&
+              (id is! int ||
+                  !widget.accounts.containsKey(id) ||
+                  !used.add(id))) {
+        throw const FormatException(
+          'Проверьте доступность и выбор счетов в черновике.',
+        );
+      }
+      restored.add(
+        _Share(id)
+          ..amount = _draftAmount(item)
+          ..amountText = _draftInput(item),
+      );
+    }
+    final savedReason = _draftText(data, 'reason', 500);
+    setState(() {
+      parts
+        ..clear()
+        ..addAll(restored);
+      reason = savedReason;
+    });
+  }
 
   String? _validate() {
     if (parts.map((p) => p.accountId).toSet().length != parts.length) {
@@ -83,6 +150,8 @@ class _SplitState extends State<_Split> {
           'Сумма части ${index + 1}',
           (v) => setState(() => p.amount = v),
           initial: p.amount,
+          initialText: p.amountText,
+          onRawChanged: (text) => p.amountText = _unfinishedMoney(text),
           key: ValueKey(p.edits),
         ),
         if ((parts.length > 2 && !locked) ||
@@ -94,6 +163,7 @@ class _SplitState extends State<_Split> {
                 TextButton(
                   onPressed: () => setState(() {
                     p.amount = remainder;
+                    p.amountText = null;
                     p.edits++;
                   }),
                   child: Text('Внести остаток ${formatMoney(remainder)}'),
@@ -115,6 +185,11 @@ class _SplitState extends State<_Split> {
     action: 'Подтвердить разделение',
     validate: _validate,
     submit: _save,
+    draft: _BankDraft(
+      key: 'ui/bank/split/${widget.row['id']}',
+      capture: _capture,
+      restore: _restore,
+    ),
     children: [
       _Section('Квитанция № ${widget.row['id']}', [
         _Fact('К распределению', formatMoney(total)),
@@ -138,7 +213,12 @@ class _SplitState extends State<_Split> {
         left < 0 ? 'Превышение' : 'Осталось распределить',
         formatMoney(left.abs()),
       ),
-      _Field('Основание разделения', (v) => reason = v, max: 500),
+      _Field(
+        'Основание разделения',
+        (v) => reason = v,
+        initial: reason,
+        max: 500,
+      ),
     ],
   );
 }

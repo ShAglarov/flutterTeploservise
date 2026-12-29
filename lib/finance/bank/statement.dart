@@ -2,6 +2,15 @@ part of 'screens.dart';
 
 typedef _Imported = ({int accountId, String message});
 
+// В черновике остаётся исходный текст, включая ещё не дописанные копейки.
+String _draftMoneyText(_Json data, String key) {
+  final value = data[key];
+  if (value is! String || value.contains('\x00')) {
+    throw const FormatException('Проверьте сумму в черновике.');
+  }
+  return value;
+}
+
 class _Statement extends StatefulWidget {
   const _Statement({
     required this.session,
@@ -29,10 +38,61 @@ class _StatementState extends State<_Statement> {
       : null;
   late String day = widget.today;
   int? amount;
+  String amountText = '';
   int sign = 1;
   String payer = '', purpose = '', reference = '', personal = '';
   PlatformFile? file;
   String? fileError;
+
+  _BankDraft get _draft => _BankDraft(
+    key: 'ui/bank/statement',
+    capture: () => <String, dynamic>{
+      'account_id': accountId,
+      'occurred_on': day,
+      'sign': sign,
+      'amount': amountText,
+      'reference': reference,
+      'payer': payer,
+      'purpose': purpose,
+      'account_number': personal,
+    },
+    restore: _restore,
+  );
+
+  void _restore(_Json data) {
+    final id = data['account_id'];
+    final direction = data['sign'];
+    final date = _draftText(data, 'occurred_on', 10);
+    final parsed = DateTime.tryParse(date);
+    if (!data.containsKey('account_id') ||
+        (id != null && (id is! int || !accounts.containsKey(id))) ||
+        direction is! int ||
+        (direction != 1 && direction != -1) ||
+        parsed == null ||
+        parsed.year < 1900 ||
+        _iso(parsed) != date ||
+        date.compareTo(widget.today) > 0) {
+      throw const FormatException(
+        'Проверьте счёт, вид движения и дату в черновике выписки.',
+      );
+    }
+    final rawAmount = _draftMoneyText(data, 'amount');
+    final number = _draftText(data, 'reference', 120);
+    final counterparty = _draftText(data, 'payer', 255);
+    final description = _draftText(data, 'purpose', 500);
+    final personalAccount = _draftText(data, 'account_number', 100);
+    setState(() {
+      accountId = id;
+      day = date;
+      sign = direction;
+      amountText = rawAmount;
+      amount = parseMoney(rawAmount);
+      reference = number;
+      payer = counterparty;
+      purpose = description;
+      personal = personalAccount;
+    });
+  }
 
   Future<void> _pick() async {
     try {
@@ -78,10 +138,10 @@ class _StatementState extends State<_Statement> {
             'account_id': account,
             'occurred_on': day,
             'amount_cents': sign * amount!,
-            'reference': reference,
-            'payer': payer,
-            'purpose': purpose,
-            if (personal.isNotEmpty) 'account_number': personal,
+            'reference': reference.trim(),
+            'payer': payer.trim(),
+            'purpose': purpose.trim(),
+            if (personal.trim().isNotEmpty) 'account_number': personal.trim(),
           });
     return (
       accountId: account,
@@ -94,12 +154,16 @@ class _StatementState extends State<_Statement> {
   Widget build(BuildContext context) => _Editor<_Imported>(
     title: widget.upload ? 'Импорт выписки' : 'Строка выписки',
     action: widget.upload ? 'Загрузить для сверки' : 'Добавить для сверки',
+    draft: widget.upload ? null : _draft,
     validate: () =>
         widget.upload && file == null ? 'Выберите выписку CSV' : null,
     submit: _save,
     children: [
       _Choice<int>('Расчётный счёт', accounts, accountId, (v) => accountId = v),
       if (widget.upload) ...[
+        const _Notice(
+          'Для импорта нужна сеть. CSV не сохраняется в черновиках. При обрыве связи загрузка автоматически не повторяется.',
+        ),
         const Text(
           'Выберите CSV до 5 МБ и 5 000 операций в кодировке UTF-8 или Windows-1251. Для списаний поставьте минус перед суммой. Столбец ЛС необязателен.',
         ),
@@ -129,13 +193,38 @@ class _StatementState extends State<_Statement> {
           sign,
           (v) => sign = v,
         ),
-        _Money('Сумма по выписке', (v) => amount = v),
-        _Field('Номер операции банка', (s) => reference = s, max: 120),
-        _Field('Контрагент', (s) => payer = s, max: 255),
-        _Field('Назначение платежа', (s) => purpose = s, max: 500),
+        _Money(
+          'Сумма по выписке',
+          (v) => amount = v,
+          initialText: amountText,
+          onRawChanged: (v) => amountText = v,
+        ),
+        _Field(
+          'Номер операции банка',
+          (s) => reference = s,
+          initial: reference,
+          trim: false,
+          max: 120,
+        ),
+        _Field(
+          'Контрагент',
+          (s) => payer = s,
+          initial: payer,
+          trim: false,
+          max: 255,
+        ),
+        _Field(
+          'Назначение платежа',
+          (s) => purpose = s,
+          initial: purpose,
+          trim: false,
+          max: 500,
+        ),
         _Field(
           'Лицевой счёт, если указан',
           (s) => personal = s,
+          initial: personal,
+          trim: false,
           max: 100,
           optional: true,
         ),
@@ -169,28 +258,68 @@ class _DayCheck extends StatefulWidget {
   State<_DayCheck> createState() => _DayCheckState();
 }
 
-class _DayCheckState extends State<_DayCheck> {
-  late Future<dynamic> request = widget.session.api.get(
-    '/bank/day',
-    query: {'account_id': widget.account!['id'], 'day': widget.day},
-  );
+class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
+  Future<_Json>? request;
+  ValueNotifier<_Json>? _formTotals;
+
+  Future<_Json> _fetch() async {
+    final data =
+        await widget.session.api.get(
+              '/bank/day',
+              query: {'account_id': widget.account!['id'], 'day': widget.day},
+            )
+            as _Json;
+    if (mounted) _formTotals?.value = data;
+    return data;
+  }
+
+  Future<void> _refresh() async {
+    final previous = request;
+    if (previous == null) return;
+    await _afterRequest(
+      previous,
+      () {
+        if (!mounted || !identical(request, previous)) return false;
+        final opening = widget.account?['opening_date'];
+        return opening != null && widget.day.compareTo(opening) >= 0;
+      },
+      () {
+        final next = _fetch();
+        setState(() {
+          request = next;
+        });
+        return next;
+      },
+    );
+  }
 
   Future<void> _save(_Json data) async {
-    final success = await _open<bool>(
-      context,
-      widget.session,
-      _CheckForm(
-        session: widget.session,
-        account: widget.account!,
-        day: widget.day,
-        totals: data,
-      ),
-    );
-    if (mounted && success == true) widget.onSaved();
+    final totals = ValueNotifier<_Json>(data);
+    _formTotals = totals;
+    bool? success;
+    try {
+      success = await _open<bool>(
+        context,
+        widget.session,
+        _CheckForm(
+          session: widget.session,
+          account: widget.account!,
+          day: widget.day,
+          totals: totals,
+        ),
+      );
+    } finally {
+      _formTotals = null;
+      totals.dispose();
+    }
+    if (!mounted) return;
+    if (success == true) widget.onSaved();
+    await _refresh();
   }
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(widget.session.api, _refresh);
     final a = widget.account;
     if (a == null) {
       return const Center(
@@ -208,8 +337,9 @@ class _DayCheckState extends State<_DayCheck> {
           _Notice('Учёт ведётся с ${_date(a['opening_date'])}')
         else
           _Result(
-            future: request,
-            reload: widget.onSaved,
+            future: request ??= _fetch(),
+            keepData: true,
+            reload: _refresh,
             builder: (data) {
               final check = data['check'] as _Json?;
               final ids = (data['candidate_ids'] as List? ?? const [])
@@ -318,7 +448,8 @@ class _CheckForm extends StatefulWidget {
     required this.totals,
   });
   final _Session session;
-  final _Json account, totals;
+  final _Json account;
+  final ValueNotifier<_Json> totals;
   final String day;
 
   @override
@@ -327,21 +458,51 @@ class _CheckForm extends StatefulWidget {
 
 class _CheckFormState extends State<_CheckForm> {
   int? opening, closing;
-  String reason = '';
+  String openingText = '', closingText = '', reason = '';
+
+  _BankDraft get _draft => _BankDraft(
+    key: 'ui/bank/day/${widget.account['id']}/${widget.day}',
+    capture: () => <String, dynamic>{
+      'account_id': widget.account['id'],
+      'day': widget.day,
+      'opening': openingText,
+      'closing': closingText,
+      'reason': reason,
+    },
+    restore: (data) {
+      if (data['account_id'] is! int ||
+          data['account_id'] != widget.account['id'] ||
+          data['day'] != widget.day) {
+        throw const FormatException(
+          'Черновик относится к другому счёту или дню сверки.',
+        );
+      }
+      final start = _draftMoneyText(data, 'opening');
+      final end = _draftMoneyText(data, 'closing');
+      final explanation = _draftText(data, 'reason', 500);
+      setState(() {
+        openingText = start;
+        closingText = end;
+        opening = parseMoney(start);
+        closing = parseMoney(end);
+        reason = explanation;
+      });
+    },
+  );
 
   @override
   Widget build(BuildContext context) {
-    final journal = widget.totals;
     return _Editor<bool>(
       title: 'Сверка за ${_date(widget.day)}',
       action: 'Сохранить сверку',
+      draft: _draft,
       submit: () async {
         await widget.session.api.post('/bank/day', {
           'day': widget.day,
           'account_id': widget.account['id'],
           'opening_cents': opening,
           'closing_cents': closing,
-          'reason': reason,
+          'reason': reason.trim(),
         });
         return true;
       },
@@ -353,36 +514,52 @@ class _CheckFormState extends State<_CheckForm> {
         _Money(
           'По выписке на начало',
           (v) => setState(() => opening = v),
+          initialText: openingText,
+          onRawChanged: (v) => openingText = v,
           allowZero: true,
         ),
         _Money(
           'По выписке на конец',
           (v) => setState(() => closing = v),
+          initialText: closingText,
+          onRawChanged: (v) => closingText = v,
           allowZero: true,
         ),
-        _Section('Сравнение с журналом', [
-          _Fact('По журналу на начало', formatMoney(journal['opening_cents'])),
-          if (opening != null)
+        ValueListenableBuilder<_Json>(
+          valueListenable: widget.totals,
+          builder: (_, journal, _) => _Section('Сравнение с журналом', [
             _Fact(
-              'Разница',
-              formatMoney(opening! - (journal['opening_cents'] as int)),
+              'По журналу на начало',
+              formatMoney(journal['opening_cents']),
             ),
-          _Fact('По журналу на конец', formatMoney(journal['closing_cents'])),
-          if (closing != null)
-            _Fact(
-              'Разница',
-              formatMoney(closing! - (journal['closing_cents'] as int)),
-            ),
-          if (opening != null && closing != null)
-            _Fact(
-              'Расхождение с оборотом выписки',
-              formatMoney(
-                closing! - opening! - (journal['statement_cents'] as int),
+            if (opening != null)
+              _Fact(
+                'Разница',
+                formatMoney(opening! - (journal['opening_cents'] as int)),
               ),
-            ),
-          Text('Ожидают сверки — ${journal['pending_count']}'),
-        ]),
-        _Field('Основание и пояснение разницы', (s) => reason = s, max: 500),
+            _Fact('По журналу на конец', formatMoney(journal['closing_cents'])),
+            if (closing != null)
+              _Fact(
+                'Разница',
+                formatMoney(closing! - (journal['closing_cents'] as int)),
+              ),
+            if (opening != null && closing != null)
+              _Fact(
+                'Расхождение с оборотом выписки',
+                formatMoney(
+                  closing! - opening! - (journal['statement_cents'] as int),
+                ),
+              ),
+            Text('Ожидают сверки — ${journal['pending_count']}'),
+          ]),
+        ),
+        _Field(
+          'Основание и пояснение разницы',
+          (s) => reason = s,
+          initial: reason,
+          trim: false,
+          max: 500,
+        ),
       ],
     );
   }

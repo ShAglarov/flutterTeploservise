@@ -1,5 +1,40 @@
 part of 'screens.dart';
 
+// Empty inputs are valid in unfinished forms. Reject malformed values before
+// touching either form's state, even if a draft was saved by an older version.
+int? _draftAmount(_Json item) {
+  final value = item['amount_cents'];
+  if (value == null && item.containsKey('amount_cents')) return null;
+  if (value is! int || value < 0 || value > 9000000000000000) {
+    throw const FormatException('Проверьте сумму в черновике.');
+  }
+  return value;
+}
+
+String? _unfinishedMoney(String text) =>
+    text.isNotEmpty && parseMoney(text) == null ? text : null;
+
+String? _draftInput(_Json item, {bool fee = false}) {
+  final raw = item[fee ? 'fee_text' : 'amount_text'];
+  if (raw == null) return null;
+  if (raw is! String ||
+      _unfinishedMoney(raw) == null ||
+      (fee ? item['fee_cents'] != 0 : item['amount_cents'] != null)) {
+    throw const FormatException('Проверьте незавершённую сумму в черновике.');
+  }
+  return raw;
+}
+
+String _draftText(_Json item, String key, int max) {
+  final value = item[key];
+  if (value is! String ||
+      value.characters.length > max ||
+      value.contains('\x00')) {
+    throw const FormatException('Проверьте поля черновика.');
+  }
+  return value;
+}
+
 class _Confirm extends StatefulWidget {
   const _Confirm({
     required this.session,
@@ -52,9 +87,10 @@ class _ConfirmState extends State<_Confirm> {
   }
 
   bool get restoreFee => tiedFee || previousFee != null && fee > 0;
-  late final int initial = limit - fee < left.abs() ? limit - fee : left.abs();
-  late int? amount = initial;
+  late int? amount = limit - fee < left.abs() ? limit - fee : left.abs();
   late int fee = tiedFee ? widget.entry!['fee_cents'] : 0;
+  String? amountText, feeText;
+  final allocationTexts = <int, String?>{};
   late String day = row['occurred_on'] ?? widget.today;
   late String reference = row['source'] == 'cashier'
       ? ''
@@ -66,6 +102,150 @@ class _ConfirmState extends State<_Confirm> {
     for (final part in widget.parts)
       part['id']: (part['remaining_cents'] as int).abs(),
   };
+
+  static const _expenses = {
+    'Комиссия банка': 'Комиссия банка',
+    'Прочий расход': 'Прочий расход',
+  };
+
+  bool get _canChangeFee =>
+      statement &&
+      !_salary(row) &&
+      left > 0 &&
+      !widget.refund &&
+      widget.session.post;
+  bool get _canChangeReference =>
+      row['source'] == 'cashier' || !_present(details['reference']);
+  String get _mode => link
+      ? 'link'
+      : widget.refund
+      ? 'refund'
+      : 'post';
+
+  // These values come from the live card, never from a saved request.
+  _Json get _identity => {
+    'candidate_id': row['id'],
+    'revision': row['revision'],
+    'remaining_cents': left,
+    'account_id': widget.account['id'],
+    'mode': _mode,
+    'entry_id': widget.entry?['id'],
+    'entry_delta_cents': widget.entry?['delta_cents'],
+    'entry_available_cents': widget.entry?['available_cents'],
+    'fee_entry_id': tiedFee
+        ? widget.entry!['fee_entry_id']
+        : previousFee?['entry_id'],
+  };
+
+  _Json _capture() => {
+    ..._identity,
+    'occurred_on': day,
+    'amount_cents': amount,
+    if (amountText != null) 'amount_text': amountText,
+    'fee_cents': fee,
+    if (feeText != null) 'fee_text': feeText,
+    'reference': reference,
+    'category': category,
+    'reserve': reserve,
+    'reason': reason,
+    'allocations': [
+      for (final part in widget.parts)
+        <String, dynamic>{
+          'candidate_id': part['id'],
+          'revision': part['revision'],
+          'remaining_cents': part['remaining_cents'],
+          'amount_cents': allocations[part['id']],
+          if (allocationTexts[part['id']] case final String text)
+            'amount_text': text,
+        },
+    ],
+  };
+
+  void _restore(_Json data) {
+    if (_identity.entries.any(
+      (e) => !data.containsKey(e.key) || data[e.key] != e.value,
+    )) {
+      throw const FormatException(
+        'Строка, счёт или движение изменились. Проверьте карточку.',
+      );
+    }
+    const changed = FormatException(
+      'Изменились строки расшифровки. Проверьте выбор.',
+    );
+    final savedParts = data['allocations'];
+    if (savedParts is! List || savedParts.length != widget.parts.length) {
+      throw changed;
+    }
+    final selected = {for (final part in widget.parts) part['id']: part};
+    final restored = <int, int?>{};
+    final restoredTexts = <int, String?>{};
+    for (final item in savedParts) {
+      if (item is! _Json) throw changed;
+      final id = item['candidate_id'];
+      final current = selected.remove(id);
+      if (id is! int ||
+          current == null ||
+          current['revision'] != item['revision'] ||
+          current['remaining_cents'] != item['remaining_cents']) {
+        throw changed;
+      }
+      restored[id] = _draftAmount(item);
+      restoredTexts[id] = _draftInput(item);
+    }
+    final savedDay = _draftText(data, 'occurred_on', 10);
+    final parsed = DateTime.tryParse(savedDay);
+    if (parsed == null ||
+        _iso(parsed) != savedDay ||
+        parsed.year < 1900 ||
+        savedDay.compareTo(widget.today) > 0 ||
+        statement && savedDay != row['occurred_on']) {
+      throw const FormatException('Дата черновика не соответствует операции.');
+    }
+    final savedAmount = _draftAmount(data);
+    final savedText = _draftInput(data);
+    final savedFeeText = _draftInput(data, fee: true);
+    final savedFee = data['fee_cents'];
+    final savedReference = _draftText(data, 'reference', 120);
+    final savedCategory = _draftText(data, 'category', 200);
+    final savedReason = _draftText(data, 'reason', 500);
+    final savedReserve = data['reserve'];
+    if (savedFee is! int ||
+        savedFee < 0 ||
+        savedFee > 9000000000000000 ||
+        savedFeeText != null &&
+            (!_canChangeFee || tiedFee || previousFee != null) ||
+        tiedFee && savedFee != widget.entry!['fee_cents'] ||
+        savedFee > 0 &&
+            (!_canChangeFee ||
+                !tiedFee &&
+                    previousFee != null &&
+                    savedFee != (previousFee!['amount_cents'] as int).abs())) {
+      throw const FormatException('Условия списания комиссии изменились.');
+    }
+    if (!_canChangeReference && savedReference != details['reference'] ||
+        savedReserve is! bool ||
+        savedReserve && (left < 0 || widget.entry != null) ||
+        savedCategory.isNotEmpty &&
+            (widget.entry != null ||
+                left < 0 && !_expenses.containsKey(savedCategory))) {
+      throw const FormatException(
+        'Реквизиты черновика не подходят для этой операции.',
+      );
+    }
+    setState(() {
+      day = savedDay;
+      amount = savedAmount;
+      amountText = savedText;
+      fee = savedFee;
+      feeText = savedFeeText;
+      reference = savedReference;
+      category = savedCategory;
+      reason = savedReason;
+      reserve = savedReserve;
+      allocations.addAll(restored);
+      allocationTexts.addAll(restoredTexts);
+    });
+  }
 
   int get net => (amount ?? 0) * left.sign;
   int get gross => net + fee;
@@ -158,6 +338,12 @@ class _ConfirmState extends State<_Confirm> {
           : 'Подтвердить проведение',
       validate: _validate,
       submit: _save,
+      draft: _BankDraft(
+        key:
+            'ui/bank/confirm/${row['id']}/${widget.account['id']}/$_mode/${entry?['id'] ?? 0}',
+        capture: _capture,
+        restore: _restore,
+      ),
       children: [
         _Section(widget.account['name'], [
           _Fact(
@@ -197,7 +383,7 @@ class _ConfirmState extends State<_Confirm> {
           Text(
             'Комментарий кассира — ${details['cashier_note'] ?? details['reference']}',
           ),
-        if (row['source'] == 'cashier' || !_present(details['reference']))
+        if (_canChangeReference)
           _Field(
             'Номер операции банка',
             (s) => reference = s,
@@ -210,17 +396,15 @@ class _ConfirmState extends State<_Confirm> {
         _Money(
           left > 0 ? 'Сумма зачисления' : 'Сумма списания',
           (v) => setState(() => amount = v),
-          initial: initial,
+          initial: amount,
+          initialText: amountText,
+          onRawChanged: (text) => amountText = _unfinishedMoney(text),
         ),
         if (tiedFee)
           Text(
             'Комиссия ${formatMoney(fee)} уже списана. Восстановится связь с движением № ${entry!['fee_entry_id']} без повторного списания.',
           )
-        else if (statement &&
-            !_salary(row) &&
-            left > 0 &&
-            !widget.refund &&
-            widget.session.post)
+        else if (_canChangeFee)
           if (previousFee != null)
             CheckboxListTile(
               value: fee > 0,
@@ -241,6 +425,9 @@ class _ConfirmState extends State<_Confirm> {
             _Money(
               'Удержанная комиссия',
               (v) => setState(() => fee = v ?? 0),
+              initial: fee == 0 ? null : fee,
+              initialText: feeText,
+              onRawChanged: (text) => feeText = _unfinishedMoney(text),
               allowZero: true,
               optional: true,
             ),
@@ -248,11 +435,8 @@ class _ConfirmState extends State<_Confirm> {
           if (left < 0) ...[
             _Choice<String>(
               'Статья',
-              const {
-                'Комиссия банка': 'Комиссия банка',
-                'Прочий расход': 'Прочий расход',
-              },
-              null,
+              _expenses,
+              category.isEmpty ? null : category,
               (v) => category = v,
             ),
             const Text(
@@ -297,11 +481,19 @@ class _ConfirmState extends State<_Confirm> {
                 'Часть строки № ${part['id']}',
                 (v) => setState(() => allocations[part['id']] = v),
                 key: ValueKey(part['id']),
-                initial: (part['remaining_cents'] as int).abs(),
+                initial: allocations[part['id']],
+                initialText: allocationTexts[part['id']],
+                onRawChanged: (text) =>
+                    allocationTexts[part['id']] = _unfinishedMoney(text),
               ),
             ],
           ]),
-        _Field('Основание подтверждения', (v) => reason = v, max: 500),
+        _Field(
+          'Основание подтверждения',
+          (v) => reason = v,
+          initial: reason,
+          max: 500,
+        ),
         _Section('После подтверждения', [
           _Fact(link ? 'Будет связано' : 'Движение', formatMoney(gross)),
           if (fee != 0) _Fact('Комиссия', formatMoney(-fee)),

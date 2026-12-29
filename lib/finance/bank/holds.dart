@@ -148,8 +148,49 @@ class _Allocate extends StatefulWidget {
 class _AllocateState extends State<_Allocate> {
   int get limit => widget.hold['amount_cents'];
   late int? amount = limit;
+  late String amountText = _input(limit);
   String? direction;
   String reason = '', category = '', personal = '';
+
+  _BankDraft get _draft => _BankDraft(
+    key: 'ui/bank/allocate/${widget.candidateId}/${widget.hold['entry_id']}',
+    capture: () => <String, dynamic>{
+      'revision': widget.hold['revision'],
+      'amount_cents': limit,
+      'amount': amountText,
+      'direction': direction,
+      'category': category,
+      'account_number': personal,
+      'reason': reason,
+    },
+    restore: (data) {
+      if (data['revision'] is! String ||
+          data['revision'] != widget.hold['revision'] ||
+          data['amount_cents'] is! int ||
+          data['amount_cents'] != limit) {
+        throw const FormatException(
+          'Резерв изменился. Проверьте сумму и заполните распределение заново.',
+        );
+      }
+      final savedDirection = data['direction'];
+      if (!data.containsKey('direction') ||
+          savedDirection != null && !_directions.containsKey(savedDirection)) {
+        throw const FormatException('Проверьте направление в черновике.');
+      }
+      final savedAmount = _draftMoneyText(data, 'amount');
+      final savedCategory = _draftText(data, 'category', 200);
+      final savedPersonal = _draftText(data, 'account_number', 100);
+      final savedReason = _draftText(data, 'reason', 500);
+      setState(() {
+        amountText = savedAmount;
+        amount = parseMoney(savedAmount);
+        direction = savedDirection;
+        category = savedCategory;
+        personal = savedPersonal;
+        reason = savedReason;
+      });
+    },
+  );
 
   Future<bool> _save() async {
     await widget.api.post('/bank/${widget.candidateId}/allocate', {
@@ -158,11 +199,11 @@ class _AllocateState extends State<_Allocate> {
       // Резерв изменяется и после разделения пары. Его версия независима от строки.
       'revision': widget.hold['revision'],
       'amount_cents': amount,
-      'reason': reason,
+      'reason': reason.trim(),
       if (!widget.release) ...{
-        'category': category,
+        'category': category.trim(),
         'direction': direction,
-        if (personal.isNotEmpty) 'account_number': personal,
+        if (personal.trim().isNotEmpty) 'account_number': personal.trim(),
       },
     });
     return true;
@@ -176,6 +217,7 @@ class _AllocateState extends State<_Allocate> {
       action: widget.release
           ? 'Подтвердить снятие'
           : 'Подтвердить распределение',
+      draft: widget.release ? null : _draft,
       submit: _save,
       validate: () {
         if (amount! > limit) return 'Сумма превышает остаток резерва';
@@ -200,10 +242,17 @@ class _AllocateState extends State<_Allocate> {
         _Money(
           widget.release ? 'Сумма снятия' : 'Сумма к распределению',
           (v) => setState(() => amount = v),
-          initial: limit,
+          initialText: amountText,
+          onRawChanged: (v) => amountText = v,
         ),
         if (!widget.release) ...[
-          _Field('Уточнённая статья', (v) => category = v, max: 200),
+          _Field(
+            'Уточнённая статья',
+            (v) => category = v,
+            initial: category,
+            trim: false,
+            max: 200,
+          ),
           _Choice<String>(
             'Направление',
             _directions,
@@ -213,11 +262,19 @@ class _AllocateState extends State<_Allocate> {
           _Field(
             'Лицевой счёт, если указан',
             (v) => personal = v,
+            initial: personal,
+            trim: false,
             optional: true,
             max: 100,
           ),
         ],
-        _Field('Основание решения', (v) => reason = v, max: 500),
+        _Field(
+          'Основание решения',
+          (v) => reason = v,
+          initial: reason,
+          trim: false,
+          max: 500,
+        ),
         if (amount != null && amount! > 0 && amount! <= limit)
           _Section('После подтверждения', [
             _Fact('Останется в резерве', formatMoney(limit - amount!)),
@@ -251,7 +308,9 @@ class _Exclude extends StatefulWidget {
 class _ExcludeState extends State<_Exclude> {
   int get remaining => widget.row['remaining_cents'];
   bool get split => _canSplit(widget.row);
+  bool get fixedRecipient => _present(widget.row['details']['recipient']);
   late int? amount = remaining;
+  late String amountText = _input(remaining);
   bool get sendAmount =>
       split &&
       (amount != remaining ||
@@ -261,19 +320,56 @@ class _ExcludeState extends State<_Exclude> {
       widget.row['details']['recipient']?.toString().trim() ?? '';
   String reason = '';
 
+  _BankDraft get _draft => _BankDraft(
+    key: 'ui/bank/exclude/${widget.row['id']}',
+    capture: () => <String, dynamic>{
+      'revision': widget.row['revision'],
+      'remaining_cents': remaining,
+      if (split) 'amount': amountText,
+      if (!fixedRecipient) 'recipient': recipient,
+      'reason': reason,
+    },
+    restore: (data) {
+      if (data['revision'] is! String ||
+          data['revision'] != widget.row['revision'] ||
+          data['remaining_cents'] is! int ||
+          data['remaining_cents'] != remaining ||
+          data.containsKey('amount') != split ||
+          data.containsKey('recipient') == fixedRecipient) {
+        throw const FormatException(
+          'Условия исключения изменились. Проверьте получателя и остаток.',
+        );
+      }
+      final savedAmount = split ? _draftMoneyText(data, 'amount') : null;
+      final savedRecipient = fixedRecipient
+          ? null
+          : _draftText(data, 'recipient', 255);
+      final savedReason = _draftText(data, 'reason', 500);
+      setState(() {
+        if (savedAmount != null) {
+          amountText = savedAmount;
+          amount = parseMoney(savedAmount);
+        }
+        if (savedRecipient != null) recipient = savedRecipient;
+        reason = savedReason;
+      });
+    },
+  );
+
   @override
   Widget build(BuildContext context) => _Editor<bool>(
     title: 'Платёж другому получателю',
     action: 'Подтвердить исключение',
+    draft: _draft,
     validate: () => split && amount! > remaining
         ? 'Сумма превышает несверенный остаток'
         : null,
     submit: () async {
       await widget.api.post('/bank/${widget.row['id']}/exclude', {
         'revision': widget.row['revision'],
-        if (recipient.length <= 255) 'recipient': recipient,
+        if (recipient.trim().length <= 255) 'recipient': recipient.trim(),
         if (sendAmount) 'amount_cents': amount,
-        'reason': reason,
+        'reason': reason.trim(),
       });
       return true;
     },
@@ -291,21 +387,29 @@ class _ExcludeState extends State<_Exclude> {
         _Money(
           'Сумма другому получателю',
           (v) => setState(() => amount = v),
-          initial: remaining,
+          initialText: amountText,
+          onRawChanged: (v) => amountText = v,
         ),
         if (amount != null && amount! > 0 && amount! <= remaining)
           _Fact('Останется сверить', formatMoney(remaining - amount!)),
       ],
-      if (_present(widget.row['details']['recipient']))
+      if (fixedRecipient)
         _Fact('Получатель по документу', recipient)
       else
         _Field(
           'Фактический получатель',
           (v) => recipient = v,
           initial: recipient,
+          trim: false,
           max: 255,
         ),
-      _Field('Основание исключения', (v) => reason = v, max: 500),
+      _Field(
+        'Основание исключения',
+        (v) => reason = v,
+        initial: reason,
+        trim: false,
+        max: 500,
+      ),
     ],
   );
 }
