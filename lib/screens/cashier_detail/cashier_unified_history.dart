@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart' show CupertinoSlidingSegmentedControl;
 import 'package:flutter/material.dart';
 
+import '../../finance/receipts/payment_reversal.dart';
 import '../../models/action_log_models.dart';
 import '../../models/cashier_detail_models.dart';
 import '../../utils/app_theme.dart';
@@ -1342,6 +1343,8 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                   head.createdAt == null ? formatDateRu(head.paymentDate) : entry.formattedTime(),
                   style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
                 ),
+                if (isPayment && head.paymentId != null)
+                  CashPaymentLink(paymentId: head.paymentId!),
                 if ((scanItemId != null &&
                         widget.canReadReceiptScan &&
                         widget.onOpenReceiptScan != null) ||

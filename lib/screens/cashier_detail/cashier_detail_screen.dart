@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../database/database.dart';
+import '../../finance/receipts/payment_sources.dart';
 import '../../models/cashier_detail_models.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
@@ -67,6 +68,7 @@ class CashierDetailScreen extends ConsumerStatefulWidget {
 
 class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     with RealtimeScreenMixin<CashierDetailScreen> {
+  late final (int?, int) _session;
   CashierDocumentDetails? _details;
   List<Map<String, dynamic>> _xlsDetails = const [];
   CashierOperationsPage? _operationsPage;
@@ -144,6 +146,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   @override
   void initState() {
     super.initState();
+    _session = ref.read(cashierSessionProvider);
     _loadDetails();
     _outboxSyncSub = ref.listenManual<AsyncValue<OutboxSyncActivity>>(
       outboxSyncActivityProvider,
@@ -665,7 +668,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
   /// Открывает диалог печати чека (7 шаблонов + выбор сектора + принтер + WYSIWYG-превью).
   Future<void> _openReceiptDialog({String? txGroupId, int? operationId}) async {
-    if (_receiptDialogOpen) return;
+    if (!mounted || _receiptDialogOpen || ref.read(cashierSessionProvider) != _session) return;
     final d = _details;
     if (d == null) return;
     _receiptDialogOpen = true;
@@ -855,6 +858,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(cashierSessionProvider) != _session) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final sheet = _paymentSheet;
+        if (sheet != null && sheet.isActive) sheet.navigator?.removeRoute(sheet);
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive && !route.isFirst) {
+          route.navigator?.removeRoute(route);
+        }
+      });
+      return const Scaffold(body: Center(child: Text('Сеанс изменился. Откройте документ заново.')));
+    }
     final perms = ref.watch(permissionStateProvider);
     final canReadAccount = perms.hasPermission(PermissionKey.accountRead);
     final canCreate = perms.hasPermission(PermissionKey.accountCreate);

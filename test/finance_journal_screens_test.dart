@@ -1,0 +1,630 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/journal/screens.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+
+typedef _Json = Map<String, dynamic>;
+
+const _account = {
+  'id': 5,
+  'kind': 'cash',
+  'name': 'Офис',
+  'active': true,
+  'opening_date': '2026-03-01',
+  'balance_cents': 350000,
+  'opening_cents': 4000000,
+  'restricted_cents': 0,
+  'available_cents': 350000,
+  'assignee_ids': <int>[],
+  'details': <String, dynamic>{},
+};
+const _entry = <String, dynamic>{
+  'id': 15,
+  'account_id': 5,
+  'delta_cents': -1850000,
+  'category': 'Лифт',
+  'kind': 'expense',
+  'source': 'purchase',
+  'status': 'posted',
+  'account_name': 'Офис',
+  'incident_id': 418,
+  'direction': 'uk',
+  'actor_name': 'Диспетчер',
+  'balance_before_cents': 5200000,
+  'balance_after_cents': 3350000,
+  'organization_name': 'УК Заря',
+  'occurred_on': '2026-03-04',
+  'occurred_time': null,
+  'timezone': 'Europe/Moscow',
+  'created_at': '2026-03-05T05:30:25Z',
+  'details': {'purchase_id': 88, 'document': 'Акт 99'},
+};
+const _period = {
+  'opening_cents': 20000000,
+  'closing_cents': 20350000,
+  'started_cents': 0,
+  'income_cents': 4200000,
+  'expense_cents': 3850000,
+  'change_cents': 350000,
+  'transfer_cents': 1000000,
+  'incomes': [
+    {'account_kind': 'cash', 'amount_cents': 1200000},
+  ],
+  'expenses': [
+    {'category': 'Лифт', 'amount_cents': 1850000},
+  ],
+};
+
+class _Rights extends PermissionStateNotifier {
+  _Rights(this.rights);
+  final Set<String> rights;
+  @override
+  PermissionSnapshot build() => PermissionSnapshot(
+    isLoaded: true,
+    permissions: {for (final key in rights) key: true},
+  );
+}
+
+class _Api extends FinanceApi {
+  _Api() : super(Dio());
+  final List<String> paths = [];
+  final List<_Json> pages = [];
+  int? failure;
+  int total = 1;
+  _Json entry = _entry;
+  _Json tasks = {};
+  List<_Json> periods = [];
+  _Json result = {'entry_id': 15};
+
+  @override
+  Future<dynamic> get(String path, {_Json? query}) async {
+    paths.add(path);
+    if (path == '/journal/entries') pages.add(query!);
+    if (failure case final int code) {
+      final options = RequestOptions(path: path);
+      throw DioException(
+        requestOptions: options,
+        response: Response(requestOptions: options, statusCode: code),
+      );
+    }
+    switch (path) {
+      case '/journal/overview':
+        return {
+          'organization_name': 'УК Заря',
+          'today': '2026-03-05',
+          'timezone': 'Europe/Moscow',
+          'from_date': '2026-03-04',
+          'to_date': '2026-03-04',
+          'updated_at': '2026-03-05T09:30:11Z',
+          'accounts': [_account],
+          'current': {
+            'balance_cents': 20750000,
+            'available_cents': 20750000,
+            'restricted_cents': 0,
+            'reserved_cents': 0,
+            'transit_cents': 0,
+            'unconfirmed_count': 0,
+          },
+          'period': _period,
+          'attention': {
+            ...tasks,
+            'bank_count': 2,
+            'transit_count': 1,
+            'unallocated_count': 0,
+          },
+          'recent': [entry],
+        };
+      case '/journal/entries':
+        return {
+          'items': [entry],
+          'accounts': [_account],
+          'snapshot': 73,
+          'total': total,
+          'today': '2026-03-05',
+          'totals': {
+            'in_cents': 5200000,
+            'out_cents': 4850000,
+            'income_cents': 4200000,
+            'expense_cents': 3850000,
+            'refund_income_cents': 10000,
+            'refund_expense_cents': 25000,
+            'change_cents': 350000,
+          },
+        };
+      case '/journal/entries/15':
+        return entry;
+      case '/journal/results/Req-id_1':
+        return result;
+      case '/journal/periods':
+        return periods;
+      case '/staff':
+        return [];
+      case '/journal/accounts':
+        return [_account];
+      case '/context':
+        return {'today': '2026-03-05'};
+      default:
+        throw StateError(path);
+    }
+  }
+}
+
+Future<ProviderContainer> _show(
+  WidgetTester tester,
+  Widget screen,
+  _Api api, {
+  Set<String> rights = const {'finance.read'},
+  double width = 430,
+  double scale = 1,
+  List<RouteSettings>? targets,
+}) async {
+  tester.view.physicalSize = Size(width, 960);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final scope = ProviderContainer.test(
+    overrides: [
+      financeApiProvider.overrideWithValue(api),
+      permissionStateProvider.overrideWith(() => _Rights(rights)),
+    ],
+  );
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: scope,
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: screen,
+        onGenerateRoute: (settings) {
+          targets?.add(settings);
+          return MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Источник')),
+          );
+        },
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return scope;
+}
+
+Future<void> _tap(WidgetTester tester, Finder target) async {
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('Период открывает операции счёта только за даты закрытия', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..periods = [
+        {
+          'active': true,
+          'id': 42,
+          'actor_id': 3,
+          'created_at': '2026-03-05T05:30:25Z',
+          'through': '2026-03-04',
+          'details': {
+            'from': '2026-03-01',
+            'reason': 'Сверено',
+            'total_cents': 350000,
+            'accounts': [
+              {..._account, 'in_cents': 1200000, 'out_cents': 4850000},
+            ],
+          },
+        },
+      ];
+    await _show(tester, const PeriodsScreen(), api);
+    await _tap(tester, find.text('01.03.2026 — 04.03.2026'));
+    await _tap(tester, find.text('Посмотреть операции'));
+    expect(api.pages.last, containsPair('account_id', 5));
+    expect(api.pages.last, containsPair('from_date', '2026-03-01'));
+    expect(api.pages.last, containsPair('to_date', '2026-03-04'));
+  });
+  for (final right in ['payroll.read', 'payroll.manage', 'payroll.pay']) {
+    testWidgets('Переход из журнала к выплате по номеру проводки с $right', (
+      tester,
+    ) async {
+      final api = _Api()
+        ..entry = {
+          ..._entry,
+          'source': 'payroll',
+          'details': {'payment_id': 707, 'document': 'Секрет'},
+        };
+      final events = <RouteSettings>[];
+      await _show(
+        tester,
+        const JournalScreen(entryId: 15),
+        api,
+        rights: {'finance.read', right},
+        targets: events,
+      );
+      expect(find.textContaining('Секрет'), findsNothing);
+      await _tap(tester, find.text('Расчёты с сотрудниками'));
+      expect(events.single.name, '/finance/payout-entry');
+      expect(events.single.arguments, 15);
+    });
+  }
+
+  testWidgets(
+    'Прошлый период отдельно от текущего баланса и переход с итоговой суммы',
+    (tester) async {
+      final api = _Api();
+      await _show(tester, const OverviewScreen(), api);
+      expect(find.text('На конец выбранного периода'), findsOneWidget);
+      expect(find.text(formatMoney(20350000)), findsWidgets);
+      expect(find.text('Сейчас · ${formatMoney(20750000)}'), findsOneWidget);
+      expect(find.byTooltip('Новая операция'), findsNothing);
+      await _tap(tester, find.text('Расходы'));
+      expect(api.pages.last, containsPair('movement', 'expense'));
+      expect(api.pages.last, containsPair('from_date', '2026-03-04'));
+      expect(api.pages.last, containsPair('to_date', '2026-03-04'));
+      expect(find.textContaining('Время не указано'), findsOneWidget);
+      expect(find.text(formatMoney(-1850000)), findsOneWidget);
+      expect(find.text('Вся выборка · 1'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Потеря сети сохраняет прежнее время. Отказ доступа очищает суммы',
+    (tester) async {
+      final api = _Api();
+      await _show(tester, const OverviewScreen(), api);
+      api.failure = 503;
+      await _tap(tester, find.byTooltip('Обновить'));
+      expect(find.textContaining('09:30:11'), findsOneWidget);
+      expect(find.text(formatMoney(20350000)), findsWidgets);
+      api.failure = 403;
+      await _tap(tester, find.byTooltip('Обновить'));
+      expect(find.textContaining('09:30:11'), findsNothing);
+      expect(find.text(formatMoney(20350000)), findsNothing);
+      expect(find.textContaining('Недостаточно прав'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Смена организации убирает документ и блокирует повтор старого номера',
+    (tester) async {
+      final api = _Api();
+      final container = await _show(
+        tester,
+        const JournalScreen(entryId: 15),
+        api,
+      );
+      expect(find.text('Акт 99'), findsOneWidget);
+      final replacement = _Api();
+      container.updateOverrides([
+        financeApiProvider.overrideWithValue(replacement),
+        permissionStateProvider.overrideWith(() => _Rights({'finance.read'})),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('Акт 99'), findsNothing);
+      expect(find.textContaining('Сеанс изменился'), findsOneWidget);
+      expect(replacement.paths, isEmpty);
+    },
+  );
+
+  testWidgets('Полномочие проведения не открывает журнал', (tester) async {
+    final api = _Api();
+    await _show(tester, const JournalScreen(), api, rights: {'finance.post'});
+    expect(api.paths, isEmpty);
+    expect(find.textContaining('Нет доступа'), findsOneWidget);
+  });
+
+  testWidgets('Строка, поиск и карточка не содержат полей зарплаты', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..entry = {
+        ..._entry,
+        'source': 'payroll',
+        'category': 'Секрет',
+        'actor_name': 'Секрет',
+        'description': 'Секрет',
+        'details': {'document': 'Секрет', 'purchase_id': 77},
+      };
+    await _show(tester, const JournalScreen(), api, scale: 1.55, width: 375);
+    expect(find.textContaining('Секрет'), findsNothing);
+    await _tap(tester, find.text('Выплаты сотрудникам'));
+    expect(find.textContaining('Секрет'), findsNothing);
+    expect(find.text('Расчёты с сотрудниками'), findsNothing);
+    expect(find.text('Закупка'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Касса и поиск переживают возврат из карточки. Ссылка ведёт в закупку',
+    (tester) async {
+      final api = _Api();
+      final events = <RouteSettings>[];
+      await _show(
+        tester,
+        const JournalScreen(accountId: 5),
+        api,
+        rights: {'finance.read', 'purchase.read'},
+        targets: events,
+      );
+      await _tap(tester, find.text('Фильтры и поиск'));
+      await tester.enterText(find.byKey(const ValueKey('q')), 'Акт 99');
+      await _tap(tester, find.text('Вчера'));
+      await _tap(tester, find.text('Применить'));
+      final query = api.pages.last;
+      expect(query, containsPair('account_id', 5));
+      expect(query, containsPair('q', 'Акт 99'));
+      expect(query, containsPair('from_date', '2026-03-04'));
+      await _tap(tester, find.text('Лифт'));
+      expect(find.text(formatMoney(5200000)), findsOneWidget);
+      expect(find.text(formatMoney(3350000)), findsOneWidget);
+      await _tap(tester, find.text('Закупка'));
+      expect(events.single.name, '/finance/purchase');
+      expect(events.single.arguments, 88);
+      Navigator.of(tester.element(find.text('Источник'))).pop();
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(api.pages.last, query);
+      expect(find.text('«Акт 99»'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Крупный экран открывает карточку рядом. Страницы используют один снимок',
+    (tester) async {
+      final api = _Api()..total = 51;
+      await _show(tester, const JournalScreen(), api, width: 1440);
+      expect(find.text('После на счёте'), findsOneWidget);
+      await _tap(tester, find.textContaining('Лифт'));
+      expect(find.text('Операция № 15'), findsOneWidget);
+      expect(find.text('Вся выборка · 51'), findsOneWidget);
+      await _tap(tester, find.byTooltip('Следующая страница'));
+      expect(api.pages.last, containsPair('snapshot', 73));
+      expect(api.pages.last, containsPair('offset', 50));
+      expect(find.text('Операция № 15'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Зачисление в пути проверяет операцию повторно перед вводом документа',
+    (tester) async {
+      final api = _Api()
+        ..entry = {
+          ..._entry,
+          'kind': 'transfer',
+          'source': 'transfer',
+          'can_confirm': true,
+          'transfer_id': 9,
+          'status': 'pending',
+          'details': {'from_account': 'Касса', 'to_account': 'Банк'},
+        };
+      await _show(
+        tester,
+        const JournalScreen(entryId: 15),
+        api,
+        rights: {'finance.read', 'finance.post'},
+      );
+      await _tap(tester, find.text('Подтвердить зачисление'));
+      expect(api.paths.where((p) => p == '/journal/entries/15'), hasLength(2));
+      expect(find.text('Касса → Банк'), findsOneWidget);
+      expect(find.text('Документ-основание'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Доли по направлениям видны отдельно. Чек открывается по номеру оплаты',
+    (tester) async {
+      final api = _Api()
+        ..entry = {
+          ..._entry,
+          'source': 'cashier',
+          'kind': 'income',
+          'category': 'Платёж жильца',
+          'filtered_cents': 180000,
+          'delta_cents': 300000,
+          'details': {
+            'payment_id': 19,
+            'payment_document_id': 139,
+            'cashier_name': 'Кассир смены',
+            'services': [
+              {'label': 'Содержание', 'amount_cents': 180000},
+              {'label': 'Отопление', 'amount_cents': 120000},
+            ],
+            'allocations': [
+              {'direction': 'uk', 'amount_cents': 180000},
+              {'direction': 'rso', 'amount_cents': 120000},
+            ],
+          },
+        };
+      final targets = <RouteSettings>[];
+      await _show(
+        tester,
+        const JournalScreen(filters: {'direction': 'uk'}),
+        api,
+        targets: targets,
+      );
+      expect(find.text('+${formatMoney(180000)}'), findsOneWidget);
+      await _tap(tester, find.text('Платёж жильца'));
+      expect(find.text('+${formatMoney(300000)}'), findsOneWidget);
+      expect(find.text('Ресурсоснабжение'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('Отопление'), 260);
+      expect(find.text('Отопление'), findsOneWidget);
+      await _tap(tester, find.text('Открыть чек'));
+      expect(targets.single.name, '/finance/payment');
+      expect(targets.single.arguments, 19);
+    },
+  );
+
+  testWidgets(
+    'Отбор переводов в пути учитывает передачи из предыдущих периодов',
+    (tester) async {
+      final api = _Api();
+      await _show(tester, const OverviewScreen(), api);
+      await tester.scrollUntilVisible(find.text('Ожидают зачисления'), 300);
+      await _tap(tester, find.text('Ожидают зачисления'));
+      expect(api.pages.last, containsPair('movement', 'transfer'));
+      expect(api.pages.last, containsPair('status', 'pending'));
+      expect(api.pages.last.containsKey('from_date'), isFalse);
+      expect(api.pages.last.containsKey('to_date'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Конфликт страниц требует явного обновления с прежними фильтрами и без снимка',
+    (tester) async {
+      final api = _Api()..total = 51;
+      await _show(tester, const JournalScreen(accountId: 5), api);
+      api.failure = 409;
+      await _tap(tester, find.byTooltip('Следующая страница'));
+      expect(api.pages.last, containsPair('snapshot', 73));
+      expect(api.pages.last, containsPair('offset', 50));
+      expect(find.textContaining('Данные изменились'), findsOneWidget);
+      api.failure = null;
+      await _tap(tester, find.text('Обновить'));
+      expect(api.pages.last, containsPair('account_id', 5));
+      expect(api.pages.last, containsPair('offset', 0));
+      expect(api.pages.last.containsKey('snapshot'), isFalse);
+    },
+  );
+
+  for (final purchases in [false, true]) {
+    testWidgets('Задачи смен и отбор по праву purchase.read = $purchases', (
+      tester,
+    ) async {
+      final api = _Api()
+        ..tasks = {
+          'shift_count': 1,
+          'purchase_count': 3,
+          'act_count': 0,
+          'due_count': 2,
+        };
+      final events = <RouteSettings>[];
+      await _show(
+        tester,
+        const OverviewScreen(),
+        api,
+        rights: {'finance.read', if (purchases) 'purchase.read'},
+        targets: events,
+      );
+      await tester.scrollUntilVisible(find.text('Смены на сверке'), 300);
+      expect(find.text('Закупки без акта'), findsNothing);
+      expect(
+        find.text('Истекает срок закупки'),
+        purchases ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Ожидают решения'),
+        purchases ? findsOneWidget : findsNothing,
+      );
+      await _tap(
+        tester,
+        find.text(purchases ? 'Ожидают решения' : 'Смены на сверке'),
+      );
+      expect(
+        events.single.name,
+        purchases ? '/finance/purchases' : '/finance/shifts',
+      );
+    });
+  }
+
+  const checkTitle = 'Проверить результат по номеру';
+  testWidgets(
+    'Проверка номера после перезапуска только читает сохранённый результат',
+    (tester) async {
+      final api = _Api()
+        ..entry = {
+          ..._entry,
+          'details': {'supplier': 'Снабжение', 'counterparty': 'Снабжение'},
+        };
+      await _show(
+        tester,
+        const OverviewScreen(),
+        api,
+        rights: {'finance.read', 'finance.post'},
+      );
+      await _tap(tester, find.byTooltip('Новая операция'));
+      await _tap(tester, find.text(checkTitle));
+      await tester.enterText(find.byType(TextField), '../id_12');
+      await _tap(tester, find.text('Проверить'));
+      expect(find.textContaining('от 8 до 64'), findsOneWidget);
+      expect(api.paths, ['/journal/overview']);
+      await tester.enterText(find.byType(TextField), 'Req-id_1');
+      await _tap(tester, find.text('Проверить'));
+      expect(api.paths, [
+        '/journal/overview',
+        '/journal/results/Req-id_1',
+        '/journal/entries/15',
+      ]);
+      expect(find.text('Операция № 15'), findsOneWidget);
+      expect(find.text('Снабжение'), findsOneWidget);
+      expect(find.text('Поставщик'), findsNothing);
+    },
+  );
+  testWidgets(
+    'Проверяющий без проведения видит предупреждение при 404. При смене организации номер скрыт',
+    (tester) async {
+      final api = _Api();
+      final container = await _show(
+        tester,
+        const JournalScreen(),
+        api,
+        rights: {'finance.read', 'finance.correct'},
+      );
+      expect(find.byTooltip('Новая операция'), findsNothing);
+      await _tap(tester, find.byTooltip(checkTitle));
+      api.failure = 404;
+      await tester.enterText(find.byType(TextField), 'Req-id_1');
+      await _tap(tester, find.text('Проверить'));
+      expect(
+        find.textContaining('Не выдавайте деньги повторно'),
+        findsOneWidget,
+      );
+      expect(api.paths, ['/journal/entries', '/journal/results/Req-id_1']);
+      final replacement = _Api();
+      container.updateOverrides([
+        financeApiProvider.overrideWithValue(replacement),
+        permissionStateProvider.overrideWith(
+          () => _Rights({'finance.read', 'finance.correct'}),
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('Проверить'), findsNothing);
+      expect(replacement.paths, isEmpty);
+    },
+  );
+  for (final account in [false, true]) {
+    testWidgets(
+      'Сохранённый номер ведёт в справочник ${account ? 'счетов' : 'периодов'}',
+      (tester) async {
+        final api = _Api()
+          ..result = account ? {'name': 'Офис'} : {'through': '2026-03-01'};
+        await _show(
+          tester,
+          const JournalScreen(),
+          api,
+          rights: {'finance.read', 'finance.correct'},
+        );
+        await _tap(tester, find.byTooltip(checkTitle));
+        await tester.enterText(find.byType(TextField), 'Req-id_1');
+        await _tap(tester, find.text('Проверить'));
+        expect(
+          find.byType(account ? AccountsScreen : PeriodsScreen),
+          findsOneWidget,
+        );
+        expect(
+          api.paths,
+          contains(account ? '/journal/accounts' : '/journal/periods'),
+        );
+      },
+    );
+  }
+}

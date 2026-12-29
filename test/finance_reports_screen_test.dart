@@ -1,0 +1,442 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/reports/screens.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+
+typedef _Json = Map<String, dynamic>;
+
+const _today = '2026-03-01';
+const _stamp = '2026-03-01T00:01:00+03:00';
+const _totals = {
+  'count': 2,
+  'income_cents': 100001,
+  'expense_cents': 20002,
+  'gross_income_cents': 100001,
+  'gross_expense_cents': 20002,
+  'refund_income_cents': 0,
+  'refund_expense_cents': 0,
+  'transfer_in_cents': 0,
+  'transfer_out_cents': 0,
+  'change_cents': 79999,
+};
+
+const _balance = {
+  'opening_cents': 60000,
+  'added_cents': 0,
+  'change_cents': 79999,
+  'closing_cents': 139999,
+  'current_cents': 139999,
+  'difference_cents': 0,
+  'restricted_cents': 15000,
+  'reserved_cents': 10000,
+};
+
+_Json _row(bool personal) => {
+  'id': personal ? 45 : 46,
+  'occurred_on': _today,
+  'created_at': _stamp,
+  'kind_label': personal ? 'Расход' : 'Поступление',
+  'account_name': 'Касса участка',
+  'source': personal ? 'payroll' : 'cashier',
+  'source_label': personal ? 'Выплаты сотрудникам' : 'Кассир',
+  'method_label': 'Наличные',
+  'status_label': 'Проведено',
+  'direction_label': 'Общие',
+  'category': personal ? 'Секретная статья' : 'Ремонт',
+  'description': personal ? 'Секретные данные' : 'Чек № 435',
+  'house': personal ? 'Секретный адрес' : 'Мира, 10',
+  'incident_id': personal ? 89 : null,
+  'delta_cents': personal ? -20002 : 100001,
+  'balance_after_cents': personal ? 139999 : 160001,
+};
+
+_Json _response(_Json query, String organisation) => {
+  'organization_id': 10,
+  'organization_name': organisation,
+  'generated_at': _stamp,
+  'today': _today,
+  'from_date': query['from_date'] ?? _today,
+  'to_date': query['to_date'] ?? _today,
+  'snapshot': 781,
+  'offset': query['offset'] ?? 0,
+  'limit': 1,
+  'filters': <String, String>{
+    if (query.containsKey('q')) 'Поиск': query['q'],
+    if (query.containsKey('house_id')) 'Дом': 'Мира, 10',
+  },
+  'options': <String, dynamic>{
+    'house_id': [
+      {'key': 5, 'label': 'Мира, 10'},
+    ],
+  },
+  'totals': _totals,
+  'groups': <String, dynamic>{
+    'day': [
+      if (query['from_date'] == '2026-02-23')
+        {
+          ..._totals,
+          'key': '2026-02-28',
+          'label': '28.02.2026',
+          'income_cents': -1000,
+          'expense_cents': 0,
+          'refund_income_cents': 1000,
+        },
+      {..._totals, 'key': _today, 'label': '01.03.2026'},
+    ],
+    'house_id': [
+      {..._totals, 'key': 5, 'label': 'Мира, 10'},
+    ],
+  },
+  'reconciliation': {
+    ..._balance,
+    'filtered': query.containsKey('q'),
+    'pending_count': 1,
+    'conflict_count': 2,
+    'pending_cents': 300,
+    'conflict_cents': 240,
+    'undated_count': 3,
+    'undated_cents': 156,
+    'accounts': [
+      for (final difference in [-1, 1])
+        {
+          ..._balance,
+          'id': 10 + difference,
+          'kind': 'cash',
+          'name': 'Касса участка',
+          'opening_date': '2025-01-01',
+          'reconciled_on': null,
+          'difference_cents': difference,
+        },
+    ],
+  },
+  'rows': [_row(query['offset'] == 1)],
+};
+
+class _Api extends FinanceApi {
+  _Api([this.name = 'УК Солнце']) : super(Dio());
+
+  final String name;
+  final queries = <_Json>[];
+  final exports = <(String, _Json)>[];
+  int? failure;
+  Completer<_Json>? pendingPage;
+
+  DioException _error(int code) {
+    final request = RequestOptions(path: '/reports');
+    return DioException(
+      requestOptions: request,
+      response: Response(requestOptions: request, statusCode: code),
+    );
+  }
+
+  @override
+  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    expect(path, '/reports');
+    queries.add(query!);
+    if (failure != null) throw _error(failure!);
+    if (pendingPage != null) return pendingPage!.future;
+    return _response(query, name);
+  }
+
+  @override
+  Future<Uint8List> bytes(String path, {Map<String, dynamic>? query}) async {
+    exports.add((path, query!));
+    throw _error(409);
+  }
+}
+
+Future<void> _mount(
+  WidgetTester tester,
+  _Api api, {
+  bool read = true,
+  bool export = false,
+  double scale = 1,
+  double width = 410,
+  bool reconcile = false,
+}) async {
+  tester.view.physicalSize = Size(width, 980);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        financeApiProvider.overrideWithValue(api),
+        permissionStateProvider.overrideWithBuild(
+          (_, _) => PermissionSnapshot(
+            isLoaded: true,
+            isAdmin: true,
+            permissions: {
+              'finance.read': read,
+              'finance.export': export,
+              'finance.reconcile': reconcile,
+            },
+          ),
+        ),
+      ],
+      child: MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        routes: {
+          '/finance/entry': (context) => Scaffold(
+            body: Text(
+              'Карточка ${ModalRoute.of(context)!.settings.arguments}',
+            ),
+          ),
+        },
+        home: const ReportsScreen(),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final target = find.text(label);
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('Администратор без finance.read не запрашивает отчёт', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api, read: false, export: true);
+    expect(api.queries, isEmpty);
+    expect(find.textContaining('Нет доступа'), findsOneWidget);
+    expect(find.byTooltip('Выгрузить отчёт'), findsNothing);
+  });
+
+  testWidgets('Итоги всей выборки, страницы и обезличенные выплаты', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api);
+    expect(find.byTooltip('Выгрузить отчёт'), findsNothing);
+    expect(find.textContaining('01.03.2026 в 00:01'), findsOneWidget);
+    await _tap(tester, 'Операции');
+    expect(find.text('Вся выборка · 2'), findsOneWidget);
+    expect(find.text(formatMoney(20002)), findsOneWidget);
+    await _tap(tester, 'Показать ещё · 1 из 2');
+    expect(api.queries.last, {
+      'from_date': _today,
+      'to_date': _today,
+      'snapshot': 781,
+      'offset': 1,
+    });
+    expect(find.text('№ 46 · Ремонт'), findsOneWidget);
+    expect(find.text('Выплаты сотрудникам'), findsOneWidget);
+    expect(find.textContaining('Секрет'), findsNothing);
+    expect(find.text('Инцидент № 89'), findsNothing);
+    await _tap(tester, '№ 46 · Ремонт');
+    expect(find.text('Карточка 46'), findsOneWidget);
+  });
+
+  testWidgets('Фильтры в копейках, вчера по дате УК и сверка без отбора', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api, width: 1200, reconcile: true);
+    await _tap(tester, 'Вчера');
+    expect(api.queries.last['from_date'], '2026-02-28');
+    await _tap(tester, 'Поиск и фильтры');
+    await tester.enterText(find.byKey(const ValueKey('q')), '№ 435');
+    final low = find.byKey(const ValueKey('min_cents'));
+    await tester.ensureVisible(low);
+    await tester.enterText(low, '1 234,567');
+    await _tap(tester, 'Применить');
+    expect(find.textContaining('до копейки'), findsOneWidget);
+    await tester.enterText(low, '1 234,56');
+    await _tap(tester, 'Применить');
+    expect(api.queries.last, {
+      'from_date': '2026-02-28',
+      'to_date': '2026-02-28',
+      'q': '№ 435',
+      'min_cents': 123456,
+    });
+    await _tap(tester, 'Сверка');
+    expect(
+      find.textContaining('Фильтры по операциям не применяются.'),
+      findsOneWidget,
+    );
+    expect(find.text('Счетов с расхождениями · 2'), findsOneWidget);
+    expect(find.text('Открыть сверку банка'), findsOneWidget);
+    expect(find.text('Без даты, вне периода · 3'), findsOneWidget);
+    expect(find.text('Расчёты с сотрудниками'), findsNothing);
+    await _tap(tester, 'Сбросить');
+    expect(api.queries.last, {
+      'from_date': '2026-02-28',
+      'to_date': '2026-02-28',
+    });
+  });
+
+  testWidgets('Расшифровка по дому сохраняет исходный график', (tester) async {
+    final api = _Api();
+    await _mount(tester, api);
+    await _tap(tester, 'По домам');
+    await _tap(tester, 'Мира, 10 · 2');
+    expect(api.queries.last, {
+      'from_date': _today,
+      'to_date': _today,
+      'house_id': 5,
+    });
+    expect(find.text('Вся выборка · 2'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Мира, 10 · 2'), findsOneWidget);
+    expect(api.queries, hasLength(2));
+  });
+
+  testWidgets('Экспорт не ограничен страницей, при 409 требуется обновление', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api, export: true);
+    for (final (label, ext) in [
+      ('XLSX · Все операции', 'xlsx'),
+      ('PDF · Сводка', 'pdf'),
+    ]) {
+      await tester.tap(find.byTooltip('Выгрузить отчёт'));
+      await tester.pumpAndSettle();
+      await _tap(tester, label);
+      expect(api.exports.last.$1, '/reports/export/$ext');
+      expect(api.exports.last.$2, {
+        'from_date': _today,
+        'to_date': _today,
+        'snapshot': 781,
+      });
+      expect(find.textContaining('Данные изменились'), findsOneWidget);
+      await _tap(tester, 'Обновить');
+    }
+  });
+
+  testWidgets('Нет сети сохраняет предыдущие суммы, отказ в доступе убирает', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api);
+    api.failure = 503;
+    await tester.tap(find.byTooltip('Обновить отчёт'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Показан предыдущий отчёт'), findsOneWidget);
+    expect(find.text('УК Солнце'), findsOneWidget);
+    api.failure = 403;
+    await _tap(tester, 'Обновить');
+    expect(find.text('УК Солнце'), findsNothing);
+    expect(find.textContaining('Недостаточно прав'), findsOneWidget);
+  });
+
+  testWidgets('Смена УК закрывает форму и сбрасывает поиск', (tester) async {
+    final previous = _Api();
+    await _mount(tester, previous);
+    await _tap(tester, 'Поиск и фильтры');
+    await tester.enterText(find.byKey(const ValueKey('q')), 'Личный фильтр');
+    final next = _Api('УК Восход');
+    await _mount(tester, next);
+    expect(find.text('Личный фильтр'), findsNothing);
+    expect(find.text('УК Солнце'), findsNothing);
+    expect(find.text('УК Восход'), findsOneWidget);
+    expect(next.queries.single, isEmpty);
+  });
+
+  testWidgets('Тёмная тема и крупный шрифт на узком экране', (tester) async {
+    await _mount(
+      tester,
+      _Api('Управляющая компания с очень длинным названием'),
+      width: 320,
+      scale: 2,
+      export: true,
+    );
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -800),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Детализация в широком окне и сброс при смене организации', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api, width: 1200);
+    await tester.tap(find.text('Поступления').first);
+    await tester.pumpAndSettle();
+    expect(api.queries.last['movement'], 'income');
+    await _tap(tester, '№ 46 · Ремонт');
+    expect(find.text('Чек № 435'), findsOneWidget);
+    expect(tester.getCenter(find.text('Чек № 435')).dx, greaterThan(860));
+    expect(find.text('До операции'), findsOneWidget);
+    expect(find.text('Регистрация 01.03.2026 в 00:01'), findsOneWidget);
+    final next = _Api('УК Восход');
+    await _mount(tester, next, width: 1200);
+    expect(find.text('Чек № 435'), findsNothing);
+    expect(find.text('УК Восход'), findsOneWidget);
+    expect(next.queries.single, isEmpty);
+  });
+
+  testWidgets('Ответ предыдущего сеанса не меняет открытый отчёт', (
+    tester,
+  ) async {
+    final previous = _Api();
+    await _mount(tester, previous);
+    final pending = previous.pendingPage = Completer<_Json>();
+    await tester.tap(find.byTooltip('Обновить отчёт'));
+    await tester.pump();
+    await _mount(tester, _Api('Другая УК'));
+    pending.complete(_response({}, previous.name));
+    await tester.pumpAndSettle();
+    expect(find.text('Другая УК'), findsOneWidget);
+    expect(find.text('УК Солнце'), findsNothing);
+  });
+
+  testWidgets('Узкая форма с увеличенным шрифтом передаёт независимые отборы', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api, width: 320, scale: 2);
+    await _tap(tester, 'Поиск и фильтры');
+    await _tap(tester, 'Дом');
+    await _tap(tester, 'Мира, 10');
+    await _tap(tester, 'Источник ввода');
+    await _tap(tester, 'Ручной ввод');
+    await _tap(tester, 'Применить');
+    expect(api.queries.last, {
+      'from_date': _today,
+      'to_date': _today,
+      'source': 'manual',
+      'house_id': 5,
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Переход из графика за неделю ограничивает выборку днём', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _mount(tester, api, width: 1200);
+    final day = find.byKey(const ValueKey('day-2026-03-01'));
+    expect(day, findsNothing);
+    await _tap(tester, 'Неделя');
+    expect(api.queries.last['from_date'], '2026-02-23');
+    await tester.ensureVisible(day);
+    await tester.pumpAndSettle();
+    await tester.tap(day);
+    await tester.pumpAndSettle();
+    expect(api.queries.last, {'from_date': _today, 'to_date': _today});
+    expect(find.text('Вся выборка · 2'), findsOneWidget);
+  });
+}

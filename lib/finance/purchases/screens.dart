@@ -1,0 +1,167 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../models/incident_models.dart';
+import '../../providers/incident_providers.dart';
+import '../../services/permission_service.dart';
+import '../finance_api.dart';
+import 'documents.dart';
+
+part 'actions.dart';
+part 'detail.dart';
+part 'editor.dart';
+part 'queue.dart';
+part 'widgets.dart';
+
+typedef _Json = Map<String, dynamic>;
+
+List<_Json> _rows(dynamic value) => (value as List? ?? const []).cast<_Json>();
+
+String _day(Object? value) {
+  final date = DateTime.tryParse('$value');
+  if (date == null) return '—';
+  return '${_two(date.day)}.${_two(date.month)}.${date.year}';
+}
+
+String _two(int i) => i.toString().padLeft(2, '0');
+String _iso(DateTime date) => date.toIso8601String().substring(0, 10);
+String _rubles(int cents) => '${cents ~/ 100},${_two(cents % 100)}';
+
+Future<T?> _open<T>(BuildContext context, Widget page) =>
+    Navigator.of(context).push(MaterialPageRoute<T>(builder: (_) => page));
+
+class PurchasesScreen extends StatelessWidget {
+  const PurchasesScreen({
+    super.key,
+    this.purchaseId,
+    this.incidentId,
+    this.create = false,
+  });
+  final int? purchaseId;
+  final int? incidentId;
+  final bool create;
+
+  @override
+  Widget build(BuildContext context) => _PurchaseWorkspace(
+    title: 'Закупки',
+    root: (_, session, back) => purchaseId == null
+        ? _Queue(session, back: back, incidentId: incidentId, create: create)
+        : _Detail(session, purchaseId!, back: back),
+  );
+}
+
+/// Administration has its own entry point. It never opens the order queue.
+class PurchaseSettingsScreen extends StatelessWidget {
+  const PurchaseSettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => _PurchaseWorkspace(
+    title: 'Настройки закупок',
+    root: (inner, session, back) => Scaffold(
+      appBar: AppBar(leading: back, title: const Text('Настройки закупок')),
+      body: !session.can('finance.manage')
+          ? const Center(child: Text('Нет права на настройку финансов.'))
+          : SafeArea(
+              child: ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.assignment_ind_outlined),
+                    title: const Text('Директор и замещение'),
+                    subtitle: const Text(
+                      'Получатель заявлений, предел полномочий, резервирование денег',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _open<_Json>(inner, _Settings(session)),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.inventory_2_outlined),
+                    title: const Text('Каталог товаров'),
+                    subtitle: const Text(
+                      'Поиск и добавление позиций для сметы',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () =>
+                        _open<_Json>(inner, _Catalog(session, choose: false)),
+                  ),
+                ],
+              ),
+            ),
+    ),
+  );
+}
+
+/// All purchase routes and forms are scoped to one authenticated session.
+class _PurchaseWorkspace extends ConsumerStatefulWidget {
+  const _PurchaseWorkspace({required this.title, required this.root});
+
+  final String title;
+  final Widget Function(BuildContext, _Session, Widget) root;
+
+  @override
+  ConsumerState<_PurchaseWorkspace> createState() => _PurchaseWorkspaceState();
+}
+
+class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
+  final _navigator = GlobalKey<NavigatorState>();
+  late final _api = ref.read(financeApiProvider);
+  late Future<dynamic> _context = _api.get('/context');
+
+  @override
+  Widget build(BuildContext context) {
+    final api = ref.watch(financeApiProvider);
+    if (!identical(_api, api)) {
+      return Scaffold(
+        appBar: AppBar(title: Text(widget.title)),
+        body: const Center(
+          child: Text('Сеанс или доступ изменился. Откройте закупки заново.'),
+        ),
+      );
+    }
+    final rights = ref.watch(permissionStateProvider);
+    return FutureBuilder(
+      future: _context,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData ||
+            snapshot.connectionState != ConnectionState.done) {
+          return Scaffold(
+            appBar: AppBar(title: Text(widget.title)),
+            body: _Loading(
+              snapshot.error,
+              () => setState(() => _context = api.get('/context')),
+            ),
+          );
+        }
+        final session = _Session(api, snapshot.data, rights);
+        return NavigatorPopHandler<void>(
+          onPopWithResult: (_) => _navigator.currentState?.maybePop(),
+          child: Navigator(
+            key: _navigator,
+            onGenerateRoute: (settings) => MaterialPageRoute<void>(
+              settings: settings,
+              builder: (inner) {
+                final back = BackButton(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                );
+                return widget.root(inner, session, back);
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _Session {
+  const _Session(this.api, this.info, this.rights);
+  final FinanceApi api;
+  final _Json info;
+  final PermissionSnapshot rights;
+
+  bool can(String key) =>
+      rights.hasPermission(key) && (info['permissions'] as List).contains(key);
+  String get today => info['today'];
+}
