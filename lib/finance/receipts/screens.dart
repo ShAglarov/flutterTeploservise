@@ -164,10 +164,13 @@ class _Page extends StatefulWidget {
     required this.load,
     required this.content,
     this.editPayment,
+    this.loadFresh,
   });
   final FinanceApi api;
   final String title;
   final Future<dynamic> Function() load;
+  // После возврата из формы нельзя подтверждать результат по снимку.
+  final Future<dynamic> Function()? loadFresh;
   final Widget Function(dynamic data, VoidCallback reload) content;
   final _Row? editPayment;
 
@@ -184,6 +187,7 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
   bool again = false;
   bool hidden = false;
   bool deferred = false;
+  bool requireFresh = false;
   int loads = 0;
   int loadsWhenHidden = 0;
 
@@ -193,8 +197,11 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
     reload();
   }
 
-  void reload() {
+  void reload({bool verify = false}) {
     if (!mounted || financeSyncFor(widget.api)?.denied == true) return;
+    if (verify && widget.loadFresh != null && !financeIsOffline(widget.api)) {
+      requireFresh = true;
+    }
     deferred = false;
     loads++;
     if (running != null) {
@@ -209,10 +216,12 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
       again = false;
       try {
         final row = widget.editPayment;
-        final check = row != null && loaded;
+        final check = row != null && loaded && !financeIsOffline(widget.api);
+        final fresh = requireFresh;
+        requireFresh = false;
         final results = await Future.wait<dynamic>([
-          widget.load(),
-          if (check) widget.api.get('$_paymentPath/${row['id']}'),
+          fresh ? widget.loadFresh!() : widget.load(),
+          if (check) widget.api.getFresh('$_paymentPath/${row['id']}'),
         ]);
         if (!mounted) return;
         if (check) {
@@ -258,7 +267,11 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
   }
 
   Future<bool> verify() async {
-    if (deferred) reload();
+    if (deferred ||
+        (financeSyncFor(widget.api) != null &&
+            (widget.editPayment != null || widget.loadFresh != null))) {
+      reload(verify: true);
+    }
     if (running != null) {
       await running;
       // Обновлённый список мог убрать действие (например, кассу уже открыли).
@@ -285,7 +298,7 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
     } else {
       content = _EditingStatus(
         changed: changed,
-        child: widget.content(data, reload),
+        child: widget.content(data, () => reload(verify: true)),
       );
     }
     final sync = financeSyncFor(api);
@@ -372,6 +385,7 @@ class _Submit extends StatefulWidget {
     required this.submit,
     required this.check,
     this.enabled = true,
+    this.verify,
   });
   final FinanceApi api;
   final String label;
@@ -379,6 +393,7 @@ class _Submit extends StatefulWidget {
   final bool enabled;
   final Future<void> Function() submit;
   final VoidCallback check;
+  final Future<void> Function()? verify;
 
   @override
   State<_Submit> createState() => _SubmitState();
@@ -390,6 +405,7 @@ class _SubmitState extends State<_Submit> {
 
   bool get offline =>
       financeIsOffline(widget.api) ||
+      financeSyncFor(widget.api)?.snapshotTime != null ||
       financeSyncFor(widget.api)?.denied == true;
 
   Future<void> _send() async {
@@ -407,6 +423,12 @@ class _SubmitState extends State<_Submit> {
       }
       if (page != null && !await page.verify()) return;
       if (!mounted || offline) return;
+      if (widget.verify != null && financeSyncFor(widget.api) != null) {
+        await widget.verify!();
+        if (!mounted || offline) return;
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || offline) return;
+      }
       if (!widget.enabled || widget.summary != summary) {
         setState(
           () => error =
@@ -444,7 +466,8 @@ class _SubmitState extends State<_Submit> {
         ),
       if (offline)
         const Text('Подтвердить действие можно после подключения к серверу.'),
-      if (error != null) _Warning(error!, onRetry: widget.check),
+      if (error != null)
+        _Warning(error!, onRetry: busy || offline ? null : widget.check),
       FilledButton(
         onPressed: !busy && !stale && !offline && widget.enabled ? _send : null,
         child: Text(

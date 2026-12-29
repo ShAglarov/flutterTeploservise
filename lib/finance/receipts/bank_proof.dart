@@ -192,6 +192,7 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
       editPayment: row,
       title: 'Подтверждение оплаты № $id',
       load: () => api.get('/context'),
+      loadFresh: () => api.getFresh('/context'),
       content: (data, _) {
         final today = DateTime.parse(data['today']);
         final future = day.isAfter(today);
