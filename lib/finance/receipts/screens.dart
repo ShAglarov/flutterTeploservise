@@ -12,6 +12,7 @@ import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../finance_api.dart';
+import 'payment_sources.dart';
 
 part 'shifts.dart';
 part 'payments.dart';

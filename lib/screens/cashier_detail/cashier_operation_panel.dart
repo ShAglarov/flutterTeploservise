@@ -545,6 +545,10 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   Future<void> _submit({String? overrideUndoRedo}) async {
     if (_busy || widget.refreshRequired || widget.isDocumentDeleted) return;
     if (_mode == CashierPanelMode.correct ? !widget.canUpdate : !widget.canCreate) return;
+    if (_mode == CashierPanelMode.pay && ref.read(cashierFinanceEnabledProvider) &&
+        ref.read(cashierPausedProvider)) {
+      return;
+    }
     _debounce?.cancel();
     _previewCancel?.cancel();
     setState(() {
@@ -788,6 +792,10 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           successMsg += '. Нужна ручная сверка. Остаток не изменён.';
         } else if (hasFinance && receiptTxGroupId != null && _paymentMethod == 'bank') {
           successMsg += '. Зачисление ожидает сверки банка.';
+        }
+        if (hasFinance && receiptTxGroupId != null &&
+            ref.read(paymentSourcesProvider).asData?.value.firstPayment == true) {
+          ref.invalidate(paymentSourcesProvider);
         }
         _bankAccountId = null;
       } else if (_mode == CashierPanelMode.recalc) {
@@ -1115,7 +1123,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       );
     }
 
-    if (widget.canCreate && ref.watch(cashierFinanceEnabledProvider)) {
+    final finance = widget.canCreate && ref.watch(cashierFinanceEnabledProvider);
+    final paymentPaused = finance && ref.watch(cashierPausedProvider);
+    if (finance) {
       ref.listen(financeApiProvider, (_, _) => _bankAccountId = null);
       ref.watch(selectedShiftProvider);
       ref.listen(paymentSourcesProvider, (_, next) {
@@ -1139,7 +1149,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
 
     final VoidCallback? submit = _mode == CashierPanelMode.undoRedo ||
             _busy || widget.isDocumentDeleted || widget.refreshRequired ||
-            (_mode == CashierPanelMode.pay && _allocation != null && isOffline) ||
+            (_mode == CashierPanelMode.pay && (paymentPaused || _allocation != null && isOffline)) ||
             (_preview != null && !_preview!.canApply)
         ? null
         : () => _submit();
