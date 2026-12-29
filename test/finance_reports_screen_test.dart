@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
@@ -69,6 +70,7 @@ _Json _response(_Json query, String organisation) => {
   'filters': <String, String>{
     if (query.containsKey('q')) 'Поиск': query['q'],
     if (query.containsKey('house_id')) 'Дом': 'Мира, 10',
+    if (query.containsKey('direction')) 'Направление': 'Управление домами',
   },
   'options': <String, dynamic>{
     'house_id': [
@@ -91,6 +93,9 @@ _Json _response(_Json query, String organisation) => {
     ],
     'house_id': [
       {..._totals, 'key': 5, 'label': 'Мира, 10'},
+    ],
+    'direction': [
+      {..._totals, 'key': 'uk', 'label': 'Управление домами'},
     ],
   },
   'reconciliation': {
@@ -115,7 +120,26 @@ _Json _response(_Json query, String organisation) => {
         },
     ],
   },
-  'rows': [_row(query['offset'] == 1)],
+  'rows': [
+    if (query['house_id'] == 5)
+      {
+        ..._row(false),
+        'delta_cents': 40000,
+        'full_delta_cents': 100001,
+        'house': 'Мира, 10 · 400,00 ₽, Ленина, 8 · 600,01 ₽',
+      }
+    else if (query['direction'] == 'uk')
+      {
+        ..._row(false),
+        'kind_label': 'Расход',
+        'delta_cents': -201,
+        'full_delta_cents': -901,
+        'balance_after_cents': 99400,
+        'direction_label': 'Управление домами · 2,01 ₽, Общие · 7,00 ₽',
+      }
+    else
+      _row(query['offset'] == 1),
+  ],
 };
 
 class _Api extends FinanceApi {
@@ -125,6 +149,7 @@ class _Api extends FinanceApi {
   final queries = <_Json>[];
   final exports = <(String, _Json)>[];
   int? failure;
+  String day = _today;
   Completer<_Json>? pendingPage;
 
   DioException _error(int code) {
@@ -141,7 +166,20 @@ class _Api extends FinanceApi {
     queries.add(query!);
     if (failure != null) throw _error(failure!);
     if (pendingPage != null) return pendingPage!.future;
-    return _response(query, name);
+    final result = _response(query, name);
+    if (day != _today) {
+      final stamp = '${day}T23:59:00+05:00';
+      result['generated_at'] = stamp;
+      result['today'] = day;
+      result['from_date'] = query['from_date'] ?? day;
+      result['to_date'] = query['to_date'] ?? day;
+      result['groups']['day'] = [
+        {..._totals, 'key': day, 'label': day.split('-').reversed.join('.')},
+      ];
+      result['rows'].first['occurred_on'] = day;
+      result['rows'].first['created_at'] = stamp;
+    }
+    return result;
   }
 
   @override
@@ -158,9 +196,11 @@ Future<void> _mount(
   bool export = false,
   double scale = 1,
   double width = 410,
+  double height = 980,
+  Locale locale = const Locale("en"),
   bool reconcile = false,
 }) async {
-  tester.view.physicalSize = Size(width, 980);
+  tester.view.physicalSize = Size(width, height);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -180,6 +220,9 @@ Future<void> _mount(
         ),
       ],
       child: MaterialApp(
+        locale: locale,
+        supportedLocales: const [Locale('en'), Locale('ru')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         theme: ThemeData.dark(),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
@@ -209,6 +252,23 @@ Future<void> _tap(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
+// Sliver children outside the viewport may not have been built yet.
+// ensureVisible alone cannot find the pagination control in this case.
+Future<void> _nextPage(WidgetTester tester) async {
+  const label = 'Показать ещё · 1 из 2';
+  await tester.scrollUntilVisible(
+    find.text(label),
+    160,
+    scrollable: find
+        .descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  await _tap(tester, label);
+}
+
 void main() {
   testWidgets('Администратор без finance.read не запрашивает отчёт', (
     tester,
@@ -230,7 +290,7 @@ void main() {
     await _tap(tester, 'Операции');
     expect(find.text('Вся выборка · 2'), findsOneWidget);
     expect(find.text(formatMoney(20002)), findsOneWidget);
-    await _tap(tester, 'Показать ещё · 1 из 2');
+    await _nextPage(tester);
     expect(api.queries.last, {
       'from_date': _today,
       'to_date': _today,
@@ -243,6 +303,42 @@ void main() {
     expect(find.text('Инцидент № 89'), findsNothing);
     await _tap(tester, '№ 46 · Ремонт');
     expect(find.text('Карточка 46'), findsOneWidget);
+  });
+
+  testWidgets('Страницы на коротком экране при другой локали и дате УК', (
+    tester,
+  ) async {
+    final api = _Api()..day = '2028-02-29';
+    await _mount(
+      tester,
+      api,
+      width: 360,
+      height: 600,
+      locale: const Locale('ru'),
+    );
+    expect(find.textContaining('29.02.2028 в 23:59'), findsOneWidget);
+    await _tap(tester, 'Операции');
+    await _nextPage(tester);
+    expect(api.queries.last, {
+      'from_date': '2028-02-29',
+      'to_date': '2028-02-29',
+      'snapshot': 781,
+      'offset': 1,
+    });
+    await tester.scrollUntilVisible(
+      find.text('Выплаты сотрудникам'),
+      180,
+      scrollable: find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Секрет'), findsNothing);
+    expect(find.text('Выплаты сотрудникам'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Фильтры в копейках, вчера по дате УК и сверка без отбора', (
@@ -380,6 +476,8 @@ void main() {
     expect(find.text('Чек № 435'), findsOneWidget);
     expect(tester.getCenter(find.text('Чек № 435')).dx, greaterThan(860));
     expect(find.text('До операции'), findsOneWidget);
+    expect(find.text(formatMoney(60000)), findsOneWidget);
+    expect(find.text('Полная сумма'), findsNothing);
     expect(find.text('Регистрация 01.03.2026 в 00:01'), findsOneWidget);
     final next = _Api('УК Восход');
     await _mount(tester, next, width: 1200);
@@ -439,4 +537,43 @@ void main() {
     expect(api.queries.last, {'from_date': _today, 'to_date': _today});
     expect(find.text('Вся выборка · 2'), findsOneWidget);
   });
+
+  testWidgets('На телефоне доля поступления по дому не искажает остатки', (
+    tester,
+  ) async {
+    await _mount(tester, _Api());
+    await _tap(tester, 'По домам');
+    expect(find.textContaining('Общая сумма не удваивается.'), findsOneWidget);
+    await _tap(tester, 'Мира, 10 · 2');
+    expect(find.text('Доля +${formatMoney(40000)}'), findsOneWidget);
+    expect(find.text('В выборке учтена доля операции'), findsOneWidget);
+    expect(find.text('Полная сумма'), findsOneWidget);
+    expect(find.text('+${formatMoney(100001)}'), findsOneWidget);
+    expect(find.text(formatMoney(60000)), findsOneWidget);
+    expect(find.text(formatMoney(160001)), findsOneWidget);
+    expect(find.textContaining('Ленина, 8 · 600,01 ₽'), findsOneWidget);
+  });
+
+  testWidgets(
+    'В широкой карточке остаток до расхода учитывает все направления',
+    (tester) async {
+      final api = _Api();
+      await _mount(tester, api, width: 1200);
+      await _tap(tester, 'По направлениям');
+      expect(
+        find.textContaining('Общая сумма не удваивается.'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Управление домами · 2');
+      expect(api.queries.last['direction'], 'uk');
+      await _tap(tester, '№ 46 · Ремонт');
+      expect(find.text('Доля ${formatMoney(-201)}'), findsOneWidget);
+      expect(find.text('В выборке учтена доля операции'), findsOneWidget);
+      expect(find.text('Полная сумма'), findsOneWidget);
+      expect(find.text(formatMoney(-901)), findsOneWidget);
+      expect(find.text(formatMoney(100301)), findsOneWidget);
+      expect(find.text(formatMoney(99400)), findsOneWidget);
+      expect(find.textContaining('Общие · 7,00 ₽'), findsOneWidget);
+    },
+  );
 }
