@@ -522,4 +522,50 @@ void main() {
       expect(api.calls, isEmpty);
     },
   );
+
+  testWidgets(
+    'Одиночная банковская выдача и возврат сверяются по отдельным строкам выписки',
+    (tester) async {
+      final api = _Api();
+      const candidate = '№ строки выписки для сверки (если есть)';
+      const document = 'Подтверждение исполнения банка';
+      await _open(tester, api);
+      await _tap(tester, 'Подтвердить выдачу');
+      expect(
+        find.textContaining('без ФИО и назначения платежа'),
+        findsOneWidget,
+      );
+      await _enter(tester, document, 'Д' * 121);
+      expect(find.textContaining('длиннее 120 символов'), findsOneWidget);
+      expect(
+        tester
+            .widget<CheckboxListTile>(find.byType(CheckboxListTile))
+            .onChanged,
+        isNull,
+      );
+      await _enter(tester, document, 'Д' * 120);
+      await _enter(tester, candidate, '0');
+      expect(
+        tester
+            .widget<CheckboxListTile>(find.byType(CheckboxListTile))
+            .onChanged,
+        isNull,
+      );
+      await _enter(tester, candidate, '706');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      await _tap(tester, 'Подтвердить операцию');
+      expect(api.calls.single.$2, containsPair('candidate_id', 706));
+      expect(api.calls.single.$2, containsPair('document', 'Д' * 120));
+      await _tap(tester, 'Оформить возврат');
+      await _enter(tester, 'Сумма возврата, ₽', '7000');
+      await _enter(tester, 'Реквизиты документа возврата', 'V-708');
+      await _enter(tester, candidate, '708');
+      await _tap(tester, 'Деньги фактически вернулись в источник');
+      await _tap(tester, 'Подтвердить операцию');
+      expect(api.calls, hasLength(2));
+      expect(api.calls.last.$2, containsPair('action', 'refund'));
+      expect(api.calls.last.$2, containsPair('candidate_id', 708));
+      expect(api.calls.last.$2, containsPair('document', 'V-708'));
+    },
+  );
 }
