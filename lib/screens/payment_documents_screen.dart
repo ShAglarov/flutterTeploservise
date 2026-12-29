@@ -48,6 +48,7 @@ import 'accountant_help_screen.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
 import 'off_balance_screen.dart';
+import 'qr_payments/review_screen.dart';
 import 'receipt_diagnostics_screen.dart';
 import 'receipt_reconcile_screen.dart';
 import '../utils/directory_search.dart';
@@ -2913,6 +2914,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     // Права могли измениться, пока меню было открыто.
     if (!mounted || !action.allowed(ref.read(permissionStateProvider))) return;
     switch (action) {
+      case DocumentAction.qrTransfers:
+        await Navigator.push<void>(context,
+            MaterialPageRoute(builder: (_) => const QrReviewScreen()));
+        if (mounted) _loadDocuments();
       case DocumentAction.reconcile:
         _openReconcile();
       case DocumentAction.diagnostics:

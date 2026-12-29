@@ -21,6 +21,7 @@ import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/bank_qr_image.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/print_preview_pane.dart';
 import '../widgets/printer_selector_bar.dart';
@@ -1603,11 +1604,10 @@ class _ReceiptGenerationScreenState
                 ),
                 if (debt >= 0.005 && qrStr != null && qrStr.isNotEmpty) ...[
                   const SizedBox(width: 3),
-                  QrImageView(
-                    data: qrStr,
+                  BankQrImage.receipt(
+                    text: qrStr,
+                    base64Bytes: item['qr_bytes']?.toString(),
                     size: micro ? 28 : (compact ? 40 : 64),
-                    padding: const EdgeInsets.all(1),
-                    backgroundColor: Colors.white,
                   ),
                 ],
               ],

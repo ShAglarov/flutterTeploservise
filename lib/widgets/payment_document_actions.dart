@@ -4,6 +4,7 @@ import '../models/permission_key.dart';
 import '../services/permission_service.dart';
 
 enum DocumentAction {
+  qrTransfers('Сверка переводов по QR', Icons.qr_code_rounded),
   reconcile('Сверка по чекам', Icons.document_scanner_outlined),
   diagnostics('Диагностика', Icons.monitor_heart_outlined),
   offBalance('Снятые с баланса', Icons.inventory_2_outlined),
@@ -35,6 +36,9 @@ enum DocumentAction {
   };
 
   bool allowed(PermissionSnapshot permissions) => switch (this) {
+    qrTransfers =>
+      permissions.hasPermission(PermissionKey.accountCreate) &&
+          permissions.hasPermission(PermissionKey.financeReconcile),
     reconcile =>
       permissions.hasPermission(PermissionKey.receiptReconcileScan) ||
           permissions.hasPermission(PermissionKey.receiptReconcileRead),
@@ -54,6 +58,7 @@ DocumentActionGroups documentActions(
 }) => {
   'Документы': [
     for (final action in [
+      DocumentAction.qrTransfers,
       DocumentAction.reconcile,
       DocumentAction.diagnostics,
       DocumentAction.offBalance,
