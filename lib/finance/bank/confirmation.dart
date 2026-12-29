@@ -60,6 +60,8 @@ class _ConfirmState extends State<_Confirm> {
       ? ''
       : details['reference'] ?? '';
   String category = '', reason = '';
+  late bool reserve =
+      !link && !widget.refund && left > 0 && !_present(details['payer']);
   late final allocations = <int, int?>{
     for (final part in widget.parts)
       part['id']: (part['remaining_cents'] as int).abs(),
@@ -80,6 +82,9 @@ class _ConfirmState extends State<_Confirm> {
   }
 
   String? _validate() {
+    if (!reserve && _reservedCategory(category)) {
+      return 'Включите «До выяснения», чтобы зарезервировать поступление';
+    }
     if (net.abs() > left.abs()) return 'Сумма превышает несверенный остаток';
     if (link && gross.abs() > limit) {
       return 'Недостаточно свободной суммы движения для связи';
@@ -119,7 +124,7 @@ class _ConfirmState extends State<_Confirm> {
       else if (widget.refund)
         'reversal_of_id': widget.entry!['id']
       else
-        'category': category,
+        'category': reserve ? _unallocated : category,
       'allocations': [
         for (final part in widget.parts)
           {
@@ -170,7 +175,14 @@ class _ConfirmState extends State<_Confirm> {
             ),
           if (link)
             _Fact('Доступно для связи', formatMoney(entry!['available_cents'])),
+          if (row['share_cents'] is int &&
+              row['share_cents'] != row['amount_cents'])
+            _Fact('Доля на этом счёте', formatMoney(row['share_cents'])),
           _Fact('Осталось сверить', formatMoney(left)),
+          if (_hasSplit(row) || _rows(details['external_parts']).isNotEmpty)
+            const Text(
+              'После подтверждения отменить разделение квитанции будет нельзя.',
+            ),
         ]),
         if (statement)
           Text('Исполнено ${_date(day)}')
@@ -246,8 +258,25 @@ class _ConfirmState extends State<_Confirm> {
             const Text(
               'Закупку, выплату и перевод проведите в профильном разделе, затем свяжите с журналом.',
             ),
-          ] else
-            _Field('Статья поступления', (v) => category = v, max: 200),
+          ] else ...[
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(_unallocated),
+              subtitle: const Text(
+                'Если неизвестен плательщик или назначение, зарезервируйте всё зачисление за вычетом комиссии. Потратить эти деньги можно после распределения или снятия резерва.',
+              ),
+              value: reserve,
+              onChanged: (v) => setState(() => reserve = v),
+            ),
+            if (!reserve)
+              _Field(
+                'Статья поступления',
+                (v) => category = v,
+                key: const ValueKey('income_category'),
+                initial: category,
+                max: 200,
+              ),
+          ],
         if (widget.parts.isNotEmpty)
           _Section('Расшифровка', [
             const Text(
@@ -283,6 +312,12 @@ class _ConfirmState extends State<_Confirm> {
             ),
           _Fact('Останется сверить', formatMoney(left - net)),
           _Fact('Изменение счёта', formatMoney(change)),
+          if (reserve) _Fact('В резерв до выяснения', formatMoney(net)),
+          if (reserve && widget.account['available_cents'] is int)
+            _Fact(
+              'Доступно к расходованию',
+              formatMoney(widget.account['available_cents'] + change - net),
+            ),
           if (widget.account['balance_cents'] != null)
             _Fact(
               'Остаток по журналу',

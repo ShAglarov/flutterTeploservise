@@ -14,8 +14,15 @@ part 'analytics.dart';
 part 'data.dart';
 part 'filters.dart';
 part 'operations.dart';
+part 'purchases.dart';
 part 'reconciliation.dart';
 part 'trend.dart';
+
+bool _canReadPayroll(PermissionSnapshot rights) => const [
+  'payroll.read',
+  'payroll.manage',
+  'payroll.pay',
+].any(rights.hasPermission);
 
 /// The host route may stay open during an organisation or permission change.
 /// Replace the entire report, including form and scroll state, in that case.
@@ -32,7 +39,7 @@ class ReportsScreen extends ConsumerWidget {
       );
     }
     final api = ref.watch(financeApiProvider);
-    return _ReportPage(key: ObjectKey(api), api: api);
+    return _ReportPage(key: ValueKey((api, _canReadPayroll(rights))), api: api);
   }
 }
 
@@ -47,7 +54,10 @@ class _Scoped extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     if (identical(ref.watch(financeApiProvider), api) &&
         ref.watch(permissionStateProvider).hasPermission('finance.read')) {
-      return child;
+      return KeyedSubtree(
+        key: ValueKey(_canReadPayroll(ref.watch(permissionStateProvider))),
+        child: child,
+      );
     }
     final route = ModalRoute.of(context);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -276,7 +286,13 @@ class _ReportPageState extends ConsumerState<_ReportPage>
       _top();
       return;
     }
-    final filters = {...report.query, ...changes};
+    final filters = {
+      ...report.query,
+      ...changes,
+      // Daily groups exclude the payroll total. Keep the selected day exact.
+      if (report.privacyNote != null && changes.containsKey('from_date'))
+        'exclude_payroll': true,
+    };
     if (mapEquals(filters, report.query)) {
       _tabs.animateTo(_View.entries.index);
       _top();
@@ -308,6 +324,11 @@ class _ReportPageState extends ConsumerState<_ReportPage>
           child: Text('Движение денег'),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Годовые отчёты',
+            onPressed: _busy ? null : () => Navigator.pushNamed(context, '/finance/year'),
+            icon: const Icon(Icons.calendar_month_outlined),
+          ),
           IconButton(
             tooltip: 'Обновить отчёт',
             onPressed: _busy ? null : _refresh,
@@ -412,6 +433,7 @@ class _ReportPageState extends ConsumerState<_ReportPage>
                               if (view == _View.balances)
                                 _Reconciliation(
                                   report,
+                                  api: widget.api,
                                   rights: rights,
                                   drill: _drill,
                                 ),
@@ -422,7 +444,12 @@ class _ReportPageState extends ConsumerState<_ReportPage>
                           ],
                         ),
                       ),
-                      if (split && report != null && report.rows.isNotEmpty)
+                      if (split &&
+                          report != null &&
+                          report.rows.any(
+                            (row) =>
+                                row is _Movement && row.source != 'payroll',
+                          ))
                         SizedBox(
                           width: 340,
                           child: _EntryPane(

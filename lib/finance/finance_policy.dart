@@ -125,11 +125,12 @@ class _PolicyState extends ConsumerState<FinancePolicy> {
       );
       await load();
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           busy = false;
           error = financeError(e);
         });
+      }
     }
   }
 

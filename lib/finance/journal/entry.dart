@@ -22,32 +22,38 @@ class _EntryPageState extends _ReadState<_EntryPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      leading: widget.close == null
-          ? null
-          : CloseButton(onPressed: widget.close),
-      title: Text('Операция № ${widget.id}'),
-      actions: [refreshButton()],
-    ),
-    body: SafeArea(
-      child: data == null
-          ? progress
-          : RefreshIndicator(
-              onRefresh: refresh,
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 720),
-                  child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(14),
-                    children: content(data!),
+  Widget build(BuildContext context) {
+    final can = ref.watch(permissionStateProvider).hasPermission;
+    if (data?['source'] == 'payroll' && !_canViewPayouts(can)) {
+      return const _Unavailable('Запись не найдена или больше недоступна.');
+    }
+    return Scaffold(
+      appBar: AppBar(
+        leading: widget.close == null
+            ? null
+            : CloseButton(onPressed: widget.close),
+        title: Text('Операция № ${widget.id}'),
+        actions: [refreshButton()],
+      ),
+      body: SafeArea(
+        child: data == null
+            ? progress
+            : RefreshIndicator(
+                onRefresh: refresh,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.all(14),
+                      children: content(data!),
+                    ),
                   ),
                 ),
               ),
-            ),
-    ),
-  );
+      ),
+    );
+  }
 
   List<Widget> content(_Data row) {
     final theme = Theme.of(context);
@@ -57,7 +63,9 @@ class _EntryPageState extends _ReadState<_EntryPage> {
     final details = payroll
         ? <String, dynamic>{}
         : row['details'] as _Data? ?? {};
-    final linked = _rows(row['linked']);
+    final linked = _rows(
+      row['linked'],
+    ).where((item) => item['source'] != 'payroll' || _canViewPayouts(can));
     final allocations = _rows(details['allocations']);
     final registered = DateTime.parse(row['created_at']);
     final operation = switch ((details['action'], row['kind'])) {
@@ -130,18 +138,8 @@ class _EntryPageState extends _ReadState<_EntryPage> {
           row['account_name'],
           tap: () => navigate(JournalScreen(accountId: row['account_id'])),
         ),
-        _Field(
-          'До регистрации',
-          row['balance_before_cents'] == null
-              ? 'Остаток не задан'
-              : formatMoney(row['balance_before_cents']),
-        ),
-        _Field(
-          'После регистрации',
-          row['balance_after_cents'] == null
-              ? 'Остаток не задан'
-              : formatMoney(row['balance_after_cents']),
-        ),
+        _Field('До регистрации', _balance(row, 'balance_before_cents')),
+        _Field('После регистрации', _balance(row, 'balance_after_cents')),
         const Text(
           'Остатки учитывают все движения счёта независимо от фильтров.',
         ),
@@ -217,7 +215,7 @@ class _EntryPageState extends _ReadState<_EntryPage> {
               onPressed: () => source('bank', details['candidate_id'] as int?),
               child: const Text('Сверка с банком'),
             ),
-        ] else if (['payroll.read', 'payroll.manage', 'payroll.pay'].any(can))
+        ] else if (_canViewPayouts(can))
           TextButton(
             onPressed: () => source('payout-entry', row['id']),
             child: const Text('Расчёты с сотрудниками'),

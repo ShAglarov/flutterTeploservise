@@ -304,7 +304,8 @@ class PaymentSourcePicker extends ConsumerWidget {
             ),
           if (bank && options.isNotEmpty)
             const Text(
-              'Зачисление подтвердит бухгалтер по выписке. Наличные не изменятся.',
+              'Зачисление подтвердит бухгалтер по выписке. Наличные не изменятся. '
+              'Чтобы приложить подтверждение, после оплаты откройте «Чек» → «Карточка оплаты».',
               style: TextStyle(fontSize: 12),
             ),
           if (current == null &&

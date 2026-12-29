@@ -115,6 +115,7 @@ Future<({FakeAdapter adapter, _Rights rights})> _show(
   bool act = false,
   bool empty = false,
   bool large = false,
+  List<Map<String, dynamic>>? contracts,
 }) async {
   final adapter = FakeAdapter();
   adapter.on(
@@ -122,7 +123,7 @@ Future<({FakeAdapter adapter, _Rights rights})> _show(
     _cards,
     (_) => FakeReply(200, {
       'today': '2024-03-11',
-      'contracts': [if (!empty) _contract(act: act)],
+      'contracts': contracts ?? [if (!empty) _contract(act: act)],
       'unconfigured': [if (empty) _person],
       'last_run': <String, dynamic>{},
     }),
@@ -190,6 +191,32 @@ Future<void> _enter(WidgetTester tester, String key, String input) async {
   final field = find.byKey(ValueKey(key));
   await tester.ensureVisible(field);
   await tester.enterText(field, input);
+  await tester.pumpAndSettle();
+}
+
+Map<String, dynamic> _openContract() => {
+  ..._contract(act: true),
+  'purchases': {'advance_cents': 120015, 'reimbursement_cents': 49067},
+  'open_payments': [
+    {
+      'id': 112,
+      'sheet_id': 3,
+      'status': 'prepared',
+      'amount_cents': 200000,
+      'advance': false,
+    },
+    {
+      'id': 113,
+      'sheet_id': 4,
+      'status': 'transit',
+      'amount_cents': 70000,
+      'advance': true,
+    },
+  ],
+};
+
+Future<void> _back(WidgetTester tester) async {
+  await tester.tap(find.byType(BackButton).last);
   await tester.pumpAndSettle();
 }
 
@@ -427,10 +454,14 @@ void main() {
             'date': '2024-03-11',
             'checked': 2,
             'checked_ids': [7, 8],
-            'waiting': 1,
-            'waiting_ids': [7],
-            'automatic': 1,
-            'automatic_ids': [8],
+            'waiting': 2,
+            'waiting_ids': [7, 8],
+            'waiting_act': 1,
+            'waiting_act_ids': [8],
+            'waiting_calculation': 1,
+            'waiting_calculation_ids': [7],
+            'automatic': 0,
+            'automatic_ids': [],
             'closed': 0,
             'closed_ids': [],
           },
@@ -442,7 +473,11 @@ void main() {
         'POST $_base/payroll/run',
         'GET $_cards',
       ]);
-      await _tap(tester, 'Ожидают 1');
+      await _tap(tester, 'Ждут акта 1');
+      expect(find.text('Сотрудников найдено 1'), findsOneWidget);
+      expect(find.text('Елена Петрова · № 53'), findsOneWidget);
+      expect(find.text('Елена Иванова · № 42'), findsNothing);
+      await _tap(tester, 'Требуют расчёта 1');
       expect(find.text('Сотрудников найдено 1'), findsOneWidget);
       expect(find.text('Елена Иванова · № 42'), findsOneWidget);
       expect(find.text('Елена Петрова · № 53'), findsNothing);
@@ -612,6 +647,148 @@ void main() {
       await _tap(tester, 'Обновить список бухгалтеров');
       expect(find.textContaining('Договоров для передачи нет'), findsOneWidget);
       expect(server.calls.where((v) => v == 'POST $path'), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'a person has separate payroll, purchase advance and reimbursement amounts even across contracts',
+    (tester) async {
+      final first = _openContract();
+      await _show(
+        tester,
+        contracts: [
+          first,
+          {
+            ..._contract(),
+            'id': 15,
+            'number': 'Т-83',
+            'overdue_cents': 0,
+            'purchases': first['purchases'],
+          },
+        ],
+      );
+      expect(find.text('Подотчёт'), findsOneWidget);
+      expect(find.text('К возмещению за покупки'), findsOneWidget);
+      expect(find.text(formatMoney(120015)), findsOneWidget);
+      expect(find.text(formatMoney(49067)), findsOneWidget);
+      expect(find.text(formatMoney(1200000)), findsOneWidget);
+      expect(find.text(formatMoney(1200000 - 120015 + 49067)), findsNothing);
+      await _show(tester);
+      expect(find.text('Подотчёт'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'pay-only rights cannot reveal purchase balances or open act/payment details',
+    (tester) async {
+      await _show(
+        tester,
+        permissions: ['payroll.pay'],
+        contracts: [_openContract()],
+      );
+      expect(find.text('Подотчёт'), findsNothing);
+      expect(find.text('К возмещению за покупки'), findsNothing);
+      expect(find.text('Приёмка ГПХ · 02.2024'), findsNothing);
+      expect(find.textContaining('Выплата № 112'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a terminated contract keeps pending stages readable without granting acceptance',
+    (tester) async {
+      final card = _openContract();
+      final period = card['periods'].first as Map<String, dynamic>;
+      card['ends_on'] = '2024-02-29';
+      card['periods'] = [
+        {...period, 'status': 'partial'},
+        {...period, 'status': 'closed', 'id': 17, 'month': '2024-01-01'},
+        {...period, 'status': 'declined', 'id': 18, 'month': '2023-12-01'},
+        {...period, 'status': 'confirmed', 'id': 19, 'month': '2023-11-01'},
+      ];
+      await _show(tester, permissions: ['payroll.read'], contracts: [card]);
+      expect(find.text('Окончательный расчёт'), findsOneWidget);
+      expect(find.text('Приёмка ГПХ · 01.2024'), findsOneWidget);
+      expect(find.text('Приёмка ГПХ · 12.2023'), findsNothing);
+      expect(find.text('Приёмка ГПХ · 11.2023'), findsNothing);
+      await _tap(tester, 'Приёмка ГПХ · 02.2024');
+      expect(find.text('Приёмка ГПХ'), findsOneWidget);
+      expect(find.text('Акт.pdf'), findsOneWidget);
+      expect(find.text('Принять этап'), findsNothing);
+      expect(find.text('Отказаться от приёмки остатка'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'final settlement links to a payment and an act then refreshes the contract before confirmation',
+    (tester) async {
+      final contract = _openContract();
+      final session = await _show(tester, contracts: [contract]);
+      final server = session.adapter;
+      server.on(
+        'GET',
+        '$_base/payroll/payments',
+        (_) => const FakeReply(200, []),
+      );
+      server.on(
+        'POST',
+        '$_base/payroll/contracts/7/end',
+        (_) => const FakeReply(200, {'id': 7}),
+      );
+      await tester.scrollUntilVisible(
+        find.text('Завершить договор'),
+        320,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await _tap(tester, 'Завершить договор');
+      expect(find.text('Окончательный расчёт'), findsOneWidget);
+      expect(find.text('Выплата № 112 · ведомость № 3'), findsOneWidget);
+      expect(
+        find.text('Предоплата · В пути · ${formatMoney(70000)}'),
+        findsOneWidget,
+      );
+      await _enter(tester, 'reason', 'Договор исполнен');
+      await _tap(tester, 'Выплата № 112 · ведомость № 3');
+      expect(server.requests.last.queryParameters, {'payment_id': 112});
+      contract['open_payments'] = [];
+      contract['version'] = 5;
+      await _back(tester);
+      expect(find.textContaining('Выплата № 112'), findsNothing);
+      expect(find.text('Договор исполнен'), findsOneWidget);
+      await _tap(tester, 'Приёмка ГПХ · 02.2024');
+      await _tap(tester, 'Принять этап');
+      expect(find.text('Приёмка результата'), findsOneWidget);
+      await _back(tester);
+      await _back(tester);
+      expect(find.text('Договор исполнен'), findsOneWidget);
+      expect(server.calls.where((v) => v.startsWith('POST')), isEmpty);
+      await _tap(tester, 'Проверить и сохранить');
+      await _tap(tester, 'Сохранить');
+      final post = server.requests.singleWhere((r) => r.method == 'POST');
+      expect(post.data, {
+        'version': 5,
+        'ends_on': '2024-03-11',
+        'reason': 'Договор исполнен',
+      });
+    },
+  );
+
+  testWidgets(
+    'a restricted response prevents stale manager access to final settlement',
+    (tester) async {
+      final contract = _contract();
+      contract['ends_on'] = '2024-12-31';
+      await _show(tester, contracts: [contract]);
+      expect(find.text('Окончательный расчёт'), findsNothing);
+      contract.remove('terms');
+      contract.remove('periods');
+      contract.remove('starts_on');
+      await _tap(tester, 'Завершить договор');
+      expect(find.text('Договор недоступен'), findsOneWidget);
+      expect(find.text('Проверить и сохранить'), findsNothing);
+      await _back(tester);
+      expect(find.text('Карточка недоступна'), findsOneWidget);
+      expect(find.text('Завершить договор'), findsNothing);
+      expect(tester.takeException(), isNull);
     },
   );
 }

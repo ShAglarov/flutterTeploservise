@@ -26,32 +26,52 @@ String _assignees(Map<int, String> staff, List ids) => ids.isEmpty
     ? 'не назначены'
     : ids.cast<int>().map((id) => _staffMember(staff, id)).join(', ');
 
+bool _needsStatement(String kind) => kind == 'bank' || kind == 'special';
+
+String _nextStep(String kind) => switch (kind) {
+  'cash' =>
+    'Пересчитайте наличные. Подтвердить остаток должен другой сотрудник с правом настройки счетов.',
+  'bank' ||
+  'special' => 'Прикрепите выписку, затем подтвердите начальный остаток.',
+  _ => 'Подтвердите начальный остаток в карточке счёта.',
+};
+
 List<String> _summary(_Row account, Map<int, String> staff) {
   final details = account['details'] as Map? ?? {};
   final opened = account['opening_date'] != null;
+  final count = details['opening_count'] as Map?;
   final transit = account['kind'] == 'transit';
   return [
+    if (account['kind'] == 'bank') _rublesOnly,
     if (opened) ...[
       'На начало учёта · ${_day(account['opening_date'])} · ${formatMoney(account['opening_cents'])}',
       if (details['opening_document'] != null)
         'Основание · ${details['opening_document']}',
       if (details['opening_actor_id'] != null)
         'Подтвердил · ${_staffMember(staff, details['opening_actor_id'])}',
-      if (!transit) ...[
+      if (account['balance_private'] == true)
+        'Остаток скрыт для защиты данных об оплате труда.'
+      else if (!transit) ...[
         'Свободно · ${formatMoney(account['available_cents'])}',
         'Ограничено · ${formatMoney(account['restricted_cents'])}',
         'Резервы · ${formatMoney(account['balance_cents'] - account['available_cents'] - account['restricted_cents'])}',
       ],
     ] else ...[
       'Остаток не задан',
-      'Движения · ${formatMoney(account['balance_cents'])}',
+      if (account['balance_cents'] is int)
+        'Движения · ${formatMoney(account['balance_cents'])}',
     ],
-    if (!transit)
+    if (count != null) ...[
+      'Пересчёт на ${_day(count['opening_date'])} · ${formatMoney(count['opening_cents'])}',
+      'Пересчитал · ${_staffMember(staff, count['actor_id'])} · ${_stamp(count['created_at'])}',
+      'Документ пересчёта · ${count['opening_document']}',
+    ],
+    if (!transit && account['assignee_ids'] != null)
       'Ответственные · ${_assignees(staff, account['assignee_ids'])}',
     if (account['reconciled_on'] != null)
       'Сверено по ${_day(account['reconciled_on'])}',
     for (final item in _details.entries)
-      if ((details[item.key] ?? '').isNotEmpty)
+      if (item.key != 'bank_account' && (details[item.key] ?? '').isNotEmpty)
         '${item.value} · ${item.key == 'due_date' ? _day(details[item.key]) : details[item.key]}',
   ];
 }
@@ -60,7 +80,22 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
     extends ConsumerState<T> {
   late final FinanceApi _api = ref.read(financeApiProvider);
   late Future<List<dynamic>> _load;
+  // A directory may remain accessible with fewer rights, but its old rows
+  // (other cashiers' drawers, individual balances) must no longer be visible.
+  late final initialAccess = _scope(ref.read(permissionStateProvider));
+  (bool, bool, bool, bool, bool) _scope(PermissionSnapshot access) => (
+    access.hasPermission('finance.read'),
+    access.hasPermission('finance.manage'),
+    access.hasPermission('finance.cashier'),
+    access.hasPermission('finance.close'),
+    const [
+      'payroll.read',
+      'payroll.manage',
+      'payroll.pay',
+    ].any(access.hasPermission),
+  );
   Map<int, String> staff = {};
+  String? _notice;
 
   String get title;
   String get path;
@@ -87,21 +122,27 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
     }
   }
 
-  void _refresh() => setState(() {
+  void _refresh({String? notice}) => setState(() {
+    _notice = notice;
     _load = _fetch();
   });
 
-  Future<void> open<R>(Widget screen) async {
-    await Navigator.of(
+  Future<void> open<R>(Widget screen, {String? success}) async {
+    final result = await Navigator.of(
       context,
     ).push<R>(MaterialPageRoute<R>(builder: (_) => screen));
-    if (mounted && identical(_api, ref.read(financeApiProvider))) _refresh();
+    if (!mounted || !identical(_api, ref.read(financeApiProvider))) return;
+    _refresh(notice: result == null ? null : success);
   }
+
+  bool get showPeriods => false;
 
   @override
   Widget build(BuildContext context) {
     final access = ref.watch(permissionStateProvider);
-    if (!identical(_api, ref.watch(financeApiProvider)) || !permitted(access)) {
+    if (!identical(_api, ref.watch(financeApiProvider)) ||
+        !permitted(access) ||
+        initialAccess != _scope(access)) {
       return _sessionChanged;
     }
     final mainAction = action(access);
@@ -109,7 +150,7 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
       appBar: AppBar(
         title: Text(title),
         actions: [
-          if (widget is AccountsScreen)
+          if (showPeriods)
             IconButton(
               tooltip: 'Периоды',
               onPressed: () => open<void>(const PeriodsScreen()),
@@ -142,6 +183,14 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         ?mainAction,
+                        if (_notice != null)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Text(_notice!),
+                            ),
+                          ),
                         if (rows.isEmpty)
                           Padding(
                             padding: const EdgeInsets.all(24),
@@ -170,17 +219,57 @@ class AccountsScreen extends ConsumerStatefulWidget {
 
 class _AccountsState extends _DirectoryState<AccountsScreen> {
   @override
-  String get title => 'Кассы и счета';
+  bool permitted(PermissionSnapshot access) =>
+      super.permitted(access) || access.hasPermission('finance.cashier');
+
+  bool get _cashierOnly => !super.permitted(ref.read(permissionStateProvider));
+
+  @override
+  bool get showPeriods => !_cashierOnly;
+  @override
+  String get title => _cashierOnly ? 'Пересчёт наличных' : 'Кассы и счета';
   @override
   String get path => '/journal/accounts';
   @override
-  String get empty => 'Счетов пока нет';
+  String get empty => _cashierOnly
+      ? 'Нет назначенных касс без подтверждённого начального остатка'
+      : 'Счетов пока нет';
+
+  @override
+  Future<List<dynamic>> _fetch() async {
+    final access = ref.read(permissionStateProvider);
+    if (!access.hasPermission('finance.cashier') ||
+        access.hasPermission('finance.manage')) {
+      return super._fetch();
+    }
+    // Кассиру без права обзора недоступны справочник сотрудников и чужие счета.
+    // При совмещении обязанностей право пересчитать определяет тот же /counts.
+    final ownOnly = _cashierOnly;
+    final result = await Future.wait([
+      _api.get('/journal/counts'),
+      if (!ownOnly) ...[_api.get(path), _api.get('/staff')],
+    ]);
+    final assigned = _rows(result.first);
+    if (ownOnly) return [assigned, []];
+    final ids = {for (final item in assigned) item['id']};
+    return [
+      [
+        for (final row in _rows(result[1]))
+          {...row, 'assigned_for_count': ids.contains(row['id'])},
+      ],
+      result.last,
+    ];
+  }
 
   @override
   Widget? action(PermissionSnapshot access) =>
       access.hasPermission('finance.manage')
       ? FilledButton.icon(
-          onPressed: () => open<int>(const _AccountEdit('create')),
+          onPressed: () => open<int>(
+            const _AccountEdit('create'),
+            success:
+                'Счёт создан. Откройте его карточку для подготовки начального остатка.',
+          ),
           icon: const Icon(Icons.add),
           label: const Text('Добавить кассу или счёт'),
         )
@@ -188,18 +277,39 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
 
   @override
   Widget row(_Row data, _Records all, PermissionSnapshot access) {
-    final kind = data['kind'];
-    final active = data['active'] as bool;
+    final kind = _cashierOnly ? 'cash' : data['kind'] as String;
+    final active = _cashierOnly || data['active'] == true;
     final opened = data['opening_date'] != null;
     final details = data['details'] as Map? ?? {};
     final proof = details['opening_proof'] as Map?;
-    final bank = (details['bank_account'] as String? ?? '').replaceAll(' ', '');
-    final suffix = bank.length >= 4
-        ? ' · •••• ${bank.substring(bank.length - 4)}'
-        : '';
+    final counted = details['opening_count'] != null;
+    final manager = access.hasPermission('finance.manage');
+    final editable = kind != 'transit' && details['system'] != true;
+    final preparing = editable && active && !opened;
+    final mayCount =
+        preparing &&
+        kind == 'cash' &&
+        (manager || _cashierOnly || data['assigned_for_count'] == true);
+    final mayOpen =
+        preparing &&
+        manager &&
+        (kind != 'cash' || counted && data['can_confirm_count'] == true) &&
+        (!_needsStatement(kind) || proof != null);
+    final bank = details['bank_account'] as String? ?? '';
+    final suffix = bank.isEmpty || data['name'].endsWith(_shortNumber(bank))
+        ? ''
+        : ' · ${_shortNumber(bank)}';
     final label = _kinds[kind] ?? 'В пути';
     Widget edit(String action, String label) => OutlinedButton(
-      onPressed: () => open<int>(_AccountEdit(action, account: data)),
+      onPressed: () => open<int>(
+        _AccountEdit(action, account: data),
+        success: switch (action) {
+          'count' =>
+            'Пересчёт сохранён. Другой сотрудник должен подтвердить начальный остаток.',
+          'opening' => 'Начальный остаток подтверждён.',
+          _ => null,
+        },
+      ),
       child: Text(label),
     );
     return Card(
@@ -208,7 +318,11 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
         title: Text("${data['name']}$suffix"),
         subtitle: Text(
           '$label${active ? '' : ' · В архиве'}\n'
-          '${opened ? formatMoney(data['balance_cents']) : 'Остаток не задан'}',
+          '${data['balance_private'] == true
+              ? 'Скрыто'
+              : opened
+              ? formatMoney(data['balance_cents'])
+              : 'Остаток не задан'}',
         ),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
@@ -218,6 +332,19 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(line),
             ),
+          if (preparing && (mayCount || manager)) ...[
+            if (kind == 'cash' && counted && !mayOpen)
+              const Text(
+                'Ждём подтверждения другим сотрудником. Повторный пересчёт заменит предыдущий.',
+              )
+            else if (!mayOpen)
+              Text(_nextStep(kind))
+            else
+              const Text(
+                'Проверьте документы и подтвердите начальный остаток.',
+              ),
+            const SizedBox(height: 8),
+          ],
           Wrap(
             spacing: 8,
             runSpacing: 4,
@@ -228,23 +355,33 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
                       open<void>(JournalScreen(accountId: data['id'])),
                   child: const Text('Операции'),
                 ),
-              if (access.hasPermission('finance.manage') &&
-                  kind != 'transit' &&
-                  details['system'] != true) ...[
-                if (opened && proof != null)
+              if (mayCount)
+                edit(
+                  'count',
+                  counted ? 'Пересчитать повторно' : 'Пересчитать наличные',
+                ),
+              if (manager && editable) ...[
+                if (proof != null)
                   OutlinedButton.icon(
                     onPressed: () =>
                         open<void>(_ProofView(_api, data['id'], proof)),
                     icon: const Icon(Icons.description_outlined),
                     label: const Text('Открыть копию основания'),
                   )
-                else if (active && opened)
+                else if (active)
                   OutlinedButton.icon(
-                    onPressed: () => open<int>(_ProofUpload(data)),
+                    onPressed: () => open<int>(
+                      _ProofUpload(data),
+                      success: 'Копия основания прикреплена.',
+                    ),
                     icon: const Icon(Icons.attach_file),
-                    label: const Text('Прикрепить копию основания'),
+                    label: Text(
+                      _needsStatement(kind) && !opened
+                          ? 'Прикрепить выписку'
+                          : 'Прикрепить копию основания',
+                    ),
                   ),
-                if (active && !opened) edit('opening', 'Задать остаток'),
+                if (mayOpen) edit('opening', 'Подтвердить остаток'),
                 if (active) edit('update', 'Настройки'),
                 OutlinedButton(
                   onPressed: () => open<void>(_History(data['id'])),
@@ -286,6 +423,7 @@ class _HistoryState extends _DirectoryState<_History> {
   Widget row(_Row data, _Records all, PermissionSnapshot access) {
     final details = data['details'] as _Row;
     final action = switch (data['action']) {
+      'account.count' => 'Пересчитаны наличные',
       'account.proof' => 'Прикреплена копия основания',
       'account.opening' => 'Подтверждён остаток',
       'account.create' => 'Счёт создан',
@@ -332,16 +470,27 @@ class _AccountEditState extends _EditState<_AccountEdit> {
   bool get _setup => _create || widget.action == 'update';
   bool get _activate =>
       widget.action == 'archive' || widget.action == 'restore';
-  bool _opening = false;
+  bool get _opening => widget.action == 'opening';
+  bool get _count => widget.action == 'count';
+  bool get _withAmount => _opening || _count;
+  bool get _acceptCount => _opening && _kind == 'cash';
   String _kind = 'cash';
+  int? _requisitesId;
+  String? _suggestedName;
   final _assigneeIds = <int>{};
   Map<int, String> _staff = {};
 
   @override
   bool permitted(PermissionSnapshot access) =>
-      access.hasPermission('finance.manage');
+      access.hasPermission('finance.manage') ||
+      (_count && access.hasPermission('finance.cashier'));
+
+  @override
+  String get confirmLabel => _count ? 'Сохранить пересчёт' : 'Подтвердить';
+
   @override
   String get title => switch (widget.action) {
+    'count' => 'Пересчёт наличных',
     'opening' => 'Начальный остаток',
     'archive' => 'Перенести в архив',
     'restore' => 'Восстановить счёт',
@@ -359,12 +508,16 @@ class _AccountEditState extends _EditState<_AccountEdit> {
     today = DateTime.parse(result.first['today']);
     if (_setup) _staff = _names(_rows(result.last));
     _kind = _account?['kind'] ?? 'cash';
-    _opening = widget.action == 'opening';
     _assigneeIds.addAll((_account?['assignee_ids'] as List? ?? []).cast<int>());
     final details = _account?['details'] as Map? ?? {};
+    final count = details['opening_count'] as Map?;
     fields.addAll({
       'name': _account?['name'] ?? '',
-      'opening_date': _iso(today),
+      'opening_date': _acceptCount ? count!['opening_date'] : _iso(today),
+      if (_acceptCount) ...{
+        'opening': _rubles(count!['opening_cents']),
+        'opening_document': count['opening_document'],
+      },
       'restricted': _rubles(_account?['restricted_cents'] ?? 0),
       for (final key in _details.keys) key: details[key] ?? '',
     });
@@ -373,6 +526,23 @@ class _AccountEditState extends _EditState<_AccountEdit> {
   bool get _restriction =>
       _opening ||
       (widget.action == 'update' && _account?['opening_date'] != null);
+
+  void _chooseRequisites(_Row item) => setState(() {
+    _requisitesId = item['id'];
+    fields['bank_name'] = item['bank_name'];
+    fields['bank_account'] = item['bank_account'];
+    if (value('name').isEmpty || value('name') == _suggestedName) {
+      final bank = value('bank_name').characters.take(100);
+      _suggestedName = '$bank · ${_shortNumber(value('bank_account'))}';
+      fields['name'] = _suggestedName!;
+    }
+  });
+
+  void _detachRequisites() {
+    if (value('name') == _suggestedName) fields['name'] = '';
+    _suggestedName = null;
+    _requisitesId = null;
+  }
 
   List<String> get _detailKeys => [
     if (_kind == 'cash') 'location',
@@ -402,9 +572,28 @@ class _AccountEditState extends _EditState<_AccountEdit> {
           'Вид счёта',
           _kind,
           _kinds,
-          (v) => setState(() => _kind = v!),
+          (v) => setState(() {
+            if (v != 'bank') _detachRequisites();
+            _kind = v!;
+          }),
         ),
-      field('name', 'Название', limit: 150),
+      if (_kind == 'bank') ...[
+        const Text(_rublesOnly),
+        if (_create && _requisitesId == null)
+          _BankRequisites(api, _chooseRequisites),
+        if (_requisitesId != null) ...[
+          Text('Банк · ${value('bank_name')}'),
+          Text('Номер счёта · ${value('bank_account')}'),
+          TextButton(
+            onPressed: () => setState(_detachRequisites),
+            child: const Text('Изменить реквизиты'),
+          ),
+        ],
+      ],
+      KeyedSubtree(
+        key: ValueKey(_requisitesId),
+        child: field('name', 'Название', limit: 150),
+      ),
       for (final k in _detailKeys)
         if (k == 'due_date') ...[
           dateField('due_date', _details[k]!, future: true, optional: true),
@@ -413,7 +602,9 @@ class _AccountEditState extends _EditState<_AccountEdit> {
               onPressed: () => setState(() => fields[k] = ''),
               child: const Text('Убрать срок'),
             ),
-        ] else if (k != 'restriction_reason')
+        ] else if (k != 'restriction_reason' &&
+            !(_requisitesId != null &&
+                (k == 'bank_name' || k == 'bank_account')))
           field(
             k,
             _details[k]!,
@@ -446,22 +637,31 @@ class _AccountEditState extends _EditState<_AccountEdit> {
         ],
       ),
     ],
-    if (_create)
-      SwitchListTile.adaptive(
-        contentPadding: EdgeInsets.zero,
-        value: _opening,
-        title: const Text('Подтвердить начальный остаток'),
-        subtitle: const Text(
-          'До подтверждения операции недоступны. Подтверждённый ноль вводится явно.',
+    if (_create) Text(_nextStep(_kind)),
+    if (_withAmount) ...[
+      if (_acceptCount) ...[
+        Text(
+          'Пересчёт на ${_day(value('opening_date'))} · ${formatMoney(cents('opening'))}',
+          style: Theme.of(context).textTheme.titleLarge,
         ),
-        onChanged: (v) => setState(() => _opening = v),
+        const Text('Сумму и дату можно изменить только при новом пересчёте.'),
+      ] else ...[
+        dateField('opening_date', 'Начало учёта'),
+        money(
+          'opening',
+          _count ? 'Пересчитано, ₽' : 'На начало учёта, ₽',
+          allowZero: true,
+        ),
+      ],
+      field(
+        'opening_document',
+        _count ? 'Документ пересчёта' : 'Документ о начале учёта',
+        limit: 1000,
       ),
-    if (_opening) ...[
-      dateField('opening_date', 'Начало учёта'),
-      money('opening', 'На начало учёта, ₽', allowZero: true),
-      field('opening_document', 'Документ о начале учёта', limit: 1000),
-      const Text(
-        'Стартовую сумму нельзя изменить после подтверждения. Не включайте сюда повторно учтённые поступления.',
+      Text(
+        _count
+            ? 'Пересчёт не изменит остаток. После него бухгалтер должен подтвердить сумму и дату.'
+            : 'Стартовую сумму нельзя изменить после подтверждения. Не включайте сюда повторно учтённые поступления.',
       ),
     ],
     if (_restriction) ...[
@@ -475,7 +675,7 @@ class _AccountEditState extends _EditState<_AccountEdit> {
             'Укажите при ненулевом ограничении. Отдельные резервы сюда не включайте.',
       ),
     ],
-    if (!_create && !_opening)
+    if (!_create && !_withAmount)
       field('reason', 'Причина изменения', limit: 1000),
   ];
 
@@ -494,43 +694,50 @@ class _AccountEditState extends _EditState<_AccountEdit> {
         ? '/journal/accounts'
         : '/journal/accounts/${_account!['id']}';
     return _Intent(
-      _opening && !_create ? '$path/opening' : path,
+      _withAmount ? '$path/${widget.action}' : path,
       {
         if (!_create) 'version': _account!['version'],
         if (_activate) 'active': widget.action == 'restore',
         if (_setup) ...{
           if (_create) 'kind': _kind,
+          if (_create && _kind == 'bank' && _requisitesId != null)
+            'bank_requisites_id': _requisitesId,
           'name': value('name'),
           'assignee_ids': _assigneeIds.toList(),
-          'details': {for (final k in _detailKeys) k: value(k)},
+          'details': {
+            if (_kind == 'bank') 'currency': 'RUB',
+            for (final k in _detailKeys) k: value(k),
+          },
         },
         if (_restriction) 'restricted_cents': restricted,
-        if (_opening) ...{
+        if (_withAmount) ...{
           'opening_date': value('opening_date'),
           'opening_cents': cents('opening'),
           'opening_document': value('opening_document'),
-          if (!_create) 'restriction_reason': value('restriction_reason'),
+          if (_opening) 'restriction_reason': value('restriction_reason'),
         },
-        if (!_create && !_opening) 'reason': value('reason'),
+        if (!_create && !_withAmount) 'reason': value('reason'),
       },
       [
         '${_kinds[_kind]} · ${value('name')}',
+        if (_kind == 'bank') _rublesOnly,
         if (_setup) ...[
           'Ответственные · ${_assignees(_staff, _assigneeIds.toList())}',
           for (final key in _detailKeys)
             if (value(key).isNotEmpty && key != 'restriction_reason')
               '${_details[key]} · ${value(key)}',
         ],
-        if (_create && !_opening) 'Остаток не задан',
-        if (_opening) ...[
+        if (_create) _nextStep(_kind),
+        if (_withAmount) ...[
+          if (_count) 'Требуется подтверждение другим сотрудником',
           'На начало учёта ${_day(value('opening_date'))} · ${formatMoney(cents('opening'))}',
           value('opening_document'),
         ],
         if (_restriction) 'Ограничено · ${formatMoney(restricted)}',
         if (restricted > 0) value('restriction_reason'),
-        if (!_create && !_opening) value('reason'),
+        if (!_create && !_withAmount) value('reason'),
       ],
-      patch: !_create && !_opening,
+      patch: !_create && !_withAmount,
     );
   }
 }
@@ -590,10 +797,16 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
               account['name'],
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text('На начало · ${formatMoney(account['opening_cents'])}'),
-            Text('Поступило · ${formatMoney(account['in_cents'])}'),
-            Text('Выбыло · ${formatMoney(account['out_cents'])}'),
-            Text('На конец · ${formatMoney(account['balance_cents'])}'),
+            if (account['balance_private'] == true)
+              const Text(
+                'Обороты счёта скрыты для защиты данных об оплате труда.',
+              )
+            else ...[
+              Text('На начало · ${formatMoney(account['opening_cents'])}'),
+              Text('Поступило · ${formatMoney(account['in_cents'])}'),
+              Text('Выбыло · ${formatMoney(account['out_cents'])}'),
+              Text('На конец · ${formatMoney(account['balance_cents'])}'),
+            ],
             if (access.hasPermission('finance.read'))
               TextButton(
                 onPressed: () => open<void>(
@@ -791,7 +1004,10 @@ class _ProofUploadState extends _EditState<_ProofUpload> {
       {'version': account['version']},
       [
         account['name'],
-        'На начало учёта · ${_day(account['opening_date'])} · ${formatMoney(account['opening_cents'])}',
+        if (account['opening_date'] != null)
+          'На начало учёта · ${_day(account['opening_date'])} · ${formatMoney(account['opening_cents'])}'
+        else
+          'Начальный остаток ещё не подтверждён.',
         _name!,
         'Заменить копию после подтверждения нельзя.',
       ],

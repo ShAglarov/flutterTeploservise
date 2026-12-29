@@ -28,7 +28,7 @@ const _fixed = <String, Map<Object, String>>{
     'manual': 'Ручной ввод',
     'transfer': 'Переводы',
     'purchase': 'Закупки',
-    'payroll': 'Выплаты сотрудникам',
+    'payroll': 'Оплата труда',
     'other': 'Прочие',
   },
   'direction': {
@@ -99,7 +99,9 @@ class _Controls extends StatelessWidget {
             report.organisation,
             style: Theme.of(context).textTheme.titleMedium,
           ),
-          Text('Обновлено ${report.updated} · Операций ${report.totals.count}'),
+          Text(
+            'Обновлено ${report.updated} · ${report.privacyNote == null ? 'Операций' : 'Строк'} ${report.totals.count}',
+          ),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             spacing: 10,
@@ -266,6 +268,21 @@ class _FilterFormState extends State<_FilterForm> {
                       report.period,
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
+                    if (report.privacyNote != null)
+                      SwitchListTile.adaptive(
+                        title: const Text('Без оплаты труда'),
+                        subtitle: const Text(
+                          'Показать обычные операции за выбранные даты, в том числе за неполный месяц.',
+                        ),
+                        value: _query['exclude_payroll'] == true,
+                        onChanged: (enabled) => setState(() {
+                          if (enabled) {
+                            _query['exclude_payroll'] = true;
+                          } else {
+                            _query.remove('exclude_payroll');
+                          }
+                        }),
+                      ),
                     _field(
                       'q',
                       'Номер или текст',
