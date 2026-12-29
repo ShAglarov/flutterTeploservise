@@ -213,6 +213,16 @@ class _Analytics extends StatelessWidget {
             ),
           ),
         ),
+        if (dimension == 'house_id' || dimension == 'direction')
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Text(
+                'Одна операция может относиться к нескольким домам или направлениям. '
+                'Каждая группа учитывает только свою долю. Общая сумма не удваивается.',
+              ),
+            ),
+          ),
         if (dimension == 'day' && groups.length > 1)
           SliverToBoxAdapter(child: _DailyTrend(groups, drill)),
         SliverList.builder(

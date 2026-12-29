@@ -31,7 +31,7 @@ class _Operations extends StatelessWidget {
               _Amount('Изменение с переводами', t.change, signed: true),
               if (t.count > 0)
                 const Text(
-                  'Остаток после операции учитывает все движения на счёте в порядке регистрации, включая скрытые фильтрами.',
+                  'Остатки до и после операции учитывают все движения на счёте в порядке регистрации, включая скрытые фильтрами.',
                 )
               else
                 const Text('Операций за выбранный период не найдено.'),
@@ -69,7 +69,7 @@ class _Operations extends StatelessWidget {
             );
             final account = Text('${row.account} · ${row.status}');
             final amount = Text(
-              _signed(row.amount),
+              row.isShare ? 'Доля ${_signed(row.amount)}' : _signed(row.amount),
               textAlign: TextAlign.end,
               style: Theme.of(context).textTheme.titleMedium,
             );
@@ -112,7 +112,7 @@ class _Operations extends StatelessWidget {
                             amount,
                             label,
                             account,
-                            after,
+                            ..._entryBalances(row),
                             ..._details(context, row, rights),
                           ],
                         ),
@@ -146,6 +146,15 @@ VoidCallback? _openDocument(
   return () =>
       Navigator.of(context).pushNamed('/finance/entry', arguments: row.id);
 }
+
+List<Widget> _entryBalances(_Entry row) => [
+  if (row.isShare) ...[
+    const Text('В выборке учтена доля операции'),
+    _Amount('Полная сумма', row.fullAmount, signed: true),
+  ],
+  _Amount('До операции', row.before),
+  _Amount('После операции', row.after),
+];
 
 List<Widget> _details(
   BuildContext context,
@@ -198,9 +207,13 @@ class _EntryPane extends StatelessWidget {
         children: [
           Text('${current.date} · ${current.status}'),
           Text('${current.account} · ${current.channel}'),
-          _Amount(current.kind, current.amount, signed: true, strong: true),
-          _Amount('До операции', current.after - current.amount),
-          _Amount('После операции', current.after),
+          _Amount(
+            current.isShare ? '${current.kind} · Доля' : current.kind,
+            current.amount,
+            signed: true,
+            strong: true,
+          ),
+          ..._entryBalances(current),
           const Divider(),
           ..._details(context, current, rights),
           if (open != null) ...[

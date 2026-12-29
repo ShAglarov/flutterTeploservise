@@ -18,6 +18,7 @@ const _fixed = <String, Map<Object, String>>{
   'status': {
     'posted': 'Проведено',
     'matched': 'Сверено',
+    'partial': 'Частично сверено',
     'conflict': 'Расхождения',
   },
   'account_kind': _accountKinds,
