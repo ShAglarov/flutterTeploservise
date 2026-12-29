@@ -6,12 +6,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/ios_ui.dart';
+import '../destinations.dart';
 import '../finance_api.dart';
 
 part 'widgets.dart';
 part 'statement.dart';
 part 'detail.dart';
 part 'confirmation.dart';
+part 'holds.dart';
+part 'split.dart';
 
 const _sources = {'statement': 'Выписка', 'cashier': 'Кассир', 'xls': 'Реестр'};
 const _statuses = {
@@ -26,6 +29,8 @@ typedef _Session = ({
   FinanceApi api,
   bool read,
   bool accountRead,
+  bool canOpenReceipt,
+  bool canOpenAccounts,
   bool purchaseRead,
   bool payrollRead,
   bool reconcile,
@@ -35,13 +40,16 @@ typedef _Session = ({
 });
 
 _Session _session(WidgetRef ref) {
-  final has = ref.watch(permissionStateProvider).hasPermission;
+  final rights = ref.watch(permissionStateProvider);
+  final has = rights.hasPermission;
   return (
     api: ref.watch(financeApiProvider),
     read: has('finance.read'),
     accountRead: has('account.read'),
-    purchaseRead: has('purchase.read'),
-    payrollRead: has('payroll.read'),
+    canOpenReceipt: MoneyPage.shifts.allowed(rights),
+    canOpenAccounts: MoneyPage.accounts.allowed(rights),
+    purchaseRead: MoneyPage.purchases.allowed(rights),
+    payrollRead: MoneyPage.payroll.allowed(rights),
     reconcile: has('finance.reconcile'),
     correct: has('finance.correct'),
     post: has('finance.post'),
@@ -174,23 +182,13 @@ class _BankHomeState extends State<_BankHome>
   }
 
   Future<void> _detail(_Json data, int id) async {
-    var changed = false;
-    await _open<void>(
+    final changed = await _openDetail(
       context,
       session,
-      Scaffold(
-        appBar: AppBar(title: Text('Операция № $id')),
-        body: SafeArea(
-          child: _Detail(
-            session: session,
-            id: id,
-            afterWrite: () => changed = true,
-            accounts: _rows(data['accounts']),
-            accountId: accountId,
-            today: data['today'],
-          ),
-        ),
-      ),
+      id,
+      _rows(data['accounts']),
+      data['today'],
+      accountId: accountId,
     );
     if (mounted && changed) _reload();
   }
@@ -501,6 +499,8 @@ class _BankHomeState extends State<_BankHome>
       const Text('Остаток не задан')
     else if (a['balance_cents'] != null)
       _Fact('По журналу', formatMoney(a['balance_cents'])),
+    if (a['opening_date'] != null && a['available_cents'] is int)
+      _Fact('Доступно к расходованию', formatMoney(a['available_cents'])),
     if (a['reconciled_on'] != null)
       Text('Сверено по выписке за ${_date(a['reconciled_on'])}'),
     if (a['reconciled_on'] == null) const Text('Неполные данные банка'),
@@ -541,9 +541,14 @@ class _BankHomeState extends State<_BankHome>
 
   Widget _issue(_Json issue, _Json data) {
     final open = issue['status'] == 'open';
+    final reserve = issue['kind'] == 'unallocated';
     return _Section(
       '№ ${issue['id']} · ${open ? 'Требует проверки' : 'Закрыто'}',
       [
+        if (reserve && open)
+          const Text(
+            'Поступление до выяснения. Чтобы закрыть расхождение, распределите деньги или снимите резерв в карточке.',
+          ),
         Text(issue['description']),
         Text(
           '${_date(issue['created_at'])} · ${_accountName(_rows(data['accounts']), issue['account_id'])}',
@@ -558,7 +563,11 @@ class _BankHomeState extends State<_BankHome>
             if (issue['candidate_id'] != null)
               TextButton(
                 onPressed: () => _detail(data, issue['candidate_id']),
-                child: Text('Операция № ${issue['candidate_id']}'),
+                child: Text(
+                  reserve
+                      ? 'Резерв по операции № ${issue['candidate_id']}'
+                      : 'Операция № ${issue['candidate_id']}',
+                ),
               ),
             if (issue['previous_id'] != null)
               TextButton(
@@ -570,7 +579,7 @@ class _BankHomeState extends State<_BankHome>
                 onPressed: () => _byVersion(issue['version_id']),
                 child: Text('Стало · № ${issue['version_id']}'),
               ),
-            if (open && session.reconcile)
+            if (open && !reserve && session.reconcile)
               FilledButton.tonal(
                 onPressed: () async {
                   final ok = await _open<bool>(

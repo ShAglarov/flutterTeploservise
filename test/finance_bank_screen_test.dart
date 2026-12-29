@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/bank/screens.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
 class _Permissions extends PermissionStateNotifier {
@@ -31,6 +32,7 @@ const account = {
   'name': 'Счёт УК',
   'active': true,
   'balance_cents': 500000,
+  'available_cents': 300000,
   'opening_date': '2026-04-01',
   'reconciled_on': null,
 };
@@ -56,9 +58,67 @@ class _Fixture {
   Iterable<RequestOptions> get writes =>
       requests.where((r) => r.method == 'POST');
   final row = _row(7, 985000);
+  final child = _row(8, 40000, source: 'xls')..['account_id'] = 2;
+  final accounts = <Map<String, dynamic>>[account];
+  void otherAccounts() {
+    row.addAll(_row(7, 100000, source: 'xls'));
+    accounts.addAll([
+      {...account, 'id': 2, 'name': 'Капремонт', 'kind': 'special'},
+      {...account, 'id': 3, 'name': 'Запасной', 'kind': 'bank'},
+      {...account, 'id': 4, 'name': 'Архивный', 'active': false},
+      {...account, 'id': 5, 'name': 'Без остатка', 'opening_date': null},
+    ]);
+  }
+
+  void split() {
+    otherAccounts();
+    row['remaining_cents'] = 60000;
+    row['share_cents'] = 60000;
+    row['details']['split'] = {
+      'actor_id': 52,
+      'at': '2026-05-10T09:30:00Z',
+      'reason': 'Два счёта',
+      'parts': [
+        {'candidate_id': 7, 'account_id': 1, 'amount_cents': 60000},
+        {'candidate_id': 8, 'account_id': 2, 'amount_cents': 40000},
+      ],
+    };
+    child['details']['parent_id'] = 7;
+  }
+
   final suggestions = <Map<String, dynamic>>[];
   final entries = <Map<String, dynamic>>[];
   final links = <Map<String, dynamic>>[];
+  final holds = <Map<String, dynamic>>[];
+  void reserve({int amount = 200000}) {
+    holds.add({
+      'entry_id': 41,
+      'revision': 'hold-3',
+      'amount_cents': amount,
+      'history': [
+        {
+          'action': 'reserve',
+          'actor_id': 45,
+          'on': '2026-05-10',
+          'amount_cents': 300000,
+          'remaining_cents': 300000,
+          'reason': 'Плательщик неизвестен',
+        },
+        {
+          'action': 'allocate',
+          'actor_id': 56,
+          'on': today,
+          'amount_cents': 300000 - amount,
+          'remaining_cents': amount,
+          'reason': 'Получена расшифровка',
+          'category': 'Вода',
+          'direction': 'rso',
+          'account_number': '0012',
+        },
+      ],
+    });
+  }
+
   final grant = {'read', 'reconcile', 'export', 'correct', 'post'};
   late final permissions = _Permissions(grant);
   Completer<void>? postWait;
@@ -84,7 +144,7 @@ class _Fixture {
           final data = switch (options.path) {
             '/finance/bank' => {
               'today': today,
-              'accounts': [account],
+              'accounts': accounts,
               'rows': [row],
               'total': 1,
               'versions': [
@@ -108,19 +168,25 @@ class _Fixture {
               'issues': [
                 {
                   'id': 17,
+                  'kind': holds.isEmpty ? 'missing' : 'unallocated',
                   'candidate_id': 7,
                   'status': 'open',
                   'account_id': 1,
-                  'description': 'Строка исчезла',
+                  'description': holds.isEmpty
+                      ? 'Строка исчезла'
+                      : 'Проверьте резерв',
                   'created_at': today,
                   'version_id': 9,
                   'previous_id': 8,
                 },
               ],
             },
+            '/finance/bank/8' => {...child, 'account': accounts[1]},
             '/finance/bank/7' => {
               ...row,
               'links': links,
+              'holds': holds,
+              'account': account,
               'entries': entries,
               'candidates': suggestions,
             },
@@ -145,12 +211,17 @@ class _Fixture {
         },
       ),
     );
-    final api = FinanceApi(dio);
-    addTearDown(api.close);
+
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          financeApiProvider.overrideWithValue(api),
+          currentOrganizationProvider.overrideWithBuild((_, _) => 1),
+          financeApiProvider.overrideWith((ref) {
+            ref.watch(currentOrganizationProvider);
+            final api = FinanceApi(dio);
+            ref.onDispose(api.close);
+            return api;
+          }),
           permissionStateProvider.overrideWith(() => permissions),
         ],
         child: MaterialApp(theme: theme, home: const BankScreen()),
@@ -688,4 +759,526 @@ void main() {
     expect(bank.writes.single.data['entry_id'], 99);
     expect(bank.writes.single.data['fee_cents'], 15000);
   });
+
+  testWidgets('До выяснения резервируется сумма без комиссии', (tester) async {
+    final bank = _Fixture();
+    await bank.start(tester, height: 1900);
+    expect(find.text('Доступно к расходованию'), findsOneWidget);
+    await _tap(tester, 'Плательщик 7');
+    await _tap(tester, 'Новое движение');
+    await _type(tester, 'Удержанная комиссия', '150');
+    await _type(tester, 'Основание подтверждения', 'Нет реквизитов договора');
+    await _tap(tester, 'До выяснения');
+    expect(find.text('Статья поступления'), findsNothing);
+    expect(find.text('В резерв до выяснения'), findsOneWidget);
+    expect(find.text(formatMoney(300000)), findsOneWidget);
+    expect(find.text(formatMoney(1000000)), findsOneWidget);
+    await _tap(tester, 'Подтвердить проведение');
+    final body = bank.writes.single.data;
+    expect(body['category'], 'До выяснения');
+    expect(body['amount_cents'], 985000);
+    expect(body['fee_cents'], 15000);
+    expect(body['reason'], 'Нет реквизитов договора');
+  });
+
+  testWidgets(
+    'Через расхождения открывается история даже после разделения пары',
+    (tester) async {
+      final bank = _Fixture()..reserve();
+      await bank.start(tester, width: 950, height: 1500);
+      await _tap(tester, 'Расхождения');
+      expect(find.text('Закрыть с пояснением'), findsNothing);
+      await _tap(tester, 'Резерв по операции № 7');
+      await _tap(tester, 'История резерва (2)');
+      expect(find.text('10.05.2026 · сотрудник № 45'), findsOneWidget);
+      expect(find.text('12.05.2026 · сотрудник № 56'), findsOneWidget);
+      expect(find.text('РСО'), findsOneWidget);
+      expect(find.text('0012'), findsOneWidget);
+      expect(find.text('Распределить'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Распределение использует ревизию резерва, проверяет остаток и сохраняет ЛС',
+    (tester) async {
+      final bank = _Fixture()..reserve();
+      await bank.start(tester);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Распределить');
+      await _type(tester, 'Уточнённая статья', 'Содержание');
+      await _tap(tester, 'Направление');
+      await _tap(tester, 'УК');
+      await _type(tester, 'Лицевой счёт, если указан', '00011');
+      await _type(tester, 'Основание решения', 'Письмо плательщика');
+      await _type(tester, 'Сумма к распределению', '2000,01');
+      await _tap(tester, 'Подтвердить распределение');
+      expect(bank.writes, isEmpty);
+      await _type(tester, 'Сумма к распределению', '1400,09');
+      expect(find.text(formatMoney(59991)), findsOneWidget);
+      expect(find.text(formatMoney(440009)), findsOneWidget);
+      await _tap(tester, 'Подтвердить распределение');
+      expect(bank.writes.single.path, '/finance/bank/7/allocate');
+      expect(bank.writes.single.data, {
+        'entry_id': 41,
+        'action': 'allocate',
+        'revision': 'hold-3',
+        'amount_cents': 140009,
+        'category': 'Содержание',
+        'direction': 'uk',
+        'account_number': '00011',
+        'reason': 'Письмо плательщика',
+      });
+    },
+  );
+
+  testWidgets('Частичное снятие резерва не запрашивает статью и дату', (
+    tester,
+  ) async {
+    final bank = _Fixture()..reserve();
+    await bank.start(tester);
+    await _tap(tester, 'Плательщик 7');
+    await _tap(tester, 'Снять резерв');
+    expect(find.text('Уточнённая статья'), findsNothing);
+    await _type(tester, 'Сумма снятия', '0,01');
+    await _type(tester, 'Основание решения', 'Освободить остаток');
+    await _tap(tester, 'Подтвердить снятие');
+    expect(bank.writes.single.data, {
+      'entry_id': 41,
+      'action': 'release',
+      'revision': 'hold-3',
+      'amount_cents': 1,
+      'reason': 'Освободить остаток',
+    });
+  });
+
+  for (final removed in ['post', 'reconcile', 'zero']) {
+    testWidgets('Нельзя изменить резерв без прав или остатка $removed', (
+      tester,
+    ) async {
+      final bank = _Fixture()..reserve(amount: removed == 'zero' ? 0 : 200000);
+      bank.grant.remove(removed);
+      await bank.start(tester);
+      await _tap(tester, 'Плательщик 7');
+      expect(find.text('История резерва (2)'), findsOneWidget);
+      expect(find.text('Распределить'), findsNothing);
+      expect(find.text('Снять резерв'), findsNothing);
+    });
+  }
+
+  testWidgets('Непроверенный получатель в реестре исключается без зачисления', (
+    tester,
+  ) async {
+    final bank = _Fixture()..grant.remove('post');
+    bank.row.addAll(_row(7, 1500, source: 'xls'));
+    bank.row['details'].addAll({
+      'recipient_unverified': true,
+      'recipient': 'Фонд капитального ремонта',
+    });
+    await bank.start(tester);
+    await _tap(tester, 'Плательщик 7');
+    expect(find.text('Подбор совпадений'), findsNothing);
+    await _tap(tester, 'Платёж другому получателю');
+    expect(find.text('Получатель по документу'), findsOneWidget);
+    expect(find.text('Сумма другому получателю'), findsNothing);
+    expect(find.text('Фактический получатель'), findsNothing);
+    await _type(tester, 'Основание исключения', 'Счёт фонда в квитанции');
+    await _tap(tester, 'Подтвердить исключение');
+    expect(bank.writes.single.path, '/finance/bank/7/exclude');
+    expect(bank.writes.single.data, {
+      'recipient': 'Фонд капитального ремонта',
+      'reason': 'Счёт фонда в квитанции',
+      'revision': 'r7',
+    });
+  });
+
+  testWidgets('Исключение сохраняет дату, автора и основание', (tester) async {
+    final bank = _Fixture();
+    bank.row.addAll({
+      'source': 'xls',
+      'status': 'ignored',
+      'remaining_cents': 0,
+    });
+    bank.row['details'].addAll({
+      'external_recipient': true,
+      'recipient': 'Фонд капремонта',
+      'excluded_at': '2026-05-10T09:30:12Z',
+      'excluded_by': 23,
+      'reason': 'Оплата по прямому договору',
+    });
+    await bank.start(tester);
+    await _tap(tester, 'Плательщик 7');
+    expect(find.text('10.05.2026, 09:30 UTC'), findsOneWidget);
+    expect(find.text('23'), findsOneWidget);
+    expect(find.text('Оплата по прямому договору'), findsOneWidget);
+    expect(find.text('Новое движение'), findsNothing);
+    expect(find.text('Платёж другому получателю'), findsNothing);
+  });
+
+  testWidgets('Кассир не может подменить получателя после зачисления', (
+    tester,
+  ) async {
+    final bank = _Fixture();
+    bank.row.addAll({
+      'source': 'cashier',
+      'entry_id': 42,
+      'status': 'matched',
+      'remaining_cents': 0,
+    });
+    await bank.start(tester);
+    await _tap(tester, 'Плательщик 7');
+    expect(find.text('Платёж другому получателю'), findsNothing);
+  });
+
+  testWidgets(
+    'Для исключения обязательны получатель и основание, сверяющий видит чек',
+    (tester) async {
+      final bank = _Fixture()..grant.remove('read');
+      bank.row['source'] = 'cashier';
+      bank.row['details']['payment_id'] = 87;
+      await bank.start(tester);
+      await _tap(tester, 'Плательщик 7');
+      expect(find.text('Чек № 87'), findsOneWidget);
+      await _tap(tester, 'Платёж другому получателю');
+      await _type(tester, 'Основание исключения', 'Прямой договор');
+      await _tap(tester, 'Подтвердить исключение');
+      expect(bank.writes, isEmpty);
+      await _type(tester, 'Фактический получатель', 'Водоканал');
+      await _tap(tester, 'Подтвердить исключение');
+      expect(bank.writes.single.data['recipient'], 'Водоканал');
+      expect(bank.writes.single.data.containsKey('amount_cents'), isFalse);
+    },
+  );
+
+  testWidgets('Строка реестра с чужим получателем недоступна для расшифровки', (
+    tester,
+  ) async {
+    final bank = _Fixture();
+    final other = _row(9, 985000, source: 'xls');
+    other['details'].addAll({
+      'recipient_unverified': true,
+      'recipient': 'Ресурсная компания',
+    });
+    bank.suggestions.add(other);
+    await bank.start(tester);
+    await _tap(tester, 'Плательщик 7');
+    expect(find.textContaining('Не подтверждён получатель'), findsOneWidget);
+    expect(find.text('Включить строку № 9'), findsNothing);
+  });
+
+  testWidgets('После смены УК форма резерва исчезает вместе с суммами', (
+    tester,
+  ) async {
+    final bank = _Fixture()..reserve();
+    await bank.start(tester);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(BankScreen)),
+      listen: false,
+    );
+    await _tap(tester, 'Плательщик 7');
+    await _tap(tester, 'Распределить');
+    await _type(tester, 'Уточнённая статья', 'Оплата за воду');
+    bank.holds.clear();
+    bank.row['details']['payer'] = 'Новая организация';
+    scope.read(currentOrganizationProvider.notifier).set(2);
+    await tester.pumpAndSettle();
+    expect(find.text('Оплата за воду'), findsNothing);
+    expect(find.text('Осталось в резерве'), findsNothing);
+    expect(find.text('Новая организация'), findsOneWidget);
+    expect(bank.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Смешанная квитанция. Исключаем только часть без превышения остатка',
+    (tester) async {
+      final bank = _Fixture()..grant.remove('post');
+      bank.row.addAll(_row(7, 300000, source: 'xls'));
+      await bank.start(tester);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Платёж другому получателю');
+      await _type(tester, 'Фактический получатель', 'Фонд капремонта');
+      await _type(tester, 'Основание исключения', 'Сводная квитанция');
+      await _type(tester, 'Сумма другому получателю', '3000,01');
+      await _tap(tester, 'Подтвердить исключение');
+      expect(bank.writes, isEmpty);
+      expect(find.text('Сумма превышает несверенный остаток'), findsOneWidget);
+      await _type(tester, 'Сумма другому получателю', '500,09');
+      expect(find.text(formatMoney(249991)), findsOneWidget);
+      await _tap(tester, 'Подтвердить исключение');
+      expect(bank.writes.single.path, '/finance/bank/7/exclude');
+      expect(bank.writes.single.data, {
+        'revision': 'r7',
+        'amount_cents': 50009,
+        'recipient': 'Фонд капремонта',
+        'reason': 'Сводная квитанция',
+      });
+    },
+  );
+
+  testWidgets(
+    'После частичного зачисления исключаем только остаток кассового платежа',
+    (tester) async {
+      final bank = _Fixture();
+      bank.row.addAll({
+        'source': 'cashier',
+        'entry_id': 41,
+        'remaining_cents': 56007,
+      });
+      await bank.start(tester);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Платёж другому получателю');
+      expect(find.text('560,07'), findsOneWidget);
+      await _type(tester, 'Фактический получатель', 'Теплосеть');
+      await _type(tester, 'Основание исключения', 'Договор с РСО');
+      await _tap(tester, 'Подтвердить исключение');
+      expect(bank.writes.single.data['amount_cents'], 56007);
+    },
+  );
+
+  testWidgets(
+    'Ещё один получатель. История видна и при исключении всего остатка',
+    (tester) async {
+      final bank = _Fixture();
+      bank.row.addAll(_row(7, 100000, source: 'xls'));
+      bank.row['remaining_cents'] = 70000;
+      bank.row['details']['external_parts'] = [
+        {
+          'amount_cents': 30000,
+          'recipient': 'Водоканал',
+          'reason': 'Прямой договор',
+          'excluded_by': 6,
+          'excluded_at': '2026-05-08T11:15:12+00:00',
+        },
+      ];
+      await bank.start(tester, height: 1700);
+      await _tap(tester, 'Плательщик 7');
+      expect(find.text('Водоканал'), findsOneWidget);
+      expect(find.text('Прямой договор'), findsOneWidget);
+      expect(
+        find.text('08.05.2026, 11:15 UTC · сотрудник № 6'),
+        findsOneWidget,
+      );
+      expect(find.text('Исключить с пояснением'), findsNothing);
+      await _tap(tester, 'Платёж другому получателю');
+      await _type(tester, 'Фактический получатель', 'Энергосбыт');
+      await _type(tester, 'Основание исключения', 'Счёт за электроэнергию');
+      bank.row.addAll({'remaining_cents': 0, 'status': 'ignored'});
+      bank.row['details']['external_parts'].add({
+        'amount_cents': 70000,
+        'recipient': 'Энергосбыт',
+        'reason': 'Счёт за электроэнергию',
+        'excluded_by': 7,
+        'excluded_at': '2026-05-10T09:30:00Z',
+      });
+      await _tap(tester, 'Подтвердить исключение');
+      expect(bank.writes.single.data['amount_cents'], 70000);
+      expect(find.text('Платёж другому получателю'), findsNothing);
+      expect(find.text('Энергосбыт'), findsOneWidget);
+      expect(find.text('Водоканал'), findsOneWidget);
+    },
+  );
+
+  for (final blocked in ['missing', 'conflict', 'recipient']) {
+    testWidgets('Распределение смешанного платежа недоступно при $blocked', (
+      tester,
+    ) async {
+      final bank = _Fixture();
+      bank.row['source'] = 'xls';
+      if (blocked == 'missing') bank.row['details']['missing_version_id'] = 90;
+      if (blocked == 'conflict') bank.row['status'] = 'conflict';
+      if (blocked == 'recipient') {
+        bank.row['details']['recipient'] = 'Сторонний получатель';
+      }
+      await bank.start(tester);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Платёж другому получателю');
+      expect(find.text('Сумма другому получателю'), findsNothing);
+    });
+  }
+
+  testWidgets(
+    'Два своих счёта после внешней доли. Сумма должна сойтись до копейки',
+    (tester) async {
+      final bank = _Fixture()..otherAccounts();
+      bank.grant.remove('post');
+      bank.row['remaining_cents'] = 80000;
+      bank.row['details']['external_parts'] = [
+        {
+          'amount_cents': 20000,
+          'recipient': 'Водоканал',
+          'reason': 'Прямой договор',
+          'excluded_by': 6,
+          'excluded_at': '2026-05-08T11:15:12+00:00',
+        },
+      ];
+      await bank.start(tester, height: 1700);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Разделить по счетам');
+      expect(find.text('Счёт по документу'), findsOneWidget);
+      expect(find.text('Счёт части 1'), findsNothing);
+      expect(
+        find.textContaining('отменить разделение будет нельзя'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Счёт части 2');
+      expect(find.text('Без остатка'), findsNothing);
+      expect(find.text('Архивный'), findsNothing);
+      expect(find.text('Счёт УК'), findsOneWidget);
+      await _tap(tester, 'Капремонт');
+      await _type(tester, 'Сумма части 1', '299,95');
+      await _type(tester, 'Сумма части 2', '500,04');
+      await _type(tester, 'Основание разделения', 'Сводная квитанция');
+      await _tap(tester, 'Подтвердить разделение');
+      expect(bank.writes, isEmpty);
+      expect(find.textContaining('точно совпадать'), findsOneWidget);
+      await _tap(tester, 'Внести остаток ${formatMoney(50005)}');
+      await _tap(tester, 'Подтвердить разделение');
+      expect(bank.writes.single.path, '/finance/bank/7/split');
+      expect(bank.writes.single.data, {
+        'revision': 'r7',
+        'reason': 'Сводная квитанция',
+        'parts': [
+          {'account_id': 1, 'amount_cents': 29995},
+          {'account_id': 2, 'amount_cents': 50005},
+        ],
+      });
+    },
+  );
+
+  testWidgets('Счета выбираются один раз и могут быть добавлены или удалены', (
+    tester,
+  ) async {
+    final bank = _Fixture()..otherAccounts();
+    bank.row['source'] = 'cashier';
+    bank.row['account_id'] = null;
+    await bank.start(tester, height: 1900);
+    await _tap(tester, 'Плательщик 7');
+    await _tap(tester, 'Разделить по счетам');
+    await _tap(tester, 'Счёт части 1');
+    await _tap(tester, 'Счёт УК');
+    await _tap(tester, 'Счёт части 2');
+    expect(find.text('Счёт УК'), findsOneWidget);
+    await _tap(tester, 'Капремонт');
+    await _tap(tester, 'Добавить счёт');
+    expect(find.text('Счёт части 3'), findsOneWidget);
+    expect(find.text('Добавить счёт'), findsNothing);
+    await _tap(tester, 'Убрать часть');
+    expect(find.text('Счёт части 3'), findsNothing);
+    expect(find.text('Капремонт'), findsOneWidget);
+    expect(bank.writes, isEmpty);
+  });
+
+  testWidgets('Части открываются в обе стороны без фильтра чужого счёта', (
+    tester,
+  ) async {
+    final bank = _Fixture()..split();
+    await bank.start(tester, height: 1700);
+    await _tap(tester, 'Все счета');
+    await _tap(tester, 'Счёт УК');
+    await _tap(tester, 'Плательщик 7');
+    expect(find.text('Платёж другому получателю'), findsNothing);
+    expect(find.text('Исключить с пояснением'), findsNothing);
+    expect(find.text('Разделить по счетам'), findsNothing);
+    expect(find.text('Новое движение'), findsOneWidget);
+    await _tap(tester, 'Открыть часть № 8');
+    expect(bank.requests.last.path, '/finance/bank/8');
+    expect(
+      bank.requests.last.queryParameters.containsKey('account_id'),
+      isFalse,
+    );
+    expect(find.text('Платёж другому получателю'), findsNothing);
+    expect(find.text('Исключить с пояснением'), findsNothing);
+    expect(find.text('Отменить разделение'), findsNothing);
+    expect(find.text('Новое движение'), findsOneWidget);
+    await _tap(tester, 'Исходная строка № 7');
+    expect(find.text('Части по счетам УК'), findsOneWidget);
+    expect(find.text('Доля на этом счёте'), findsOneWidget);
+    expect(find.text('Отменить разделение'), findsOneWidget);
+    expect(bank.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Отмена сохраняет прежние части и возвращает исходную квитанцию',
+    (tester) async {
+      final bank = _Fixture()..split();
+      await bank.start(tester, height: 1800);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Отменить разделение');
+      await _type(tester, 'Основание', 'Исправление реквизитов');
+      final d = bank.row['details'];
+      bank.row['details'] = {
+        'payer': 'Плательщик 7',
+        'split_history': [
+          {
+            'split': d['split'],
+            'reason': 'Исправление реквизитов',
+            'at': '2026-05-11T08:18:00Z',
+            'actor_id': 34,
+          },
+        ],
+      };
+      bank.row['remaining_cents'] = 100000;
+      bank.child['status'] = 'ignored';
+      bank.child['details']['split_cancelled'] = true;
+      await _tap(tester, 'Подтвердить решение');
+      expect(bank.writes.single.path, '/finance/bank/7/undo-split');
+      expect(bank.writes.single.data, {
+        'revision': 'r7',
+        'reason': 'Исправление реквизитов',
+      });
+      expect(find.text('Разделить по счетам'), findsOneWidget);
+      await _tap(tester, 'История отмен (1)');
+      expect(find.text('Исправление реквизитов'), findsOneWidget);
+      expect(find.text('Два счёта'), findsOneWidget);
+      await _tap(tester, 'Открыть часть № 8');
+      expect(find.text('Разделение отменено'), findsOneWidget);
+      expect(find.text('Новое движение'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'До зачисления можно отменить долю внешней организации без разделения по счетам',
+    (tester) async {
+      final bank = _Fixture();
+      bank.row.addAll(_row(7, 10000, source: 'cashier'));
+      bank.row['remaining_cents'] = 5000;
+      bank.row['details']['external_parts'] = [
+        {
+          'amount_cents': 5000,
+          'recipient': 'Водоканал',
+          'reason': 'Прямой договор',
+          'excluded_by': 6,
+          'excluded_at': '2026-05-08T11:15:12+00:00',
+        },
+      ];
+      await bank.start(tester, height: 1700);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Отменить разделение');
+      await _type(tester, 'Основание', 'Получатель указан неверно');
+      await _tap(tester, 'Подтвердить решение');
+      expect(bank.writes.single.path, '/finance/bank/7/undo-split');
+    },
+  );
+
+  for (final block in ['correct', 'reconcile', 'entry', 'old_link']) {
+    testWidgets('Отмена разделения недоступна при $block', (tester) async {
+      final bank = _Fixture()..split();
+      bank.grant.remove(block);
+      if (block == 'entry') bank.row['entry_id'] = 152;
+      if (block == 'old_link') {
+        bank.links.add({
+          'id': 45,
+          'entry_id': 16,
+          'role': 'principal',
+          'amount_cents': 20000,
+          'active': false,
+        });
+      }
+      await bank.start(tester, height: 1700);
+      await _tap(tester, 'Плательщик 7');
+      expect(find.text('Отменить разделение'), findsNothing);
+      expect(find.text('Исключить с пояснением'), findsNothing);
+      expect(find.text('Платёж другому получателю'), findsNothing);
+      expect(bank.writes, isEmpty);
+    });
+  }
 }
