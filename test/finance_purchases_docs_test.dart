@@ -61,6 +61,7 @@ Future<void> _build(
   _Api api, {
   bool access = true,
   bool attached = true,
+  bool customized = false,
 }) async {
   tester.view.physicalSize = const Size(540, 1100);
   tester.view.devicePixelRatio = 1;
@@ -88,8 +89,26 @@ Future<void> _build(
                 'revision': 1,
                 'document_today': '2026-03-19',
                 'can_build_act': !attached,
-                'upload_kinds': ['act', 'receipt'],
+                if (customized)
+                  'decision': {
+                    'act_template': {'title': 'Задание на закупку'},
+                  },
+                'upload_kinds': ['act', 'receipt', if (customized) 'repair'],
                 'documents': [
+                  if (customized)
+                    <String, dynamic>{
+                      ..._act(3),
+                      'kind': 'act_form',
+                      'status': 'form',
+                      'act_title': 'Задание на закупку',
+                    },
+                  if (customized)
+                    <String, dynamic>{
+                      ..._act(4),
+                      'kind': 'statement',
+                      'status': 'copy',
+                      'in_decision': true,
+                    },
                   if (attached) ...[_act(2), _act(1, current: false)],
                 ],
               },
@@ -112,6 +131,28 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('Показывает форму организации, копии и подтверждение ремонта', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _build(tester, api, customized: true);
+    expect(find.text('Задание на закупку № А-3'), findsOneWidget);
+    expect(find.textContaining('Форма для подписания ·'), findsOneWidget);
+    expect(find.textContaining('При согласовании'), findsOneWidget);
+    expect(find.textContaining('Копия ·'), findsNWidgets(2));
+    await _tap(tester, find.text('Предыдущие версии (1)'));
+    expect(find.textContaining('Копия ·'), findsNWidgets(3));
+    await _tap(tester, find.text('Загрузить документ'));
+    expect(find.textContaining('«Задание на закупку»'), findsOneWidget);
+    await _tap(tester, find.text('Подписанный акт'));
+    await _tap(tester, find.text('Акт выполненных работ').last);
+    expect(
+      find.textContaining('подтверждение выполненного ремонта'),
+      findsOneWidget,
+    );
+    expect(api.calls, isEmpty);
+  });
+
   testWidgets('Нет прав на файлы — закрыты и документы, и печать', (
     tester,
   ) async {
