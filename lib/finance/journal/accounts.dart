@@ -31,6 +31,7 @@ List<String> _summary(_Row account, Map<int, String> staff) {
   final opened = account['opening_date'] != null;
   final transit = account['kind'] == 'transit';
   return [
+    if (account['kind'] == 'bank') _rublesOnly,
     if (opened) ...[
       'На начало учёта · ${_day(account['opening_date'])} · ${formatMoney(account['opening_cents'])}',
       if (details['opening_document'] != null)
@@ -51,7 +52,7 @@ List<String> _summary(_Row account, Map<int, String> staff) {
     if (account['reconciled_on'] != null)
       'Сверено по ${_day(account['reconciled_on'])}',
     for (final item in _details.entries)
-      if ((details[item.key] ?? '').isNotEmpty)
+      if (item.key != 'bank_account' && (details[item.key] ?? '').isNotEmpty)
         '${item.value} · ${item.key == 'due_date' ? _day(details[item.key]) : details[item.key]}',
   ];
 }
@@ -193,10 +194,10 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
     final opened = data['opening_date'] != null;
     final details = data['details'] as Map? ?? {};
     final proof = details['opening_proof'] as Map?;
-    final bank = (details['bank_account'] as String? ?? '').replaceAll(' ', '');
-    final suffix = bank.length >= 4
-        ? ' · •••• ${bank.substring(bank.length - 4)}'
-        : '';
+    final bank = details['bank_account'] as String? ?? '';
+    final suffix = bank.isEmpty || data['name'].endsWith(_shortNumber(bank))
+        ? ''
+        : ' · ${_shortNumber(bank)}';
     final label = _kinds[kind] ?? 'В пути';
     Widget edit(String action, String label) => OutlinedButton(
       onPressed: () => open<int>(_AccountEdit(action, account: data)),
@@ -334,6 +335,8 @@ class _AccountEditState extends _EditState<_AccountEdit> {
       widget.action == 'archive' || widget.action == 'restore';
   bool _opening = false;
   String _kind = 'cash';
+  int? _requisitesId;
+  String? _suggestedName;
   final _assigneeIds = <int>{};
   Map<int, String> _staff = {};
 
@@ -374,6 +377,23 @@ class _AccountEditState extends _EditState<_AccountEdit> {
       _opening ||
       (widget.action == 'update' && _account?['opening_date'] != null);
 
+  void _chooseRequisites(_Row item) => setState(() {
+    _requisitesId = item['id'];
+    fields['bank_name'] = item['bank_name'];
+    fields['bank_account'] = item['bank_account'];
+    if (value('name').isEmpty || value('name') == _suggestedName) {
+      final bank = value('bank_name').characters.take(100);
+      _suggestedName = '$bank · ${_shortNumber(value('bank_account'))}';
+      fields['name'] = _suggestedName!;
+    }
+  });
+
+  void _detachRequisites() {
+    if (value('name') == _suggestedName) fields['name'] = '';
+    _suggestedName = null;
+    _requisitesId = null;
+  }
+
   List<String> get _detailKeys => [
     if (_kind == 'cash') 'location',
     if (_kind == 'bank') ...['bank_name', 'bank_account'],
@@ -402,9 +422,28 @@ class _AccountEditState extends _EditState<_AccountEdit> {
           'Вид счёта',
           _kind,
           _kinds,
-          (v) => setState(() => _kind = v!),
+          (v) => setState(() {
+            if (v != 'bank') _detachRequisites();
+            _kind = v!;
+          }),
         ),
-      field('name', 'Название', limit: 150),
+      if (_kind == 'bank') ...[
+        const Text(_rublesOnly),
+        if (_create && _requisitesId == null)
+          _BankRequisites(api, _chooseRequisites),
+        if (_requisitesId != null) ...[
+          Text('Банк · ${value('bank_name')}'),
+          Text('Номер счёта · ${value('bank_account')}'),
+          TextButton(
+            onPressed: () => setState(_detachRequisites),
+            child: const Text('Изменить реквизиты'),
+          ),
+        ],
+      ],
+      KeyedSubtree(
+        key: ValueKey(_requisitesId),
+        child: field('name', 'Название', limit: 150),
+      ),
       for (final k in _detailKeys)
         if (k == 'due_date') ...[
           dateField('due_date', _details[k]!, future: true, optional: true),
@@ -413,7 +452,9 @@ class _AccountEditState extends _EditState<_AccountEdit> {
               onPressed: () => setState(() => fields[k] = ''),
               child: const Text('Убрать срок'),
             ),
-        ] else if (k != 'restriction_reason')
+        ] else if (k != 'restriction_reason' &&
+            !(_requisitesId != null &&
+                (k == 'bank_name' || k == 'bank_account')))
           field(
             k,
             _details[k]!,
@@ -500,9 +541,14 @@ class _AccountEditState extends _EditState<_AccountEdit> {
         if (_activate) 'active': widget.action == 'restore',
         if (_setup) ...{
           if (_create) 'kind': _kind,
+          if (_create && _kind == 'bank' && _requisitesId != null)
+            'bank_requisites_id': _requisitesId,
           'name': value('name'),
           'assignee_ids': _assigneeIds.toList(),
-          'details': {for (final k in _detailKeys) k: value(k)},
+          'details': {
+            if (_kind == 'bank') 'currency': 'RUB',
+            for (final k in _detailKeys) k: value(k),
+          },
         },
         if (_restriction) 'restricted_cents': restricted,
         if (_opening) ...{
@@ -515,6 +561,7 @@ class _AccountEditState extends _EditState<_AccountEdit> {
       },
       [
         '${_kinds[_kind]} · ${value('name')}',
+        if (_kind == 'bank') _rublesOnly,
         if (_setup) ...[
           'Ответственные · ${_assignees(_staff, _assigneeIds.toList())}',
           for (final key in _detailKeys)
