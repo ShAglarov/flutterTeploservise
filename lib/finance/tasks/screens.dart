@@ -8,6 +8,7 @@ import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
 import '../finance_api.dart';
 import '../payroll/screens.dart';
+import '../payroll/payments.dart';
 
 part 'schedule.dart';
 part 'summary.dart';
@@ -164,6 +165,7 @@ class _DeskState extends ConsumerState<_Desk> with WidgetsBindingObserver {
     final page = switch (row['source']) {
       'period' || 'accrual' => PayrollScreen(userId: row['user_id'] as int?),
       'payment' => PayrollScreen(paymentId: id),
+      'payment_review' => PaymentReviewScreen(reviewId: id),
       'device' => const SyncQueueScreen(),
       _ => throw const FormatException(),
     };

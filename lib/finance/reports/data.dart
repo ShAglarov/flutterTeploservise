@@ -40,7 +40,7 @@ class _Totals {
 
 class _Group extends _Totals {
   _Group(super.json) : key = json['key'], label = json['label'];
-  final Object key;
+  final Object? key;
   final String label;
 }
 
@@ -55,8 +55,8 @@ class _Balance {
       restricted = json['restricted_cents'],
       reserved = json['reserved_cents'];
 
-  final int? opening, closing, current, difference;
-  final int added, change, restricted, reserved;
+  final int? opening, closing, current, difference, change;
+  final int added, restricted, reserved;
 }
 
 class _Account extends _Balance {
@@ -93,10 +93,26 @@ class _Check extends _Balance {
   final List<_Account> accounts;
 }
 
-class _Entry {
-  _Entry(_Json json)
-    : id = json['id'],
-      source = json['source'],
+sealed class _Entry {
+  const _Entry(this.id, this.amount);
+
+  factory _Entry.fromJson(_Json json) =>
+      json['aggregate'] == true || json['id'] == 0
+      ? _PayrollSummary(json['delta_cents'])
+      : _Movement(json);
+
+  final int id, amount;
+}
+
+// A payroll total is not an operation. It carries no recoverable metadata,
+// date, balance or document link, even if a response includes extra fields.
+final class _PayrollSummary extends _Entry {
+  const _PayrollSummary(int amount) : super(0, amount);
+}
+
+final class _Movement extends _Entry {
+  _Movement(_Json json)
+    : source = json['source'],
       date = _date(json['occurred_on']),
       registered = _stamp(json['created_at']),
       kind = json['kind_label'],
@@ -111,16 +127,15 @@ class _Entry {
       house = json['source'] == 'payroll' ? '' : json['house'],
       incident = json['source'] == 'payroll' ? null : json['incident_id'],
       direction = json['direction_label'],
-      amount = json['delta_cents'],
       fullAmount = json['full_delta_cents'] ?? json['delta_cents'],
-      after = json['balance_after_cents'];
+      after = json['balance_after_cents'],
+      super(json['id'], json['delta_cents']);
 
-  final int id, amount, fullAmount, after;
+  final int fullAmount;
+  final int? after, incident;
 
   bool get isShare => fullAmount != amount;
-  int get before => after - fullAmount;
 
-  final int? incident;
   final String source, date, registered, kind, account, channel, method;
   final String status, category, description, house, direction;
 }
@@ -134,6 +149,7 @@ class _Report {
       start = json['from_date'],
       end = json['to_date'],
       snapshot = json['snapshot'],
+      privacyNote = json['privacy_note'],
       filters = Map<String, String>.from(json['filters']),
       options = {
         for (final item in (json['options'] as _Json).entries)
@@ -148,7 +164,7 @@ class _Report {
         for (final item in (json['groups'] as _Json).entries)
           item.key: _items(item.value).map(_Group.new).toList(),
       },
-      rows = _items(json['rows']).map(_Entry.new).toList(),
+      rows = _items(json['rows']).map(_Entry.fromJson).toList(),
       query = {
         ...selected,
         'from_date': json['from_date'],
@@ -157,6 +173,7 @@ class _Report {
 
   final int organisationId, snapshot;
   final String organisation, updated, start, end;
+  final String? privacyNote;
   final DateTime today;
   final _Json query;
   final Map<String, String> filters;

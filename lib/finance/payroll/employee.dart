@@ -19,10 +19,16 @@ class _Employee extends StatelessWidget {
     final person =
         cards.firstOrNull ??
         data.unconfigured.where((row) => row['id'] == userId).firstOrNull;
-    if (person == null) {
+    if (person == null ||
+        data.scope.report &&
+            cards.any((card) => _rows(card['terms']).isEmpty)) {
       return const Center(child: Text('Карточка недоступна'));
     }
     final scope = data.scope;
+    // Остатки по закупкам относятся к человеку и повторяются в его договорах.
+    final purchases = scope.report
+        ? cards.map((c) => c['purchases']).whereType<_Row>().firstOrNull
+        : null;
     final days = cards.map((c) => c['next_due_on']).whereType<String>().toList()
       ..sort();
     return ListView(
@@ -32,6 +38,8 @@ class _Employee extends StatelessWidget {
         _Panel([
           Text(_person(person), style: Theme.of(context).textTheme.titleLarge),
           if (person['position'] != null) Text(person['position']),
+          if (purchases != null)
+            Text('Штат и ГПХ', style: Theme.of(context).textTheme.titleMedium),
           if (cards.isEmpty)
             const Text('Без настроенных условий')
           else
@@ -50,6 +58,17 @@ class _Employee extends StatelessWidget {
                   'next_due_cents',
                 ),
             }),
+          if (purchases != null) ...[
+            const Divider(),
+            Text('Закупки', style: Theme.of(context).textTheme.titleMedium),
+            _Totals({
+              'Подотчёт': purchases['advance_cents'],
+              'К возмещению за покупки': purchases['reimbursement_cents'],
+            }),
+            const Text(
+              'Эти суммы учитываются отдельно от долга по штату и ГПХ.',
+            ),
+          ],
           Wrap(
             spacing: 8,
             runSpacing: 6,
@@ -132,6 +151,7 @@ class _Employee extends StatelessWidget {
             'К ${_day(c['next_due_on'])}': c['next_due_cents'],
         },
       }),
+      if (scope.report) _Settlement(data, c, onVisit: onVisit),
       if (scope.prepare &&
           (c['available_cents'] > 0 || c['allow_advance'] == true))
         FilledButton.icon(
@@ -154,10 +174,14 @@ class _Employee extends StatelessWidget {
                       0 &&
                   data.today.compareTo(c['tracking_from']) >= 0)
                 _Change.opening,
-              if (!ended) _Change.end,
+              if (!ended && c['ends_on'] != data.today) _Change.end,
             ])
               TextButton(
-                onPressed: () => onVisit(_changeForm(data, c, change)),
+                onPressed: () => onVisit(
+                  change == _Change.end
+                      ? _ReviewPage(data, c)
+                      : _changeForm(data, c, change),
+                ),
                 child: Text(change.title),
               ),
           ],
@@ -270,71 +294,17 @@ class _Employee extends StatelessWidget {
       ),
       children: [
         for (final period in periods) ...[
-          _period(c, period, accruals),
+          _period(
+            data,
+            c,
+            period,
+            accruals,
+            onVisit: onVisit,
+            onRefresh: onRefresh,
+          ),
           const Divider(),
         ],
         for (final a in accruals) ...[_accrual(c, a), const Divider()],
-      ],
-    );
-  }
-
-  Widget _period(_Row c, _Row p, List<_Row> accruals) {
-    final act = p['part'] == 'act';
-    final pending = const {
-      'waiting',
-      'partial',
-      'closed',
-    }.contains(p['status']);
-    final used = accruals.map((a) => a['document_id']).toSet();
-    final documents = _rows(p['documents']);
-    final free = documents.where((d) => !used.contains(d['id'])).toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 6,
-      children: [
-        Text(
-          '${_parts[p['part']]} · ${_statuses[p['status']]}${p['automatic'] == true ? ' автоматически' : ''}',
-        ),
-        Text(
-          '${c['kind'] == 'gph' ? 'Период услуг' : 'Период'} ${_day(p['starts_on'])} – ${_day(p['ends_on'])}',
-        ),
-        if (p['status'] == 'declined' || p['status'] == 'paused')
-          Text(p['reason']),
-        if (pending) ...[
-          if (p['gross_only'] == true) const Text('Прогноз до удержаний'),
-          if (p['amount_unknown'] == true)
-            const Text('Нужен месячный расчёт с учётом первой части')
-          else
-            Text('Ожидается ${formatMoney(p['remaining_cents'])}'),
-          Text(
-            'Дата основания ${_day(p['accrued_on'])} · срок оплаты ${_day(p['due_on'])}',
-          ),
-          Text(p['reason']),
-          for (final segment in _rows(p['segments']))
-            Text(
-              '${_day(segment['starts_on'])} – ${_day(segment['ends_on'])} · ставка ${formatMoney(segment['gross_cents'])}',
-            ),
-        ],
-        for (final d in documents)
-          TextButton.icon(
-            onPressed: () => onVisit(_Document(data.scope.api, d)),
-            icon: const Icon(Icons.description_outlined),
-            label: Text(d['filename']),
-          ),
-        if (pending && data.scope.manage) ...[
-          if (act) _Upload(data.scope.api, p['id'], onRefresh),
-          if (!act || free.isNotEmpty)
-            FilledButton.tonal(
-              onPressed: () =>
-                  onVisit(_confirmation(data, c, p, accruals, free)),
-              child: Text(act ? 'Принять этап' : 'Подтвердить расчёт'),
-            ),
-          if (act)
-            TextButton(
-              onPressed: () => onVisit(_decline(data, c, p)),
-              child: const Text('Отказаться от приёмки остатка'),
-            ),
-        ],
       ],
     );
   }
@@ -378,10 +348,73 @@ class _Employee extends StatelessWidget {
         if (data.scope.manage && !advance)
           TextButton(
             onPressed: () =>
-                onVisit(_changeForm(data, c, _Change.adjustments, a)),
+                onVisit(_changeForm(data, c, _Change.adjustments, accrual: a)),
             child: const Text('Внести корректировку'),
           ),
       ],
     );
   }
+}
+
+Widget _period(
+  _Data data,
+  _Row c,
+  _Row p,
+  List<_Row> accruals, {
+  required void Function(Widget) onVisit,
+  required VoidCallback onRefresh,
+}) {
+  final act = p['part'] == 'act';
+  final pending = const {'waiting', 'partial', 'closed'}.contains(p['status']);
+  final used = accruals.map((a) => a['document_id']).toSet();
+  final documents = _rows(p['documents']);
+  final free = documents.where((d) => !used.contains(d['id'])).toList();
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    spacing: 6,
+    children: [
+      Text(
+        '${_parts[p['part']]} · ${_statuses[p['status']]}${p['automatic'] == true ? ' автоматически' : ''}',
+      ),
+      Text(
+        '${c['kind'] == 'gph' ? 'Период услуг' : 'Период'} ${_day(p['starts_on'])} – ${_day(p['ends_on'])}',
+      ),
+      if (p['status'] == 'declined' || p['status'] == 'paused')
+        Text(p['reason']),
+      if (pending) ...[
+        if (p['gross_only'] == true) const Text('Прогноз до удержаний'),
+        if (p['amount_unknown'] == true)
+          const Text('Нужен месячный расчёт с учётом первой части')
+        else
+          Text('Ожидается ${formatMoney(p['remaining_cents'])}'),
+        Text(
+          'Дата основания ${_day(p['accrued_on'])} · срок оплаты ${_day(p['due_on'])}',
+        ),
+        Text(p['reason']),
+        for (final segment in _rows(p['segments']))
+          Text(
+            '${_day(segment['starts_on'])} – ${_day(segment['ends_on'])} · ставка ${formatMoney(segment['gross_cents'])}',
+          ),
+      ],
+      for (final d in documents)
+        TextButton.icon(
+          onPressed: () => onVisit(_Document(data.scope.api, d)),
+          icon: const Icon(Icons.description_outlined),
+          label: Text(d['filename']),
+        ),
+      if (pending && data.scope.manage) ...[
+        if (act) _Upload(data.scope.api, p['id'], onRefresh),
+        if (!act || free.isNotEmpty)
+          FilledButton.tonal(
+            onPressed: () => onVisit(_confirmation(data, c, p, accruals, free)),
+            child: Text(act ? 'Принять этап' : 'Подтвердить расчёт'),
+          ),
+        if (act)
+          TextButton(
+            onPressed: () => onVisit(_decline(data, c, p)),
+            child: const Text('Отказаться от приёмки остатка'),
+          ),
+      ],
+    ],
+  );
 }

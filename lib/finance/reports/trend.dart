@@ -3,13 +3,15 @@ part of 'screens.dart';
 /// Each pair of bars shares the same scale and baseline. When returns exceed
 /// receipts or costs, the corresponding bar extends below the zero line.
 class _DailyTrend extends StatelessWidget {
-  const _DailyTrend(this.days, this.drill);
+  const _DailyTrend(this.groups, this.drill);
 
-  final List<_Group> days;
+  final List<_Group> groups;
   final _Drill drill;
 
   @override
   Widget build(BuildContext context) {
+    final days = groups.where((g) => g.key != null).toList(growable: false);
+    if (days.length < 2) return const SizedBox.shrink();
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final receipts = dark ? Colors.tealAccent.shade100 : Colors.teal.shade700;

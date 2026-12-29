@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show DioMediaType, FormData, MultipartFile;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,9 +14,11 @@ import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../finance_api.dart';
+import 'payment_sources.dart';
 
 part 'shifts.dart';
 part 'payments.dart';
+part 'bank_proof.dart';
 
 typedef _Row = Map<String, dynamic>;
 List<_Row> _rows(dynamic value) => (value as List? ?? []).cast<_Row>();
@@ -32,7 +36,8 @@ String _stamp(dynamic value) {
 }
 
 class CashShiftsScreen extends ConsumerWidget {
-  const CashShiftsScreen({super.key});
+  const CashShiftsScreen({super.key, this.shiftId});
+  final int? shiftId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -43,6 +48,12 @@ class CashShiftsScreen extends ConsumerWidget {
       'finance.reconcile',
       'finance.read',
     ].any(permissions.hasPermission)) {
+      if (shiftId case final int id) {
+        return KeyedSubtree(
+          key: ValueKey((api, id)),
+          child: _ShiftDetail(api, id, null),
+        );
+      }
       return _ShiftList(api, key: ObjectKey(api));
     }
     if (permissions.hasPermission('finance.correct')) {

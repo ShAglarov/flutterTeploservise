@@ -132,7 +132,9 @@ class _Analytics extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = report.totals;
     final groups = report.groups[dimension]!;
-    final largest = groups.fold(0, (v, g) => max(v, g.largest));
+    final largest = groups
+        .where((g) => g.key != null)
+        .fold(0, (v, g) => max(v, g.largest));
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
@@ -163,6 +165,7 @@ class _Analytics extends StatelessWidget {
                 'Возвраты уменьшают поступления и расходы. Внутренние переводы показаны отдельно.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
+              if (report.privacyNote case final note?) Text(note),
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
                 title: const Text('Обороты и возвраты'),
@@ -229,6 +232,13 @@ class _Analytics extends StatelessWidget {
           itemCount: groups.length,
           itemBuilder: (context, index) {
             final g = groups[index];
+            if (g.key == null) {
+              return _Panel(
+                children: [
+                  _Amount(g.label, g.change, signed: true, strong: true),
+                ],
+              );
+            }
             return _Panel(
               children: [
                 TextButton(
