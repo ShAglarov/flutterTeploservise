@@ -92,6 +92,7 @@ class _ActionState extends State<_Action> {
         } else ...{
           'version': row['version'],
           'action': widget.action,
+          if (row['review'] == 'document') 'review_id': row['review_id'],
           if (_refund) 'amount_cents': parseMoney(_amount),
         },
       },
@@ -113,6 +114,7 @@ class _ActionState extends State<_Action> {
       }
       final row = rows.single;
       final cash = row['kind'] == 'cash';
+      final recording = row['review'] == 'document';
       final inTransit = row['status'] == 'transit';
       final value = parseMoney(_amount) ?? 0;
       final limit = row['paid_cents'] as int;
@@ -140,6 +142,8 @@ class _ActionState extends State<_Action> {
         _ => 'Причина и документ',
       };
       final message = switch (widget.action) {
+        'paid' when recording =>
+          'Деньги уже переданы. Подтверждаю только запись ранее совершённой выплаты.',
         'paid' =>
           cash
               ? 'Получатель получил деньги в кассе'
@@ -154,7 +158,9 @@ class _ActionState extends State<_Action> {
       return _List(
         children: [
           Text(
-            _titles[widget.action]!,
+            recording
+                ? 'Оформить запись по документу'
+                : _titles[widget.action]!,
             style: Theme.of(context).textTheme.titleLarge,
           ),
           Text(_sourceName(row)),
@@ -251,7 +257,11 @@ class _ActionState extends State<_Action> {
           ),
           FilledButton(
             onPressed: valid && _confirm ? () => _save(row) : null,
-            child: const Text('Подтвердить операцию'),
+            child: Text(
+              recording
+                  ? 'Записать состоявшуюся выплату'
+                  : 'Подтвердить операцию',
+            ),
           ),
         ],
       );

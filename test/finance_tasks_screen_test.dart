@@ -54,11 +54,21 @@ class _Api extends FinanceApi {
   final checks = <String?>[];
   final routes = <RouteSettings>[];
   final writes = <String>[];
+  final review = <String, dynamic>{
+    'id': 12,
+    'payment_id': 43,
+    'sheet_id': 9,
+    'version': 3,
+    'request_key': '4dd4b671-db1e-49cd-a047-5dfc00ad9544',
+    'checked_at': '2026-06-02T12:15:00Z',
+    'found': false,
+  };
   Completer<void>? delay;
 
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     if (path == '/receipts/operation/72') return {'payment_id': 4};
+    if (path == '/payroll/payment-reviews/12') return review;
     expect(path, '/tasks');
     checks.add(query?['check']);
     if (delay != null) await delay!.future;
@@ -88,6 +98,23 @@ class _Api extends FinanceApi {
       },
       'settings': settings,
       'reminder': rows.isEmpty ? null : reminder,
+    };
+  }
+
+  @override
+  Future<dynamic> post(String path, [Object? data]) async {
+    writes.add(path);
+    expect(path, '/payroll/payment-reviews/12/resolve');
+    expect(data, {
+      'version': 3,
+      'outcome': 'handed',
+      'checked_documents': true,
+    });
+    rows = [];
+    return {
+      ...review,
+      'outcome': 'handed',
+      'closed_at': '2026-06-02T12:16:00Z',
     };
   }
 
@@ -146,6 +173,7 @@ Future<void> _show(
               'purchase.approve': true,
               'finance.reconcile': true,
               'finance.cashier': api.cashier,
+              'payroll.manage': true,
             },
             isLoaded: true,
           ),
@@ -183,6 +211,47 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'Бухгалтер сверяет выдачу без платежа, после проверки задача исчезает',
+    (tester) async {
+      final api = _Api()
+        ..rows = [
+          {
+            ..._approval,
+            'source': 'payment_review',
+            'source_id': 12,
+            'id': 'payment_review-12-verify-1',
+            'title': 'Результат выдачи пока неизвестен',
+            'action': 'Проверить результат',
+            'note': 'Сверка № 12',
+          },
+        ];
+      await _show(tester, api);
+      expect(find.textContaining('Код запроса'), findsNothing);
+      await _tap(tester, 'Проверить результат');
+      expect(api.checks.last, 'payment_review-12-verify-1');
+      expect(find.textContaining('Код запроса'), findsOneWidget);
+      expect(find.textContaining('Последняя проверка ·'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Завершить сверку'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await _tap(tester, 'Проверить результат');
+      await _tap(tester, 'Деньги уже переданы');
+      await _tap(tester, 'Факт передачи проверен по документам');
+      await _tap(tester, 'Завершить сверку');
+      expect(find.textContaining('Сверка завершена'), findsOneWidget);
+      expect(find.text('Завершить сверку'), findsNothing);
+      await _tap(tester, 'К задачам');
+      expect(find.text('Результат выдачи пока неизвестен'), findsNothing);
+      expect(api.writes, ['/payroll/payment-reviews/12/resolve']);
+    },
+  );
+
   testWidgets(
     'Возврат из фона заново проверяет права и очищает прежнюю очередь',
     (tester) async {
