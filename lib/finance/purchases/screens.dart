@@ -32,8 +32,7 @@ String _rubles(int cents) => '${cents ~/ 100},${_two(cents % 100)}';
 Future<T?> _open<T>(BuildContext context, Widget page) =>
     Navigator.of(context).push(MaterialPageRoute<T>(builder: (_) => page));
 
-/// All purchase routes and forms are scoped to one authenticated session.
-class PurchasesScreen extends ConsumerStatefulWidget {
+class PurchasesScreen extends StatelessWidget {
   const PurchasesScreen({
     super.key,
     this.purchaseId,
@@ -45,10 +44,67 @@ class PurchasesScreen extends ConsumerStatefulWidget {
   final bool create;
 
   @override
-  ConsumerState<PurchasesScreen> createState() => _PurchasesScreenState();
+  Widget build(BuildContext context) => _PurchaseWorkspace(
+    title: 'Закупки',
+    root: (_, session, back) => purchaseId == null
+        ? _Queue(session, back: back, incidentId: incidentId, create: create)
+        : _Detail(session, purchaseId!, back: back),
+  );
 }
 
-class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
+/// Administration has its own entry point. It never opens the order queue.
+class PurchaseSettingsScreen extends StatelessWidget {
+  const PurchaseSettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => _PurchaseWorkspace(
+    title: 'Настройки закупок',
+    root: (inner, session, back) => Scaffold(
+      appBar: AppBar(leading: back, title: const Text('Настройки закупок')),
+      body: !session.can('finance.manage')
+          ? const Center(child: Text('Нет права на настройку финансов.'))
+          : SafeArea(
+              child: ListView(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.assignment_ind_outlined),
+                    title: const Text('Директор и замещение'),
+                    subtitle: const Text(
+                      'Получатель заявлений, предел полномочий, резервирование денег',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _open<_Json>(inner, _Settings(session)),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.inventory_2_outlined),
+                    title: const Text('Каталог товаров'),
+                    subtitle: const Text(
+                      'Поиск и добавление позиций для сметы',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () =>
+                        _open<_Json>(inner, _Catalog(session, choose: false)),
+                  ),
+                ],
+              ),
+            ),
+    ),
+  );
+}
+
+/// All purchase routes and forms are scoped to one authenticated session.
+class _PurchaseWorkspace extends ConsumerStatefulWidget {
+  const _PurchaseWorkspace({required this.title, required this.root});
+
+  final String title;
+  final Widget Function(BuildContext, _Session, Widget) root;
+
+  @override
+  ConsumerState<_PurchaseWorkspace> createState() => _PurchaseWorkspaceState();
+}
+
+class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
   final _navigator = GlobalKey<NavigatorState>();
   late final _api = ref.read(financeApiProvider);
   late Future<dynamic> _context = _api.get('/context');
@@ -58,7 +114,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
     final api = ref.watch(financeApiProvider);
     if (!identical(_api, api)) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Закупки')),
+        appBar: AppBar(title: Text(widget.title)),
         body: const Center(
           child: Text('Сеанс или доступ изменился. Откройте закупки заново.'),
         ),
@@ -71,7 +127,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
         if (!snapshot.hasData ||
             snapshot.connectionState != ConnectionState.done) {
           return Scaffold(
-            appBar: AppBar(title: const Text('Закупки')),
+            appBar: AppBar(title: Text(widget.title)),
             body: _Loading(
               snapshot.error,
               () => setState(() => _context = api.get('/context')),
@@ -85,19 +141,11 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
             key: _navigator,
             onGenerateRoute: (settings) => MaterialPageRoute<void>(
               settings: settings,
-              builder: (_) {
+              builder: (inner) {
                 final back = BackButton(
                   onPressed: () => Navigator.of(context).maybePop(),
                 );
-                if (widget.purchaseId case final id?) {
-                  return _Detail(session, id, back: back);
-                }
-                return _Queue(
-                  session,
-                  back: back,
-                  incidentId: widget.incidentId,
-                  create: widget.create,
-                );
+                return widget.root(inner, session, back);
               },
             ),
           ),
