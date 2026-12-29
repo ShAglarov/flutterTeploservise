@@ -8,12 +8,13 @@ bool _unverifiedRecipient(_Json row) =>
     row['details']['recipient_unverified'] == true &&
     _present(row['details']['recipient']);
 
+typedef _Directory = ({List<_Json> accounts, String today});
+
 Future<bool> _openDetail(
   BuildContext context,
   _Session session,
   int id,
-  List<_Json> accounts,
-  String today, {
+  ValueNotifier<_Directory?> directory, {
   int? accountId,
   int? originId,
 }) async {
@@ -24,14 +25,21 @@ Future<bool> _openDetail(
     Scaffold(
       appBar: AppBar(title: Text('Операция № $id')),
       body: SafeArea(
-        child: _Detail(
-          session: session,
-          id: id,
-          afterWrite: () => changed = true,
-          accounts: accounts,
-          accountId: accountId,
-          today: today,
-          originId: originId,
+        child: _BankPage(
+          api: session.api,
+          child: ValueListenableBuilder<_Directory?>(
+            valueListenable: directory,
+            builder: (_, current, _) => _Detail(
+              session: session,
+              directory: directory,
+              id: id,
+              afterWrite: () => changed = true,
+              accounts: current!.accounts,
+              accountId: accountId,
+              today: current.today,
+              originId: originId,
+            ),
+          ),
         ),
       ),
     ),
@@ -43,6 +51,7 @@ class _Detail extends StatefulWidget {
   const _Detail({
     super.key,
     required this.session,
+    required this.directory,
     required this.id,
     required this.accounts,
     required this.accountId,
@@ -52,6 +61,7 @@ class _Detail extends StatefulWidget {
     this.originId,
   });
   final _Session session;
+  final ValueNotifier<_Directory?> directory;
   final int id;
   final List<_Json> accounts;
   final int? accountId, originId;
@@ -62,12 +72,17 @@ class _Detail extends StatefulWidget {
   State<_Detail> createState() => _DetailState();
 }
 
-class _DetailState extends State<_Detail> {
+class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
   final search = TextEditingController();
   late int? accountId = widget.accountId;
   late Future<dynamic> request = _fetch();
   final parts = <int, _Json>{};
   String? revision;
+  bool selectionChanged = false;
+  bool savingSelection = false;
+  String appliedSearch = '';
+  String? previousSearch;
+  Set<int> visibleIds = {};
   int generation = 0;
   _Session get session => widget.session;
   String get path => '/bank/${widget.id}';
@@ -84,23 +99,56 @@ class _DetailState extends State<_Detail> {
       path,
       query: {
         if (accountId != null) 'account_id': accountId,
-        if (search.text.trim().isNotEmpty) 'q': search.text.trim(),
+        if (appliedSearch.isNotEmpty) 'q': appliedSearch,
       },
     );
-    if (mounted && current == generation && row['revision'] != revision) {
-      parts.clear();
+    if (mounted && current == generation) {
+      final options = {
+        for (final item in _rows(row['candidates'])) item['id'] as int: item,
+      };
+      if (parts.isNotEmpty &&
+          (row['revision'] != revision ||
+              parts.entries.any((item) {
+                final match = options[item.key];
+                if (match != null) {
+                  return match['revision'] != item.value['revision'];
+                }
+                // Keep selections from earlier searches. A previously visible row
+                // disappearing for the same query needs another review.
+                return previousSearch == appliedSearch &&
+                    visibleIds.contains(item.key);
+              }))) {
+        selectionChanged = true;
+      }
+      previousSearch = appliedSearch;
+      visibleIds = options.keys.toSet();
       revision = row['revision'];
     }
     return row;
   }
 
   void _reload() => setState(() {
+    appliedSearch = search.text.trim();
     request = _fetch();
   });
 
+  Future<void> _refresh() {
+    final prior = request;
+    return _afterRequest(prior, () => mounted && identical(request, prior), () {
+      setState(() {
+        request = _fetch();
+      });
+      return request;
+    });
+  }
+
   Future<void> _act(Widget editor) async {
     final ok = await _open<bool>(context, session, editor);
-    if (!mounted || ok != true) return;
+    if (!mounted) return;
+    if (ok != true) {
+      await _refresh();
+      return;
+    }
     _message(context, 'Решение сохранено');
     _changed();
   }
@@ -115,11 +163,15 @@ class _DetailState extends State<_Detail> {
       context,
       session,
       id,
-      widget.accounts,
-      widget.today,
+      widget.directory,
       originId: widget.id,
     );
-    if (mounted && changed) _changed();
+    if (!mounted) return;
+    if (changed) {
+      _changed();
+    } else {
+      await _refresh();
+    }
   }
 
   void _changed() {
@@ -128,22 +180,19 @@ class _DetailState extends State<_Detail> {
     parts.clear();
     // После разделения счёт строки может отличаться от последнего фильтра подбора.
     accountId = null;
-    final onChanged = widget.onChanged;
-    if (onChanged != null) {
-      onChanged();
-    } else {
-      _reload();
-    }
+    selectionChanged = false;
+    _reload();
+    widget.onChanged?.call();
   }
 
   Future<void> _entry(int id) async {
     await Navigator.of(context).pushNamed('/finance/entry', arguments: id);
-    if (mounted) _reload();
+    if (mounted) await _refresh();
   }
 
   Future<void> _section(String path) async {
     await Navigator.of(context).pushNamed(path);
-    if (mounted) _reload();
+    if (mounted) await _refresh();
   }
 
   Widget _link(_Json row, _Json link, _Json? account) {
@@ -288,24 +337,127 @@ class _DetailState extends State<_Detail> {
     ]);
   }
 
+  Widget _selectionTools(_Json row, _Json account) => Wrap(
+    spacing: 8,
+    children: [
+      if (parts.isNotEmpty)
+        TextButton(
+          onPressed: savingSelection || selectionChanged
+              ? null
+              : () => _selection(row, account, 'save'),
+          child: const Text('Сохранить подбор'),
+        ),
+      TextButton(
+        onPressed: savingSelection
+            ? null
+            : () => _selection(row, account, 'restore'),
+        child: const Text('Восстановить подбор'),
+      ),
+      TextButton(
+        onPressed: savingSelection
+            ? null
+            : () => _selection(row, account, 'delete'),
+        child: const Text('Удалить сохранённый подбор'),
+      ),
+    ],
+  );
+
+  Future<void> _selection(_Json row, _Json account, String action) async {
+    final sync = financeSyncFor(session.api);
+    if (savingSelection || sync == null || sync.denied) return;
+    final key = 'ui/bank/selection/${row['id']}/${account['id']}';
+    final active = generation;
+    setState(() => savingSelection = true);
+    try {
+      if (action == 'save') {
+        await sync.saveDraft(key, {
+          'revision': row['revision'],
+          'parts': [
+            for (final item in parts.values)
+              {'id': item['id'], 'revision': item['revision']},
+          ],
+        });
+        if (mounted) _message(context, 'Подбор сохранён');
+      } else if (action == 'delete') {
+        await sync.deleteDraft(key);
+        if (mounted) _message(context, 'Сохранённый подбор удалён');
+      } else {
+        final data = await sync.readDraft(key);
+        if (!mounted || sync.denied) return;
+        if (data == null) {
+          _message(context, 'Нет сохранённого подбора');
+          return;
+        }
+        final saved = _rows(data['parts']);
+        if (data['revision'] != row['revision'] ||
+            saved.isEmpty ||
+            saved.length > 500) {
+          throw const FormatException();
+        }
+        final options = {
+          for (final item in _rows(row['candidates'])) item['id']: item,
+        };
+        final recovered = <int, _Json>{};
+        for (final part in saved) {
+          final id = part['id'] as int;
+          // A previous search can have selected a row outside the current filter.
+          final item = options[id] ?? await session.api.get('/bank/$id');
+          if (!mounted || sync.denied) return;
+          if (item['id'] != id ||
+              item['revision'] != part['revision'] ||
+              recovered.containsKey(id) ||
+              !_canAdd(row, item, account)) {
+            throw const FormatException();
+          }
+          recovered[id] = item;
+        }
+        if (generation != active) throw const FormatException();
+        setState(() {
+          parts
+            ..clear()
+            ..addAll(recovered);
+          selectionChanged = false;
+        });
+        _message(
+          context,
+          'Подбор восстановлен. Проверьте суммы перед подтверждением',
+        );
+      }
+    } on FormatException {
+      if (mounted) _message(context, 'Данные изменились. Повторите подбор.');
+    } catch (_) {
+      if (mounted) {
+        _message(context, switch (action) {
+          'save' => 'Не удалось сохранить подбор',
+          'delete' => 'Не удалось удалить подбор',
+          _ =>
+            'Не удалось восстановить подбор. Проверьте связь и версии строк.',
+        });
+      }
+    } finally {
+      if (mounted) setState(() => savingSelection = false);
+    }
+  }
+
+  bool _canAdd(_Json row, _Json candidate, _Json? account) =>
+      session.reconcile &&
+      account != null &&
+      !_salary(row) &&
+      !_salary(candidate) &&
+      !_unverifiedRecipient(candidate) &&
+      candidate['details']['missing_version_id'] == null &&
+      (candidate['occurred_on'] ?? '').compareTo(widget.today) <= 0 &&
+      candidate['source'] != row['source'] &&
+      candidate['entry_id'] == null &&
+      {'pending', 'conflict'}.contains(candidate['status']) &&
+      (candidate['account_id'] == null ||
+          candidate['account_id'] == account['id']) &&
+      (candidate['remaining_cents'] as int).sign ==
+          (row['remaining_cents'] as int).sign;
+
   Widget _candidate(_Json row, _Json candidate, _Json? account) {
     final id = candidate['id'] as int;
-    final canAdd =
-        session.reconcile &&
-        account != null &&
-        !_salary(row) &&
-        !_salary(candidate) &&
-        !_unverifiedRecipient(candidate) &&
-        candidate['details']['missing_version_id'] == null &&
-        (candidate['occurred_on'] ?? '').compareTo(widget.today) <= 0 &&
-        candidate['source'] != row['source'] &&
-        candidate['entry_id'] == null &&
-        candidate['status'] != 'ignored' &&
-        candidate['status'] != 'matched' &&
-        (candidate['account_id'] == null ||
-            candidate['account_id'] == account['id']) &&
-        (candidate['remaining_cents'] as int).sign ==
-            (row['remaining_cents'] as int).sign;
+    final canAdd = _canAdd(row, candidate, account);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -330,6 +482,7 @@ class _DetailState extends State<_Detail> {
             value: parts.containsKey(id),
             onChanged: (v) => setState(() {
               if (v == true) {
+                if (parts.isEmpty) selectionChanged = false;
                 parts[id] = candidate;
               } else {
                 parts.remove(id);
@@ -346,6 +499,10 @@ class _DetailState extends State<_Detail> {
   }
 
   void _confirm(_Json row, _Json account, {_Json? entry, bool refund = false}) {
+    if (selectionChanged && parts.isNotEmpty) {
+      _message(context, 'Сверьте изменившиеся строки и повторите подбор');
+      return;
+    }
     _act(
       _Confirm(
         session: session,
@@ -433,266 +590,300 @@ class _DetailState extends State<_Detail> {
   }
 
   @override
-  Widget build(BuildContext context) => _Result(
-    future: request,
-    reload: _reload,
-    builder: (row) {
-      final accounts = _active(widget.accounts);
-      final id = row['account_id'] ?? accountId;
-      final current =
-          row['account'] as _Json? ??
-          widget.accounts.where((a) => a['id'] == id).firstOrNull;
-      final account = current != null && current['active'] == true
-          ? current
-          : null;
-      final remaining = row['remaining_cents'] as int;
-      final pending = row['status'] != 'matched' && row['status'] != 'ignored';
-      final d = row['details'] as _Json;
-      final hasParts = _rows(d['external_parts']).isNotEmpty;
-      final splitAccounts = _splitAccounts(widget.accounts, widget.today);
-      final untouched = row['entry_id'] == null && _rows(row['links']).isEmpty;
-      final canSplit =
-          session.reconcile &&
-          _canSplit(row) &&
-          (row['occurred_on'] ?? '').compareTo(widget.today) <= 0 &&
-          untouched &&
-          remaining >= 2 &&
-          splitAccounts.length >= 2 &&
-          (row['account_id'] == null ||
-              splitAccounts.containsKey(row['account_id']));
-      final canUndo =
-          session.reconcile &&
-          session.correct &&
-          untouched &&
-          d['parent_id'] == null &&
-          d['missing_version_id'] == null &&
-          d['external_recipient'] != true &&
-          (row['status'] == 'pending' ||
-              (row['status'] == 'ignored' &&
-                  d['split'] == null &&
-                  d['before_cancel_status'] == null)) &&
-          (d['split'] != null || hasParts);
-      final candidates = _rows(row['candidates']);
-      final entries = _rows(row['entries']);
-      return ListView(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        children: [
-          _RowCard(row, accounts: widget.accounts),
-          _evidence(row),
-          _SplitEvidence(row: row, accounts: widget.accounts, open: _openPart),
-          if (canSplit)
-            OutlinedButton(
-              onPressed: () => _act(
-                _Split(api: session.api, row: row, accounts: splitAccounts),
-              ),
-              child: const Text('Разделить по счетам'),
+  Widget build(BuildContext context) {
+    watchFinance(session.api, _refresh);
+    return _Result(
+      keepData: true,
+      future: request,
+      reload: _reload,
+      builder: (row) {
+        final accounts = _active(widget.accounts);
+        final id = row['account_id'] ?? accountId;
+        final current =
+            row['account'] as _Json? ??
+            widget.accounts.where((a) => a['id'] == id).firstOrNull;
+        final account = current != null && current['active'] == true
+            ? current
+            : null;
+        final remaining = row['remaining_cents'] as int;
+        final pending =
+            row['status'] != 'matched' && row['status'] != 'ignored';
+        final d = row['details'] as _Json;
+        final hasParts = _rows(d['external_parts']).isNotEmpty;
+        final splitAccounts = _splitAccounts(widget.accounts, widget.today);
+        final untouched =
+            row['entry_id'] == null && _rows(row['links']).isEmpty;
+        final canSplit =
+            session.reconcile &&
+            _canSplit(row) &&
+            (row['occurred_on'] ?? '').compareTo(widget.today) <= 0 &&
+            untouched &&
+            remaining >= 2 &&
+            splitAccounts.length >= 2 &&
+            (row['account_id'] == null ||
+                splitAccounts.containsKey(row['account_id']));
+        final canUndo =
+            session.reconcile &&
+            session.correct &&
+            untouched &&
+            d['parent_id'] == null &&
+            d['missing_version_id'] == null &&
+            d['external_recipient'] != true &&
+            (row['status'] == 'pending' ||
+                (row['status'] == 'ignored' &&
+                    d['split'] == null &&
+                    d['before_cancel_status'] == null)) &&
+            (d['split'] != null || hasParts);
+        final candidates = _rows(row['candidates']);
+        final entries = _rows(row['entries']);
+        return ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          children: [
+            _RowCard(row, accounts: widget.accounts),
+            _evidence(row),
+            _SplitEvidence(
+              row: row,
+              accounts: widget.accounts,
+              open: _openPart,
             ),
-          if (canUndo)
-            TextButton(
-              onPressed: () => _act(
-                _Reason(
-                  title: 'Отменить разделение',
-                  description:
-                      'Отменятся все части квитанции № ${row['id']}, включая платежи другим получателям. Если хотя бы одна часть уже была связана с журналом, отмена невозможна.',
-                  save: (reason) => session.api.post('$path/undo-split', {
-                    'revision': row['revision'],
-                    'reason': reason,
-                  }),
+            if (canSplit)
+              OutlinedButton(
+                onPressed: () => _act(
+                  _Split(api: session.api, row: row, accounts: splitAccounts),
                 ),
+                child: const Text('Разделить по счетам'),
               ),
-              child: const Text('Отменить разделение'),
-            ),
-          for (final hold in _rows(row['holds']))
-            _Hold(
-              session: session,
-              hold: hold,
-              account: current,
-              candidateId: widget.id,
-              onOpen: _act,
-              onEntry: _entry,
-            ),
-          for (final link in _rows(row['links'])) _link(row, link, account),
-          if (row['source'] == 'cashier' &&
-              row['status'] == 'conflict' &&
-              row['entry_id'] != null &&
-              remaining == 0)
-            _Section('Проверьте изменение чека', [
-              const Text(
-                'Касса изменила подтверждённую оплату. Сверьте чек и выписку. Если деньги поступили, сохраните зачисление с пояснением.',
+            if (canUndo)
+              TextButton(
+                onPressed: () => _act(
+                  _Reason(
+                    title: 'Отменить разделение',
+                    description:
+                        'Отменятся все части квитанции № ${row['id']}, включая платежи другим получателям. Если хотя бы одна часть уже была связана с журналом, отмена невозможна.',
+                    save: (reason) => session.api.post('$path/undo-split', {
+                      'revision': row['revision'],
+                      'reason': reason,
+                    }),
+                  ),
+                ),
+                child: const Text('Отменить разделение'),
               ),
-              if (session.reconcile && session.correct)
-                FilledButton.tonal(
-                  onPressed: () => _act(
-                    _Reason(
-                      title: 'Оставить зачисление',
-                      description:
-                          'Выписка подтверждает движение № ${row['entry_id']} на ${formatMoney(row['amount_cents'])}. Сумма банка останется прежней.',
-                      save: (reason) => session.api.post('$path/verify', {
-                        'revision': row['revision'],
-                        'reason': reason,
-                      }),
+            for (final hold in _rows(row['holds']))
+              _Hold(
+                session: session,
+                hold: hold,
+                account: current,
+                candidateId: widget.id,
+                onOpen: _act,
+                onEntry: _entry,
+              ),
+            for (final link in _rows(row['links'])) _link(row, link, account),
+            if (row['source'] == 'cashier' &&
+                row['status'] == 'conflict' &&
+                row['entry_id'] != null &&
+                remaining == 0)
+              _Section('Проверьте изменение чека', [
+                const Text(
+                  'Касса изменила подтверждённую оплату. Сверьте чек и выписку. Если деньги поступили, сохраните зачисление с пояснением.',
+                ),
+                if (session.reconcile && session.correct)
+                  FilledButton.tonal(
+                    onPressed: () => _act(
+                      _Reason(
+                        title: 'Оставить зачисление',
+                        description:
+                            'Выписка подтверждает движение № ${row['entry_id']} на ${formatMoney(row['amount_cents'])}. Сумма банка останется прежней.',
+                        save: (reason) => session.api.post('$path/verify', {
+                          'revision': row['revision'],
+                          'reason': reason,
+                        }),
+                      ),
                     ),
+                    child: const Text('Оставить зачисление по выписке'),
                   ),
-                  child: const Text('Оставить зачисление по выписке'),
-                ),
-            ], tint: AppTheme.orange(context)),
-          if (pending &&
-              !_unverifiedRecipient(row) &&
-              remaining != 0 &&
-              row['details']['missing_version_id'] == null &&
-              (row['occurred_on'] ?? '').compareTo(widget.today) <= 0) ...[
-            _Section('Подбор совпадений', [
-              if (row['account_id'] == null)
-                _Choice<int>(
-                  'Проверенный счёт получателя',
-                  accounts,
-                  accounts.containsKey(id) ? id : null,
-                  (id) {
-                    accountId = id;
-                    parts.clear();
-                    _reload();
-                  },
-                ),
-              const Text(
-                'Сравните также соседние месяцы. Сумма и дата сами по себе не подтверждают повтор.',
-              ),
-              TextField(
-                controller: search,
-                textInputAction: TextInputAction.search,
-                maxLength: 150,
-                decoration: InputDecoration(
-                  labelText: 'Номер, ЛС или контрагент',
-                  counterText: '',
-                  prefixIcon: IconButton(
-                    tooltip: 'Искать совпадения',
-                    icon: const Icon(Icons.search),
-                    onPressed: _reload,
-                  ),
-                  suffixIcon: IconButton(
-                    tooltip: 'Сбросить поиск',
-                    icon: const Icon(Icons.close),
-                    onPressed: () {
-                      search.clear();
+              ], tint: AppTheme.orange(context)),
+            if (pending &&
+                !_unverifiedRecipient(row) &&
+                remaining != 0 &&
+                row['details']['missing_version_id'] == null &&
+                (row['occurred_on'] ?? '').compareTo(widget.today) <= 0) ...[
+              _Section('Подбор совпадений', [
+                if (row['account_id'] == null)
+                  _Choice<int>(
+                    'Проверенный счёт получателя',
+                    accounts,
+                    accounts.containsKey(id) ? id : null,
+                    (id) {
+                      accountId = id;
+                      parts.clear();
+                      selectionChanged = false;
                       _reload();
                     },
                   ),
+                const Text(
+                  'Сравните также соседние месяцы. Сумма и дата сами по себе не подтверждают повтор.',
                 ),
-                onSubmitted: (_) => _reload(),
-              ),
-              if (parts.isNotEmpty)
-                Wrap(
-                  spacing: 6,
+                TextField(
+                  controller: search,
+                  textInputAction: TextInputAction.search,
+                  maxLength: 150,
+                  decoration: InputDecoration(
+                    labelText: 'Номер, ЛС или контрагент',
+                    counterText: '',
+                    prefixIcon: IconButton(
+                      tooltip: 'Искать совпадения',
+                      icon: const Icon(Icons.search),
+                      onPressed: _reload,
+                    ),
+                    suffixIcon: IconButton(
+                      tooltip: 'Сбросить поиск',
+                      icon: const Icon(Icons.close),
+                      onPressed: () {
+                        search.clear();
+                        _reload();
+                      },
+                    ),
+                  ),
+                  onSubmitted: (_) => _reload(),
+                ),
+                if (account != null &&
+                    session.reconcile &&
+                    financeSyncFor(session.api) != null)
+                  _selectionTools(row, account),
+                if (selectionChanged && parts.isNotEmpty)
+                  Column(
+                    children: [
+                      const Text(
+                        'Выбранные данные изменились. Сверьте строки перед подтверждением.',
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() {
+                          parts.clear();
+                          selectionChanged = false;
+                        }),
+                        child: const Text('Сбросить подбор'),
+                      ),
+                    ],
+                  ),
+                if (parts.isNotEmpty)
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      for (final c in parts.values)
+                        InputChip(
+                          label: Text('${_sources[c['source']]} № ${c['id']}'),
+                          onDeleted: () =>
+                              setState(() => parts.remove(c['id'])),
+                        ),
+                    ],
+                  ),
+                if (candidates.isEmpty && entries.isEmpty)
+                  const Text(
+                    'Совпадений нет. Уточните поиск или проверьте реквизиты.',
+                  ),
+              ]),
+              if (candidates.isNotEmpty)
+                ExpansionTile(
+                  initiallyExpanded: candidates.length <= 6,
+                  title: Text('Другие источники (${candidates.length})'),
                   children: [
-                    for (final c in parts.values)
-                      InputChip(
-                        label: Text('${_sources[c['source']]} № ${c['id']}'),
-                        onDeleted: () => setState(() => parts.remove(c['id'])),
+                    for (final c in candidates) _candidate(row, c, account),
+                  ],
+                ),
+              if (entries.isNotEmpty)
+                ExpansionTile(
+                  initiallyExpanded: entries.length <= 6,
+                  title: Text('Движения журнала (${entries.length})'),
+                  children: [
+                    for (final e in entries) _journal(row, e, account),
+                  ],
+                ),
+              if (candidates.length >= 100 || entries.length >= 100)
+                const Text(
+                  'Показаны первые 100 совпадений по разделу. Уточните поиск. Выбор сохраняется.',
+                ),
+              if (account != null && account['opening_date'] == null)
+                const Text(
+                  'Остаток не задан. Сначала подтвердите начальный остаток.',
+                ),
+              if (!_salary(row) &&
+                  session.reconcile &&
+                  session.post &&
+                  account != null &&
+                  account['opening_date'] != null) ...[
+                if (remaining > 0 || row['source'] == 'statement')
+                  FilledButton(
+                    onPressed: () => _confirm(row, account),
+                    child: const Text('Новое движение'),
+                  ),
+              ],
+              if (remaining < 0 && session.reconcile) ...[
+                const Text(
+                  'Возврат свяжите с исходным движением. Для закупок, выплат и переводов используйте готовую запись из соответствующего раздела.',
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    if (session.purchaseRead)
+                      TextButton(
+                        onPressed: () => _section('/finance/purchases'),
+                        child: const Text('Закупки'),
+                      ),
+                    if (session.payrollRead)
+                      TextButton(
+                        onPressed: () => _section('/finance/payroll'),
+                        child: const Text('Выплаты'),
+                      ),
+                    if (session.canOpenAccounts)
+                      TextButton(
+                        onPressed: () => _section('/finance/accounts'),
+                        child: const Text('Счета и переводы'),
                       ),
                   ],
                 ),
-              if (candidates.isEmpty && entries.isEmpty)
-                const Text(
-                  'Совпадений нет. Уточните поиск или проверьте реквизиты.',
-                ),
-            ]),
-            if (candidates.isNotEmpty)
-              ExpansionTile(
-                initiallyExpanded: candidates.length <= 6,
-                title: Text('Другие источники (${candidates.length})'),
-                children: [
-                  for (final c in candidates) _candidate(row, c, account),
-                ],
-              ),
-            if (entries.isNotEmpty)
-              ExpansionTile(
-                initiallyExpanded: entries.length <= 6,
-                title: Text('Движения журнала (${entries.length})'),
-                children: [for (final e in entries) _journal(row, e, account)],
-              ),
-            if (candidates.length >= 100 || entries.length >= 100)
-              const Text(
-                'Показаны первые 100 совпадений по разделу. Уточните поиск. Выбор сохраняется.',
-              ),
-            if (account != null && account['opening_date'] == null)
-              const Text(
-                'Остаток не задан. Сначала подтвердите начальный остаток.',
-              ),
-            if (!_salary(row) &&
-                session.reconcile &&
-                session.post &&
-                account != null &&
-                account['opening_date'] != null) ...[
-              if (remaining > 0 || row['source'] == 'statement')
-                FilledButton(
-                  onPressed: () => _confirm(row, account),
-                  child: const Text('Новое движение'),
-                ),
+              ],
             ],
-            if (remaining < 0 && session.reconcile) ...[
-              const Text(
-                'Возврат свяжите с исходным движением. Для закупок, выплат и переводов используйте готовую запись из соответствующего раздела.',
+            if (session.reconcile &&
+                !_hasSplit(row) &&
+                pending &&
+                (_canSplit(row) ||
+                    (!hasParts &&
+                        row['entry_id'] == null &&
+                        (row['source'] == 'xls' ||
+                            row['source'] == 'cashier'))))
+              OutlinedButton(
+                onPressed: () => _act(_Exclude(api: session.api, row: row)),
+                child: const Text('Платёж другому получателю'),
               ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  if (session.purchaseRead)
-                    TextButton(
-                      onPressed: () => _section('/finance/purchases'),
-                      child: const Text('Закупки'),
-                    ),
-                  if (session.payrollRead)
-                    TextButton(
-                      onPressed: () => _section('/finance/payroll'),
-                      child: const Text('Выплаты'),
-                    ),
-                  if (session.canOpenAccounts)
-                    TextButton(
-                      onPressed: () => _section('/finance/accounts'),
-                      child: const Text('Счета и переводы'),
-                    ),
-                ],
+            if (session.reconcile &&
+                !_hasSplit(row) &&
+                pending &&
+                row['entry_id'] == null &&
+                !hasParts &&
+                !_unverifiedRecipient(row))
+              TextButton(
+                onPressed: () => _act(
+                  _Reason(
+                    title: 'Исключить строку № ${row['id']}',
+                    description:
+                        '${formatMoney(row['amount_cents'])}. Укажите, почему запись повторяется или не подтверждает движение.',
+                    save: (reason) => session.api.post('$path/ignore', {
+                      'revision': row['revision'],
+                      'reason': reason,
+                    }),
+                  ),
+                ),
+                child: const Text('Исключить с пояснением'),
               ),
-            ],
+            TextButton.icon(
+              onPressed: _reload,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Обновить операцию'),
+            ),
           ],
-          if (session.reconcile &&
-              !_hasSplit(row) &&
-              pending &&
-              (_canSplit(row) ||
-                  (!hasParts &&
-                      row['entry_id'] == null &&
-                      (row['source'] == 'xls' || row['source'] == 'cashier'))))
-            OutlinedButton(
-              onPressed: () => _act(_Exclude(api: session.api, row: row)),
-              child: const Text('Платёж другому получателю'),
-            ),
-          if (session.reconcile &&
-              !_hasSplit(row) &&
-              pending &&
-              row['entry_id'] == null &&
-              !hasParts &&
-              !_unverifiedRecipient(row))
-            TextButton(
-              onPressed: () => _act(
-                _Reason(
-                  title: 'Исключить строку № ${row['id']}',
-                  description:
-                      '${formatMoney(row['amount_cents'])}. Укажите, почему запись повторяется или не подтверждает движение.',
-                  save: (reason) => session.api.post('$path/ignore', {
-                    'revision': row['revision'],
-                    'reason': reason,
-                  }),
-                ),
-              ),
-              child: const Text('Исключить с пояснением'),
-            ),
-          TextButton.icon(
-            onPressed: _reload,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Обновить операцию'),
-          ),
-        ],
-      );
-    },
-  );
+        );
+      },
+    );
+  }
 }
