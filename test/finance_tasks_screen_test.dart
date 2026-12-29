@@ -362,6 +362,29 @@ void main() {
     },
   );
 
+  testWidgets('Уведомления на телефоне требуют отдельного включения', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _show(tester, api);
+    await tester.tap(find.byTooltip('Рабочие часы'));
+    await tester.pumpAndSettle();
+    final button = find.widgetWithText(
+      SwitchListTile,
+      'Напоминать на телефоне',
+    );
+    expect(tester.widget<SwitchListTile>(button).value, isFalse);
+    expect(api.writes, isEmpty);
+    await _tap(tester, 'Напоминать на телефоне');
+    await _tap(tester, 'Сохранить');
+    expect(api.settings['push_enabled'], isTrue);
+    await tester.tap(find.byTooltip('Рабочие часы'));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Напоминать в приложении');
+    await _tap(tester, 'Сохранить');
+    expect(api.settings['push_enabled'], isFalse);
+  });
+
   testWidgets('Рабочие часы управляют подсказкой и не закрывают очередь', (
     tester,
   ) async {
