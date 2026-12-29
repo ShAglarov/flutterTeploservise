@@ -35,6 +35,12 @@ const _actionLabels = {
 };
 const _receipts = {'issue', 'change', 'settle', 'refund', 'buy'};
 
+const _shortage = 'Недостаточно свободных средств. Обратитесь к бухгалтеру';
+const _controlled = 'Закупка уже передана на отдельный контроль.';
+final _shortageWithAmount = RegExp(
+  r'^На выбранном счёте не хватает \d[\d \u00A0\u202F]*(?:,\d{2})?\s*₽\. Обратитесь к бухгалтеру\.?$',
+);
+
 List<Widget> _cashSummary(_Json cash) => [
   if (cash['confirmed'] == true) const Text('Проверка наличных подтверждена'),
   Text('Происхождение наличных · ${cash['origin']}'),
@@ -146,10 +152,67 @@ class _OperationState extends State<_Operation> {
     super.dispose();
   }
 
-  Future<void> _verify(String action) async {
-    await _verifyAccess(widget.session, 'purchase.buy');
+  Future<({_Json order, bool readBalance})> _verify(
+    String action, {
+    bool forControl = false,
+  }) async {
+    final access = await _verifyAccess(widget.session, 'purchase.buy');
     if (!mounted) throw const _Validation('Форма закрыта.');
-    await _verifyOrder(widget.session, p, action);
+    final order = await _verifyOrder(
+      widget.session,
+      p,
+      action,
+      forControl: forControl,
+    );
+    if (!mounted) throw const _Validation('Форма закрыта.');
+    return (
+      order: order,
+      readBalance:
+          widget.session.can('finance.read') &&
+          (access['permissions'] as List).contains('finance.read'),
+    );
+  }
+
+  Future<_Json?> _handoff() async {
+    final current = (await _verify('buy', forControl: true)).order;
+    if (!mounted) return null;
+    if (!(current['actions'] as List).contains('control')) {
+      throw const _Validation(
+        'Передача недоступна. Проверьте состояние закупки.',
+      );
+    }
+    return _open<_Json>(
+      context,
+      _Operation(widget.session, current, 'control'),
+    );
+  }
+
+  Future<_Json> _postBuy(_Json data, _Json order, bool readBalance) async {
+    try {
+      return await api.post('$path/buy', data) as _Json;
+    } on DioException catch (error) {
+      if (!mounted || error.response?.statusCode != 409) rethrow;
+      final message = financeError(error);
+      final numbered = _shortageWithAmount.hasMatch(message);
+      if (!numbered && message != _shortage && message != '$_shortage.') {
+        // A changed server message cannot grant a handoff or expose a balance.
+        if (!readBalance &&
+            message.startsWith('На выбранном счёте не хватает')) {
+          throw const _FormRefusal(_shortage);
+        }
+        rethrow;
+      }
+      final assigned = order['control_id'] != null;
+      final canHandoff =
+          !assigned && (order['actions'] as List).contains('control');
+      throw _FormRefusal(
+        numbered && !readBalance ? _shortage : message,
+        hint: assigned ? _controlled : null,
+        action: canHandoff
+            ? (label: 'Передать бухгалтеру', open: _handoff)
+            : null,
+      );
+    }
   }
 
   Future<_Json> _check() async {
@@ -398,18 +461,21 @@ class _OperationState extends State<_Operation> {
         if (_method == 'link') 'entry_id': _entry!['id'],
       });
     }
-    if (op == 'buy') {
-      await _draft!.flush(force: true);
-      if (!mounted) throw const _Validation('Форма закрыта.');
-      await _verify(action);
-      if (!mounted) throw const _Validation('Форма закрыта.');
-    }
     final session = widget.session;
     final draft = _draft;
-    final result = await api.post('$path/$action', data) as _Json;
     if (draft != null) {
+      await draft.flush(force: true);
+      if (!mounted) throw const _Validation('Форма закрыта.');
+      final verified = await _verify(action);
+      if (!mounted) throw const _Validation('Форма закрыта.');
+      final result = action == 'buy'
+          ? await _postBuy(data, verified.order, verified.readBalance)
+          : await api.post('$path/$action', data) as _Json;
       await draft.clear();
-    } else if (action == 'submit') {
+      return result;
+    }
+    final result = await api.post('$path/$action', data) as _Json;
+    if (action == 'submit') {
       // Submitting increments revision. Delete the estimate at its previous key.
       await _clearAfterDecision(session, p, submitted: true);
     } else {
