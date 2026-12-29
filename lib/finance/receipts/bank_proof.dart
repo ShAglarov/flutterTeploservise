@@ -188,6 +188,8 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
     final payee = recipient.text.trim();
     final copy = file;
     return _Page(
+      api: api,
+      editPayment: row,
       title: 'Подтверждение оплаты № $id',
       load: () => api.get('/context'),
       content: (data, _) {
@@ -205,6 +207,7 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            FinanceSyncBar(api: api),
             _amount(
               row['bank_name'] ?? 'Сумма чека',
               row['amount_cents'],
@@ -270,6 +273,22 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
                     : 'Выбрать другой файл',
               ),
             ),
+            _PaymentDraft(
+              api,
+              row,
+              'bank',
+              fields: () => {
+                'number': reference.text,
+                'recipient': recipient.text,
+                'day': date,
+              },
+              restore: (values) => setState(() {
+                reference.text = values['number'] ?? '';
+                recipient.text = values['recipient'] ?? '';
+                day = DateTime.tryParse(values['day'] ?? '') ?? day;
+                file = null;
+              }),
+            ),
             _Submit(
               api,
               'Передать на сверку',
@@ -302,9 +321,8 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
                     ),
                   }),
                 );
-                if (context.mounted &&
-                    ModalRoute.of(context)?.isCurrent == true) {
-                  Navigator.pop(context);
+                if (context.mounted) {
+                  await _finishPayment(context, api, row, 'bank');
                 }
               },
             ),
