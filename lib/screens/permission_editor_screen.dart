@@ -154,7 +154,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       final grouped = <String, List<_RegistryItem>>{};
       for (final item in registryItems) {
         // У старых матриц новые тумблеры отсутствуют до первой выдачи.
-        if (PermissionKey.financeKeys.contains(item.key)) {
+        if (PermissionKey.financeKeys.contains(item.key) ||
+            item.key == PermissionKey.qrPaymentsReconcile) {
           rawPerms.putIfAbsent(item.key, () => false);
         }
         grouped.putIfAbsent(item.category, () => []).add(item);
@@ -878,7 +879,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                       key: ValueKey(item.key),
                       title: Text(item.title,
                           style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
-                      subtitle: Text(item.description,
+                      subtitle: Text(_description(item, hasUk),
                           style: TextStyle(
                             fontSize: 12,
                             color: theme.colorScheme.onSurface.withAlpha(135),
@@ -902,6 +903,20 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   // ─── Localization ───
 
+  String _description(_PermissionItem item, bool hasUk) {
+    if (item.key == PermissionKey.accountCreate) {
+      return '${item.description}. Включает выдачу и просмотр счетов по QR.';
+    }
+    if (item.key != PermissionKey.qrPaymentsReconcile) return item.description;
+    if (_values[PermissionKey.accountCreate] != true) {
+      return '${item.description}. Для доступа включите «Лицевые счета → Создание».';
+    }
+    if (hasUk && _values[PermissionKey.financeReconcile] == true) {
+      return '${item.description}. Доступ также даёт право «Сверка с банком».';
+    }
+    return item.description;
+  }
+
   static String _localizedCategory(String category) {
     return switch (category) {
       'finance' => 'Доходы и расходы',
@@ -923,6 +938,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       'announcement' => 'Объявления жильцам',
       'legal_case' => 'Судебно-претензионная работа',
       'receipt_reconcile' => 'Сверка по чекам и диагностика',
+      'qr_payments' => 'Платежи по QR',
       'meter' => 'Приборы учёта (ИПУ / ОДПУ)',
       'heating_network' => 'Тепловые сети (ГИС-трассы)',
       'user' => 'Пользователи',
@@ -956,6 +972,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       'announcement' => Icons.campaign_rounded,
       'legal_case' => Icons.gavel_rounded,
       'receipt_reconcile' => Icons.document_scanner_rounded,
+      'qr_payments' => Icons.qr_code_rounded,
       'meter' => Icons.speed_rounded,
       'heating_network' => Icons.route_rounded,
       'user' => Icons.people,
@@ -970,6 +987,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   static String _localizedAction(String key) {
     const financialTitles = {
+      PermissionKey.qrPaymentsReconcile: 'Сверка переводов по QR',
       PermissionKey.financeRead: 'Журнал и остатки',
       PermissionKey.financeManage: 'Настройка касс и счетов',
       PermissionKey.financePost: 'Проведение операций',

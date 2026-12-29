@@ -19,18 +19,19 @@ import 'tenant_service.dart';
 final qrPaymentsProvider = Provider.autoDispose<QrPaymentsService>((ref) {
   ref.watch(currentOrganizationProvider);
   ref.watch(tenantSessionProvider);
+  final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
   final grants = ref.watch(
     permissionStateProvider.select(
       (p) => (
         p.hasPermission(PermissionKey.accountCreate),
-        p.hasPermission(PermissionKey.financeReconcile),
+        p.canReviewQrPayments(hasUk: hasUk),
       ),
     ),
   );
   final api = QrPaymentsService(
     ref.watch(dioProvider),
     canIssue: grants.$1,
-    canReview: grants.$1 && grants.$2,
+    canReview: grants.$2,
   );
   ref.onDispose(api.close);
   return api;
@@ -252,6 +253,16 @@ class QrPaymentsService {
 
 String qrFailure(Object error) {
   if (error is DioException) {
+    final data = error.response?.data;
+    if (error.response?.statusCode == 503 &&
+        data is Map &&
+        data['detail'] ==
+            'Банковская сверка по QR для организации не подключена') {
+      return 'Банковская сверка по QR не подключена. Для перевода используйте '
+          'QR-код в обычной квитанции. Сейчас поступление нужно проверить вручную. '
+          'Автоматическое зачисление в кассу начнётся только после подключения '
+          'банковской выписки организации.';
+    }
     return switch (error.response?.statusCode) {
       401 ||
       403 => 'Доступ к платежам закрыт. Проверьте права и войдите заново.',

@@ -80,7 +80,10 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
     final page = warning == null ? _page : null;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Сверка переводов по QR'),
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('Сверка переводов по QR'),
+        ),
         actions: [
           IconButton(
             onPressed: _busy || offline || !valid ? null : () => _load(0),

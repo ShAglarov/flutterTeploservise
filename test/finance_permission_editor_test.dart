@@ -29,6 +29,7 @@ void main() {
               PermissionKey.purchaseApprove,
               PermissionKey.payrollPay,
               PermissionKey.accountRead,
+              PermissionKey.qrPaymentsReconcile,
             ])
               {
                 'category': key.split('.').first,
@@ -148,11 +149,41 @@ void main() {
     expect(find.text('Сохранить'), findsOneWidget);
   });
 
+  for (final mode in OrganizationFunction.values) {
+    testWidgets('QR назначается отдельно от финансов в режиме ${mode.name}', (
+      tester,
+    ) async {
+      await open(tester, mode);
+      final toggle = find.byKey(
+        const ValueKey(PermissionKey.qrPaymentsReconcile),
+      );
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('ПЛАТЕЖИ ПО QR'), findsOneWidget);
+      expect(find.text('Сверка переводов по QR'), findsOneWidget);
+      expect(find.textContaining('Лицевые счета → Создание'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      await tester.tap(find.text('Сохранить'));
+      await tester.pumpAndSettle();
+      expect(server.requests.singleWhere((r) => r.method == 'PUT').data, {
+        'permissions': {'qr_payments.reconcile': true},
+      });
+      expect(find.byType(PermissionEditorScreen), findsNothing);
+    });
+  }
+
   testWidgets('Только РСО видит прежние права без финансовых тумблеров', (
     tester,
   ) async {
     await open(tester, OrganizationFunction.rso);
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNWidgets(2));
+    expect(
+      find.byKey(const ValueKey(PermissionKey.qrPaymentsReconcile)),
+      findsOneWidget,
+    );
     expect(
       find.byKey(const ValueKey(PermissionKey.accountRead)),
       findsOneWidget,

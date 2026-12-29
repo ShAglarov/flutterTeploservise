@@ -35,19 +35,18 @@ enum DocumentAction {
     _ => Key('payment_docs_${name}_btn'),
   };
 
-  bool allowed(PermissionSnapshot permissions) => switch (this) {
-    qrTransfers =>
-      permissions.hasPermission(PermissionKey.accountCreate) &&
-          permissions.hasPermission(PermissionKey.financeReconcile),
-    reconcile =>
-      permissions.hasPermission(PermissionKey.receiptReconcileScan) ||
-          permissions.hasPermission(PermissionKey.receiptReconcileRead),
-    diagnostics => permissions.hasPermission(
-      PermissionKey.receiptReconcileRead,
-    ),
-    offBalance || cashier || accountant => true,
-    _ => permissions.hasReportAccess,
-  };
+  bool allowed(PermissionSnapshot permissions, {required bool hasUk}) =>
+      switch (this) {
+        qrTransfers => permissions.canReviewQrPayments(hasUk: hasUk),
+        reconcile =>
+          permissions.hasPermission(PermissionKey.receiptReconcileScan) ||
+              permissions.hasPermission(PermissionKey.receiptReconcileRead),
+        diagnostics => permissions.hasPermission(
+          PermissionKey.receiptReconcileRead,
+        ),
+        offBalance || cashier || accountant => true,
+        _ => permissions.hasReportAccess,
+      };
 }
 
 typedef DocumentActionGroups = Map<String, List<DocumentAction>>;
@@ -55,6 +54,7 @@ typedef DocumentActionGroups = Map<String, List<DocumentAction>>;
 DocumentActionGroups documentActions(
   PermissionSnapshot permissions, {
   required bool mobile,
+  required bool hasUk,
 }) => {
   'Документы': [
     for (final action in [
@@ -63,7 +63,7 @@ DocumentActionGroups documentActions(
       DocumentAction.diagnostics,
       DocumentAction.offBalance,
     ])
-      if (action.allowed(permissions)) action,
+      if (action.allowed(permissions, hasUk: hasUk)) action,
     if (mobile && permissions.hasReportAccess) DocumentAction.export,
   ],
   'Справка': [DocumentAction.cashier, DocumentAction.accountant],

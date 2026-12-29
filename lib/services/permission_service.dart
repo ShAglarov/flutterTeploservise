@@ -55,6 +55,12 @@ class PermissionSnapshot {
   /// операций вроде полной очистки данных), но доступ к функциям не даёт.
   bool hasPermission(String key) => permissions[key] ?? false;
 
+  /// Старое полномочие банковской сверки действует только в режиме УК.
+  bool canReviewQrPayments({required bool hasUk}) =>
+      hasPermission(PermissionKey.accountCreate) &&
+      (hasPermission(PermissionKey.qrPaymentsReconcile) ||
+          (hasUk && hasPermission(PermissionKey.financeReconcile)));
+
   bool get hasReportAccess =>
       hasPermission(PermissionKey.reportRead) ||
       hasPermission(PermissionKey.analyticsRead) ||

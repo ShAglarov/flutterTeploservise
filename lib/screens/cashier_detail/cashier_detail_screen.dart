@@ -1465,12 +1465,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         _refreshRequired || pendingOps.isNotEmpty || _deletingDocument;
     Widget qrAction() => Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: OutlinedButton.icon(
+      child: FilledButton.icon(
         key: const Key('cashier_qr_pay'),
-        icon: const Icon(Icons.qr_code_rounded),
+        style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+        icon: const Icon(Icons.qr_code_rounded, size: 23),
         label: Text(qrDisabled
             ? 'Оплата по QR после синхронизации'
-            : 'Оплата по QR'),
+            : 'Оплата по QR', textAlign: TextAlign.center),
         onPressed: qrDisabled ? null : () {
           if (ref.read(cashierSessionProvider) != _session ||
               !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
@@ -1833,6 +1834,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (qrAvailable) qrAction(),
                 if (canCreate)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -1857,7 +1859,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                       ],
                     ),
                   ),
-                if (qrAvailable) qrAction(),
                 CashierOperationPanel(
                   key: ValueKey(
                     'desktop_panel_${_desktopPanelMode.name}_${_desktopPaySubMode.name}_$_selectedServiceKey',
@@ -1947,9 +1948,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               pendingCard,
               const SizedBox(height: 10),
             ],
+            if (qrAvailable) qrAction(),
             buildHeaderKpi(),
             const SizedBox(height: 12),
-            if (qrAvailable) qrAction(),
             buildServicesTable(isolateScroll: false),
             const SizedBox(height: 12),
             if (canReadMeters && effectiveDetails.accountId != null) ...[

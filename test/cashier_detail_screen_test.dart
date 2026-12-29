@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/cashier_detail_models.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
@@ -21,6 +22,7 @@ import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/widgets/review_common_widgets.dart';
 
@@ -161,10 +163,13 @@ Map<String, dynamic> _sampleDetails({
     };
 
 void main() {
-  for (final width in [375.0, 1280.0]) {
-    testWidgets('QR из кассы: зачисление обновляет документ и журнал без ручного /pay ($width)',
+  for (final (mode, width) in [
+    for (final mode in OrganizationFunction.values)
+      for (final width in [375.0, 1280.0]) (mode, width),
+  ]) {
+    testWidgets('QR из кассы: зачисление обновляет документ и журнал без ручного /pay (${mode.name}, $width)',
         (tester) async {
-      tester.view.physicalSize = Size(width, 860);
+      tester.view.physicalSize = Size(width, width < 400 ? 667 : 860);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
       final db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -192,6 +197,7 @@ void main() {
 
       await tester.pumpWidget(ProviderScope(
         overrides: [
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
           databaseProvider.overrideWithValue(db),
           dioProvider.overrideWithValue(dio),
           isOfflineProvider.overrideWithValue(false),
@@ -213,7 +219,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(adapter.calls.any((call) => call.contains('/qr-payments/')), isFalse);
       final action = find.byKey(const Key('cashier_qr_pay'));
-      await tester.ensureVisible(action);
+      expect(action.hitTestable(), findsOneWidget);
       await tester.tap(action);
       await tester.pumpAndSettle();
       expect(find.text('Оплата зачислена в кассу'), findsOneWidget);

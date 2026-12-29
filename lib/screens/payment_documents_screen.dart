@@ -23,6 +23,7 @@ import '../services/outbox_sync_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/server_reachability_service.dart';
+import '../services/tenant_service.dart';
 import '../services/user_cache_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
@@ -2904,7 +2905,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final selection = await showDocumentActions(
       context,
       'Действия',
-      documentActions(ref.read(permissionStateProvider), mobile: true),
+      documentActions(
+        ref.read(permissionStateProvider),
+        mobile: true,
+        hasUk: ref.read(currentOrganizationFunctionProvider).hasUk,
+      ),
       exporting: _isExporting,
     );
     if (mounted && selection != null) await _selectDocumentAction(selection);
@@ -2912,12 +2917,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   Future<void> _selectDocumentAction(DocumentAction action) async {
     // Права могли измениться, пока меню было открыто.
-    if (!mounted || !action.allowed(ref.read(permissionStateProvider))) return;
+    if (!mounted ||
+        !action.allowed(
+          ref.read(permissionStateProvider),
+          hasUk: ref.read(currentOrganizationFunctionProvider).hasUk,
+        )) {
+      return;
+    }
     switch (action) {
       case DocumentAction.qrTransfers:
         await Navigator.push<void>(context,
             MaterialPageRoute(builder: (_) => const QrReviewScreen()));
-        if (mounted) _loadDocuments();
+        if (mounted) _loadDocuments(preserveScroll: true);
       case DocumentAction.reconcile:
         _openReconcile();
       case DocumentAction.diagnostics:
@@ -2976,6 +2987,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
+    final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final canReviewQr = perms.canReviewQrPayments(hasUk: hasUk);
     final canImportXls = perms.hasPermission(PermissionKey.dataImport) ||
         perms.hasPermission(PermissionKey.accountImport);
     final canExportGis = perms.hasPermission(PermissionKey.dataExport);
@@ -3096,7 +3109,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               icon: Icons.more_horiz_rounded,
               tooltip: 'Ещё',
               onSelected: _selectDocumentAction,
-              itemBuilder: (ctx) => documentPopup(ctx, documentActions(perms, mobile: false)),
+              itemBuilder: (ctx) => documentPopup(
+                ctx, documentActions(perms, mobile: false, hasUk: hasUk),
+              ),
             ),
           SizedBox(width: narrowBar ? 8 : 12),
         ],
@@ -3182,16 +3197,42 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             // ═══ Поиск ═══
             Padding(
               padding: EdgeInsets.fromLTRB(horizontalPad, 6, horizontalPad, 4),
-              child: IosSearchBar(
-                controller: _searchController,
-                hintText: 'ФИО, ЛС или адрес',
-                hintColor: _secondaryTextColor(context),
-                height: isWide ? 42 : 40,
-                onChanged: (_) {
-                  setState(() {});
-                  _onSearchChanged();
-                },
-                onClear: _loadDocuments,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: IosSearchBar(
+                      controller: _searchController,
+                      hintText: 'ФИО, ЛС или адрес',
+                      hintColor: _secondaryTextColor(context),
+                      height: isWide ? 42 : 40,
+                      onChanged: (_) {
+                        setState(() {});
+                        _onSearchChanged();
+                      },
+                      onClear: _loadDocuments,
+                    ),
+                  ),
+                  if (canReviewQr) ...[
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: DocumentAction.qrTransfers.label,
+                      child: FilledButton.tonalIcon(
+                        key: const Key('payment_docs_qr_review'),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        onPressed: () => _selectDocumentAction(DocumentAction.qrTransfers),
+                        icon: const Icon(Icons.qr_code_rounded, size: 20),
+                        label: Text(
+                          constraints.maxWidth < 360 || MediaQuery.textScalerOf(context).scale(14) > 18
+                              ? 'QR'
+                              : 'Сверка QR',
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
 

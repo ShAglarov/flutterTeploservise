@@ -4,6 +4,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/finance/destinations.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/qr_payments/invoice_screen.dart';
@@ -71,7 +73,9 @@ class _BankStub implements HttpClientAdapter {
   ) async {
     calls.add(options);
     final operation = '${options.method} ${options.path}';
-    dynamic data;
+    dynamic data = failure == 503
+        ? {'detail': 'Банковская сверка по QR для организации не подключена'}
+        : null;
     int status = failure ?? 200;
     if (failure == null) {
       switch (operation) {
@@ -153,6 +157,69 @@ Future<void> _lookup(WidgetTester tester, _BankStub bank) async {
 }
 
 void main() {
+  test(
+    'QR-сверка не даёт доступ к финансам, без account.create недоступна',
+    () {
+      expect(PermissionKey.allKeys, contains('qr_payments.reconcile'));
+      expect(
+        PermissionKey.financeKeys,
+        isNot(contains('qr_payments.reconcile')),
+      );
+      for (final mode in OrganizationFunction.values) {
+        for (final create in [false, true]) {
+          for (final qr in [false, true]) {
+            for (final finance in [false, true]) {
+              final permissions = PermissionSnapshot(
+                isLoaded: true,
+                isAdmin: true,
+                permissions: {
+                  PermissionKey.accountCreate: create,
+                  PermissionKey.qrPaymentsReconcile: qr,
+                  PermissionKey.financeReconcile: finance,
+                },
+              );
+              expect(
+                permissions.canReviewQrPayments(hasUk: mode.hasUk),
+                create && (qr || (finance && mode != OrganizationFunction.rso)),
+              );
+              if (!finance || mode == OrganizationFunction.rso) {
+                expect(MoneyPage.tabs(permissions, hasUk: mode.hasUk), isEmpty);
+              }
+            }
+          }
+        }
+      }
+    },
+  );
+
+  testWidgets('Переход в РСО закрывает открытую сверку по старому праву', (
+    tester,
+  ) async {
+    final bank = _BankStub();
+    await tester.pumpWidget(bank.app(const QrReviewScreen()));
+    await tester.pumpAndSettle();
+    expect(find.byKey(transferKey), findsOneWidget);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(QrReviewScreen)),
+      listen: false,
+    );
+    final old = scope.read(qrPaymentsProvider);
+    scope
+        .read(currentOrganizationFunctionProvider.notifier)
+        .set(OrganizationFunction.rso);
+    await tester.pumpAndSettle();
+    expect(find.byKey(transferKey), findsNothing);
+    expect(find.textContaining('нет права'), findsOneWidget);
+    expect(scope.read(qrPaymentsProvider).canIssue, isTrue);
+    expect(scope.read(qrPaymentsProvider).canReview, isFalse);
+    await expectLater(old.reviews(0), throwsStateError);
+    await expectLater(
+      scope.read(qrPaymentsProvider).reviews(0),
+      throwsStateError,
+    );
+    expect(bank.calls, hasLength(1));
+  });
+
   testWidgets(
     'Only GET status confirms a QR payment. Issuance sends no amount or payment command',
     (tester) async {
@@ -269,11 +336,28 @@ void main() {
     await tester.pumpWidget(bank.app(invoicePage(() => fail('not confirmed'))));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('подключение банковской выписки'),
+      find.textContaining('Банковская сверка по QR не подключена'),
       findsOneWidget,
     );
+    expect(find.textContaining('QR-код в обычной квитанции'), findsOneWidget);
+    expect(find.textContaining('только после подключения'), findsOneWidget);
     expect(find.text('Получить QR-код'), findsNothing);
     expect(bank.calls.single.method, 'GET');
+  });
+
+  testWidgets('При отключении банка прежний QR исчезает из кассы', (
+    tester,
+  ) async {
+    final bank = _BankStub()..latest = invoice();
+    await tester.pumpWidget(bank.app(invoicePage(() => fail('not confirmed'))));
+    await tester.pumpAndSettle();
+    expect(find.byType(BankQrImage), findsOneWidget);
+    bank.failure = 503;
+    await tap(tester, find.text('Проверить статус'));
+    expect(find.byType(BankQrImage), findsNothing);
+    expect(find.textContaining('обычной квитанции'), findsOneWidget);
+    expect(find.text('Получить QR-код'), findsNothing);
+    expect(bank.calls.every((request) => request.method == 'GET'), isTrue);
   });
 
   test(
@@ -317,7 +401,11 @@ void main() {
         permissions: {PermissionKey.accountCreate: true},
       );
       expect(
-        documentActions(permissions, mobile: true).values.expand((g) => g),
+        documentActions(
+          permissions,
+          mobile: true,
+          hasUk: true,
+        ).values.expand((g) => g),
         isNot(contains(DocumentAction.qrTransfers)),
       );
       final bank = _BankStub();

@@ -111,6 +111,9 @@ class PermissionKey {
   static const receiptReconcileApply = 'receipt_reconcile.apply';
   static const receiptReconcileUndo = 'receipt_reconcile.undo';
 
+  // Сверка банковских переводов по QR доступна в том числе РСО.
+  static const qrPaymentsReconcile = 'qr_payments.reconcile';
+
   // ─── Приборы учёта (ИПУ / ОДПУ) ───
   static const meterRead = 'meter.read';
   static const meterWrite = 'meter.write';
@@ -188,6 +191,7 @@ class PermissionKey {
     announcementRead, announcementCreate, announcementUpdate, announcementDelete,
     legalCaseRead, legalCaseUpdate, legalCaseUploadDecision,
     receiptReconcileRead, receiptReconcileScan, receiptReconcileApply, receiptReconcileUndo,
+    qrPaymentsReconcile,
     meterRead, meterWrite, meterReadings, meterGisExchange, meterSettings,
     heatingNetworkRead, heatingNetworkWrite,
     equipmentRead, equipmentWrite, equipmentDelete,

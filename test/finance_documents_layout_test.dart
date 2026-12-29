@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/action_log_models.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/accountant_help_screen.dart';
@@ -18,6 +19,7 @@ import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/widgets/money_label.dart';
 import 'package:teploservice_flutter/widgets/ios_ui.dart' show IosStatusPill;
@@ -98,6 +100,8 @@ Future<void> _open(
   Widget screen,
   Size size, {
   bool paged = false,
+  OrganizationFunction mode = OrganizationFunction.both,
+  String? qrGrant,
   double charged = 0,
   double paid = 0,
   double debt = 12345678.91,
@@ -173,6 +177,7 @@ Future<void> _open(
             ],
           },
           '/receipt-reconcile/items' => {'items': [], 'total': 0},
+          '/qr-payments/reviews' => {'items': [], 'total': 0},
           _ => [],
         };
         handler.resolve(
@@ -185,7 +190,16 @@ Future<void> _open(
     ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(dio),
-        permissionStateProvider.overrideWith(_Permissions.new),
+        currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
+        if (qrGrant == null)
+          permissionStateProvider.overrideWith(_Permissions.new)
+        else
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => PermissionSnapshot(
+              isLoaded: true,
+              permissions: {PermissionKey.accountCreate: true, qrGrant: true},
+            ),
+          ),
         actionLogServiceProvider.overrideWithValue(_Logs()),
         outboxSummaryProvider.overrideWith(
           (_) => Stream.value(const OutboxSummary()),
@@ -235,6 +249,44 @@ Finder _metric(String caption, String amount) => find.descendant(
 );
 
 void main() {
+  for (final mode in OrganizationFunction.values) {
+    for (final (width, grant) in [
+      (375.0, PermissionKey.qrPaymentsReconcile),
+      (1280.0, PermissionKey.qrPaymentsReconcile),
+      (375.0, PermissionKey.financeReconcile),
+    ]) {
+      testWidgets('ПД — сверка QR (${mode.name}, $width, $grant)', (
+        tester,
+      ) async {
+        await _open(
+          tester,
+          const PaymentDocumentsScreen(),
+          Size(width, 800),
+          mode: mode,
+          qrGrant: grant,
+        );
+        final shortcut = find.byKey(const Key('payment_docs_qr_review'));
+        final allowed =
+            mode.hasUk || grant == PermissionKey.qrPaymentsReconcile;
+        expect(shortcut.hitTestable(), allowed ? findsOneWidget : findsNothing);
+        await tester.tap(find.byTooltip('Ещё'));
+        await tester.pumpAndSettle();
+        final menuItem = find.byKey(DocumentAction.qrTransfers.key);
+        expect(menuItem, allowed ? findsOneWidget : findsNothing);
+        if (!allowed) return;
+        await tester.tap(menuItem);
+        await tester.pumpAndSettle();
+        expect(find.text('Ожидают сверки: 0'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.tap(shortcut);
+        await tester.pumpAndSettle();
+        expect(find.text('Ожидают сверки: 0'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
   testWidgets('ПД — в карточке начислено 3 366,80 ₽ и оплачено 0,00 ₽', (
     tester,
   ) async {
@@ -356,6 +408,7 @@ void main() {
       final actions = documentActions(
         perms,
         mobile: true,
+        hasUk: true,
       ).values.expand((g) => g);
       expect(
         actions.contains(DocumentAction.reconcile),
@@ -380,7 +433,10 @@ void main() {
         ...documentExports.values.expand((g) => g),
         ...baosnaFormats.values.first,
       ]) {
-        expect(item.allowed(perms), actions.contains(DocumentAction.export));
+        expect(
+          item.allowed(perms, hasUk: true),
+          actions.contains(DocumentAction.export),
+        );
       }
     }
   });

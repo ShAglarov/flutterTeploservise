@@ -67,6 +67,7 @@ import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
 import 'vpn_help_screen.dart';
 import 'payment_documents_screen.dart';
+import 'qr_payments/review_screen.dart';
 import 'off_balance_screen.dart';
 import 'data_import_screen.dart';
 import 'import_center/import_center_screen.dart';
@@ -1002,14 +1003,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               SettingsEntry(
                 id: 'payment_documents',
                 title: 'Платёжные документы',
-                subtitle: 'Просмотр начислений, оплат и долгов по лицевым счетам',
+                subtitle: perms.hasPermission(PermissionKey.accountCreate)
+                    ? 'Касса, оплата по QR, начисления и долги по лицевым счетам'
+                    : 'Просмотр начислений, оплат и долгов по лицевым счетам',
                 icon: Icons.receipt_long_outlined,
                 iconColor: Colors.deepPurple,
-                keywords: const [
+                keywords: [
                   'платежные документы', 'пд', 'долги', 'оплаты', 'касса', 'л/с', 'сальдо', 'деньги',
+                  if (perms.hasPermission(PermissionKey.accountCreate)) ...['qr', 'куар', 'гост'],
                 ],
                 page: const PaymentDocumentsScreen(),
               ),
+              if (perms.canReviewQrPayments(hasUk: orgFunction.hasUk))
+                SettingsEntry(
+                  id: 'qr_payments_review',
+                  title: 'Сверка переводов по QR',
+                  subtitle: 'Поступления из банковской выписки без точного совпадения со счётом',
+                  icon: Icons.qr_code_rounded,
+                  iconColor: Colors.indigo,
+                  keywords: const ['банк', 'касса', 'выписка', 'куар', 'гост', 'qr'],
+                  page: const QrReviewScreen(),
+                ),
               SettingsEntry(
                 id: 'off_balance',
                 title: 'Снятые с баланса',
