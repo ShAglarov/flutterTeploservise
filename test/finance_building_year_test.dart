@@ -12,16 +12,19 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 typedef _Map = Map<String, dynamic>;
 
 class _Api extends FinanceApi {
-  _Api({this.version = 0, this.choices = false}) : super(Dio());
+  _Api({this.version = 0, this.choices = false, this.archived = false})
+    : super(Dio());
 
   final int version;
   final bool choices;
+  final bool archived;
   final calls = <String>[];
   _Map? saved;
   _Map? exportQuery;
 
   _Map _data(int year, int house, int selected, [_Map? form]) => {
     'house_id': house,
+    'archived': archived,
     'year': year,
     'version': selected,
     'form':
@@ -56,9 +59,15 @@ class _Api extends FinanceApi {
     calls.add(path);
     if (path == '/building-year/houses') {
       return {
-        'year': 2026,
+        'year': archived ? 2028 : 2026,
         'houses': [
-          {'id': 42, 'name': 'Учебная, д. 42', 'verified_kind': true},
+          {
+            'id': 42,
+            'name': 'Учебная, д. 42',
+            'verified_kind': true,
+            'archived': archived,
+            if (archived) 'years': [2025],
+          },
           if (choices)
             {'id': 64, 'name': 'Учебная, д. 64', 'verified_kind': false},
         ],
@@ -206,6 +215,20 @@ void main() {
     await _tap(tester, 'Скачать PDF');
     expect(api.exportQuery, {'version': 1});
   });
+
+  testWidgets(
+    'У выбывшего дома доступны только годы с версиями, включая последнюю без правки',
+    (tester) async {
+      final api = _Api(version: 2, archived: true);
+      await _open(tester, api);
+      expect(api.calls.last, '/building-year/42/2025');
+      expect(find.textContaining('Дом в архиве'), findsOneWidget);
+      expect(find.text('Сохранить версию'), findsNothing);
+      expect(find.textContaining('Фиксации работ дома'), findsNothing);
+      await _tap(tester, 'Скачать PDF');
+      expect(api.exportQuery, {'version': 2});
+    },
+  );
 
   testWidgets('Узкий экран и увеличенный шрифт', (tester) async {
     await _open(tester, _Api(), width: 320, scale: 1.45);
