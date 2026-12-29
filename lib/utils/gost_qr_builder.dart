@@ -1,5 +1,20 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'cp1251.dart';
+
+/// При печати и показе на экране используем байты сервера без перекодировки.
+/// Старые квитанции иногда содержат только строку и кодировку в её префиксе.
+Uint8List receiptQrBytes(String text, String? base64Bytes) {
+  if (base64Bytes != null && base64Bytes.isNotEmpty) {
+    try {
+      final raw = base64Decode(base64Bytes.trim());
+      if (raw.isNotEmpty) return raw;
+    } on FormatException {
+      // Для старых квитанций восстанавливаем байты из строки.
+    }
+  }
+  return text.startsWith('ST00011|') ? cp1251Encode(text) : utf8.encode(text);
+}
 
 /// Результат локальной сборки банковского QR-кода по ГОСТ Р 56042-2014 (ST00011).
 class OfflineQrResult {

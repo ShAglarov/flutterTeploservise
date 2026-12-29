@@ -18,6 +18,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
+import '../../widgets/bank_qr_image.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/print_preview_pane.dart';
 import '../../widgets/printer_selector_bar.dart';
@@ -1514,17 +1515,22 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               Center(
                 child: Column(
                   children: [
-                    QrImageView(
-                      data: d.qrString!,
+                    BankQrImage.receipt(
+                      text: d.qrString!,
+                      base64Bytes: d.qrBytesBase64,
                       size: 164,
-                      padding: const EdgeInsets.all(6),
-                      backgroundColor: Colors.white,
                     ),
                     const SizedBox(height: 4),
                     Text(
                       '${hasPayment ? 'Остаток' : 'К оплате'}: ${formatRubForUi(d.totalDebt)}',
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                     ),
+                    if (d.isOfflinePending)
+                      const Text(
+                        'QR создан без сети. Сверьте перевод с выпиской вручную.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12, color: muted),
+                      ),
                   ],
                 ),
               ),
@@ -2597,11 +2603,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                           ),
                         ),
                         if (d.totalDebt >= 0.005 && d.qrString != null && d.qrString!.isNotEmpty)
-                          QrImageView(
-                            data: d.qrString!,
+                          BankQrImage.receipt(
+                            text: d.qrString!,
+                            base64Bytes: d.qrBytesBase64,
                             size: compact ? 38 : 58,
-                            padding: const EdgeInsets.all(2),
-                            backgroundColor: Colors.white,
                           ),
                       ],
                     ),
@@ -2846,11 +2851,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                           ),
                         ),
                         if (hasDebt && d.qrString != null && d.qrString!.isNotEmpty)
-                          QrImageView(
-                            data: d.qrString!,
+                          BankQrImage.receipt(
+                            text: d.qrString!,
+                            base64Bytes: d.qrBytesBase64,
                             size: compact ? 38 : 56,
-                            padding: const EdgeInsets.all(2),
-                            backgroundColor: Colors.white,
                           ),
                       ],
                     ),
@@ -2991,11 +2995,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                           ),
                         ),
                         if (d.totalDebt >= 0.005 && d.qrString != null && d.qrString!.isNotEmpty)
-                          QrImageView(
-                            data: d.qrString!,
+                          BankQrImage.receipt(
+                            text: d.qrString!,
+                            base64Bytes: d.qrBytesBase64,
                             size: compact ? 36 : 54,
-                            padding: const EdgeInsets.all(2),
-                            backgroundColor: Colors.white,
                           ),
                       ],
                     ),
@@ -3228,11 +3231,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                                   ),
                                 ),
                                 if (hasDebt && d.qrString != null && d.qrString!.isNotEmpty)
-                                  QrImageView(
-                                    data: d.qrString!,
+                                  BankQrImage.receipt(
+                                    text: d.qrString!,
+                                    base64Bytes: d.qrBytesBase64,
                                     size: compact ? 34 : 50,
-                                    padding: const EdgeInsets.all(2),
-                                    backgroundColor: Colors.white,
                                   ),
                               ],
                             ),
@@ -3406,11 +3408,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                           ),
                         ),
                         if (hasDebt && d.qrString != null && d.qrString!.isNotEmpty)
-                          QrImageView(
-                            data: d.qrString!,
+                          BankQrImage.receipt(
+                            text: d.qrString!,
+                            base64Bytes: d.qrBytesBase64,
                             size: compact ? 36 : 52,
-                            padding: const EdgeInsets.all(2),
-                            backgroundColor: Colors.white,
                           ),
                       ],
                     ),

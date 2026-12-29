@@ -161,6 +161,71 @@ Map<String, dynamic> _sampleDetails({
     };
 
 void main() {
+  for (final width in [375.0, 1280.0]) {
+    testWidgets('QR из кассы: зачисление обновляет документ и журнал без ручного /pay ($width)',
+        (tester) async {
+      tester.view.physicalSize = Size(width, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final adapter = _MockAdapter();
+      var reads = 0;
+      adapter.handlers['GET /payment-documents/77/details'] =
+          (_) => _sampleDetails(debtEnd: ++reads == 1 ? 1500 : 0);
+      adapter.handlers['GET /import/xls-details/12'] = (_) => [];
+      adapter.handlers['GET /payment-documents/77/operations'] =
+          (_) => {'doc_id': 77, 'total': 0, 'operations': []};
+      adapter.handlers['GET /qr-payments/invoices'] = (_) => {
+            'payment_document_id': 77,
+            'account_id': 12,
+            'personal_account': '0077-1',
+            'period': '2026-09-01',
+            'amount_kopecks': 150000,
+            'paid_kopecks': 150000,
+            'reference': 'INV-AB12345XYZ',
+            'status': 'paid',
+            'booked_on': '2026-09-03',
+          };
+      final dio = Dio()..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          dioProvider.overrideWithValue(dio),
+          isOfflineProvider.overrideWithValue(false),
+          outboxActorScopeProvider.overrideWithValue(
+            const OutboxActorScope(organizationId: 1, userId: 1),
+          ),
+          outboxSyncActivityProvider.overrideWith(
+            (_) => const Stream<OutboxSyncActivity>.empty(),
+          ),
+          permissionStateProvider.overrideWith(
+            () => _StubPermNotifier(const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {PermissionKey.accountRead: true, PermissionKey.accountCreate: true},
+            )),
+          ),
+        ],
+        child: const MaterialApp(home: CashierDetailScreen(docId: 77)),
+      ));
+      await tester.pumpAndSettle();
+      expect(adapter.calls.any((call) => call.contains('/qr-payments/')), isFalse);
+      final action = find.byKey(const Key('cashier_qr_pay'));
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.text('Оплата зачислена в кассу'), findsOneWidget);
+      expect(find.text('Получить QR-код'), findsNothing);
+      expect(reads, 2);
+      expect(adapter.calls, contains('GET /payment-documents/77/operations'));
+      expect(adapter.calls.any((call) => call.startsWith('POST ')), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+    });
+  }
+
   testWidgets('Desktop Split View (>=960px): archived banner, penalties chip, preview diff & unified history',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
@@ -278,6 +343,7 @@ void main() {
     // Split View, архивный баннер и чип пеней видны; кнопка delete скрыта (нет account.delete!).
     expect(find.byKey(const Key('cashier_split_view')), findsOneWidget);
     expect(find.byKey(const Key('cashier_archived_period_banner')), findsOneWidget);
+    expect(find.byKey(const Key('cashier_qr_pay')), findsNothing);
     expect(find.byKey(const Key('cashier_penalties_chip')), findsOneWidget);
     expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
 
@@ -343,6 +409,7 @@ void main() {
 
     expect(find.byKey(const Key('cashier_split_view')), findsNothing);
     expect(find.byKey(const Key('cashier_mobile_bottom_bar')), findsNothing);
+    expect(find.byKey(const Key('cashier_qr_pay')), findsNothing);
     expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
     // Переплата отображается без «−350\u00A0₽»!
     expect(find.text('Переплата (аванс)'), findsOneWidget);

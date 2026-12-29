@@ -43,6 +43,7 @@ import '../accountant_help_screen.dart';
 import '../announcement_editor_screen.dart';
 import '../cashier_help_screen.dart';
 import '../pd_extra_screen.dart';
+import '../qr_payments/invoice_screen.dart';
 import '../resident_dossier_screen.dart';
 import 'cashier_header_kpi.dart';
 import 'cashier_meters_card.dart';
@@ -1457,6 +1458,40 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canWriteMeters,
     required bool canAddMeterReadings,
   }) {
+    final qrAvailable = canCreate && effectiveDetails.isLatestPeriod &&
+        !effectiveDetails.isOffBalance && effectiveDetails.accountId != null &&
+        effectiveDetails.accountNumber?.isNotEmpty == true;
+    final qrDisabled = ref.watch(isOfflineProvider) || _servedFromCache ||
+        _refreshRequired || pendingOps.isNotEmpty || _deletingDocument;
+    Widget qrAction() => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: OutlinedButton.icon(
+        key: const Key('cashier_qr_pay'),
+        icon: const Icon(Icons.qr_code_rounded),
+        label: Text(qrDisabled
+            ? 'Оплата по QR после синхронизации'
+            : 'Оплата по QR'),
+        onPressed: qrDisabled ? null : () {
+          if (ref.read(cashierSessionProvider) != _session ||
+              !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
+            return;
+          }
+          Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => QrInvoiceScreen(
+              documentId: widget.docId,
+              accountId: effectiveDetails.accountId!,
+              account: effectiveDetails.accountNumber!,
+              debtKopecks: (effectiveDetails.totals.debtEnd * 100).round(),
+              onPaid: () {
+                if (mounted && ref.read(cashierSessionProvider) == _session) {
+                  _refreshAfterOperation();
+                }
+              },
+            ),
+          ));
+        },
+      ),
+    );
     final freshnessCard = _servedFromCache
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
         : null;
@@ -1822,6 +1857,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                       ],
                     ),
                   ),
+                if (qrAvailable) qrAction(),
                 CashierOperationPanel(
                   key: ValueKey(
                     'desktop_panel_${_desktopPanelMode.name}_${_desktopPaySubMode.name}_$_selectedServiceKey',
@@ -1913,6 +1949,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             ],
             buildHeaderKpi(),
             const SizedBox(height: 12),
+            if (qrAvailable) qrAction(),
             buildServicesTable(isolateScroll: false),
             const SizedBox(height: 12),
             if (canReadMeters && effectiveDetails.accountId != null) ...[
