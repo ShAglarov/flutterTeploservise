@@ -232,7 +232,7 @@ class CashPaymentLink extends ConsumerWidget {
         context,
       ).pushNamed('/finance/payment', arguments: paymentId),
       icon: const Icon(Icons.account_balance_wallet_outlined, size: 18),
-      label: const Text('Движение в журнале'),
+      label: const Text('Карточка оплаты'),
     );
   }
 }
