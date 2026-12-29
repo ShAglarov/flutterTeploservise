@@ -7,6 +7,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/reports/screens.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
@@ -155,6 +156,54 @@ _Json _response(_Json query, String organisation) => {
   ],
 };
 
+const _filterKey = 'ui/reports/filters';
+
+class _FakeSync extends FinanceSync {
+  _FakeSync() {
+    addTearDown(dispose);
+  }
+
+  final drafts = <String, _Json>{};
+  bool failSave = false;
+  @override
+  bool offline = false;
+  @override
+  DateTime? snapshotTime;
+  @override
+  bool denied = false;
+  @override
+  int pending = 0;
+
+  void connection({
+    bool disconnected = false,
+    DateTime? snapshot,
+    bool revoked = false,
+  }) {
+    offline = disconnected;
+    snapshotTime = snapshot;
+    denied = revoked;
+    notifyListeners();
+  }
+
+  @override
+  Future<_Json?> readDraft(String key) async => drafts[key];
+
+  @override
+  Future<void> saveDraft(String key, _Json value) async {
+    if (failSave) throw StateError('storage unavailable');
+    drafts[key] = {...value};
+  }
+
+  @override
+  Future<void> deleteDraft(String key) async => drafts.remove(key);
+
+  @override
+  void openQueue(BuildContext context) {}
+
+  @override
+  void reconnect() => connection();
+}
+
 class _Api extends FinanceApi {
   _Api([this.name = 'УК Солнце']) : super(Dio());
 
@@ -165,6 +214,7 @@ class _Api extends FinanceApi {
   void Function(_Json)? adjust;
   String day = _today;
   Completer<_Json>? pendingPage;
+  Completer<Uint8List>? pendingExport;
 
   DioException _error(int code) {
     final request = RequestOptions(path: '/reports');
@@ -202,6 +252,7 @@ class _Api extends FinanceApi {
   @override
   Future<Uint8List> bytes(String path, {Map<String, dynamic>? query}) async {
     exports.add((path, query!));
+    if (pendingExport != null) return pendingExport!.future;
     throw _error(409);
   }
 }
@@ -217,7 +268,9 @@ Future<void> _mount(
   Locale locale = const Locale("en"),
   bool reconcile = false,
   String? payrollPermission,
+  _FakeSync? sync,
 }) async {
+  if (sync != null) bindFinanceSync(api, sync);
   tester.view.physicalSize = Size(width, height);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -274,10 +327,11 @@ Future<void> _tap(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _nextPage(WidgetTester tester) =>
+    _tapInList(tester, 'Показать ещё · 1 из 2');
+
 // Sliver children outside the viewport may not have been built yet.
-// ensureVisible alone cannot find the pagination control in this case.
-Future<void> _nextPage(WidgetTester tester) async {
-  const label = 'Показать ещё · 1 из 2';
+Future<void> _tapInList(WidgetTester tester, String label) async {
   await tester.scrollUntilVisible(
     find.text(label),
     160,
@@ -764,4 +818,273 @@ void main() {
       'exclude_payroll': true,
     });
   });
+
+  testWidgets(
+    'Синхронизация предупреждает в форме и обновляет выбранную вкладку после ввода',
+    (tester) async {
+      final api = _Api();
+      final sync = _FakeSync()..pending = 2;
+      await _mount(tester, api, sync: sync);
+      await _tap(tester, 'Операции');
+      await _tap(tester, 'Поиск и фильтры');
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      expect(find.text('На проверке · 2'), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('q')), 'Монтаж');
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Данные отчёта изменились.'), findsOneWidget);
+      expect(find.text('Монтаж'), findsOneWidget);
+      await _tap(tester, 'Применить');
+      expect(api.queries.last['q'], 'Монтаж');
+      final before = api.queries.length;
+      api.adjust = (result) =>
+          result['rows'].first['description'] = 'После обновления';
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.queries.length, greaterThan(before));
+      expect(api.queries.last['q'], 'Монтаж');
+      expect(find.text('Вся выборка · 2'), findsOneWidget);
+      expect(find.text('После обновления'), findsOneWidget);
+      expect(find.textContaining('Данные отчёта изменились.'), findsNothing);
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+    },
+  );
+
+  testWidgets('Сигнал во время загрузки догоняет выбранный период', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _FakeSync();
+    await _mount(tester, api, sync: sync);
+    final pending = api.pendingPage = Completer<_Json>();
+    await tester.tap(find.text('Вчера'));
+    await tester.pump();
+    expect(api.queries, hasLength(2));
+    final selected = api.queries.last;
+    expect(selected['from_date'], '2026-02-28');
+    sync.changed();
+    await tester.pump();
+    expect(api.queries, hasLength(2));
+    api.pendingPage = null;
+    pending.complete(_response(selected, api.name));
+    await tester.pumpAndSettle();
+    expect(api.queries, hasLength(3));
+    expect(api.queries.last, selected);
+    expect(find.text('28.02.2026'), findsOneWidget);
+  });
+
+  testWidgets('Сохранение, восстановление и сброс фильтров корневого отчёта', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _FakeSync();
+    await _mount(tester, api, sync: sync);
+    expect(sync.drafts, isEmpty);
+    await _tap(tester, 'Вчера');
+    expect(sync.drafts[_filterKey]?['query'], {
+      'from_date': '2026-02-28',
+      'to_date': '2026-02-28',
+    });
+    await _tap(tester, 'Поиск и фильтры');
+    await tester.enterText(find.byKey(const ValueKey('q')), 'Счёт 418');
+    await _tap(tester, 'Применить');
+    final selected = api.queries.last;
+    expect(selected['q'], 'Счёт 418');
+    expect(sync.drafts[_filterKey]?['query'], selected);
+    await _tap(tester, 'Операции');
+    await _nextPage(tester);
+    expect(sync.drafts[_filterKey]?['query'], selected);
+    await _tap(tester, 'Аналитика');
+    await _tapInList(tester, 'По домам');
+    await _tapInList(tester, 'Мира, 10 · 2');
+    expect(api.queries.last['house_id'], 5);
+    expect(sync.drafts[_filterKey]?['query'], selected);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final reopened = _Api();
+    await _mount(tester, reopened, sync: sync);
+    expect(reopened.queries.single, selected);
+    expect(find.text('Поиск · Счёт 418'), findsOneWidget);
+    await _tap(tester, 'Сбросить');
+    expect(reopened.queries.last, {
+      'from_date': '2026-02-28',
+      'to_date': '2026-02-28',
+    });
+    expect(sync.drafts.containsKey(_filterKey), isFalse);
+  });
+
+  testWidgets('Отказ сервера не сохраняет фильтры, ошибка хранилища видна', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _FakeSync();
+    await _mount(tester, api, sync: sync);
+    api.failure = 422;
+    await _tap(tester, 'Вчера');
+    expect(sync.drafts, isEmpty);
+    api.failure = null;
+    sync.failSave = true;
+    await _tap(tester, 'Вчера');
+    expect(find.text('Не удалось сохранить фильтры отчёта.'), findsOneWidget);
+    expect(find.text('28.02.2026'), findsOneWidget);
+    expect(sync.drafts, isEmpty);
+  });
+
+  testWidgets(
+    'Офлайн и сохранённый снимок блокируют экспорт, отзыв доступа скрывает экран',
+    (tester) async {
+      final api = _Api();
+      final sync = _FakeSync();
+      await _mount(tester, api, sync: sync, export: true);
+      bool exportEnabled() => tester
+          .widget<PopupMenuButton<String>>(find.byType(PopupMenuButton<String>))
+          .enabled;
+      expect(exportEnabled(), isTrue);
+      sync.connection(disconnected: true);
+      await tester.pumpAndSettle();
+      expect(find.text('Без сети'), findsOneWidget);
+      expect(find.text('УК Солнце'), findsOneWidget);
+      expect(exportEnabled(), isFalse);
+      final beforeReconnect = api.queries.length;
+      sync.connection();
+      await tester.pumpAndSettle();
+      expect(api.queries.length, beforeReconnect);
+      expect(exportEnabled(), isFalse);
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.queries.length, beforeReconnect + 1);
+      expect(exportEnabled(), isTrue);
+      sync.connection(snapshot: DateTime(2026, 3, 1));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Сохранённые данные'), findsOneWidget);
+      expect(find.text('УК Солнце'), findsOneWidget);
+      expect(exportEnabled(), isFalse);
+      sync.connection(revoked: true);
+      await tester.pumpAndSettle();
+      expect(find.text('УК Солнце'), findsNothing);
+      expect(find.byTooltip('Выгрузить отчёт'), findsNothing);
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(api.exports, isEmpty);
+    },
+  );
+
+  testWidgets('Отзыв доступа скрывает открытые фильтры без записи черновика', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _FakeSync();
+    await _mount(tester, api, sync: sync);
+    await _tap(tester, 'Поиск и фильтры');
+    await tester.enterText(find.byKey(const ValueKey('q')), 'Личный запрос');
+    sync.connection(revoked: true);
+    await tester.pumpAndSettle();
+    expect(find.text('Личный запрос'), findsNothing);
+    expect(find.text('Применить'), findsNothing);
+    expect(find.text('УК Солнце'), findsNothing);
+    expect(find.textContaining('Доступ изменился'), findsOneWidget);
+    expect(sync.drafts, isEmpty);
+  });
+
+  testWidgets(
+    'После отмены формы обновление использует исходные фильтры один раз',
+    (tester) async {
+      final api = _Api();
+      final sync = _FakeSync();
+      await _mount(tester, api, sync: sync);
+      await _tap(tester, 'Вчера');
+      final selected = api.queries.last;
+      final before = api.queries.length;
+      await _tap(tester, 'Поиск и фильтры');
+      await tester.enterText(find.byKey(const ValueKey('q')), 'Не применять');
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.queries.length, before);
+      expect(find.text('Не применять'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(api.queries.sublist(before), [selected]);
+      expect(sync.drafts[_filterKey]?['query'], selected);
+      expect(find.textContaining('Не применять'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'При новом снимке обновляются обе страницы без потери прокрутки',
+    (tester) async {
+      final api = _Api();
+      final sync = _FakeSync();
+      await _mount(tester, api, height: 680, sync: sync);
+      await _tap(tester, 'Операции');
+      await _nextPage(tester);
+      await _tapInList(tester, 'Оплата труда');
+      final controller = tester
+          .widget<CustomScrollView>(find.byType(CustomScrollView))
+          .controller!;
+      final offset = controller.offset;
+      expect(offset, greaterThan(0));
+      final before = api.queries.length;
+      api.adjust = (result) {
+        result['snapshot'] = 782;
+        if (result['offset'] == 1) {
+          result['rows'] = [
+            {..._summary, 'delta_cents': -20005},
+          ];
+        }
+      };
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.queries.sublist(before), [
+        api.queries.first,
+        {'from_date': _today, 'to_date': _today, 'snapshot': 782, 'offset': 1},
+      ]);
+      expect(find.text(formatMoney(-20005)), findsOneWidget);
+      expect(controller.offset, closeTo(offset, 0.1));
+      expect(find.textContaining('Показать ещё'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Сохранённая зарплатная детализация требует повторной проверки прав',
+    (tester) async {
+      final api = _Api()..adjust = (result) => result['rows'] = [_row(true)];
+      final sync = _FakeSync()..connection(disconnected: true);
+      await _mount(tester, api, sync: sync, export: true);
+      expect(find.textContaining('Для проверки доступа'), findsOneWidget);
+      expect(find.text('УК Солнце'), findsNothing);
+      expect(find.byTooltip('Выгрузить отчёт'), findsNothing);
+      api.adjust = null;
+      sync.connection();
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('УК Солнце'), findsOneWidget);
+      expect(find.textContaining('Для проверки доступа'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'При изменении выборки во время выгрузки файл не передаётся на сохранение',
+    (tester) async {
+      final api = _Api();
+      final pending = api.pendingExport = Completer<Uint8List>();
+      final sync = _FakeSync();
+      await _mount(tester, api, sync: sync, export: true);
+      await tester.tap(find.byTooltip('Выгрузить отчёт'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('PDF · Сводка'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(api.exports.single.$2['snapshot'], 781);
+      api.adjust = (result) => result['snapshot'] = 782;
+      sync.changed();
+      await tester.pump();
+      pending.complete(Uint8List.fromList([1, 2, 3]));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Повторите выгрузку после обновления.'),
+        findsOneWidget,
+      );
+      expect(find.text('Файл сохранён.'), findsNothing);
+      expect(api.queries.length, 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
