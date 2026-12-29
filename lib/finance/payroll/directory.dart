@@ -312,11 +312,16 @@ class _DirectoryState extends State<_Directory> {
               Wrap(
                 spacing: 6,
                 children: [
-                  for (final item in const {
+                  for (final item in {
                     'checked': 'Проверено',
                     'automatic': 'Автоматически',
-                    'waiting': 'Ожидают',
-                    'closed': 'Закрыто',
+                    if (run['waiting_act'] != null &&
+                        run['waiting_calculation'] != null) ...{
+                      'waiting_act': 'Ждут акта',
+                      'waiting_calculation': 'Требуют расчёта',
+                    } else
+                      'waiting': 'Ожидают',
+                    'closed': 'Проверить закрытый период',
                   }.entries)
                     FilterChip(
                       label: Text('${item.value} ${run[item.key]}'),
