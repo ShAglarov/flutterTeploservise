@@ -299,6 +299,7 @@ class _PaymentDetail extends ConsumerWidget {
                 ).pushNamed('/finance/entry', arguments: row['entry_id']),
                 child: Text('Движение № ${row['entry_id']}'),
               ),
+            if (bank) _BankProofCard(api, row, reload),
             if (bank && (can('finance.reconcile') || journal))
               OutlinedButton(
                 onPressed: () async {
