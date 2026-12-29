@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'utils/app_theme.dart';
+import 'finance/finance_home.dart';
 import 'utils/image_cache_budget.dart';
 import 'utils/platform_info.dart';
 import 'providers/theme_provider.dart';
@@ -986,6 +987,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           child: content,
         );
       },
+      onGenerateRoute: authState.status == AuthStatus.authenticated ? financeRoute : null,
       home: _getHome(authState),
     );
   }

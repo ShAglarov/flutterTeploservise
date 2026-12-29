@@ -1,0 +1,290 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../models/permission_key.dart';
+import '../screens/incident_detail_screen.dart';
+import '../screens/cashier_detail/cashier_detail_screen.dart';
+import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
+import 'bank/screens.dart';
+import 'destinations.dart';
+import 'finance_api.dart';
+import 'finance_setup.dart';
+import 'journal/screens.dart';
+import 'payroll/screens.dart';
+import 'payroll/payments.dart';
+import 'purchases/screens.dart';
+import 'receipts/screens.dart';
+import 'reports/screens.dart' as finance;
+
+Route<dynamic>? financeRoute(RouteSettings settings) {
+  final path = settings.name;
+  if (path == null || !path.startsWith('/finance/')) return null;
+  final arg = settings.arguments;
+  final id = arg is int && arg > 0 ? arg : null;
+  final page = switch (path) {
+    '/finance/entry' || '/finance/journal' => MoneyPage.journal,
+    '/finance/purchase' || '/finance/purchases' => MoneyPage.purchases,
+    '/finance/employee' ||
+    '/finance/payout-entry' ||
+    '/finance/payout' ||
+    '/finance/payroll' => MoneyPage.payroll,
+    '/finance/payment' ||
+    '/finance/receipt' ||
+    '/finance/shifts' => MoneyPage.shifts,
+    '/finance/bank' => MoneyPage.bank,
+    '/finance/reports' => MoneyPage.reports,
+    '/finance/accounts' => MoneyPage.accounts,
+    '/finance/periods' => MoneyPage.periods,
+    '/finance/overview' => MoneyPage.overview,
+    '/finance/purchaseSettings' => MoneyPage.purchaseSettings,
+    '/finance/settings' => MoneyPage.settings,
+    '/finance/readiness' => MoneyPage.readiness,
+    _ => null,
+  };
+  final requiresId = const {
+    '/finance/entry',
+    '/finance/employee',
+    '/finance/payout-entry',
+    '/finance/payout',
+    '/finance/payment',
+    '/finance/document',
+    '/finance/purchase',
+    '/finance/incident',
+    '/finance/receipt',
+  }.contains(path);
+  return MaterialPageRoute<void>(
+    settings: settings,
+    builder: (_) => _SessionBoundary(
+      builder: (access) {
+        if (requiresId && id == null) return const _Denied();
+        if (path == '/finance/document' &&
+            access.hasPermission(PermissionKey.accountRead)) {
+          return CashierDetailScreen(docId: id!);
+        }
+        if (path == '/finance/incident' &&
+            access.hasPermission(PermissionKey.incidentRead)) {
+          return IncidentDetailScreen(incidentId: id!);
+        }
+        if ((path == '/finance/employee' || path == '/finance/payout-entry') &&
+            ![
+              PermissionKey.payrollRead,
+              PermissionKey.payrollPay,
+              PermissionKey.payrollManage,
+            ].any(access.hasPermission)) {
+          return const _Denied();
+        }
+        if (page == null || !page.allowed(access)) return const _Denied();
+        return switch (path) {
+          '/finance/entry' => JournalScreen(entryId: id),
+          '/finance/journal' => JournalScreen(accountId: id),
+          '/finance/employee' => PayrollScreen(userId: id),
+          '/finance/payout-entry' => PayrollPaymentsScreen(entryId: id),
+          '/finance/payout' => PayrollScreen(paymentId: id),
+          '/finance/payment' ||
+          '/finance/receipt' => CashReceiptScreen(paymentId: id!),
+          '/finance/purchase' => PurchasesScreen(purchaseId: id),
+          _ => _screen(page, access),
+        };
+      },
+    ),
+  );
+}
+
+Widget _screen(MoneyPage page, PermissionSnapshot rights) => switch (page) {
+  MoneyPage.overview => const OverviewScreen(),
+  MoneyPage.journal => const JournalScreen(),
+  MoneyPage.purchases => const PurchasesScreen(),
+  MoneyPage.payroll => const PayrollScreen(),
+  MoneyPage.tools => _Tools(rights),
+  MoneyPage.accounts => const AccountsScreen(),
+  MoneyPage.periods => const PeriodsScreen(),
+  MoneyPage.shifts => const CashShiftsScreen(),
+  MoneyPage.bank => const BankScreen(),
+  MoneyPage.reports => const finance.ReportsScreen(),
+  MoneyPage.readiness => const FinanceSetup(readiness: true),
+  MoneyPage.purchaseSettings => const PurchaseSettingsScreen(),
+  MoneyPage.settings => const FinanceSetup(),
+};
+
+class FinanceHome extends StatelessWidget {
+  const FinanceHome({super.key, this.initial});
+  final MoneyPage? initial;
+  @override
+  Widget build(BuildContext context) => _SessionBoundary(
+    builder: (access) => _Tabs(access: access, initial: initial),
+  );
+}
+
+/// A route belongs to the identity that opened it, including a re-login to
+/// the same organization. Never reinterpret an old document ID in a new session.
+class _SessionBoundary extends ConsumerStatefulWidget {
+  const _SessionBoundary({required this.builder});
+  final Widget Function(PermissionSnapshot) builder;
+  @override
+  ConsumerState<_SessionBoundary> createState() => _SessionBoundaryState();
+}
+
+class _SessionBoundaryState extends ConsumerState<_SessionBoundary> {
+  late final int? org = ref.read(currentOrganizationProvider);
+  late final int session = ref.read(tenantSessionProvider);
+  @override
+  Widget build(BuildContext context) {
+    final activeOrg = ref.watch(currentOrganizationProvider);
+    final current = ref.watch(tenantSessionProvider);
+    final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final rights = ref.watch(permissionStateProvider);
+    if (org == null ||
+        activeOrg != org ||
+        current != session ||
+        MoneyPage.tabs(rights, hasUk: hasUk).isEmpty) {
+      return const _Denied();
+    }
+    return KeyedSubtree(
+      key: ObjectKey(ref.watch(financeApiProvider)),
+      child: widget.builder(rights),
+    );
+  }
+}
+
+class _Denied extends StatelessWidget {
+  const _Denied();
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Финансы')),
+    body: const Center(
+      child: Padding(
+        padding: EdgeInsets.all(24),
+        child: Text(
+          'Раздел недоступен. Проверьте организацию и права доступа.',
+        ),
+      ),
+    ),
+  );
+}
+
+class _Tabs extends StatefulWidget {
+  const _Tabs({required this.access, this.initial});
+  final PermissionSnapshot access;
+  final MoneyPage? initial;
+  @override
+  State<_Tabs> createState() => _TabsState();
+}
+
+class _TabsState extends State<_Tabs> {
+  late MoneyPage? selected = widget.initial;
+  @override
+  Widget build(BuildContext context) {
+    final pages = MoneyPage.tabs(widget.access, hasUk: true);
+    final index = pages.indexOf(selected ?? pages.first);
+    final current = index < 0 ? 0 : index;
+    final content = _screen(pages[current], widget.access);
+    if (pages.length == 1) return content;
+    void change(int i) {
+      if (i == current) return;
+      // Switching tabs must respect nested forms and pending payment checks.
+      // Unlike Navigator.pop, replacing the subtree would bypass PopScope.
+      if (ModalRoute.of(context)?.popDisposition ==
+          RoutePopDisposition.doNotPop) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Сначала завершите текущее действие или вернитесь к списку.',
+            ),
+          ),
+        );
+        return;
+      }
+      FocusScope.of(context).unfocus();
+      setState(() => selected = pages[i]);
+    }
+
+    final wide = MediaQuery.sizeOf(context).width >= 960;
+    final compact =
+        MediaQuery.sizeOf(context).width / pages.length < 82 ||
+        MediaQuery.textScalerOf(context).scale(12) > 15;
+    // Keep the content at a stable position when rotating or resizing a window.
+    return Scaffold(
+      body: Row(
+        children: [
+          if (wide)
+            SafeArea(
+              child: NavigationRail(
+                selectedIndex: current,
+                onDestinationSelected: change,
+                labelType: NavigationRailLabelType.all,
+                scrollable: true,
+                destinations: [
+                  for (final p in pages)
+                    NavigationRailDestination(
+                      icon: Icon(p.icon),
+                      label: Text(p.label),
+                    ),
+                ],
+              ),
+            ),
+          if (wide) const VerticalDivider(width: 1),
+          Expanded(key: ValueKey(pages[current]), child: content),
+        ],
+      ),
+      bottomNavigationBar: wide
+          ? null
+          : NavigationBar(
+              selectedIndex: current,
+              onDestinationSelected: change,
+              labelBehavior: compact
+                  ? NavigationDestinationLabelBehavior.onlyShowSelected
+                  : NavigationDestinationLabelBehavior.alwaysShow,
+              destinations: [
+                for (final p in pages)
+                  NavigationDestination(
+                    icon: Icon(p.icon),
+                    label: p.label,
+                    tooltip: p.label,
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+class _Tools extends StatelessWidget {
+  const _Tools(this.access);
+  final PermissionSnapshot access;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Финансы')),
+    body: SafeArea(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
+            children: [
+              for (final item in MoneyPage.utilities.where(
+                (p) => p.allowed(access),
+              ))
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 5,
+                  ),
+                  leading: Icon(
+                    item.icon,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  title: Text(item.label),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () =>
+                      Navigator.of(context).pushNamed('/finance/${item.name}'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
