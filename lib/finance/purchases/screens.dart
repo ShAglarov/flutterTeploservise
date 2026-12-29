@@ -1,17 +1,24 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../database/offline_identity.dart';
 import '../../models/incident_models.dart';
 import '../../providers/incident_providers.dart';
 import '../../services/permission_service.dart';
+import '../../services/secure_storage_service.dart';
 import '../finance_api.dart';
 import 'control_recipient.dart';
 import 'documents.dart';
 
 part 'actions.dart';
+part 'act_template.dart';
 part 'detail.dart';
+part 'drafts.dart';
 part 'editor.dart';
 part 'queue.dart';
 part 'widgets.dart';
@@ -78,6 +85,15 @@ class PurchaseSettingsScreen extends StatelessWidget {
                     onTap: () => _open<_Json>(inner, _Settings(session)),
                   ),
                   ListTile(
+                    leading: const Icon(Icons.description_outlined),
+                    title: const Text('Форма внутреннего акта'),
+                    subtitle: const Text(
+                      'Название, основание и подписи для печати',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _open<_Json>(inner, _ActTemplate(session)),
+                  ),
+                  ListTile(
                     leading: const Icon(Icons.inventory_2_outlined),
                     title: const Text('Каталог товаров'),
                     subtitle: const Text(
@@ -122,6 +138,7 @@ class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
       );
     }
     final rights = ref.watch(permissionStateProvider);
+    final identity = ref.watch(offlineIdentityProvider);
     return FutureBuilder(
       future: _context,
       builder: (context, snapshot) {
@@ -135,7 +152,7 @@ class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
             ),
           );
         }
-        final session = _Session(api, snapshot.data, rights);
+        final session = _Session(api, snapshot.data, rights, identity);
         return NavigatorPopHandler<void>(
           onPopWithResult: (_) => _navigator.currentState?.maybePop(),
           child: Navigator(
@@ -157,7 +174,8 @@ class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
 }
 
 class _Session {
-  const _Session(this.api, this.info, this.rights);
+  const _Session(this.api, this.info, this.rights, this.identity);
+  final OfflineIdentity identity;
   final FinanceApi api;
   final _Json info;
   final PermissionSnapshot rights;

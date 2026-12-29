@@ -102,6 +102,15 @@ class _Api extends FinanceApi {
         };
       case '/purchases/settings':
         return <String, dynamic>{'director_id': 42, 'reserve': true};
+      case '/purchases/documents/template':
+        return <String, dynamic>{
+          'version': 3,
+          'title': 'Акт на закупку',
+          'basis': '',
+          'extra_signer': '',
+          'applied_at': '2026-03-19T13:03:00Z',
+          'actor_name': 'Главный бухгалтер',
+        };
       case '/purchases/catalog':
         return [
           <String, dynamic>{'name': 'Трос', 'unit': 'м'},
@@ -388,6 +397,27 @@ void main() {
     await _tap(tester, find.text('Сохранить'));
     expect(api.writes.single.$1, '/purchases/settings');
     expect(api.writes.single.$2['reserve'], isFalse);
+    await _tap(tester, find.text('Форма внутреннего акта'));
+    expect(find.textContaining('Редакция № 3'), findsOneWidget);
+    await _tap(tester, find.text('Акт на приобретение материалов'));
+    expect(find.text('Акт на приобретение материалов № 418-1'), findsOneWidget);
+    await _edit(tester, find.byType(TextFormField).first, ' ');
+    await _tap(tester, find.text('Сохранить форму'));
+    expect(find.text('Укажите название для печати.'), findsOneWidget);
+    expect(api.writes, hasLength(1));
+    await _edit(tester, find.byType(TextFormField).first, 'Задание на закупку');
+    await _edit(tester, find.byType(TextFormField).at(1), 'Приложение 7');
+    await _edit(tester, find.byType(TextFormField).last, 'Главный инженер');
+    expect(find.text('Задание на закупку № 418-1'), findsOneWidget);
+    expect(find.text('Главный инженер __________'), findsOneWidget);
+    await _tap(tester, find.text('Сохранить форму'));
+    expect(api.writes.last.$1, '/purchases/documents/template');
+    expect(api.writes.last.$2, {
+      'version': 3,
+      'title': 'Задание на закупку',
+      'basis': 'Приложение 7',
+      'extra_signer': 'Главный инженер',
+    });
     await _tap(tester, find.text('Каталог товаров'));
     expect(find.text('Трос'), findsOneWidget);
     expect(find.byTooltip('Новый товар'), findsOneWidget);
@@ -395,6 +425,7 @@ void main() {
       '/context',
       '/purchases/settings',
       '/purchases/staff',
+      '/purchases/documents/template',
       '/purchases/catalog',
     ]);
     expect(find.text('Добавить закупку'), findsNothing);

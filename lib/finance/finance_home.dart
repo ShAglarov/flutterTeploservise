@@ -61,6 +61,10 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     builder: (_) => _SessionBoundary(
       builder: (access) {
         if (requiresId && id == null) return const _Denied();
+        if (path == '/finance/counts' &&
+            access.hasPermission(PermissionKey.financeCashier)) {
+          return const AccountsScreen();
+        }
         if (path == '/finance/document' &&
             access.hasPermission(PermissionKey.accountRead)) {
           return CashierDetailScreen(docId: id!);
@@ -180,12 +184,23 @@ class _Tabs extends StatefulWidget {
 
 class _TabsState extends State<_Tabs> {
   late MoneyPage? selected = widget.initial;
+  JournalPosition journal = JournalPosition();
+
+  @override
+  void didUpdateWidget(_Tabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.access, oldWidget.access))
+      journal = JournalPosition();
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = MoneyPage.tabs(widget.access, hasUk: true);
     final index = pages.indexOf(selected ?? pages.first);
     final current = index < 0 ? 0 : index;
-    final content = _screen(pages[current], widget.access);
+    final content = pages[current] == MoneyPage.journal
+        ? JournalScreen(key: ObjectKey(journal), position: journal)
+        : _screen(pages[current], widget.access);
     String label(MoneyPage p) {
       if (p == MoneyPage.shifts) return 'Смены';
       if (p == MoneyPage.payroll &&

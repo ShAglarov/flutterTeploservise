@@ -51,6 +51,7 @@ class _DetailState extends State<_Detail> {
           ? await session.api.post('$path/seen', {'version': _data!['version']})
           : await session.api.get(path);
       if (!mounted || serial != _serial) return;
+      unawaited(_clearAfterDecision(session, result as _Json));
       setState(() {
         _data = result;
         _busy = false;
@@ -168,6 +169,11 @@ class _DetailState extends State<_Detail> {
     ),
     Text('Исполнитель · ${decision['buyer_name']}'),
     Text('${_methods[decision['method']]} · ${decision['account_name']}'),
+    if (decision['act_template'] case final _Json template)
+      Text(
+        'Форма · ${template['title']}'
+        "${template['version'] == 0 ? '' : ' · редакция № ${template['version']}'}",
+      ),
     if ((decision['conditions'] ?? '') != '') Text(decision['conditions']),
     if (decision['cash'] case final _Json cash) ..._cashSummary(cash),
   ];
@@ -415,6 +421,14 @@ class _DetailState extends State<_Detail> {
           padding: EdgeInsets.only(bottom: 12),
           child: _Hint(
             'Для просмотра и загрузки файлов нужно право доступа к закрытым документам закупок.',
+          ),
+        ),
+      if (actions.contains('approve'))
+        const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: _Hint(
+            'Сверьте заявление, смету и приложения. При расхождении верните заявку на доработку. '
+            'Согласование фиксирует внутреннее решение без электронной подписи.',
           ),
         ),
       if (actions.any(
