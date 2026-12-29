@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/permission_service.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 import 'forms.dart';
 
 export 'forms.dart' show AccountsScreen, PeriodsScreen;
@@ -96,25 +97,104 @@ Future<_Data?> _calendar(
 Future<T?> _open<T>(BuildContext context, Widget page) =>
     Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => page));
 
-/// Всегда используем новый запрос при возврате из формы или источника.
-/// Снимок прежней выборки допустим только при сетевой ошибке в том же сеансе.
-abstract class _ReadState<T extends ConsumerStatefulWidget>
-    extends ConsumerState<T> {
-  int _request = 0;
-  bool loading = false;
-  String? error;
-  _Data? data;
-
-  Future<_Data> fetch();
+/// Изменение доступа очищает загруженные данные. Время снимка и число
+/// черновиков обновляет сама панель, без повторного запроса данных.
+mixin _JournalAccess<T extends ConsumerStatefulWidget> on ConsumerState<T> {
+  late final FinanceApi api = ref.read(financeApiProvider);
+  late final FinanceSync? sync = financeSyncFor(api);
+  bool denied = false;
 
   @override
   void initState() {
     super.initState();
-    refresh();
+    denied = sync?.denied ?? false;
+    sync?.addListener(_accessChanged);
   }
 
+  void _accessChanged() {
+    if (!mounted || denied == sync?.denied) return;
+    setState(() {
+      denied = sync!.denied;
+      accessChanged();
+    });
+  }
+
+  void accessChanged() {}
+
+  @override
+  void dispose() {
+    sync?.removeListener(_accessChanged);
+    super.dispose();
+  }
+}
+
+/// Устаревший ответ не должен заменить новую выборку. После диалога или
+/// занятости достаточно одного запроса на все пропущенные события.
+abstract class _ReadState<T extends ConsumerStatefulWidget>
+    extends ConsumerState<T>
+    with _JournalAccess<T>, FinanceLiveState<T> {
+  int _request = 0;
+  bool loading = false;
+  bool _dirty = false;
+  bool _scheduled = false;
+  String? error;
+  _Data? data;
+
+  Future<_Data> fetch();
+  Widget buildScreen(BuildContext context);
+  bool get fullScreen => true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!denied) refresh();
+  }
+
+  @override
+  void accessChanged() {
+    _request++;
+    loading = false;
+    error = null;
+    data = null;
+    _dirty = !denied;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (ref.watch(financeApiProvider) != api) return const _Unavailable();
+    watchFinance(api, _onChanged);
+    if (denied) {
+      return const _Unavailable('Доступ изменился. Откройте раздел заново.');
+    }
+    // При закрытии календаря, меню или очереди маршрут снова станет текущим.
+    if (ModalRoute.isCurrentOf(context) != false &&
+        _dirty &&
+        !loading &&
+        !_scheduled) {
+      _scheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scheduled = false;
+        if (mounted && _dirty && !loading) _onChanged();
+      });
+    }
+    return buildScreen(context);
+  }
+
+  Future<void> _onChanged() async {
+    if (!mounted || denied || ref.read(financeApiProvider) != api) return;
+    if (loading || ModalRoute.isCurrentOf(context) == false) {
+      _dirty = true;
+      return;
+    }
+    await refreshLive();
+  }
+
+  Future<void> refreshLive() => refresh();
+
   Future<void> refresh({bool reset = false}) async {
+    if (!mounted || denied || ref.read(financeApiProvider) != api) return;
     final request = ++_request;
+    _dirty = false;
     setState(() {
       loading = true;
       error = null;
@@ -122,13 +202,21 @@ abstract class _ReadState<T extends ConsumerStatefulWidget>
     });
     try {
       final result = await fetch();
-      if (!mounted || request != _request) return;
+      if (!mounted ||
+          request != _request ||
+          ref.read(financeApiProvider) != api) {
+        return;
+      }
       setState(() {
         loading = false;
         data = result;
       });
     } catch (e) {
-      if (!mounted || request != _request) return;
+      if (!mounted ||
+          request != _request ||
+          ref.read(financeApiProvider) != api) {
+        return;
+      }
       setState(() {
         loading = false;
         error = financeError(e);
@@ -138,6 +226,7 @@ abstract class _ReadState<T extends ConsumerStatefulWidget>
         }
       });
     }
+    if (_dirty) await _onChanged();
   }
 
   Future<void> navigate(Widget page) async {
@@ -205,9 +294,16 @@ abstract class _ReadState<T extends ConsumerStatefulWidget>
     );
   }
 
-  Widget get progress => data == null && loading
-      ? const Center(child: CircularProgressIndicator())
-      : Center(child: SingleChildScrollView(child: _Failure(error!, refresh)));
+  Widget get progress => ListView(
+    padding: const EdgeInsets.all(14),
+    children: [
+      if (fullScreen) FinanceSyncBar(api: api),
+      if (error == null)
+        const Center(child: CircularProgressIndicator())
+      else
+        _Failure(error!, refresh),
+    ],
+  );
 
   Widget refreshButton() => IconButton(
     tooltip: 'Обновить',
@@ -328,7 +424,8 @@ class _ResultDialog extends ConsumerStatefulWidget {
   ConsumerState<_ResultDialog> createState() => _ResultDialogState();
 }
 
-class _ResultDialogState extends ConsumerState<_ResultDialog> {
+class _ResultDialogState extends ConsumerState<_ResultDialog>
+    with _JournalAccess<_ResultDialog> {
   final input = TextEditingController();
   String? error;
   bool busy = false;
@@ -340,7 +437,12 @@ class _ResultDialogState extends ConsumerState<_ResultDialog> {
   }
 
   Future<void> lookup() async {
-    if (busy || ref.read(financeApiProvider) != widget.api) return;
+    if (busy || denied || ref.read(financeApiProvider) != widget.api) return;
+    const offline = 'Для проверки результата нужна связь с сервером.';
+    if (financeIsOffline(widget.api)) {
+      setState(() => error = offline);
+      return;
+    }
     final id = input.text.trim();
     if (!RegExp(r'^[A-Za-z0-9_-]{8,64}$').hasMatch(id)) {
       setState(
@@ -358,6 +460,15 @@ class _ResultDialogState extends ConsumerState<_ResultDialog> {
       if (!mounted ||
           ref.read(financeApiProvider) != widget.api ||
           ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      if (denied ||
+          financeIsOffline(widget.api) ||
+          sync?.snapshotTime != null) {
+        setState(() {
+          busy = false;
+          error = offline;
+        });
         return;
       }
       final page = switch (result) {
@@ -385,6 +496,7 @@ class _ResultDialogState extends ConsumerState<_ResultDialog> {
   Widget build(BuildContext context) {
     final can = ref.watch(permissionStateProvider).hasPermission;
     final allowed =
+        !denied &&
         ref.watch(financeApiProvider) == widget.api &&
         (can('finance.cashier') ||
             can('finance.manage') ||
