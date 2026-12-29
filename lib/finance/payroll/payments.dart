@@ -8,6 +8,7 @@ import '../finance_api.dart';
 
 part 'payment_draft.dart';
 part 'payment_action.dart';
+part 'payment_review.dart';
 
 typedef _Json = Map<String, dynamic>;
 typedef _Rows = List<_Json>;
@@ -18,6 +19,11 @@ String _date(String iso) => iso.split('-').reversed.join('.');
 String _amountText(int cents) =>
     '${cents ~/ 100},${(cents % 100).toString().padLeft(2, '0')}';
 String _money(_Json row, String key) => formatMoney(row[key] as int);
+String _timestamp(DateTime date) {
+  final time = date.toLocal();
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${two(time.day)}.${two(time.month)}.${time.year} ${two(time.hour)}:${two(time.minute)}';
+}
 
 const _paymentsPath = '/payroll/payments';
 const _accountsPath = '/payroll/payment-accounts';
@@ -30,11 +36,13 @@ class PayrollPaymentsScreen extends ConsumerWidget {
     this.contractId,
     this.paymentId,
     this.entryId,
+    this.readOnly = false,
   });
 
   final int? userId;
   final int? contractId;
   final int? paymentId;
+  final bool readOnly;
 
   /// Номер операции журнала. Общее списание может объединять несколько выдач.
   final int? entryId;
@@ -57,13 +65,14 @@ class PayrollPaymentsScreen extends ConsumerWidget {
         contractId,
         paymentId,
         entryId,
+        readOnly,
         prepare,
         has('payroll.pay'),
         has('finance.cashier'),
       )),
       api: api,
       scope: this,
-      canPrepare: prepare,
+      canPrepare: prepare && !readOnly,
       journal: has('finance.read'),
       reconcile: has('finance.reconcile'),
     );
@@ -106,6 +115,7 @@ class _DeskState extends State<_Desk> {
   ({String path, _Json body})? _pending;
   String? _unknown;
   bool _notFound = false;
+  bool _reported = false;
   String? _error;
   String? _checkedAt;
 
@@ -114,7 +124,7 @@ class _DeskState extends State<_Desk> {
       _leaveDraft = _draft = false;
       _pending = null;
       _unknown = _error = _checkedAt = null;
-      _notFound = false;
+      _notFound = _reported = false;
       _selected = _retry = null;
       _action = null;
       _focus = {for (final row in changed ?? const <_Json>[]) row['id'] as int};
@@ -135,13 +145,37 @@ class _DeskState extends State<_Desk> {
     _send();
   }
 
-  Future<void> _send({bool check = false}) async {
+  Future<void> _send({bool check = false, bool report = false}) async {
+    if (_pending == null || ((check || report) && _unknown == null)) return;
     final command = _pending!;
+    if (report && (!_notFound || command.body['action'] != 'paid')) return;
     setState(() {
       _unknown = _error = null;
       _notFound = false;
     });
     try {
+      if (report) {
+        final response =
+            await widget.api.post('$_paymentsPath/${_selected!['id']}/review', {
+                  'request_key': command.body['request_key'],
+                  'version': command.body['version'],
+                })
+                as _Json;
+        if (!mounted) return;
+        setState(() {
+          _checkedAt = _timestamp(DateTime.parse(response['checked_at']));
+          _reported = true;
+          _unknown = switch (response['state']) {
+            'recorded' =>
+              'Запись найдена по исходному номеру. Проверьте ведомость.',
+            'open' =>
+              'Задача передана ответственному бухгалтеру. До завершения сверки выдача заблокирована.',
+            'closed' => 'Бухгалтер уже завершил сверку. Проверьте ведомость.',
+            _ => throw const FormatException(),
+          };
+        });
+        return;
+      }
       final result = check
           ? await widget.api.get(
               _paymentsPath,
@@ -150,11 +184,19 @@ class _DeskState extends State<_Desk> {
           : await widget.api.post(command.path, command.body);
       if (!mounted) return;
       final rows = result is List ? _rows(result) : [result as _Json];
+      if (check &&
+          command.body['action'] == 'paid' &&
+          rows.isNotEmpty &&
+          (rows.length != 1 ||
+              rows.single['id'] != _selected!['id'] ||
+              rows.single['entry_id'] == null)) {
+        throw const FormatException();
+      }
       if (check && rows.isEmpty) {
         setState(() {
-          _checkedAt = TimeOfDay.now().format(context);
+          _checkedAt = _timestamp(DateTime.now());
           _unknown =
-              'Запись пока не найдена. Если деньги уже переданы, сверьтесь с бухгалтером.';
+              'Запись пока не найдена. Сверьте документы и исходный номер запроса.';
           _notFound = true;
         });
       } else {
@@ -167,11 +209,13 @@ class _DeskState extends State<_Desk> {
         if (status == 401 || status == 403) {
           _denied = true;
           _pending = null;
-        } else if (!check && [400, 404, 409, 422, 429].contains(status)) {
+        } else if (!check &&
+            !report &&
+            [400, 404, 409, 422, 429].contains(status)) {
           _error = financeError(error);
           _pending = null;
         } else {
-          _checkedAt = TimeOfDay.now().format(context);
+          _checkedAt = _timestamp(DateTime.now());
           _unknown = financeError(error);
         }
       });
@@ -192,15 +236,16 @@ class _DeskState extends State<_Desk> {
         Text(_unknown!),
         if (_selected != null) Text('Выплата № ${_selected!['id']}'),
         SelectableText('Код запроса ${_pending!.body['request_key']}'),
-        Text('Последняя проверка в $_checkedAt по времени устройства'),
-        FilledButton(
-          onPressed: () => _send(check: true),
-          child: const Text('Проверить результат'),
-        ),
-        if (_notFound)
+        Text('Последняя проверка · $_checkedAt по времени устройства'),
+        if (!_reported)
+          FilledButton(
+            onPressed: () => _send(check: true),
+            child: const Text('Проверить результат'),
+          ),
+        if (_notFound && _pending!.body['action'] == 'paid')
           OutlinedButton(
-            onPressed: _send,
-            child: const Text('Отправить ту же запись ещё раз'),
+            onPressed: () => _send(report: true),
+            child: const Text('Передать бухгалтеру на сверку'),
           ),
         TextButton(
           onPressed: _history,
@@ -568,7 +613,9 @@ class _HistoryState extends State<_History> {
   );
 
   Widget _tile(_Json row, bool expand) {
-    final actions = (row['actions'] as List).cast<String>();
+    final actions = widget.desk.scope.readOnly
+        ? const <String>[]
+        : (row['actions'] as List).cast<String>();
     final retry =
         widget.desk.canPrepare &&
         widget.desk.scope.entryId == null &&
@@ -586,6 +633,14 @@ class _HistoryState extends State<_History> {
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         children: [
+          if (row['review'] == 'review')
+            const Text(
+              'Выдача на сверке у бухгалтера. Не передавайте деньги повторно.',
+            ),
+          if (row['review'] == 'document')
+            const Text(
+              'Деньги уже переданы. Оформите только запись по документу.',
+            ),
           _Breakdown(row: row, links: widget.desk.journal),
           for (final action in actions)
             if (_titles.containsKey(action))
@@ -594,7 +649,11 @@ class _HistoryState extends State<_History> {
                 child: action == 'paid'
                     ? FilledButton(
                         onPressed: () => widget.onAction(row, action),
-                        child: Text(_titles[action]!),
+                        child: Text(
+                          row['review'] == 'document'
+                              ? 'Оформить запись по документу'
+                              : _titles[action]!,
+                        ),
                       )
                     : OutlinedButton(
                         onPressed: () => widget.onAction(row, action),

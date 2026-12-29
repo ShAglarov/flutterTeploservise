@@ -26,6 +26,7 @@ class _Api extends FinanceApi {
   final calls = <(String, _Map)>[];
   final reads = <(String, _Map?)>[];
   bool failAfterPosting = false;
+  bool failBeforePosting = false;
   final otherPayments = <_Map>[];
   _Map payment = {
     'id': 20,
@@ -55,6 +56,7 @@ class _Api extends FinanceApi {
   @override
   Future<dynamic> get(String path, {_Map? query}) async {
     reads.add((path, query));
+    if (failBeforePosting && query?['request_key'] != null) return <_Map>[];
     return switch (path) {
       '/context' => {'today': '2026-06-02'},
       '/payroll/payment-accounts' => [
@@ -97,6 +99,15 @@ class _Api extends FinanceApi {
   Future<dynamic> post(String path, [Object? data]) async {
     final body = data! as _Map;
     calls.add((path, body));
+    if (path == '/payroll/payments/20/review') {
+      payment.addAll({'actions': [], 'review': 'review'});
+      return {'state': 'open', 'checked_at': '2026-06-02T10:00:00Z'};
+    }
+    if (failBeforePosting) {
+      throw DioException(
+        requestOptions: RequestOptions(path: path, method: 'POST'),
+      );
+    }
     if (path.endsWith('/preview')) {
       return [
         {
@@ -196,6 +207,56 @@ Future<void> _enter(WidgetTester tester, String label, String value) async {
 }
 
 void main() {
+  testWidgets(
+    'Неизвестная выдача передаётся по исходному номеру без повторной оплаты',
+    (tester) async {
+      final api = _Api()..failBeforePosting = true;
+      await _open(tester, api);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      await _tap(tester, 'Подтвердить операцию');
+      expect(find.text('Передать бухгалтеру на сверку'), findsNothing);
+      await _tap(tester, 'Проверить результат');
+      expect(find.textContaining('Отправить ту же запись'), findsNothing);
+      final key = api.calls.single.$2['request_key'];
+      expect(api.reads.last.$2, {'request_key': key});
+      await _tap(tester, 'Передать бухгалтеру на сверку');
+      expect(find.textContaining('Задача передана'), findsOneWidget);
+      expect(find.textContaining('Последняя проверка ·'), findsOneWidget);
+      expect(api.calls.map((c) => c.$1), [
+        '/payroll/payments/20/action',
+        '/payroll/payments/20/review',
+      ]);
+      expect(api.calls.last.$2, {'request_key': key, 'version': 3});
+      await _tap(tester, 'К списку для сверки');
+      expect(find.textContaining('Выдача на сверке'), findsOneWidget);
+      expect(find.text('Подтвердить выдачу'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'После проверки уже переданных денег доступна только запись с номером сверки',
+    (tester) async {
+      final api = _Api();
+      api.payment.addAll({
+        'review': 'document',
+        'review_id': 34,
+        'actions': ['paid'],
+      });
+      await _open(tester, api);
+      expect(find.text('Подтвердить выдачу'), findsNothing);
+      await _tap(tester, 'Оформить запись по документу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(
+        tester,
+        'Деньги уже переданы. Подтверждаю только запись ранее совершённой выплаты.',
+      );
+      await _tap(tester, 'Записать состоявшуюся выплату');
+      expect(api.calls.single.$2['review_id'], 34);
+    },
+  );
+
   testWidgets(
     'Смена вкладки и поворот не сбрасывают ключ выдачи при потере ответа',
     (tester) async {

@@ -48,7 +48,22 @@ class _ScheduleState extends State<_Schedule> {
             contentPadding: EdgeInsets.zero,
             title: const Text('Напоминать в приложении'),
             value: values['enabled'] as bool,
-            onChanged: (value) => setState(() => values['enabled'] = value),
+            onChanged: (value) => setState(() {
+              values['enabled'] = value;
+              if (!value) values['push_enabled'] = false;
+            }),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Напоминать на телефоне'),
+            subtitle: const Text(
+              'Один раз в рабочий день при наличии задач, начиная со времени сводки. '
+              'На экране блокировки только «$_hint».',
+            ),
+            value: values['push_enabled'] == true,
+            onChanged: values['enabled'] != true
+                ? null
+                : (value) => setState(() => values['push_enabled'] = value),
           ),
           const Text('Мои рабочие дни'),
           Wrap(
@@ -85,7 +100,9 @@ class _ScheduleState extends State<_Schedule> {
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           const Text(
-            'Очередь доступна в любое время. Подсказки появляются только на этом экране.',
+            'Разрешите уведомления приложения на телефоне. Если телефонов несколько, '
+            'сводка придёт на последний активный. '
+            'Очередь доступна и без уведомлений.',
           ),
         ],
       ),
