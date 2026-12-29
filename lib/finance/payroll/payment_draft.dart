@@ -1,0 +1,522 @@
+part of 'payments.dart';
+
+class _Draft extends StatefulWidget {
+  const _Draft({
+    required this.api,
+    this.contractId,
+    this.userId,
+    this.retry,
+    required this.submit,
+  });
+  final FinanceApi api;
+  final int? contractId, userId;
+  final _Json? retry;
+  final _Submit submit;
+
+  @override
+  State<_Draft> createState() => _DraftState();
+}
+
+class _Line {
+  _Line(this.contract, String today) {
+    for (final a in _rows(contract['accruals'])) {
+      if (a['part'] == 'advance' ||
+          (a['accrued_on'] as String).compareTo(today) > 0) {
+        continue;
+      }
+      final available =
+          (a['net_cents'] as int) -
+          (a['paid_cents'] as int) -
+          (a['reserved_cents'] as int);
+      if (available <= 0) continue;
+      final period = (a['month'] as String).substring(0, 7);
+      periods[period] = (periods[period] ?? 0) + available;
+    }
+  }
+
+  final _Json contract;
+  final periods = <String, int>{};
+  bool selected = false;
+  bool advance = false;
+  bool partial = false;
+  String amount = '';
+  String month = '';
+  int limit(String period) =>
+      period.isEmpty ? contract['available_cents'] : periods[period] ?? 0;
+  bool get canAdvance =>
+      contract['kind'] == 'gph' && contract['allow_advance'] == true;
+  int cents(String period) =>
+      (partial || advance) ? parseMoney(amount) ?? 0 : limit(period);
+  bool valid(String period) =>
+      cents(period) > 0 &&
+      (advance
+          ? RegExp(r'^[1-9]\d{3}-(0[1-9]|1[0-2])$').hasMatch(month)
+          : cents(period) <= limit(period));
+
+  _Json serialize(String period, String reason) => {
+    'contract_id': contract['id'],
+    'version': contract['version'],
+    'amount_cents': cents(period),
+    if (advance || period.isNotEmpty) ...{
+      'period': advance ? month : period,
+      'reason': reason.trim(),
+    },
+    'advance': advance,
+  };
+}
+
+class _DraftState extends State<_Draft> {
+  List<_Line> _lines = [];
+  _Rows _accounts = [];
+  _Json? _source;
+  int? _cashier;
+  String _basis = '', _reason = '', _period = '', _query = '';
+  bool _busy = false;
+  String? _error;
+  _Rows? _preview;
+  _Json? _confirmed;
+  bool _denied = false;
+  String? _retryConflict;
+  String? _totals;
+
+  Future<bool> _load() async {
+    final results = await Future.wait([
+      widget.api.get(
+        '/payroll/cards',
+        query: {if (widget.userId != null) 'user_id': widget.userId},
+      ),
+      widget.api.get(_accountsPath),
+    ]);
+    if (!mounted) return false;
+    final cards = results.first as _Json;
+    _accounts = _rows(
+      results.last,
+    ).where((row) => row['kind'] != 'transit').toList();
+    final contracts = _rows(cards['contracts']);
+    if (widget.userId != null && contracts.isNotEmpty) {
+      String sum(String field) =>
+          formatMoney(contracts.fold<int>(0, (n, c) => n + (c[field] as int)));
+      _totals =
+          'По всем договорам сотрудника · долг ${sum('debt_cents')} · подготовлено ${sum('reserved_cents')} · доступно ${sum('available_cents')}';
+    }
+    _lines = contracts
+        .where((c) => widget.contractId == null || c['id'] == widget.contractId)
+        .map((c) => _Line(c, cards['today']))
+        .toList();
+    if (_lines.length == 1) {
+      final line = _lines.single;
+      final retry = widget.retry;
+      _source = _accounts
+          .where(
+            (a) =>
+                a['id'] ==
+                (retry?['account_id'] ?? line.contract['account_id']),
+          )
+          .firstOrNull;
+      if (retry != null) {
+        if ((retry['advance'] == true && !line.canAdvance) ||
+            (retry['advance'] != true &&
+                retry['period'] != null &&
+                !line.periods.containsKey(retry['period']))) {
+          _retryConflict =
+              'Прежний период или предоплата больше недоступны. Подготовьте новую ведомость после проверки договора.';
+          return false;
+        }
+        line.advance = retry['advance'] == true;
+        if (line.advance) {
+          line.month = retry['period'];
+        } else if (line.periods.containsKey(retry['period'])) {
+          _period = retry['period'];
+        }
+        line.partial = true;
+        line.amount = _amountText(retry['amount_cents']);
+        _reason = retry['reason'] ?? '';
+      }
+      line.selected =
+          line.limit(_period) > 0 || line.advance || line.canAdvance;
+    }
+    return true;
+  }
+
+  Future<void> _review(List<_Line> lines) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final request = <String, dynamic>{
+      'request_key': const Uuid().v4(),
+      'account_id': _source!['id'],
+      if (_cashier != null) 'cashier_id': _cashier,
+      'basis': _basis.trim(),
+      'rows': lines.map((line) => line.serialize(_period, _reason)).toList(),
+    };
+    try {
+      final rows = _rows(
+        await widget.api.post('$_paymentsPath/preview', request),
+      );
+      if (!mounted) return;
+      final token = rows.first['preview_token'] as String;
+      setState(() {
+        _preview = rows;
+        _confirmed = {...request, 'preview_token': token};
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _denied =
+            error is DioException &&
+            [401, 403].contains(error.response?.statusCode);
+        _error = financeError(error);
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _confirmation(_Rows rows) {
+    final total = rows.fold<int>(
+      0,
+      (value, row) => value + (row['amount_cents'] as int),
+    );
+    final balance = rows.first['balance_cents'] as int?;
+    return _List(
+      key: const ValueKey('preview'),
+      children: [
+        Text(
+          'Проверьте распределение',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        Text(_sourceName(rows.first)),
+        Text('Итого ${formatMoney(total)} · строк ${rows.length}'),
+        if (balance != null)
+          Text(
+            'После всех выплат ${formatMoney(balance)} → ${formatMoney(balance - total)}',
+          ),
+        for (final row in rows)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    _person(row),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  _Breakdown(row: row, project: true),
+                ],
+              ),
+            ),
+          ),
+        const Text(
+          'Подготовка закрепит суммы за ведомостью. Каждую фактическую выдачу нужно подтвердить отдельно.',
+        ),
+        FilledButton(
+          onPressed: () => widget.submit(_paymentsPath, _confirmed!),
+          child: const Text('Подготовить ведомость'),
+        ),
+        OutlinedButton(
+          onPressed: () => setState(() => _preview = null),
+          child: const Text('Изменить состав'),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => _Load<bool>(
+    load: _load,
+    child: (_) {
+      if (_denied) return const Center(child: Text('Доступ к выплатам закрыт'));
+      if (_retryConflict != null) return Center(child: Text(_retryConflict!));
+      if (_preview != null) return _confirmation(_preview!);
+      if (_lines.isEmpty) {
+        return const Center(child: Text('Нет доступных договоров'));
+      }
+      if (_accounts.isEmpty) {
+        return const Center(
+          child: Text('Нет кассы или счёта с подтверждённым остатком'),
+        );
+      }
+      final selected = _lines.where((line) => line.selected).toList();
+      final months = _lines.expand((line) => line.periods.keys).toSet().toList()
+        ..sort();
+      final visible = _lines
+          .where(
+            (line) => _person(line.contract).toLowerCase().contains(_query),
+          )
+          .toList();
+      final needsReason =
+          _period.isNotEmpty || selected.any((line) => line.advance);
+      final cash = _source?['kind'] == 'cash';
+      final canReview =
+          _source != null &&
+          (!cash || _cashier != null) &&
+          _basis.trim().isNotEmpty &&
+          (!needsReason || _reason.trim().isNotEmpty) &&
+          selected.isNotEmpty &&
+          selected.length <= 500 &&
+          selected.every((line) => line.valid(_period));
+      final total = selected.fold<int>(0, (v, line) => v + line.cents(_period));
+      return AbsorbPointer(
+        absorbing: _busy,
+        child: Column(
+          children: [
+            Expanded(
+              child: _List(
+                key: const ValueKey('draft'),
+                children: [
+                  if (_totals != null) Text(_totals!),
+                  if (widget.retry != null)
+                    Text(
+                      'Повтор выплаты № ${widget.retry!['id']}. Проверьте статус, период и текущий остаток.',
+                    ),
+                  _Choice(
+                    label: 'Источник',
+                    rows: _accounts,
+                    value: _source?['id'],
+                    onChange: (id) => setState(() {
+                      _source = _accounts.singleWhere((a) => a['id'] == id);
+                      _cashier = null;
+                    }),
+                  ),
+                  if (cash) ...[
+                    if ((_source!['cashiers'] as List).isEmpty)
+                      const Text(
+                        'К этой кассе не назначен кассир с правом выдачи',
+                      )
+                    else
+                      _Choice(
+                        label: 'Кассир',
+                        rows: _rows(_source!['cashiers']),
+                        value: _cashier,
+                        onChange: (id) => setState(() => _cashier = id),
+                      ),
+                  ],
+                  _input(
+                    'Основание ведомости',
+                    _basis,
+                    (v) => setState(() => _basis = v),
+                  ),
+                  DropdownButtonFormField<String>(
+                    initialValue: _period,
+                    isExpanded: true,
+                    itemHeight: null,
+                    decoration: const InputDecoration(labelText: 'Погашение'),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text('Сначала старые обязательства'),
+                      ),
+                      for (final month in months)
+                        DropdownMenuItem(
+                          value: month,
+                          child: Text('Только ${_date(month)}'),
+                        ),
+                    ],
+                    onChanged: (v) => setState(() => _period = v!),
+                  ),
+                  if (needsReason)
+                    _input(
+                      'Причина выбора месяца или разрешение на предоплату',
+                      _reason,
+                      (v) => setState(() => _reason = v),
+                    ),
+                  if (_lines.length > 1) ...[
+                    TextFormField(
+                      initialValue: _query,
+                      decoration: const InputDecoration(
+                        labelText: 'Найти по имени или договору',
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                      onChanged: (v) =>
+                          setState(() => _query = v.trim().toLowerCase()),
+                    ),
+                    Wrap(
+                      children: [
+                        TextButton(
+                          onPressed: () => setState(() {
+                            for (final line in visible) {
+                              if (line.limit(_period) > 0) line.selected = true;
+                            }
+                          }),
+                          child: const Text('Выбрать с долгом'),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            for (final line in _lines) {
+                              line.selected = false;
+                            }
+                          }),
+                          child: const Text('Снять выбор'),
+                        ),
+                      ],
+                    ),
+                  ],
+                  for (final line in visible) _contractCard(line),
+                ],
+              ),
+            ),
+            if (_busy) const LinearProgressIndicator(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_error != null)
+                    Text(
+                      _error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  if (selected.length > 500)
+                    const Text('В ведомости может быть до 500 строк'),
+                  Text('Выбрано ${selected.length} · ${formatMoney(total)}'),
+                  FilledButton(
+                    onPressed: canReview && !_busy
+                        ? () => _review(selected)
+                        : null,
+                    child: const Text('Проверить распределение'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+
+  Widget _contractCard(_Line line) {
+    final c = line.contract;
+    final limit = line.limit(_period);
+    final invalid = line.selected && !line.valid(_period);
+    return Card(
+      key: ValueKey(c['id']),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(_person(c)),
+              value: line.selected,
+              subtitle: Text(
+                'Долг ${_money(c, 'debt_cents')} · подготовлено ${_money(c, 'reserved_cents')}\n'
+                'Доступно ${formatMoney(limit)}',
+              ),
+              onChanged: line.selected || limit > 0 || line.canAdvance
+                  ? (v) => setState(() => line.selected = v!)
+                  : null,
+            ),
+            if ((c['overdue_cents'] ?? 0) > 0)
+              Text('Просрочено ${_money(c, 'overdue_cents')}'),
+            if (line.selected) ...[
+              for (final entry in line.periods.entries)
+                Text(
+                  '${_date(entry.key)} · доступно ${formatMoney(entry.value)}',
+                ),
+              if (line.canAdvance)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Согласованная предоплата ГПХ'),
+                  value: line.advance,
+                  onChanged: (v) => setState(() {
+                    line.advance = v;
+                    line.amount = '';
+                  }),
+                ),
+              if (line.advance)
+                _input(
+                  'Месяц предоплаты ГГГГ-ММ',
+                  line.month,
+                  (v) => setState(() => line.month = v.trim()),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Весь остаток'),
+                      selected: !line.partial,
+                      onSelected: (_) => setState(() => line.partial = false),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Часть суммы'),
+                      selected: line.partial,
+                      onSelected: (_) => setState(() => line.partial = true),
+                    ),
+                  ],
+                ),
+              if (line.advance || line.partial)
+                _input(
+                  'Сумма, ₽',
+                  line.amount,
+                  (v) => setState(() => line.amount = v),
+                  number: true,
+                ),
+              if (invalid)
+                Text(
+                  line.advance
+                      ? 'Укажите месяц и сумму предоплаты'
+                      : 'Введите сумму в пределах доступного остатка',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Widget _input(
+  String label,
+  String value,
+  ValueChanged<String> changed, {
+  bool number = false,
+}) => TextFormField(
+  key: ValueKey(label),
+  initialValue: value,
+  onChanged: changed,
+  keyboardType: number
+      ? const TextInputType.numberWithOptions(decimal: true)
+      : TextInputType.text,
+  maxLength: number ? 22 : 500,
+  decoration: InputDecoration(labelText: label, counterText: ''),
+);
+
+class _Choice extends StatelessWidget {
+  const _Choice({
+    required this.label,
+    required this.rows,
+    required this.value,
+    required this.onChange,
+  });
+  final String label;
+  final _Rows rows;
+  final int? value;
+  final ValueChanged<int> onChange;
+  @override
+  Widget build(BuildContext context) => DropdownButtonFormField<int>(
+    key: ValueKey((label, value)),
+    initialValue: value,
+    isExpanded: true,
+    decoration: InputDecoration(labelText: label),
+    items: [
+      for (final r in rows)
+        DropdownMenuItem<int>(
+          value: r['id'],
+          child: Text(
+            '${r['name']} · № ${r['id']}',
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+    ],
+    onChanged: (id) => onChange(id!),
+  );
+}
