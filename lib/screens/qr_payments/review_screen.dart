@@ -1,0 +1,413 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../providers/connectivity_provider.dart';
+import '../../services/qr_payments_service.dart';
+import '../../utils/money_format.dart';
+
+class QrReviewScreen extends ConsumerStatefulWidget {
+  const QrReviewScreen({super.key});
+
+  @override
+  ConsumerState<QrReviewScreen> createState() => _QrReviewScreenState();
+}
+
+class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
+  late final QrPaymentsService _api;
+  int _offset = 0;
+  bool _busy = false;
+  String? _error;
+  QrTransferPage? _page;
+
+  @override
+  void initState() {
+    super.initState();
+    _api = ref.read(qrPaymentsProvider);
+    _load();
+  }
+
+  Future<void> _load([int? offset]) async {
+    if (_busy ||
+        ref.read(qrPaymentsProvider) != _api ||
+        ref.read(isOfflineProvider) ||
+        !_api.canReview) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _page = null;
+      _offset = offset ?? _offset;
+    });
+    try {
+      final result = await _api.reviews(_offset);
+      if (mounted) setState(() => _page = result);
+    } catch (e) {
+      if (mounted) setState(() => _error = qrFailure(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _open(QrBankTransfer row) async {
+    final result = await Navigator.push<QrInvoice>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _MatchScreen(api: _api, transfer: row),
+      ),
+    );
+    if (!mounted || ref.read(qrPaymentsProvider) != _api) return;
+    if (result != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Перевод зачислен на ЛС ${result.account}')),
+      );
+    }
+    await _load(result == null ? null : 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final valid = ref.watch(qrPaymentsProvider) == _api && _api.canReview;
+    final offline = ref.watch(isOfflineProvider);
+    ref.listen(isOfflineProvider, (_, offline) {
+      if (!offline) _load();
+    });
+    final warning = !valid
+        ? 'Сеанс изменился или нет права сверять переводы.'
+        : offline
+        ? 'Сверка доступна только при подключении к серверу.'
+        : _error;
+    final page = warning == null ? _page : null;
+    return Scaffold(
+      appBar: AppBar(
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('Сверка переводов по QR'),
+        ),
+        actions: [
+          IconButton(
+            onPressed: _busy || offline || !valid ? null : () => _load(0),
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Обновить',
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: ListView(
+              key: ValueKey(_offset),
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (_busy) const LinearProgressIndicator(),
+                if (warning != null)
+                  Text(
+                    warning,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                if (page != null) ...[
+                  Text(
+                    'Ожидают сверки: ${page.total}',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    page.total == 0
+                        ? 'Нет переводов, требующих проверки.'
+                        : 'Выберите операцию из выписки и сверьте её со счётом.',
+                  ),
+                  const SizedBox(height: 12),
+                  for (final item in page.items)
+                    Card(
+                      child: ListTile(
+                        key: ValueKey('qr-transfer-${item.id}'),
+                        title: Text(
+                          '${formatRubForUi(item.amount / 100)} от ${formatDateRu(item.bookedOn)}',
+                        ),
+                        subtitle: Text(
+                          '${item.reason}\n${item.purpose.isEmpty ? 'Без назначения' : item.purpose}',
+                          maxLines: 4,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _open(item),
+                      ),
+                    ),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      if (_offset > 0)
+                        TextButton(
+                          onPressed: () =>
+                              _load((_offset - 50).clamp(0, _offset)),
+                          child: const Text('Назад'),
+                        ),
+                      if (_offset + page.items.length < page.total &&
+                          page.items.isNotEmpty)
+                        TextButton(
+                          onPressed: () => _load(_offset + page.items.length),
+                          child: const Text('Дальше'),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MatchScreen extends ConsumerStatefulWidget {
+  const _MatchScreen({required this.api, required this.transfer});
+  final QrPaymentsService api;
+  final QrBankTransfer transfer;
+
+  @override
+  ConsumerState<_MatchScreen> createState() => _MatchScreenState();
+}
+
+class _MatchScreenState extends ConsumerState<_MatchScreen> {
+  late final _code = TextEditingController(text: widget.transfer.reference);
+  final _reason = TextEditingController();
+  bool _confirmed = false;
+  bool _busy = false;
+  bool _uncertain = false;
+  String? _error;
+  QrInvoice? _invoice;
+
+  bool get _authorized =>
+      mounted &&
+      ref.read(qrPaymentsProvider) == widget.api &&
+      widget.api.canReview &&
+      !ref.read(isOfflineProvider);
+
+  @override
+  void dispose() {
+    _code.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  Future<void> _lookup() async {
+    if (_busy || !_authorized || !widget.transfer.canMatch) return;
+    final code = _code.text.trim().toUpperCase();
+    setState(() {
+      _invoice = null;
+      _confirmed = false;
+      _error = null;
+      _reason.clear();
+      _busy = true;
+    });
+    try {
+      final invoice = await widget.api.find(code);
+      if (_authorized) setState(() => _invoice = invoice);
+    } catch (e) {
+      if (_authorized) setState(() => _error = qrFailure(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    final invoice = _invoice;
+    if (!_authorized ||
+        _busy ||
+        _uncertain ||
+        !_confirmed ||
+        invoice == null ||
+        !invoice.canReceive(widget.transfer.amount) ||
+        invoice.reference != _code.text.trim().toUpperCase() ||
+        _reason.text.trim().length < 8) {
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final result = await widget.api.match(
+        widget.transfer,
+        invoice,
+        _reason.text,
+      );
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(result);
+      }
+    } catch (e) {
+      // The bank credit may already have been posted. Never replay a match
+      // automatically or offer a second submit from the same screen.
+      if (mounted) {
+        setState(() {
+          _uncertain = true;
+          _error =
+              '${qrFailure(e)} Вернитесь в список и проверьте результат сверки.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final row = widget.transfer;
+    final invoice = _invoice;
+    final valid =
+        ref.watch(qrPaymentsProvider) == widget.api && widget.api.canReview;
+    final offline = ref.watch(isOfflineProvider);
+    ref.listen(isOfflineProvider, (_, disconnected) {
+      if (disconnected) {
+        setState(() {
+          _invoice = null;
+          _confirmed = false;
+        });
+      }
+    });
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Проверка перевода')),
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 540),
+            child: ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                if (!valid)
+                  const Text(
+                    'Права или организация изменились. Откройте список заново.',
+                  )
+                else if (offline)
+                  const Text(
+                    'Нет подключения. Вернитесь в список и проверьте поступление после восстановления связи.',
+                  )
+                else ...[
+                  Text(
+                    'Перевод № ${row.id} от ${formatDateRu(row.bookedOn)}',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  Text(
+                    formatRubForUi(row.amount / 100),
+                    style: theme.textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    row.purpose.isEmpty
+                        ? 'Назначение отсутствует'
+                        : row.purpose,
+                  ),
+                  Text(row.reason, style: theme.textTheme.bodySmall),
+                  const Divider(height: 32),
+                  if (!row.canMatch)
+                    const Text(
+                      'Ручная привязка недоступна. Сверьте операцию с банком и журналом кассы.',
+                    )
+                  else ...[
+                    TextField(
+                      key: const Key('qr-reference'),
+                      controller: _code,
+                      enabled: !_busy && !_uncertain,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: const InputDecoration(
+                        labelText: 'Код счёта',
+                        hintText: 'INV-XXXXXXXXXX',
+                        helperText:
+                            'Код указан в карточке документа в разделе «Оплата по QR».',
+                        helperMaxLines: 3,
+                      ),
+                      onChanged: (_) => setState(() {
+                        _invoice = null;
+                        _confirmed = false;
+                        _error = null;
+                      }),
+                    ),
+                    const SizedBox(height: 10),
+                    OutlinedButton(
+                      onPressed:
+                          _busy ||
+                              _uncertain ||
+                              !QrInvoice.referencePattern.hasMatch(
+                                _code.text.trim().toUpperCase(),
+                              )
+                          ? null
+                          : _lookup,
+                      child: const Text('Найти счёт'),
+                    ),
+                    if (_busy) const LinearProgressIndicator(),
+                    if (_error != null)
+                      Text(
+                        _error!,
+                        style: TextStyle(color: theme.colorScheme.error),
+                      ),
+                    if (invoice != null && !_uncertain) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'ЛС ${invoice.account}',
+                        style: theme.textTheme.titleLarge,
+                      ),
+                      Text(
+                        '${formatPeriodRu(invoice.period)}, ${formatRubForUi(invoice.amount / 100)}',
+                      ),
+                      if (!invoice.canReceive(row.amount))
+                        Text(
+                          invoice.amount != row.amount
+                              ? 'Суммы различаются. Зачисление недоступно.'
+                              : 'Счёт уже оплачен или закрыт для привязки.',
+                          style: TextStyle(color: theme.colorScheme.error),
+                        )
+                      else ...[
+                        TextField(
+                          key: const Key('qr-reason'),
+                          controller: _reason,
+                          enabled: !_busy,
+                          maxLength: 200,
+                          maxLines: 2,
+                          decoration: const InputDecoration(
+                            labelText: 'Основание для привязки',
+                            helperText:
+                                'Укажите, как проверили получателя. Минимум 8 символов.',
+                            helperMaxLines: 3,
+                          ),
+                          onChanged: (_) => setState(() => _confirmed = false),
+                        ),
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: _confirmed,
+                          onChanged: _busy
+                              ? null
+                              : (v) => setState(() => _confirmed = v == true),
+                          title: Text(
+                            'Проверил перевод и подтверждаю зачисление на ЛС ${invoice.account}',
+                          ),
+                        ),
+                        FilledButton(
+                          key: const Key('qr-match'),
+                          onPressed:
+                              !_confirmed ||
+                                  _reason.text.trim().length < 8 ||
+                                  _busy
+                              ? null
+                              : _submit,
+                          child: Text(
+                            'Зачислить ${formatRubForUi(row.amount / 100)}',
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

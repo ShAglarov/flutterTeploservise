@@ -1,10 +1,9 @@
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../models/cashier_detail_models.dart';
+import '../utils/gost_qr_builder.dart';
 import '../utils/meter_number.dart';
 import '../utils/money_format.dart';
 import '../utils/pdf_qr.dart';
@@ -3233,20 +3232,8 @@ class ReceiptPdfGenerator {
 
   static pw.Widget _qrSection(ReceiptDataModel data, double size, double fs) {
     if (data.totalDebt >= 0.005) {
-      Uint8List? qrBytes;
-      if (data.qrBytesBase64 != null && data.qrBytesBase64!.trim().isNotEmpty) {
-        try {
-          final decoded = base64Decode(data.qrBytesBase64!.trim());
-          if (decoded.isNotEmpty) qrBytes = decoded;
-        } catch (_) {}
-      }
-      if (qrBytes == null &&
-          data.qrString != null &&
-          data.qrString!.trim().isNotEmpty &&
-          !data.qrString!.startsWith('ST00011')) {
-        qrBytes = Uint8List.fromList(utf8.encode(data.qrString!.trim()));
-      }
-      if (qrBytes != null && qrBytes.isNotEmpty) {
+      final qrBytes = receiptQrBytes(data.qrString?.trim() ?? '', data.qrBytesBase64);
+      if (qrBytes.isNotEmpty) {
         try {
           return pw.Column(
             mainAxisSize: pw.MainAxisSize.min,
@@ -3258,31 +3245,6 @@ class ReceiptPdfGenerator {
                   borderRadius: pw.BorderRadius.circular(2),
                 ),
                 child: pdfQrCode(qrBytes, size: size),
-              ),
-              pw.SizedBox(height: 2.5),
-              pw.Text(
-                '${data.totalPaid >= 0.005 ? 'Остаток' : 'К оплате'}: ${formatRub(data.totalDebt)}',
-                style: pw.TextStyle(
-                  fontSize: fs,
-                  fontWeight: pw.FontWeight.bold,
-                  color: _ink,
-                ),
-              ),
-            ],
-          );
-        } catch (_) {}
-      } else if (data.qrString != null && data.qrString!.trim().isNotEmpty) {
-        try {
-          return pw.Column(
-            mainAxisSize: pw.MainAxisSize.min,
-            children: [
-              pw.Container(
-                padding: const pw.EdgeInsets.all(2.5),
-                decoration: pw.BoxDecoration(
-                  border: pw.Border.all(color: _border, width: 0.4),
-                  borderRadius: pw.BorderRadius.circular(2),
-                ),
-                child: pdfUrlQrCode(data.qrString!.trim(), size: size),
               ),
               pw.SizedBox(height: 2.5),
               pw.Text(

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../database/database.dart';
+import '../../finance/receipts/payment_sources.dart';
 import '../../models/cashier_detail_models.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
@@ -42,6 +43,7 @@ import '../accountant_help_screen.dart';
 import '../announcement_editor_screen.dart';
 import '../cashier_help_screen.dart';
 import '../pd_extra_screen.dart';
+import '../qr_payments/invoice_screen.dart';
 import '../resident_dossier_screen.dart';
 import 'cashier_header_kpi.dart';
 import 'cashier_meters_card.dart';
@@ -67,6 +69,7 @@ class CashierDetailScreen extends ConsumerStatefulWidget {
 
 class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     with RealtimeScreenMixin<CashierDetailScreen> {
+  late final (int?, int) _session;
   CashierDocumentDetails? _details;
   List<Map<String, dynamic>> _xlsDetails = const [];
   CashierOperationsPage? _operationsPage;
@@ -144,6 +147,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   @override
   void initState() {
     super.initState();
+    _session = ref.read(cashierSessionProvider);
     _loadDetails();
     _outboxSyncSub = ref.listenManual<AsyncValue<OutboxSyncActivity>>(
       outboxSyncActivityProvider,
@@ -665,7 +669,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
   /// Открывает диалог печати чека (7 шаблонов + выбор сектора + принтер + WYSIWYG-превью).
   Future<void> _openReceiptDialog({String? txGroupId, int? operationId}) async {
-    if (_receiptDialogOpen) return;
+    if (!mounted || _receiptDialogOpen || ref.read(cashierSessionProvider) != _session) return;
     final d = _details;
     if (d == null) return;
     _receiptDialogOpen = true;
@@ -855,6 +859,18 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(cashierSessionProvider) != _session) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final sheet = _paymentSheet;
+        if (sheet != null && sheet.isActive) sheet.navigator?.removeRoute(sheet);
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive && !route.isFirst) {
+          route.navigator?.removeRoute(route);
+        }
+      });
+      return const Scaffold(body: Center(child: Text('Сеанс изменился. Откройте документ заново.')));
+    }
     final perms = ref.watch(permissionStateProvider);
     final canReadAccount = perms.hasPermission(PermissionKey.accountRead);
     final canCreate = perms.hasPermission(PermissionKey.accountCreate);
@@ -1442,6 +1458,41 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canWriteMeters,
     required bool canAddMeterReadings,
   }) {
+    final qrAvailable = canCreate && effectiveDetails.isLatestPeriod &&
+        !effectiveDetails.isOffBalance && effectiveDetails.accountId != null &&
+        effectiveDetails.accountNumber?.isNotEmpty == true;
+    final qrDisabled = ref.watch(isOfflineProvider) || _servedFromCache ||
+        _refreshRequired || pendingOps.isNotEmpty || _deletingDocument;
+    Widget qrAction() => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: FilledButton.icon(
+        key: const Key('cashier_qr_pay'),
+        style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+        icon: const Icon(Icons.qr_code_rounded, size: 23),
+        label: Text(qrDisabled
+            ? 'Оплата по QR после синхронизации'
+            : 'Оплата по QR', textAlign: TextAlign.center),
+        onPressed: qrDisabled ? null : () {
+          if (ref.read(cashierSessionProvider) != _session ||
+              !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
+            return;
+          }
+          Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => QrInvoiceScreen(
+              documentId: widget.docId,
+              accountId: effectiveDetails.accountId!,
+              account: effectiveDetails.accountNumber!,
+              debtKopecks: (effectiveDetails.totals.debtEnd * 100).round(),
+              onPaid: () {
+                if (mounted && ref.read(cashierSessionProvider) == _session) {
+                  _refreshAfterOperation();
+                }
+              },
+            ),
+          ));
+        },
+      ),
+    );
     final freshnessCard = _servedFromCache
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
         : null;
@@ -1783,6 +1834,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (qrAvailable) qrAction(),
                 if (canCreate)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -1896,6 +1948,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               pendingCard,
               const SizedBox(height: 10),
             ],
+            if (qrAvailable) qrAction(),
             buildHeaderKpi(),
             const SizedBox(height: 12),
             buildServicesTable(isolateScroll: false),

@@ -11,6 +11,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import '../finance/destinations.dart';
+import '../finance/finance_home.dart';
 import '../providers/cached_tile_provider.dart';
 import '../providers/app_update_provider.dart';
 import 'incident_detail_screen.dart';
@@ -4517,6 +4519,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                 builder: (_, menuRef, _) => _buildFloatingMenu(
                   menuRef.watch(appUpdateVersionProvider),
                   menuRef.watch(permissionStateProvider),
+                  hasUk: menuRef.watch(currentOrganizationFunctionProvider).hasUk,
                 ),
               ),
             ),
@@ -4918,7 +4921,11 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
-  Widget _buildFloatingMenu(String? updateVersion, PermissionSnapshot perms) {
+  Widget _buildFloatingMenu(
+    String? updateVersion,
+    PermissionSnapshot perms, {
+    required bool hasUk,
+  }) {
     final entries = <MapMenuEntry>[
       MapMenuEntry(
         icon: Icons.person_rounded,
@@ -4950,6 +4957,16 @@ class MapScreenState extends ConsumerState<MapScreen>
               ),
             );
           },
+        ),
+      if (MoneyPage.tabs(perms, hasUk: hasUk).isNotEmpty)
+        MapMenuEntry(
+          icon: Icons.account_balance_wallet_outlined,
+          label: 'Доходы и расходы',
+          accentColor: Colors.teal,
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(builder: (_) => const FinanceHome()),
+          ),
         ),
       // Подменю отчётов: отчёты по инцидентам/сменам + реестры и конструктор из настроек.
       if (perms.hasReportAccess)

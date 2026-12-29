@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'base_api_service.dart';
@@ -55,6 +55,12 @@ class PermissionSnapshot {
   /// операций вроде полной очистки данных), но доступ к функциям не даёт.
   bool hasPermission(String key) => permissions[key] ?? false;
 
+  /// Старое полномочие банковской сверки действует только в режиме УК.
+  bool canReviewQrPayments({required bool hasUk}) =>
+      hasPermission(PermissionKey.accountCreate) &&
+      (hasPermission(PermissionKey.qrPaymentsReconcile) ||
+          (hasUk && hasPermission(PermissionKey.financeReconcile)));
+
   bool get hasReportAccess =>
       hasPermission(PermissionKey.reportRead) ||
       hasPermission(PermissionKey.analyticsRead) ||
@@ -100,6 +106,19 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     return const PermissionSnapshot();
   }
 
+  // Unchanged grants keep the original object. Editors and incident dialogs
+  // use its identity to discard sensitive state on real access changes.
+  void _publish(PermissionSnapshot next) {
+    final current = state;
+    if (current.isLoaded == next.isLoaded &&
+        current.isAdmin == next.isAdmin &&
+        current.version == next.version &&
+        mapEquals(current.permissions, next.permissions)) {
+      return;
+    }
+    state = next;
+  }
+
   Future<void> _loadCached() async {
     final generation = _generation;
     try {
@@ -109,7 +128,7 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       // Кэш читается асинхронно и может прийти ПОСЛЕ ответа сервера. Тогда
       // применять его нельзя: вернули бы старые права поверх свежих.
       if (state.isLoaded) return;
-      state = cached;
+      _publish(cached);
     } catch (_) {
       // В изолированных unit-тестах или при недоступном хранилище кэш прав
       // может быть недоступен — не роняем необработанным Future.
@@ -138,7 +157,7 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
 
   /// Немедленно восстанавливает снимок прав (при офлайн-входе из OfflineAuthVault).
   Future<void> restoreSnapshot(PermissionSnapshot snapshot) async {
-    state = snapshot;
+    _publish(snapshot);
     await ref.read(permissionServiceProvider).saveToCache(snapshot);
   }
 
@@ -160,7 +179,7 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       final snapshot = await service.loadFromServer();
       if (!ref.mounted || generation != _generation) return;
       if (snapshot != null) {
-        state = snapshot;
+        _publish(snapshot);
         unawaited(ref.read(offlineAuthVaultProvider).updatePermissions(snapshot));
         await service.saveToCache(snapshot);
       }
@@ -196,11 +215,11 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     } else {
       current.addAll(changes);
     }
-    state = state.copyWith(
+    _publish(state.copyWith(
       permissions: current,
       version: newVersion,
       isLoaded: true,
-    );
+    ));
     service.saveToCache(state);
     unawaited(ref.read(offlineAuthVaultProvider).updatePermissions(state));
   }

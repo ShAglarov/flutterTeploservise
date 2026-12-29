@@ -11,6 +11,8 @@ import 'package:pdf/widgets.dart' as pw;
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/tenant_service.dart';
+import '../../services/permission_service.dart';
+import '../../models/permission_key.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
@@ -1063,6 +1065,14 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
           ),
         ),
         actions: [
+          if (ref.watch(currentOrganizationFunctionProvider).hasUk &&
+              ref.watch(permissionStateProvider).hasPermission(PermissionKey.financeRead))
+            IosCircleIconButton(
+              icon: Icons.account_balance_wallet_outlined,
+              iconColor: _readableTone(context, Colors.teal),
+              tooltip: 'Журнал доходов и расходов',
+              onPressed: () => Navigator.of(context).pushNamed('/finance/journal'),
+            ),
           IosCircleIconButton(
             icon: Icons.table_view_rounded,
             iconColor: _readableTone(context, AppTheme.green(context)),

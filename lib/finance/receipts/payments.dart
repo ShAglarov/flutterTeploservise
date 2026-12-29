@@ -1,0 +1,749 @@
+part of 'screens.dart';
+
+const _paymentPath = '/receipts/payments';
+const _directions = {
+  'uk': 'Управление домами',
+  'rso': 'Ресурсоснабжение',
+  'common': 'Общие',
+  'unallocated': 'Требует распределения',
+};
+
+String _distributionLabel(List<_Row> parts, int total) {
+  if (parts.isEmpty) {
+    return '${_directions['unallocated']} ${formatMoney(total)}';
+  }
+  return parts
+      .map(
+        (p) =>
+            '${_directions[p['direction']]} ${formatMoney(p['amount_cents'])}',
+      )
+      .join(' · ');
+}
+
+String _method(_Row row) => row['method'] == 'bank' ? 'Банк' : 'Касса';
+String _paymentStatus(_Row row) => switch (row['status']) {
+  'posted' => 'Проведено',
+  'cancelled' => 'Отменено',
+  'refunded' => 'Деньги возвращены',
+  'history' => 'Для справки',
+  'bank' => switch (row['candidate_status']) {
+    'conflict' => 'Расхождение с банком',
+    'ignored' => 'Отклонено при банковской сверке',
+    'matched' => 'Подтверждено банком',
+    _ => 'Передано на сверку с банком',
+  },
+  _ => 'Ожидает проверки',
+};
+
+class _PaymentList extends ConsumerStatefulWidget {
+  const _PaymentList(this.api, {this.shiftId, this.review = false, super.key});
+  final FinanceApi api;
+  final int? shiftId;
+  final bool review;
+
+  @override
+  ConsumerState<_PaymentList> createState() => _PaymentListState();
+}
+
+class _PaymentListState extends ConsumerState<_PaymentList> {
+  late bool review = widget.review;
+  int offset = 0;
+  static const limit = 100;
+
+  @override
+  Widget build(BuildContext context) {
+    final api = widget.api;
+    final shift = widget.shiftId;
+    final canReconcile = ref
+        .watch(permissionStateProvider)
+        .hasPermission('finance.reconcile');
+    return _Page(
+      api: api,
+      key: ValueKey((review, offset)),
+      title: shift == null ? 'Оплаты жильцов' : 'Оплаты смены № $shift',
+      load: () => api.get(
+        _paymentPath,
+        query: {
+          'shift_id': ?shift,
+          if (review) 'review': true,
+          'offset': offset,
+          'limit': limit,
+        },
+      ),
+      content: (data, reload) {
+        final rows = _rows(data);
+        return ListView.builder(
+          padding: const EdgeInsets.all(14),
+          itemCount: rows.length + 2,
+          itemBuilder: (_, index) {
+            if (index == 0) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FinanceSyncBar(api: api),
+                  if (shift == null && canReconcile)
+                    _Submit(
+                      api,
+                      'Сверить старые чеки',
+                      check: reload,
+                      summary:
+                          'Добавим найденные оплаты в историю. Остатки и долги жильцов останутся прежними.',
+                      submit: () async {
+                        final result = await api.post('/receipts/history', {});
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              'Добавлено в историю — ${result['added']}',
+                            ),
+                          ),
+                        );
+                        reload();
+                      },
+                    ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilterChip(
+                      label: const Text('Только на сверке'),
+                      selected: review,
+                      onSelected: (value) => setState(() {
+                        review = value;
+                        offset = 0;
+                      }),
+                    ),
+                  ),
+                  if (rows.isEmpty)
+                    Text(review ? 'Нет оплат на сверке' : 'Нет оплат'),
+                ],
+              );
+            }
+            if (index > rows.length) {
+              return Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  if (offset > 0)
+                    TextButton(
+                      onPressed: () => setState(() => offset -= limit),
+                      child: const Text('Предыдущие'),
+                    ),
+                  if (rows.length == limit)
+                    TextButton(
+                      onPressed: () => setState(() => offset += limit),
+                      child: const Text('Следующие'),
+                    ),
+                ],
+              );
+            }
+            final row = rows[index - 1];
+            return Card(
+              child: ListTile(
+                title: _amount(
+                  '${_method(row)} · № ${row['id']}',
+                  row['amount_cents'],
+                  bold: true,
+                ),
+                subtitle: Text(
+                  [
+                    'ЛС ${row['account_number'] ?? '—'} · ${_stamp(row['payment_date'])}',
+                    _paymentStatus(row),
+                    if (row['needs_review'] == true)
+                      row['review_reason'] ?? 'Требуется сверка',
+                  ].join('\n'),
+                ),
+                onTap: () async {
+                  await _open(
+                    context,
+                    api,
+                    CashReceiptScreen(paymentId: row['id']),
+                  );
+                  if (mounted) reload();
+                },
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _PaymentDetail extends ConsumerWidget {
+  const _PaymentDetail(this.api, this.id, {super.key});
+  final FinanceApi api;
+  final int id;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final can = ref.watch(permissionStateProvider).hasPermission;
+    final journal = can('finance.read');
+    return _Page(
+      api: api,
+      title: 'Оплата № $id',
+      load: () => api.get('$_paymentPath/$id'),
+      loadFresh: () => api.getFresh('$_paymentPath/$id'),
+      content: (data, reload) {
+        final row = data as _Row;
+        final bank = row['method'] == 'bank';
+        final period = [
+          row['period_from'],
+          row['period_to'],
+        ].whereType<String>().map(_stamp).join(' — ');
+        final channel = switch (row['channel']) {
+          'manual' => 'Разнесено вручную',
+          'auto' => 'Автораспределение',
+          'offline' => 'Автономная касса',
+          'legacy' => 'История кассы',
+          'reconcile' => 'Сверка чеков',
+          _ => '—',
+        };
+        final historical =
+            row['channel'] == 'legacy' || row['channel'] == 'reconcile';
+        final acceptance = switch (row['accepted_time_estimated']) {
+          true =>
+            'Расчётное время приёма по регистрации чека ${_stamp(row['accepted_at'])}',
+          null when historical => 'Время приёма не указано',
+          _ => 'Приём ${_stamp(row['accepted_at'])}',
+        };
+        final local = row['offline_accepted_cents'] as int?;
+        final amount = row['amount_cents'] as int;
+        final history = _rows(row['history']);
+        final allocations = _rows(row['allocations']);
+        final allowed = (row['allowed_directions'] as List? ?? []).toSet();
+        final canAllocate =
+            journal &&
+            can('finance.correct') &&
+            row['can_allocate'] == true &&
+            !bank &&
+            row['needs_review'] != true &&
+            row['status'] == 'posted';
+        final repeated =
+            allocations.map((part) => part['direction']).toSet().length !=
+            allocations.length;
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            FinanceSyncBar(api: api),
+            Text(
+              formatMoney(amount),
+              style: Theme.of(context).textTheme.headlineMedium,
+            ),
+            Text('${_method(row)} · ${_paymentStatus(row)}'),
+            if (row['needs_review'] == true)
+              _Warning(row['review_reason'] ?? 'Требуется сверка'),
+            if (local != null) ...[
+              _amount('На устройстве', local),
+              if (local != amount)
+                _amount('Разница после синхронизации', amount - local),
+            ],
+            _heading(context, 'Лицевой счёт ${row['account_number'] ?? '—'}'),
+            Text('Платёжный документ № ${row['payment_document_id']}'),
+            if (period.isNotEmpty) Text('Период $period'),
+            Text('Дата оплаты ${_stamp(row['payment_date'])}'),
+            Text('$acceptance · $channel'),
+            Text('Синхронизация ${_stamp(row['synced_at'])}'),
+            Text('Кассир · ${row['cashier_name'] ?? 'Не указан'}'),
+            if (row['shift_id'] != null) Text('Смена № ${row['shift_id']}'),
+            if (row['account_id'] != null)
+              Text('${bank ? 'Счёт' : 'Касса'} № ${row['account_id']}'),
+            if (bank && row['candidate_id'] != null)
+              Text('Банковская сверка № ${row['candidate_id']}'),
+            if (row['tx_group_id'] != null)
+              SelectableText('Группа ${row['tx_group_id']}'),
+            _heading(context, 'Услуги'),
+            for (final service in _rows(row['services']))
+              _amount(service['label'], service['amount_cents']),
+            _amount('В том числе аванс', row['advance_cents'], bold: true),
+            if (journal &&
+                (allocations.isNotEmpty || row['status'] == 'posted')) ...[
+              _heading(context, 'Направления платежа'),
+              if (allocations.isEmpty)
+                _amount(_directions['unallocated']!, amount),
+              for (final part in allocations)
+                _amount(
+                  _directions[part['direction']] ?? 'Направление не указано',
+                  part['amount_cents'],
+                ),
+              if (repeated)
+                _Warning(
+                  'Направления повторяются. Проверьте данные чека.',
+                  onRetry: reload,
+                )
+              else if (canAllocate && allowed.any(_directions.containsKey))
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await _open(context, api, _DirectionForm(api, row));
+                    if (context.mounted) reload();
+                  },
+                  icon: const Icon(Icons.pie_chart_outline),
+                  label: const Text('Распределить по направлениям'),
+                ),
+            ],
+            if (can(PermissionKey.accountRead) &&
+                !['cancelled', 'refunded'].contains(row['status']) &&
+                (row['tx_group_id'] != null || row['operation_id'] != null))
+              OutlinedButton.icon(
+                icon: const Icon(Icons.receipt_long),
+                label: const Text('Открыть чек'),
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => _inSession(
+                    api,
+                    CashierReceiptDialog(
+                      docId: row['payment_document_id'],
+                      initialTxGroupId: row['tx_group_id'],
+                      initialOperationId: row['operation_id'],
+                      fromFinance: true,
+                    ),
+                  ),
+                ),
+              ),
+            if (journal && row['entry_id'] != null)
+              OutlinedButton(
+                onPressed: () => Navigator.of(
+                  context,
+                ).pushNamed('/finance/entry', arguments: row['entry_id']),
+                child: Text('Движение № ${row['entry_id']}'),
+              ),
+            if (bank) _BankProofCard(api, row, reload),
+            if (bank && (can('finance.reconcile') || journal))
+              OutlinedButton(
+                onPressed: () async {
+                  await Navigator.of(context).pushNamed('/finance/bank');
+                  if (context.mounted) reload();
+                },
+                child: const Text('Банковская сверка'),
+              ),
+            if (row['needs_review'] == true && row['can_review'] == true)
+              FilledButton(
+                onPressed: () async {
+                  await _open(context, api, _PaymentReview(api, row));
+                  if (context.mounted) reload();
+                },
+                child: const Text('Разобрать расхождение'),
+              ),
+            if (history.isNotEmpty) _heading(context, 'История оплаты'),
+            for (final event in history.reversed)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(event['action']),
+                subtitle: Text(
+                  [
+                    '${_stamp(event['at'])} · сотрудник № ${event['actor_id']}',
+                    if (event['reason'] != null) event['reason'],
+                    if (journal && event['allocations'] != null) ...[
+                      'Было — ${_distributionLabel(_rows(event['before_allocations']), amount)}',
+                      'Стало — ${_distributionLabel(_rows(event['allocations']), amount)}',
+                    ],
+                    if (event['entry_id'] != null)
+                      'Движение № ${event['entry_id']}',
+                  ].join('\n'),
+                ),
+                onTap: !journal || event['entry_id'] == null
+                    ? null
+                    : () => Navigator.of(context).pushNamed(
+                        '/finance/entry',
+                        arguments: event['entry_id'],
+                      ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+bool _paymentChanged(_Row before, _Row after) {
+  // Состояние банка и доступность исправления меняются и без правки чека.
+  for (final key in const [
+    'id',
+    'version',
+    'amount_cents',
+    'status',
+    'entry_id',
+    'account_id',
+    'needs_review',
+    'can_review',
+    'can_post',
+    'can_allocate',
+    'can_attach_bank_proof',
+    'candidate_status',
+  ]) {
+    if (before[key] != after[key]) return true;
+  }
+  return jsonEncode(before['allowed_directions']) !=
+      jsonEncode(after['allowed_directions']);
+}
+
+class _PaymentReview extends StatefulWidget {
+  const _PaymentReview(this.api, this.row);
+  final FinanceApi api;
+  final _Row row;
+
+  @override
+  State<_PaymentReview> createState() => _PaymentReviewState();
+}
+
+class _PaymentReviewState extends State<_PaymentReview> {
+  int? account;
+  DateTime? day;
+  final reasonInput = TextEditingController();
+
+  @override
+  void dispose() {
+    reasonInput.dispose();
+    super.dispose();
+  }
+
+  String? action;
+
+  Future<_Row> _options({bool verify = false}) async {
+    if (widget.row['can_post'] != true || widget.row['method'] != 'cashier') {
+      return {};
+    }
+    final read = verify ? widget.api.getFresh : widget.api.get;
+    final result = await Future.wait([read('/context'), read('/accounts')]);
+    return {
+      'today': result.first['today'],
+      'accounts': _rows(result.last)
+          .where(
+            (a) =>
+                a['active'] == true &&
+                a['kind'] == 'cash' &&
+                (widget.row['shift_id'] == null ||
+                    widget.row['account_id'] == a['id']) &&
+                a['opening_date'] != null &&
+                (a['opening_date'] as String).compareTo(
+                      result.first['today'],
+                    ) <=
+                    0,
+          )
+          .toList(),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final api = widget.api;
+    final row = widget.row;
+    final id = row['id'];
+    final post = action == 'post';
+    final reason = reasonInput.text.trim();
+    return _Page(
+      api: api,
+      editPayment: row,
+      title: 'Сверка оплаты № $id',
+      load: _options,
+      loadFresh: () => _options(verify: true),
+      content: (data, reload) {
+        final accounts = _rows(data['accounts']);
+        final point = accounts.where((a) => a['id'] == account).firstOrNull;
+        final date = day?.toIso8601String().substring(0, 10);
+        final validDate =
+            date != null &&
+            point != null &&
+            date.compareTo(point['opening_date']) >= 0 &&
+            date.compareTo(data['today']) <= 0;
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            FinanceSyncBar(api: api),
+            _amount(
+              'ЛС ${row['account_number'] ?? '—'}',
+              row['amount_cents'],
+              bold: true,
+            ),
+            Text('Дата оплаты ${_stamp(row['payment_date'])}'),
+            if (row['review_reason'] != null) _Warning(row['review_reason']),
+            _heading(context, 'Результат сверки'),
+            _choices(
+              'Выберите действие',
+              [
+                {'id': 0, 'name': 'Закрыть без движения денег'},
+                if (accounts.isNotEmpty) {'id': 1, 'name': 'Провести в кассе'},
+              ],
+              action == null
+                  ? null
+                  : post
+                  ? 1
+                  : 0,
+              (index) => setState(() {
+                action = switch (index) {
+                  0 => 'resolve',
+                  1 => 'post',
+                  _ => null,
+                };
+              }),
+            ),
+            if (row['can_post'] == true && accounts.isEmpty)
+              const Text(
+                'Для проведения нужна активная касса с подтверждённым остатком.',
+              ),
+            if (post) ...[
+              _choices(
+                'Подтвердите кассу',
+                accounts,
+                account,
+                (id) => setState(() {
+                  account = id;
+                  day = null;
+                }),
+              ),
+              if (account != null && point == null)
+                const _Warning('Выбранная касса недоступна. Проверьте выбор.')
+              else if (date != null && !validDate)
+                const _Warning('Проверьте дату проведения по выбранной кассе.'),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.event),
+                label: Text(
+                  day == null ? 'Указать дату проведения' : _stamp(date),
+                ),
+                onPressed: point == null
+                    ? null
+                    : () async {
+                        final today = DateTime.parse(data['today']);
+                        final selected = await showDatePicker(
+                          context: context,
+                          firstDate: DateTime.parse(point['opening_date']),
+                          initialDate: validDate ? day : today,
+                          lastDate: today,
+                          currentDate: today,
+                          builder: (_, child) => _inSession(api, child!),
+                        );
+                        if (mounted && selected != null) {
+                          setState(() => day = selected);
+                        }
+                      },
+              ),
+            ],
+            TextField(
+              controller: reasonInput,
+              maxLength: 500,
+              maxLines: null,
+              decoration: const InputDecoration(labelText: 'Основание решения'),
+              onChanged: (_) => setState(() {}),
+            ),
+            _PaymentDraft(
+              api,
+              row,
+              'review',
+              fields: () => {
+                'reason': reasonInput.text,
+                'action': action,
+                'account': account,
+                'day': date,
+              },
+              restore: (values) => setState(() {
+                reasonInput.text = values['reason'] ?? '';
+                action = values['action'];
+                account = values['account'];
+                day = DateTime.tryParse(values['day'] ?? '');
+              }),
+            ),
+            _Submit(
+              api,
+              post ? 'Подтвердить приход' : 'Завершить сверку',
+              enabled:
+                  action != null && reason.length >= 3 && (!post || validDate),
+              summary: [
+                'Оплата № $id · ${formatMoney(row['amount_cents'])}',
+                if (post)
+                  'Приход в кассу «${point?['name']}» · ${_stamp(date)}'
+                else
+                  'Остатки не изменятся.',
+                reason,
+              ].join('\n'),
+              check: () => Navigator.pop(context),
+              submit: () async {
+                await api.post('$_paymentPath/$id/review', {
+                  'version': row['version'],
+                  'reason': reason,
+                  'action': action,
+                  if (post) ...{'account_id': account, 'occurred_on': date},
+                });
+                if (context.mounted) {
+                  await _finishPayment(context, api, row, 'review');
+                }
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _DirectionForm extends StatefulWidget {
+  const _DirectionForm(this.api, this.row);
+  final FinanceApi api;
+  final _Row row;
+
+  @override
+  State<_DirectionForm> createState() => _DirectionFormState();
+}
+
+class _DirectionFormState extends State<_DirectionForm> {
+  final reason = TextEditingController();
+  late final initial = {
+    for (final item in _rows(widget.row['allocations']))
+      item['direction'] as String: item['amount_cents'] as int,
+  };
+
+  // У каждого доступного направления ровно одно поле, в том числе у УК + РСО.
+  late final inputs = {
+    for (final key in _directions.keys)
+      if ((widget.row['allowed_directions'] as List).contains(key))
+        key: TextEditingController(
+          text: initial.containsKey(key) ? _rubles(initial[key]!) : '',
+        ),
+  };
+
+  String _rubles(int cents) =>
+      '${cents ~/ 100},${(cents % 100).toString().padLeft(2, '0')}';
+
+  @override
+  void dispose() {
+    for (final controller in inputs.values) {
+      controller.dispose();
+    }
+    reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final row = widget.row;
+    final amount = row['amount_cents'] as int;
+    final parts = <String, int>{};
+    final invalid = <String>{};
+    for (final field in inputs.entries) {
+      final text = field.value.text.trim();
+      if (text.isEmpty) continue;
+      final cents = parseMoney(text);
+      if (cents == null || cents <= 0 || cents > amount) {
+        invalid.add(field.key);
+      } else {
+        parts[field.key] = cents;
+      }
+    }
+    final remaining = amount - parts.values.fold<int>(0, (a, b) => a + b);
+    final basis = reason.text.trim();
+    final changed =
+        parts.length != initial.length ||
+        parts.entries.any((e) => initial[e.key] != e.value);
+    final complete = invalid.isEmpty && remaining == 0 && parts.isNotEmpty;
+    final validReason = basis.runes.length >= 3 && basis.runes.length <= 500;
+    return _Page(
+      title: 'Распределение оплаты № ${row['id']}',
+      api: widget.api,
+      editPayment: row,
+      load: () async => null,
+      content: (_, _) => ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          FinanceSyncBar(api: widget.api),
+          _amount('Сумма чека', amount, bold: true),
+          for (final service in _rows(row['services']))
+            _amount(service['label'], service['amount_cents']),
+          const SizedBox(height: 8),
+          const Text(
+            'Введите доли в рублях. Неиспользуемые поля оставьте пустыми. В журнале останется одно поступление.',
+          ),
+          for (final field in inputs.entries)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: TextField(
+                key: ValueKey('receipt-direction-${field.key}'),
+                controller: field.value,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  labelText: _directions[field.key],
+                  suffixText: '₽',
+                  errorText: invalid.contains(field.key)
+                      ? 'Введите положительную сумму в пределах чека с точностью до копейки'
+                      : null,
+                  errorMaxLines: 3,
+                  suffixIcon: field.value.text.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Очистить · ${_directions[field.key]}',
+                          onPressed: () => setState(field.value.clear),
+                          icon: const Icon(Icons.clear),
+                        )
+                      : remaining > 0 && invalid.isEmpty
+                      ? TextButton(
+                          onPressed: () => setState(
+                            () => field.value.text = _rubles(remaining),
+                          ),
+                          child: const Text('Остаток'),
+                        )
+                      : null,
+                ),
+              ),
+            ),
+          if (invalid.isEmpty)
+            _heading(context, switch (remaining) {
+              0 => 'Сумма совпадает с чеком',
+              > 0 => 'Осталось распределить ${formatMoney(remaining)}',
+              _ => 'Сверх суммы чека ${formatMoney(-remaining)}',
+            }),
+          TextField(
+            key: const ValueKey('receipt-allocation-reason'),
+            controller: reason,
+            maxLines: null,
+            maxLength: 500,
+            decoration: InputDecoration(
+              labelText: 'Причина распределения',
+              errorText: reason.text.isNotEmpty && !validReason
+                  ? 'Укажите от 3 до 500 символов'
+                  : null,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          _PaymentDraft(
+            widget.api,
+            row,
+            'directions',
+            fields: () => {
+              'reason': reason.text,
+              for (final field in inputs.entries) field.key: field.value.text,
+            },
+            restore: (values) => setState(() {
+              reason.text = values['reason'] ?? '';
+              for (final field in inputs.entries) {
+                field.value.text = values[field.key] ?? '';
+              }
+            }),
+          ),
+          _Submit(
+            widget.api,
+            'Сохранить распределение',
+            enabled: complete && changed && validReason,
+            summary: [
+              'Оплата № ${row['id']} · ${formatMoney(amount)}',
+              for (final part in parts.entries)
+                '${_directions[part.key]} · ${formatMoney(part.value)}',
+              basis,
+              'Остаток кассы не изменится.',
+            ].join('\n'),
+            check: () => Navigator.pop(context),
+            submit: () async {
+              await widget.api.post('$_paymentPath/${row['id']}/directions', {
+                'version': row['version'],
+                'reason': basis,
+                'allocations': [
+                  for (final part in parts.entries)
+                    {'direction': part.key, 'amount_cents': part.value},
+                ],
+              });
+              if (context.mounted) {
+                await _finishPayment(context, widget.api, row, 'directions');
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/app_update_provider.dart';
@@ -19,6 +20,7 @@ import 'package:teploservice_flutter/services/server_manager.dart';
 import 'package:teploservice_flutter/services/installer_downloads.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/app_legal_config.dart';
 import 'package:teploservice_flutter/widgets/web_update_panel.dart';
@@ -193,6 +195,7 @@ void main() {
   group('SettingsScreen iOS UX', () {
     Widget buildSettingsApp({
       PermissionSnapshot? perms,
+      OrganizationFunction mode = OrganizationFunction.both,
       PendingCounts counts = const PendingCounts(),
       String? standaloneCategoryId,
       Future<InstallerDownloads> Function()? downloads,
@@ -204,6 +207,7 @@ void main() {
         overrides: [
           serverStateProvider.overrideWith((_) => Stream.value(const ServerManagerState())),
           currentUserProvider.overrideWith((_) async => _makeTestUser()),
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
           permissionStateProvider.overrideWith(
             () => _FixedPermissionNotifier(perms ?? _allPermsSnapshot()),
           ),
@@ -227,6 +231,29 @@ void main() {
           ),
         ),
       );
+    }
+
+    for (final (mode, grant, review) in [
+      (OrganizationFunction.rso, PermissionKey.qrPaymentsReconcile, true),
+      (OrganizationFunction.rso, PermissionKey.financeReconcile, false),
+      (OrganizationFunction.uk, PermissionKey.financeReconcile, true),
+      (OrganizationFunction.both, PermissionKey.qrPaymentsReconcile, true),
+    ]) {
+      testWidgets('Поиск QR в настройках (${mode.name}, $grant)', (tester) async {
+        await tester.pumpWidget(buildSettingsApp(
+          mode: mode,
+          perms: PermissionSnapshot(
+            isLoaded: true,
+            permissions: {PermissionKey.accountCreate: true, grant: true},
+          ),
+        ));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'QR');
+        await tester.pumpAndSettle();
+        expect(find.text('Платёжные документы', findRichText: true), findsOneWidget);
+        expect(find.text('Сверка переводов по QR', findRichText: true),
+            review ? findsOneWidget : findsNothing);
+      });
     }
 
     testWidgets('Поиск VPN доступен сотруднику без административных прав', (tester) async {

@@ -4,6 +4,7 @@ import '../models/permission_key.dart';
 import '../services/permission_service.dart';
 
 enum DocumentAction {
+  qrTransfers('Сверка переводов по QR', Icons.qr_code_rounded),
   reconcile('Сверка по чекам', Icons.document_scanner_outlined),
   diagnostics('Диагностика', Icons.monitor_heart_outlined),
   offBalance('Снятые с баланса', Icons.inventory_2_outlined),
@@ -34,16 +35,18 @@ enum DocumentAction {
     _ => Key('payment_docs_${name}_btn'),
   };
 
-  bool allowed(PermissionSnapshot permissions) => switch (this) {
-    reconcile =>
-      permissions.hasPermission(PermissionKey.receiptReconcileScan) ||
-          permissions.hasPermission(PermissionKey.receiptReconcileRead),
-    diagnostics => permissions.hasPermission(
-      PermissionKey.receiptReconcileRead,
-    ),
-    offBalance || cashier || accountant => true,
-    _ => permissions.hasReportAccess,
-  };
+  bool allowed(PermissionSnapshot permissions, {required bool hasUk}) =>
+      switch (this) {
+        qrTransfers => permissions.canReviewQrPayments(hasUk: hasUk),
+        reconcile =>
+          permissions.hasPermission(PermissionKey.receiptReconcileScan) ||
+              permissions.hasPermission(PermissionKey.receiptReconcileRead),
+        diagnostics => permissions.hasPermission(
+          PermissionKey.receiptReconcileRead,
+        ),
+        offBalance || cashier || accountant => true,
+        _ => permissions.hasReportAccess,
+      };
 }
 
 typedef DocumentActionGroups = Map<String, List<DocumentAction>>;
@@ -51,14 +54,16 @@ typedef DocumentActionGroups = Map<String, List<DocumentAction>>;
 DocumentActionGroups documentActions(
   PermissionSnapshot permissions, {
   required bool mobile,
+  required bool hasUk,
 }) => {
   'Документы': [
     for (final action in [
+      DocumentAction.qrTransfers,
       DocumentAction.reconcile,
       DocumentAction.diagnostics,
       DocumentAction.offBalance,
     ])
-      if (action.allowed(permissions)) action,
+      if (action.allowed(permissions, hasUk: hasUk)) action,
     if (mobile && permissions.hasReportAccess) DocumentAction.export,
   ],
   'Справка': [DocumentAction.cashier, DocumentAction.accountant],

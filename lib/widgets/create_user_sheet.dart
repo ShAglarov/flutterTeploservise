@@ -730,19 +730,20 @@ Widget _guardEmployeeForm(IosFormSheetShell sheet) => PopScope(
 
 /// Открывает современную форму создания сотрудника в виде modal bottom sheet.
 /// Возвращает логин созданного пользователя или `null` при отмене.
-Future<String?> showCreateUserSheet(BuildContext context) {
+Future<String?> showCreateUserSheet(BuildContext context, {ValueChanged<int>? onRegistered}) {
   return showModalBottomSheet<String?>(
     context: context,
     isScrollControlled: true,
     enableDrag: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => const CreateUserSheet(),
+    builder: (_) => CreateUserSheet(onRegistered: onRegistered),
   );
 }
 
 class CreateUserSheet extends ConsumerStatefulWidget {
-  const CreateUserSheet({super.key});
+  const CreateUserSheet({super.key, this.onRegistered});
+  final ValueChanged<int>? onRegistered;
 
   @override
   ConsumerState<CreateUserSheet> createState() => _CreateUserSheetState();
@@ -832,7 +833,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
     FocusScope.of(context).unfocus();
     setState(() => _isSaving = true);
     try {
-      await ref.read(userServiceProvider).registerUser(
+      final created = await ref.read(userServiceProvider).registerUser(
             username: username,
             email: email,
             password: password,
@@ -844,6 +845,8 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
             notes: _notesCtrl.text.trim(),
             role: _selectedRole.serverValue,
           );
+      if (!mounted) return;
+      if (created['id'] case final int id) widget.onRegistered?.call(id);
       // Обновляем таблицу пользователей сразу.
       ref.read(usersWithPresenceProvider.notifier).refresh();
       if (mounted) Navigator.pop(context, username);

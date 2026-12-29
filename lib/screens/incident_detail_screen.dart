@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/heating_network_models.dart';
+import '../finance/purchases/incident_block.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../providers/boiler_digital_twin_provider.dart';
@@ -289,6 +290,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     }
     setState(() => _togglingStatus = true);
     try {
+      if (!incident.isClosedInApp &&
+          !await reviewIncidentPurchases(context, ref, incident.id)) {
+        if (mounted) setState(() => _verifRefreshToken++);
+        return;
+      }
+      if (!mounted) return;
       final outcome = await setIncidentClosed(ref, incident, closed: !incident.isClosedInApp);
       if (!mounted) return;
       if (outcome == WriteOutcome.queued && mounted) {
@@ -1501,6 +1508,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                         const SizedBox(height: 14),
                         _buildAddAffectedHousesCard(context, incident),
                       ],
+                      IncidentPurchaseBlock(
+                        incidentId: incident.id,
+                        closed: incident.isClosedInApp || incident.isGisWithdrawn,
+                        refreshToken: _verifRefreshToken,
+                        onComplete: canEdit && !_togglingStatus ? () => _toggleStatus(incident) : null,
+                      ),
                       if (incident.isGisAppeal) ...[
                         const SizedBox(height: 14),
                         gisOnRight ? chatCard : gisCard(),

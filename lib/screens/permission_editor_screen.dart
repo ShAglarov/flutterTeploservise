@@ -7,6 +7,7 @@ import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -152,6 +153,11 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       // Build sections
       final grouped = <String, List<_RegistryItem>>{};
       for (final item in registryItems) {
+        // У старых матриц новые тумблеры отсутствуют до первой выдачи.
+        if (PermissionKey.financeKeys.contains(item.key) ||
+            item.key == PermissionKey.qrPaymentsReconcile) {
+          rawPerms.putIfAbsent(item.key, () => false);
+        }
         grouped.putIfAbsent(item.category, () => []).add(item);
       }
 
@@ -230,13 +236,50 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     }
     if (delta.isEmpty) return;
 
+    String? reason;
+    if (delta.keys.any(PermissionKey.financeKeys.contains)) {
+      final original = _originalValues;
+      final request = _request;
+      final dio = ref.read(dioProvider);
+      String draft = '';
+      reason = await showDialog<String>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, refresh) => AlertDialog(
+            title: const Text('Изменение финансовых прав'),
+            content: SingleChildScrollView(
+              child: TextField(
+                autofocus: true,
+                minLines: 2,
+                maxLines: 5,
+                maxLength: 500,
+                decoration: const InputDecoration(labelText: 'Основание изменения'),
+                onChanged: (value) => refresh(() => draft = value.trim()),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+              FilledButton(
+                onPressed: draft.length >= 3 ? () => Navigator.pop(ctx, draft) : null,
+                child: const Text('Применить права'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (!mounted || reason == null || request != _request ||
+          !identical(original, _originalValues) || !identical(dio, ref.read(dioProvider)) ||
+          ref.read(isOfflineProvider) || _isSaving) {
+        return;
+      }
+    }
     setState(() => _isSaving = true);
 
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.put(
         '/permissions/${widget.userId}',
-        data: {'permissions': delta},
+        data: {'permissions': delta, 'reason': ?reason},
       );
 
       // Ответ PUT содержит матрицу КАК В БАЗЕ — ею и обновляем экран, чтобы
@@ -312,6 +355,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         return;
       }
       final target = Map<String, bool>.from(permissions);
+      for (final key in PermissionKey.financeKeys) {
+        target[key] = original[key] ?? false;
+      }
       final keys = {...original.keys, ...target.keys}.toList()..sort();
       final changes = keys.where((k) => (original[k] ?? false) != (target[k] ?? false));
       final role = preset?['display_name'] ?? presetKey;
@@ -328,6 +374,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
               Text(widget.userName, style: const TextStyle(fontWeight: FontWeight.w700)),
               Text('Роль: $_roleName'),
               Text('Пресет: $role'),
+              if (ref.read(currentOrganizationFunctionProvider).hasUk)
+                const Text('Сохранённые права на финансы, закупки и выплаты останутся прежними.'),
               const SizedBox(height: 12),
               if (changes.isEmpty)
                 const Text('Сохранённые права уже соответствуют пресету.')
@@ -445,6 +493,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                   final perms = (p['permissions'] as Map?)
                                           ?.map((k, v) => MapEntry(k.toString(), v == true)) ??
                                       <String, bool>{};
+                                  perms.removeWhere((key, _) => PermissionKey.financeKeys.contains(key));
                                   final enabledCount = perms.values.where((v) => v).length;
                                   final displayName = p['display_name']?.toString() ?? p['role_key']?.toString() ?? '';
                                   final desc = p['description']?.toString() ?? '';
@@ -522,7 +571,10 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         : snapshot.hasPermission(PermissionKey.userManagePermissions)
             ? _originalValues
             : const <String, bool>{};
-    final keys = saved.keys.toList()..sort();
+    final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final keys = saved.keys
+        .where((key) => hasUk || !PermissionKey.financeKeys.contains(key))
+        .toList()..sort();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final secondaryColor = isDark
         ? const Color(0xFFD1D1D6)
@@ -631,6 +683,15 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(currentOrganizationFunctionProvider, (_, org) {
+      if (!org.hasUk && _hasChanges) {
+        setState(() {
+          for (final key in PermissionKey.financeKeys) {
+            if (_originalValues.containsKey(key)) _values[key] = _originalValues[key]!;
+          }
+        });
+      }
+    });
     ref.listen(isOfflineProvider, (previous, offline) {
       if (offline) {
         ++_request;
@@ -720,6 +781,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   Widget _buildContent(ThemeData theme) {
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
+    final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final sections = _sections.where((section) =>
+        hasUk || !section.items.any((item) => PermissionKey.financeKeys.contains(item.key)));
 
     return Align(
       alignment: Alignment.topCenter,
@@ -788,14 +852,14 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             ],
 
             // Permission sections
-            for (final section in _sections) ...[
+            for (final section in sections) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
                 child: Row(
                   children: [
                     Icon(section.icon, size: 16, color: accent),
                     const SizedBox(width: 7),
-                    Text(
+                    Expanded(child: Text(
                       section.title.toUpperCase(),
                       style: TextStyle(
                         fontSize: 12,
@@ -803,7 +867,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                         letterSpacing: 0.6,
                         color: theme.colorScheme.onSurface.withAlpha(145),
                       ),
-                    ),
+                    )),
                   ],
                 ),
               ),
@@ -812,9 +876,10 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                 children: [
                   for (final item in section.items)
                     SwitchListTile.adaptive(
+                      key: ValueKey(item.key),
                       title: Text(item.title,
                           style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
-                      subtitle: Text(item.description,
+                      subtitle: Text(_description(item, hasUk),
                           style: TextStyle(
                             fontSize: 12,
                             color: theme.colorScheme.onSurface.withAlpha(135),
@@ -838,8 +903,25 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   // ─── Localization ───
 
+  String _description(_PermissionItem item, bool hasUk) {
+    if (item.key == PermissionKey.accountCreate) {
+      return '${item.description}. Включает выдачу и просмотр счетов по QR.';
+    }
+    if (item.key != PermissionKey.qrPaymentsReconcile) return item.description;
+    if (_values[PermissionKey.accountCreate] != true) {
+      return '${item.description}. Для доступа включите «Лицевые счета → Создание».';
+    }
+    if (hasUk && _values[PermissionKey.financeReconcile] == true) {
+      return '${item.description}. Доступ также даёт право «Сверка с банком».';
+    }
+    return item.description;
+  }
+
   static String _localizedCategory(String category) {
     return switch (category) {
+      'finance' => 'Доходы и расходы',
+      'purchase' => 'Закупки по инцидентам',
+      'payroll' => 'Зарплата и ГПХ',
       'boiler_house' => 'Котельные',
       'saved_location' => 'Адреса',
       'account' => 'Лицевые счета',
@@ -856,6 +938,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       'announcement' => 'Объявления жильцам',
       'legal_case' => 'Судебно-претензионная работа',
       'receipt_reconcile' => 'Сверка по чекам и диагностика',
+      'qr_payments' => 'Платежи по QR',
       'meter' => 'Приборы учёта (ИПУ / ОДПУ)',
       'heating_network' => 'Тепловые сети (ГИС-трассы)',
       'user' => 'Пользователи',
@@ -870,6 +953,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   static IconData _categoryIcon(String category) {
     return switch (category) {
+      'finance' => Icons.account_balance_wallet_outlined,
+      'purchase' => Icons.shopping_cart_outlined,
+      'payroll' => Icons.payments_outlined,
       'boiler_house' => Icons.local_fire_department,
       'saved_location' => Icons.location_on,
       'account' => Icons.account_balance_wallet,
@@ -886,6 +972,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       'announcement' => Icons.campaign_rounded,
       'legal_case' => Icons.gavel_rounded,
       'receipt_reconcile' => Icons.document_scanner_rounded,
+      'qr_payments' => Icons.qr_code_rounded,
       'meter' => Icons.speed_rounded,
       'heating_network' => Icons.route_rounded,
       'user' => Icons.people,
@@ -899,6 +986,29 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   }
 
   static String _localizedAction(String key) {
+    const financialTitles = {
+      PermissionKey.qrPaymentsReconcile: 'Сверка переводов по QR',
+      PermissionKey.financeRead: 'Журнал и остатки',
+      PermissionKey.financeManage: 'Настройка касс и счетов',
+      PermissionKey.financePost: 'Проведение операций',
+      PermissionKey.financeCorrect: 'Исправления и возвраты',
+      PermissionKey.financeExport: 'Выгрузка отчётов',
+      PermissionKey.financeClose: 'Закрытие периодов',
+      PermissionKey.financeReopen: 'Повторное открытие периода',
+      PermissionKey.financeReconcile: 'Сверка с банком',
+      PermissionKey.financeCashier: 'Кассовые смены',
+      PermissionKey.purchaseRead: 'Просмотр закупок',
+      PermissionKey.purchaseCreate: 'Создание заявлений',
+      PermissionKey.purchaseApprove: 'Решение директора',
+      PermissionKey.purchaseBuy: 'Подтверждение покупки',
+      PermissionKey.purchaseDocuments: 'Документы закупки',
+      PermissionKey.payrollRead: 'Просмотр расчётов',
+      PermissionKey.payrollManage: 'Условия оплаты и начисления',
+      PermissionKey.payrollPay: 'Выплаты сотрудникам',
+      PermissionKey.payrollExport: 'Выгрузка ведомостей',
+    };
+    final title = financialTitles[key];
+    if (title != null) return title;
     final action = key.split('.').last;
     return switch (action) {
       'read' => 'Просмотр',
