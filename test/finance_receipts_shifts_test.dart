@@ -353,6 +353,25 @@ void main() {
     },
   );
 
+  for (final (flag, expected) in <(bool?, String)>[
+    (true, 'Расчётное время приёма по регистрации чека'),
+    (false, 'Приём 04.04.2026'),
+    (null, 'Время приёма не указано'),
+  ]) {
+    testWidgets('Исторический чек · $expected', (tester) async {
+      final api = _Api(
+        payment: {
+          ..._payment,
+          'channel': 'legacy',
+          'accepted_time_estimated': flag,
+        },
+      );
+      await _show(tester, api, home: const CashReceiptScreen(paymentId: 22));
+      expect(find.textContaining(expected), findsOneWidget);
+      expect(find.textContaining('История кассы'), findsOneWidget);
+    });
+  }
+
   testWidgets('После смены организации прежняя карточка скрывается', (
     tester,
   ) async {
