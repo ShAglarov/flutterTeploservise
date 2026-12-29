@@ -169,6 +169,7 @@ class _DetailState extends State<_Detail> {
     Text('Исполнитель · ${decision['buyer_name']}'),
     Text('${_methods[decision['method']]} · ${decision['account_name']}'),
     if ((decision['conditions'] ?? '') != '') Text(decision['conditions']),
+    if (decision['cash'] case final _Json cash) ..._cashSummary(cash),
   ];
 
   List<Widget> _sections(_Json p) {
