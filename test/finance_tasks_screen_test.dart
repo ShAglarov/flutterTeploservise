@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
+import 'package:teploservice_flutter/finance/tasks/reminder.dart';
 import 'package:teploservice_flutter/finance/tasks/screens.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -40,6 +42,7 @@ class _Api extends FinanceApi {
   int org = 1;
   bool cashier = false;
   bool denied = false;
+  bool cacheMiss = false;
   bool inHours = true;
   String? decision;
   List<_Row> rows = [_approval];
@@ -72,6 +75,7 @@ class _Api extends FinanceApi {
     expect(path, '/tasks');
     checks.add(query?['check']);
     if (delay != null) await delay!.future;
+    if (cacheMiss) throw TimeoutException('No snapshot');
     if (denied) {
       final options = RequestOptions(path: path);
       throw DioException(
@@ -210,7 +214,315 @@ Future<void> _tap(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
+class _Sync extends FinanceSync {
+  _Sync(_Api api) {
+    bindFinanceSync(api, this);
+    addTearDown(dispose);
+  }
+
+  @override
+  bool offline = false;
+  @override
+  DateTime? snapshotTime;
+  @override
+  bool denied = false;
+  @override
+  int pending = 0;
+  bool failSave = false;
+  int queueOpened = 0;
+  final drafts = <String, _Row>{};
+
+  void status() => notifyListeners();
+
+  @override
+  Future<_Row?> readDraft(String key) async => drafts[key];
+  @override
+  Future<void> saveDraft(String key, _Row value) async {
+    if (failSave) throw StateError('storage unavailable');
+    drafts[key] = value;
+  }
+
+  @override
+  Future<void> deleteDraft(String key) async {
+    drafts.remove(key);
+  }
+
+  @override
+  void openQueue(BuildContext context) {
+    queueOpened++;
+  }
+
+  @override
+  void reconnect() {
+    offline = false;
+    snapshotTime = null;
+    status();
+    changed();
+  }
+}
+
 void main() {
+  testWidgets(
+    'Сигнал обновляет очередь и часы, сохраняет фильтр и не плодит подписки',
+    (tester) async {
+      final api = _Api()..rows = [_approval, _receipt];
+      final sync = _Sync(api);
+      await _show(tester, api);
+      await _tap(tester, 'Сегодня · 1');
+      api
+        ..rows = [_approval]
+        ..inHours = false;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Сегодня · 0'), findsOneWidget);
+      expect(find.text('Нет задач за выбранный срок'), findsOneWidget);
+      expect(find.text(_hint), findsNothing);
+      expect(api.checks.length, 2);
+      sync
+        ..pending = 1
+        ..status();
+      await tester.pumpAndSettle();
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      await _tap(tester, 'На проверке · 1');
+      expect(sync.queueOpened, 1);
+      expect(api.checks.length, 2);
+      api
+        ..rows = [_receipt]
+        ..inHours = true;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.checks.length, 3);
+      expect(find.text('Операция № 72'), findsOneWidget);
+      expect(find.text(_hint), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.checks.length, 3);
+    },
+  );
+
+  testWidgets(
+    'Сигналы во время проверки объединяются, устаревший переход не выполняется',
+    (tester) async {
+      final api = _Api();
+      final sync = _Sync(api);
+      await _show(tester, api);
+      api.delay = Completer<void>();
+      await tester.tap(find.text('Открыть заявление'));
+      await tester.pump();
+      sync
+        ..changed()
+        ..changed()
+        ..changed();
+      await tester.pump();
+      expect(api.checks.length, 2);
+      api.delay!.complete();
+      await tester.pumpAndSettle();
+      expect(api.routes, isEmpty);
+      expect(api.checks, [null, _approval['id'], null]);
+      sync
+        ..denied = true
+        ..status()
+        ..changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Открыть заявление'), findsNothing);
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      expect(api.checks.length, 3);
+    },
+  );
+
+  testWidgets(
+    'Снимок без сети показывает личную кассу, переходы и проверка напоминания требуют сервера',
+    (tester) async {
+      final api = _Api()..cashier = true;
+      final sync = _Sync(api)
+        ..offline = true
+        ..snapshotTime = DateTime(2026, 4, 3);
+      await _show(
+        tester,
+        api,
+        local: [_local(1), _local(2, user: 7)],
+        width: 340,
+      );
+      expect(find.textContaining('Без сети'), findsOneWidget);
+      expect(find.text('На этом устройстве · 1'), findsOneWidget);
+      expect(find.text('Все · 2'), findsOneWidget);
+      expect(find.text(_hint), findsNothing);
+      await _tap(tester, 'Открыть заявление');
+      expect(find.textContaining('Для проверки прав'), findsOneWidget);
+      expect(api.routes, isEmpty);
+      expect(api.checks, [null]);
+      expect(
+        await financeReminderTarget(
+          {
+            'type': financeReminderType,
+            'ticket': 'abcdef0123456789abcdef0123456789',
+          },
+          current: () => true,
+          permissions: () async => const PermissionSnapshot(
+            permissions: {'finance.cashier': true},
+            isLoaded: true,
+          ),
+          api: () => api,
+        ),
+        isNull,
+      );
+      expect(api.writes, isEmpty);
+      sync.reconnect();
+      await tester.pumpAndSettle();
+      expect(find.text(_hint), findsOneWidget);
+      expect(api.checks.length, 2);
+      expect(api.routes, isEmpty);
+      await _tap(tester, 'Открыть заявление');
+      expect(api.routes.single.arguments, 47);
+    },
+  );
+
+  testWidgets(
+    'Без снимка видна только своя локальная очередь до восстановления связи',
+    (tester) async {
+      final api = _Api()
+        ..cashier = true
+        ..cacheMiss = true;
+      final sync = _Sync(api)..offline = true;
+      await _show(
+        tester,
+        api,
+        local: [_local(1), _local(2, org: 2), _local(3, user: 9)],
+      );
+      expect(find.textContaining('пока нет сводки'), findsOneWidget);
+      expect(find.text('На этом устройстве · 1'), findsOneWidget);
+      expect(find.textContaining('Иванова'), findsNothing);
+      expect(find.text(_hint), findsNothing);
+      expect(find.text('Открытых задач нет'), findsNothing);
+      api.cacheMiss = false;
+      sync.reconnect();
+      await tester.pumpAndSettle();
+      expect(find.text('Все · 2'), findsOneWidget);
+      expect(api.checks.length, 2);
+    },
+  );
+
+  testWidgets(
+    'Обрыв связи во время перехода исключает открытие документа по снимку',
+    (tester) async {
+      final api = _Api();
+      final sync = _Sync(api);
+      await _show(tester, api);
+      api.delay = Completer<void>();
+      await tester.tap(find.text('Открыть заявление'));
+      await tester.pump();
+      sync
+        ..offline = true
+        ..snapshotTime = DateTime(2026, 4, 3)
+        ..status();
+      api.delay!.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Для проверки прав'), findsOneWidget);
+      expect(find.text('Открыть заявление'), findsOneWidget);
+      expect(api.routes, isEmpty);
+      expect(api.writes, isEmpty);
+      expect(find.text(_hint), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'При отзыве прав открытое расписание блокируется без сохранения',
+    (tester) async {
+      final api = _Api();
+      final sync = _Sync(api);
+      await _show(tester, api);
+      await tester.tap(find.byTooltip('Рабочие часы'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Сб');
+      sync
+        ..denied = true
+        ..status()
+        ..changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Сохранить'), findsNothing);
+      await _tap(tester, 'Закрыть');
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(find.text('Открыть заявление'), findsNothing);
+      expect(api.writes, isEmpty);
+      expect(sync.drafts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Событие за диалогом не сбрасывает номер или расписание, после закрытия данные обновлены',
+    (tester) async {
+      final api = _Api();
+      final sync = _Sync(api);
+      await _show(tester, api);
+      await tester.tap(find.byTooltip('Проверить операцию по номеру'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '72');
+      api.rows = [];
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Данные изменились'), findsOneWidget);
+      expect(find.text('72'), findsOneWidget);
+      expect(api.checks.length, 1);
+      await _tap(tester, 'Отмена');
+      expect(find.text('Открытых задач нет'), findsOneWidget);
+      expect(api.checks.length, 2);
+      await tester.tap(find.byTooltip('Рабочие часы'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Сб');
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Данные изменились'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, 'Сб'))
+            .selected,
+        isTrue,
+      );
+      await _tap(tester, 'Сохранить');
+      expect(api.settings['days'], contains(6));
+      expect(api.checks.length, 3);
+    },
+  );
+
+  testWidgets(
+    'Расписание без сети сохраняется вручную. Ошибка видна, переподключение ничего не отправляет',
+    (tester) async {
+      final api = _Api();
+      final sync = _Sync(api)
+        ..offline = true
+        ..failSave = true;
+      await _show(tester, api);
+      await tester.tap(find.byTooltip('Рабочие часы'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Сб');
+      await _tap(tester, 'Сохранить черновик');
+      expect(
+        find.textContaining('Не удалось сохранить черновик'),
+        findsOneWidget,
+      );
+      expect(api.writes, isEmpty);
+      sync.failSave = false;
+      await _tap(tester, 'Сохранить черновик');
+      expect(sync.drafts['ui/tasks/schedule']!['days'], contains(6));
+      sync.reconnect();
+      await tester.pumpAndSettle();
+      expect(api.writes, isEmpty);
+      await _tap(tester, 'Проверить черновик расписания');
+      expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, 'Сб'))
+            .selected,
+        isTrue,
+      );
+      await _tap(tester, 'Сохранить');
+      expect(api.writes, ['/tasks/settings']);
+      expect(sync.drafts, isEmpty);
+      expect(api.settings['days'], contains(6));
+    },
+  );
+
   testWidgets(
     'Бухгалтер сверяет выдачу без платежа, после проверки задача исчезает',
     (tester) async {

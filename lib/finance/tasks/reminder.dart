@@ -1,6 +1,7 @@
 import '../../services/permission_service.dart';
 import '../destinations.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 
 const financeReminderType = 'finance_tasks';
 
@@ -24,9 +25,12 @@ Future<String?> financeReminderTarget(
     return null;
   }
   final client = api();
+  bool unavailable() =>
+      financeIsOffline(client) || financeSyncFor(client)?.denied == true;
+  if (unavailable()) return null;
   final result = await client.post('/tasks/reminders/check', {
     'ticket': ticket,
   });
-  if (!current() || !identical(client, api())) return null;
+  if (!current() || unavailable() || !identical(client, api())) return null;
   return result is Map && result['available'] == true ? '/finance/tasks' : null;
 }
