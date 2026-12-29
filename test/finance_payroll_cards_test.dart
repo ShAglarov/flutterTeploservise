@@ -1,10 +1,13 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/payroll/screens.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
+import 'finance_payroll_sync_fake.dart';
 import 'offline/fake_adapter.dart';
 
 const _base = '/api/v1/finance';
@@ -116,6 +119,8 @@ Future<({FakeAdapter adapter, _Rights rights})> _show(
   bool empty = false,
   bool large = false,
   List<Map<String, dynamic>>? contracts,
+  PayrollSyncFake? sync,
+  Map<String, dynamic>? lastRun,
 }) async {
   final adapter = FakeAdapter();
   adapter.on(
@@ -125,7 +130,7 @@ Future<({FakeAdapter adapter, _Rights rights})> _show(
       'today': '2024-03-11',
       'contracts': contracts ?? [if (!empty) _contract(act: act)],
       'unconfigured': [if (empty) _person],
-      'last_run': <String, dynamic>{},
+      'last_run': lastRun ?? <String, dynamic>{},
     }),
   );
   adapter.on('GET', '$_base/accounts', (_) => const FakeReply(200, []));
@@ -157,10 +162,14 @@ Future<({FakeAdapter adapter, _Rights rights})> _show(
     }),
   );
   final rights = _Rights(permissions);
+  // Large payroll snapshots otherwise decode in a separate isolate outside
+  // the widget test's simulated clock.
+  final api = FinanceApi(fakeDio(adapter)..transformer = SyncTransformer());
+  if (sync != null) bindFinanceSync(api, sync);
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
-        financeApiProvider.overrideWithValue(FinanceApi(fakeDio(adapter))),
+        financeApiProvider.overrideWithValue(api),
         permissionStateProvider.overrideWith(() => rights),
       ],
       child: MaterialApp(
@@ -221,6 +230,251 @@ Future<void> _back(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'live filters and status counters cover 126 contracts without replaying the run',
+    (tester) async {
+      final sync = PayrollSyncFake();
+      addTearDown(sync.dispose);
+      final contracts = List.generate(
+        126,
+        (index) => {
+          ..._contract(),
+          'id': index + 1,
+          'user_id': index + 100,
+          'name': 'Мастер ${index + 1}',
+          'number': 'Д-${index + 1}',
+        },
+      );
+      final lastRun = <String, dynamic>{
+        'date': '2024-03-11',
+        'checked': 126,
+        'checked_ids': List.generate(126, (i) => i + 1),
+        'automatic': 120,
+        'automatic_ids': List.generate(120, (i) => i + 1),
+        'waiting_act': 2,
+        'waiting_act_ids': [121, 122],
+        'waiting_calculation': 3,
+        'waiting_calculation_ids': [123, 124, 125],
+        'closed': 1,
+        'closed_ids': [126],
+      };
+      final server = (await _show(
+        tester,
+        userId: null,
+        sync: sync,
+        contracts: contracts,
+        lastRun: lastRun,
+      )).adapter;
+      expect(find.text('Проверено 126'), findsOneWidget);
+      await _tap(tester, 'Ждут акта 2');
+      await tester.enterText(find.byType(TextField), 'Мастер 12');
+      await tester.pumpAndSettle();
+      expect(find.text('Сотрудников найдено 2'), findsOneWidget);
+      lastRun.addAll({
+        'waiting_act': 1,
+        'waiting_act_ids': [122],
+        'waiting_calculation': 4,
+        'waiting_calculation_ids': [121, 123, 124, 125],
+      });
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Ждут акта 1'), findsOneWidget);
+      expect(find.text('Требуют расчёта 4'), findsOneWidget);
+      expect(find.text('Мастер 12'), findsOneWidget);
+      expect(find.text('Сотрудников найдено 1'), findsOneWidget);
+      expect(find.text('Мастер 122 · № 221'), findsOneWidget);
+      expect(server.calls, ['GET $_cards', 'GET $_cards']);
+      sync.update(offline: true, pending: 2);
+      await tester.pumpAndSettle();
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      expect(find.text('Без сети'), findsOneWidget);
+      await _tap(tester, 'На проверке · 2');
+      expect(sync.queueOpens, 1);
+      await _tap(tester, 'Проверить пропущенные периоды');
+      expect(server.calls, hasLength(2));
+      sync.update(offline: false);
+      server.on('POST', '$_base/payroll/run', (_) {
+        sync.changed();
+        return const FakeReply(200, {});
+      });
+      await _tap(tester, 'Проверить пропущенные периоды');
+      expect(server.calls.where((v) => v.startsWith('POST')), hasLength(1));
+      expect(server.calls.last, 'GET $_cards');
+      final calls = server.calls.length;
+      await tester.pump(const Duration(seconds: 4));
+      expect(server.calls, hasLength(calls));
+    },
+  );
+
+  testWidgets(
+    'card updates in place and changed period cannot be signed from an open dialog',
+    (tester) async {
+      final sync = PayrollSyncFake();
+      addTearDown(sync.dispose);
+      final contract = _contract();
+      final session = await _show(tester, sync: sync, contracts: [contract]);
+      contract['debt_cents'] = 567893;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text(formatMoney(567893)), findsWidgets);
+      await _tap(tester, 'Подтвердить расчёт');
+      await _enter(tester, 'basis', 'Сохранить основание 54');
+      await _enter(tester, 'net_cents', '60000');
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Данные изменились'), findsNothing);
+      await _tap(tester, 'Проверить начисление');
+      contract['periods'][0]['version'] = 5;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Проверка начисления'), findsOneWidget);
+      await _tap(tester, 'Подтвердить');
+      expect(find.text('Сохранить основание 54'), findsOneWidget);
+      expect(find.textContaining('Данные изменились'), findsOneWidget);
+      expect(session.adapter.calls.where((v) => v.startsWith('POST')), isEmpty);
+      sync.update(denied: true);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Сохранить основание 54', skipOffstage: false),
+        findsNothing,
+      );
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'report catches up after closing the calendar and blocks offline export',
+    (tester) async {
+      tester.view.physicalSize = const Size(340, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final sync = PayrollSyncFake();
+      addTearDown(sync.dispose);
+      final server = (await _show(
+        tester,
+        sync: sync,
+        large: true,
+        permissions: ['payroll.read', 'payroll.export'],
+      )).adapter;
+      var closing = 123456;
+      const report = '$_base/payroll/report';
+      server.on(
+        'GET',
+        report,
+        (_) => FakeReply(200, {
+          'rows': [],
+          'totals': {
+            'opening_cents': 1000000,
+            'accrued_cents': 2000000,
+            'adjustments_cents': 0,
+            'paid_cents': 3000000 - closing,
+            'returned_cents': 0,
+            'closing_cents': closing,
+          },
+        }),
+      );
+      await _tap(tester, 'Персональный отчёт');
+      await _tap(tester, 'С 01.03.2024');
+      closing = 543210;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(server.calls.where((v) => v == 'GET $report'), hasLength(1));
+      Navigator.pop(tester.element(find.byType(DatePickerDialog)));
+      await tester.pumpAndSettle();
+      expect(find.text(formatMoney(closing)), findsOneWidget);
+      expect(server.calls.where((v) => v == 'GET $report'), hasLength(2));
+      expect(server.requests.last.queryParameters, {
+        'from_date': '2024-03-01',
+        'to_date': '2024-03-11',
+        'user_id': 42,
+      });
+      sync.update(offline: true);
+      await tester.pumpAndSettle();
+      expect(find.text('Без сети'), findsOneWidget);
+      await _tap(tester, 'Сохранить CSV');
+      expect(server.calls, ['GET $_cards', 'GET $report', 'GET $report']);
+    },
+  );
+
+  testWidgets(
+    'only a real handoff change warns and refreshing preserves the reason',
+    (tester) async {
+      final sync = PayrollSyncFake();
+      addTearDown(sync.dispose);
+      final server = (await _show(tester, userId: null, sync: sync)).adapter;
+      await _tap(tester, 'Передача договоров');
+      await _enter(tester, 'reason', 'Передача участка 19');
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Данные изменились'), findsNothing);
+      server.on(
+        'GET',
+        '$_base/payroll/accountants',
+        (_) => const FakeReply(200, {
+          'eligible': [
+            {'id': 77, 'name': 'Анна Орлова'},
+          ],
+          'sources': [
+            {
+              'id': 19,
+              'name': 'Нина Орлова',
+              'count': 125,
+              'disabled': true,
+              'token': 'revision-5',
+            },
+          ],
+        }),
+      );
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Данные изменились'), findsOneWidget);
+      await _tap(tester, 'Обновить список бухгалтеров');
+      expect(find.text('Передача участка 19'), findsOneWidget);
+      expect(find.text('Выбывший бухгалтер · всего 125'), findsOneWidget);
+      expect(find.textContaining('Данные изменились'), findsNothing);
+      expect(server.calls.where((v) => v.startsWith('POST')), isEmpty);
+      expect(
+        server.calls.where((v) => v.endsWith('/accountants')),
+        hasLength(4),
+      );
+    },
+  );
+
+  testWidgets(
+    'cached data cannot sign an act and a permission loss closes its dialog',
+    (tester) async {
+      final sync = PayrollSyncFake()..snapshotTime = DateTime(2024, 3, 10);
+      addTearDown(sync.dispose);
+      final server = (await _show(tester, sync: sync, act: true)).adapter;
+      expect(find.textContaining('Сохранённые данные'), findsOneWidget);
+      await _tap(tester, 'Принять этап');
+      await _enter(tester, 'stage', '1');
+      await _enter(tester, 'parties', 'Договор № Т-82');
+      await _enter(tester, 'result', 'Диагностика');
+      await _enter(tester, 'basis', 'Акт № 103');
+      await _enter(tester, 'net_cents', '15500');
+      await _tap(
+        tester,
+        'Проверены подписи, номер договора, период и сумма акта',
+      );
+      await _tap(tester, 'Проверить начисление');
+      expect(find.text('Проверка начисления'), findsNothing);
+      sync.snapshotTime = null;
+      sync.update(offline: false);
+      sync.changed();
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Проверить начисление');
+      expect(find.text('Проверка начисления'), findsOneWidget);
+      server.on('GET', _cards, (_) => const FakeReply(404, {}));
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Проверка начисления'), findsNothing);
+      expect(find.text('Акт № 103', skipOffstage: false), findsNothing);
+      expect(find.text('Форма больше недоступна'), findsOneWidget);
+      expect(server.calls.where((v) => v.startsWith('POST')), isEmpty);
+    },
+  );
+
   testWidgets('admin without explicit rights never requests payroll', (
     tester,
   ) async {

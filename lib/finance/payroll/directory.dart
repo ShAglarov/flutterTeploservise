@@ -66,10 +66,13 @@ enum _Filter {
   }
 }
 
-class _DirectoryState extends State<_Directory> {
-  late Future<_Data> _request = _load();
+class _DirectoryState extends State<_Directory>
+    with FinanceLiveState<_Directory>, _PayrollRead<_Directory, _Data> {
   final _search = TextEditingController();
   String? _runField;
+  bool _running = false;
+  bool _covered = false;
+  bool _deferred = false;
 
   @override
   void dispose() {
@@ -82,11 +85,8 @@ class _DirectoryState extends State<_Directory> {
 
   _Workspace get _scope => widget.scope;
 
-  Future<_Data> _load({bool run = false}) async {
-    if (run) {
-      await _scope.api.post('/payroll/run', {});
-      if (!mounted) throw StateError('Закрыт раздел расчётов');
-    }
+  @override
+  Future<_Data> _load() async {
     final json = await _scope.api.get(
       '/payroll/cards',
       query: {if (widget.userId != null) 'user_id': widget.userId},
@@ -95,59 +95,82 @@ class _DirectoryState extends State<_Directory> {
     return _Data(_scope, json);
   }
 
-  void _refresh({bool run = false}) {
-    setState(() {
-      _request = _load(run: run);
-    });
+  Future<void> _run() async {
+    if (_running || _loading || _unavailable(_scope.api)) return;
+    setState(() => _running = true);
+    try {
+      await _scope.api.post('/payroll/run', {});
+    } catch (error) {
+      if (mounted) _message(context, financeError(error));
+    } finally {
+      if (mounted) {
+        setState(() => _running = false);
+        await _refresh();
+      }
+    }
   }
 
   Future<void> _visit(Widget page) async {
-    await _open<void>(context, page);
-    if (mounted) _refresh();
+    _covered = true;
+    try {
+      await _open<void>(context, page);
+    } finally {
+      _covered = false;
+      _deferred = false;
+      if (mounted) await _refresh();
+    }
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<_Data>(
-    future: _request,
-    builder: (context, snapshot) {
-      final ready = snapshot.connectionState == ConnectionState.done;
-      final data = ready ? snapshot.data : null;
-      return Scaffold(
-        appBar: AppBar(
-          leading: widget.onExit == null
-              ? null
-              : BackButton(onPressed: widget.onExit),
-          title: Text(
-            widget.userId == null ? 'Расчёты с сотрудниками' : 'Условия оплаты',
+  Widget build(BuildContext context) {
+    final visible = ModalRoute.isCurrentOf(context) != false;
+    if (visible && _deferred && !_covered && !_running) {
+      _deferred = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_covered && !_running && !_loading) _refresh();
+      });
+    }
+    watchFinance(_scope.api, () async {
+      // Both paths perform a fresh read as soon as they complete.
+      if (_covered || _running) return;
+      _deferred = !visible;
+      if (visible) await _refresh();
+    });
+    final data = _result;
+    return Scaffold(
+      appBar: AppBar(
+        leading: widget.onExit == null
+            ? null
+            : BackButton(onPressed: widget.onExit),
+        title: Text(
+          widget.userId == null ? 'Расчёты с сотрудниками' : 'Условия оплаты',
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Обновить',
+            onPressed: _loading || _running ? null : _refresh,
+            icon: const Icon(Icons.refresh),
           ),
-          actions: [
-            IconButton(
-              tooltip: 'Обновить',
-              onPressed: ready ? _refresh : null,
-              icon: const Icon(Icons.refresh),
-            ),
-          ],
-        ),
-        body: SafeArea(
-          child: !ready
-              ? const Center(child: CircularProgressIndicator())
-              : data == null
-              ? _Retry(snapshot.error!, _refresh)
-              : widget.userId != null
-              ? _employee(data, widget.userId!)
-              : LayoutBuilder(
-                  builder: (context, constraints) =>
-                      _directory(data, constraints.maxWidth >= 940),
-                ),
-        ),
-      );
-    },
-  );
+        ],
+      ),
+      body: SafeArea(
+        child: data == null
+            ? _readState(_scope.api)
+            : widget.userId != null
+            ? _employee(data, widget.userId!)
+            : LayoutBuilder(
+                builder: (context, constraints) =>
+                    _directory(data, constraints.maxWidth >= 940),
+              ),
+      ),
+    );
+  }
 
   Widget _employee(_Data data, int id) => _Employee(
     key: ValueKey(id),
     data: data,
     userId: id,
+    standalone: widget.userId != null,
     onVisit: _visit,
     onRefresh: _refresh,
   );
@@ -257,6 +280,7 @@ class _DirectoryState extends State<_Directory> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        FinanceSyncBar(api: _scope.api),
         _Panel([
           Text('По доступным договорам на ${_day(data.today)}'),
           _Totals({
@@ -333,10 +357,15 @@ class _DirectoryState extends State<_Directory> {
                     ),
                 ],
               ),
-            OutlinedButton.icon(
-              onPressed: () => _refresh(run: true),
-              icon: const Icon(Icons.event_repeat),
-              label: const Text('Проверить пропущенные периоды'),
+            _withSync(
+              _scope.api,
+              (_) => OutlinedButton.icon(
+                onPressed: !_unavailable(_scope.api) && !_running && !_loading
+                    ? _run
+                    : null,
+                icon: const Icon(Icons.event_repeat),
+                label: const Text('Проверить пропущенные периоды'),
+              ),
             ),
           ]),
         TextField(
@@ -397,47 +426,78 @@ class _Reassign extends StatefulWidget {
   State<_Reassign> createState() => _ReassignState();
 }
 
-class _ReassignState extends State<_Reassign> {
-  late Future<dynamic> _request = _load();
+class _ReassignState extends State<_Reassign>
+    with FinanceLiveState<_Reassign>, _PayrollRead<_Reassign, _Row> {
+  FinanceApi get _api => widget.data.scope.api;
+  final _draft = <String, dynamic>{};
 
-  Future<dynamic> _load() => widget.data.scope.api.get('/payroll/accountants');
+  @override
+  Future<_Row> _load() async => await _api.get('/payroll/accountants');
 
-  void _refresh() {
-    setState(() {
-      _request = _load();
-    });
+  Map<int, Object> _snapshot(_Row data, String field) => {
+    for (final row in _rows(data[field]))
+      row['id']: (row['token'], row['name'], row['count'], row['disabled']),
+  };
+
+  Future<bool> _checkFresh(_Row original) async {
+    final current = await _load();
+    return ['sources', 'eligible'].every(
+      (field) =>
+          mapEquals(_snapshot(original, field), _snapshot(current, field)),
+    );
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<dynamic>(
-    future: _request,
-    builder: (context, snapshot) {
-      final ready = snapshot.connectionState == ConnectionState.done;
-      final _Row? result = ready ? snapshot.data : null;
-      final sources = _rows(result?['sources']);
-      final eligible = _rows(result?['eligible']);
-      if (result == null || sources.isEmpty) {
-        return Scaffold(
-          appBar: AppBar(title: const Text('Передача договоров')),
-          body: !ready
-              ? const Center(child: CircularProgressIndicator())
-              : snapshot.hasError
-              ? _Retry(snapshot.error!, _refresh)
-              : const Center(
-                  child: Padding(
+  Widget build(BuildContext context) {
+    // With the form open its editor compares the same snapshot used
+    // by the confirmation dialog, without replacing the input or token.
+    watchFinance(_api, () async {
+      if (_rows(_result?['sources']).isEmpty) await _refresh();
+    });
+    final result = _result;
+    final sources = _rows(result?['sources']);
+    final eligible = _rows(result?['eligible']);
+    if (result == null || sources.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Передача договоров')),
+        body: result == null
+            ? _readState(_api)
+            : ListView(
+                children: [
+                  FinanceSyncBar(api: _api),
+                  const Padding(
                     padding: EdgeInsets.all(24),
                     child: Text(
                       'Договоров для передачи нет. Здесь можно передать свои договоры или назначить преемника выбывшего бухгалтера.',
                     ),
                   ),
-                ),
-        );
-      }
-      return _Editor(
+                ],
+              ),
+      );
+    }
+    final fromId = sources.any((s) => s['id'] == _draft['from_id'])
+        ? _draft['from_id']
+        : sources.length == 1
+        ? sources.single['id']
+        : null;
+    final targetId = _draft['to_$fromId'];
+    return KeyedSubtree(
+      key: ObjectKey(result),
+      child: _Editor(
+        api: _api,
+        checkFresh: () => _checkFresh(result),
+        onlineOnly: true,
         title: 'Передача договоров',
         action: 'Проверить передачу',
         today: widget.data.today,
-        initial: {if (sources.length == 1) 'from_id': sources.single['id']},
+        initial: {
+          'from_id': ?fromId,
+          if (fromId != null &&
+              targetId != fromId &&
+              eligible.any((s) => s['id'] == targetId))
+            'to_$fromId': targetId,
+          'reason': _draft['reason'] ?? '',
+        },
         fields: (e) {
           final from = e.values['from_id'];
           final source = sources.where((s) => s['id'] == from).firstOrNull;
@@ -469,7 +529,10 @@ class _ReassignState extends State<_Reassign> {
               hint: 'Укажите причину или реквизиты распоряжения',
             ),
             TextButton.icon(
-              onPressed: _refresh,
+              onPressed: () {
+                _draft.addAll(e.values);
+                _refresh(clear: true);
+              },
               icon: const Icon(Icons.refresh),
               label: const Text('Обновить список бухгалтеров'),
             ),
@@ -483,18 +546,24 @@ class _ReassignState extends State<_Reassign> {
           if (source == null || target == null || from == to) {
             throw const _InputError('Выберите бухгалтера и преемника');
           }
-          final accepted = await _ask(e.context, 'Передать все договоры?', [
-            Text('От кого · ${_person(source)}'),
-            Text('Кому · ${_person(target)}'),
-            Text(
-              'Будут переданы все договоры, включая завершённые. Всего ${source['count']}.',
-            ),
-            const Text(
-              'Прежний бухгалтер потеряет доступ к этим карточкам. Основание и участники передачи сохранятся в журнале.',
-            ),
-            Text(e.value('reason')),
-          ], 'Передать все договоры');
-          if (!e.mounted || !accepted) return false;
+          final accepted = await _ask(
+            e.context,
+            'Передать все договоры?',
+            [
+              Text('От кого · ${_person(source)}'),
+              Text('Кому · ${_person(target)}'),
+              Text(
+                'Будут переданы все договоры, включая завершённые. Всего ${source['count']}.',
+              ),
+              const Text(
+                'Прежний бухгалтер потеряет доступ к этим карточкам. Основание и участники передачи сохранятся в журнале.',
+              ),
+              Text(e.value('reason')),
+            ],
+            'Передать все договоры',
+            onlineApi: _api,
+          );
+          if (!e.mounted || !accepted || !await e.ensureFresh()) return false;
           final response = await widget.data.scope.api
               .post('/payroll/reassign', {
                 'from_id': from,
@@ -507,7 +576,7 @@ class _ReassignState extends State<_Reassign> {
           }
           return true;
         },
-      );
-    },
-  );
+      ),
+    );
+  }
 }

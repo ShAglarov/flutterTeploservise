@@ -10,11 +10,14 @@ class _Upload extends StatefulWidget {
   State<_Upload> createState() => _UploadState();
 }
 
-class _UploadState extends State<_Upload> {
+class _UploadState extends State<_Upload> with FinanceLiveState<_Upload> {
   bool _sending = false;
+  bool _deferred = false;
 
   Future<void> _attach() async {
-    if (_sending) return;
+    if (_sending || _unavailable(widget.api)) return;
+    final period = widget.periodId;
+    final api = widget.api;
     setState(() => _sending = true);
     try {
       final result = await FilePicker.pickFiles(
@@ -22,44 +25,80 @@ class _UploadState extends State<_Upload> {
         allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png'],
         withData: true,
       );
-      if (!mounted || result == null) return;
+      if (!mounted ||
+          result == null ||
+          _unavailable(api) ||
+          widget.periodId != period ||
+          widget.api != api) {
+        return;
+      }
       final file = result.files.single;
       final bytes = file.bytes;
       if (bytes == null || bytes.isEmpty || bytes.length > 10 * 1024 * 1024) {
         _message(context, 'Выберите непустой документ до 10 МБ');
         return;
       }
-      final accepted = await _ask(context, 'Прикрепить акт', [
-        Text(file.name),
-        const Text(
-          'Проверьте договор и период услуг. Загруженная копия сохранится в карточке.',
-        ),
-      ], 'Прикрепить');
-      if (!accepted || !mounted) return;
-      await widget.api.post(
-        '/payroll/periods/${widget.periodId}/documents',
+      final accepted = await _ask(
+        context,
+        'Прикрепить акт',
+        [
+          Text(file.name),
+          const Text(
+            'Проверьте договор и период услуг. Загруженная копия сохранится в карточке.',
+          ),
+        ],
+        'Прикрепить',
+        onlineApi: api,
+      );
+      if (!accepted ||
+          !mounted ||
+          _unavailable(api) ||
+          widget.periodId != period ||
+          widget.api != api) {
+        return;
+      }
+      final response = await api.post(
+        '/payroll/periods/$period/documents',
         FormData.fromMap({
           'file': MultipartFile.fromBytes(bytes, filename: file.name),
         }),
       );
       if (!mounted) return;
+      if (response is! Map || response['id'] is! int) {
+        _message(context, 'Загрузка не подтверждена. Проверьте карточку.');
+        return;
+      }
       _message(context, 'Акт прикреплён. Для начисления нужна приёмка.');
-      widget.onRefresh();
+      _deferred = true;
     } catch (error) {
       if (mounted) _message(context, financeError(error));
     } finally {
-      if (mounted) setState(() => _sending = false);
+      if (mounted) {
+        setState(() => _sending = false);
+        if (_deferred) {
+          _deferred = false;
+          widget.onRefresh();
+        }
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: _sending ? null : _attach,
-    icon: const Icon(Icons.attach_file),
-    label: Text(
-      _sending ? 'Загрузка…' : 'Приложить акт · PDF, JPG, PNG до 10 МБ',
-    ),
-  );
+  Widget build(BuildContext context) {
+    watchFinance(widget.api, () {
+      if (_sending) _deferred = true;
+    });
+    return _withSync(
+      widget.api,
+      (_) => OutlinedButton.icon(
+        onPressed: _sending || _unavailable(widget.api) ? null : _attach,
+        icon: const Icon(Icons.attach_file),
+        label: Text(
+          _sending ? 'Загрузка…' : 'Приложить акт · PDF, JPG, PNG до 10 МБ',
+        ),
+      ),
+    );
+  }
 }
 
 class _Document extends StatefulWidget {
@@ -71,12 +110,24 @@ class _Document extends StatefulWidget {
   State<_Document> createState() => _DocumentState();
 }
 
-class _DocumentState extends State<_Document> {
-  late Future<Uint8List> _content = _load();
+class _DocumentState extends State<_Document>
+    with FinanceLiveState<_Document>, _PayrollRead<_Document, Uint8List> {
   MemoryImage? _image;
 
-  Future<Uint8List> _load() =>
-      widget.api.bytes('/payroll/documents/${widget.doc['id']}');
+  @override
+  Future<Uint8List> _load() async {
+    if (financeIsOffline(widget.api) ||
+        financeSyncFor(widget.api)?.denied == true) {
+      throw const _AccessLost();
+    }
+    final bytes = await widget.api.bytes(
+      '/payroll/documents/${widget.doc['id']}',
+    );
+    if (_result != null && listEquals(bytes, _result)) return _result!;
+    _image?.evict();
+    _image = null;
+    return bytes;
+  }
 
   @override
   void dispose() {
@@ -84,45 +135,66 @@ class _DocumentState extends State<_Document> {
     super.dispose();
   }
 
+  Widget _preview(Uint8List bytes) {
+    const failed = Center(child: Text('Не удалось открыть документ'));
+    if (String.fromCharCodes(bytes.take(5)) == '%PDF-') {
+      return PdfPreview(
+        key: ObjectKey(bytes),
+        build: (_) async => bytes,
+        useActions: false,
+        allowSharing: false,
+        allowPrinting: false,
+        onError: (_, _) => failed,
+      );
+    }
+    return Center(
+      child: InteractiveViewer(
+        child: Image(
+          image: _image ??= MemoryImage(bytes),
+          errorBuilder: (_, _, _) => failed,
+        ),
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.doc['filename'])),
-    body: FutureBuilder<Uint8List>(
-      future: _content,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return _Retry(
-            snapshot.error!,
-            () => setState(() {
-              _content = _load();
-            }),
+  Widget build(BuildContext context) {
+    watchFinance(widget.api, _refresh);
+    final bytes = _result;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.doc['filename'])),
+      body: SafeArea(
+        child: _withSync(widget.api, (_) {
+          final online = !_unavailable(widget.api);
+          if (!online) {
+            return ListView(
+              children: [
+                FinanceSyncBar(api: widget.api),
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Для просмотра акта нужна связь с сервером.'),
+                ),
+              ],
+            );
+          }
+          if (bytes == null) return _readState(widget.api);
+          return Column(
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height / 3,
+                ),
+                child: SingleChildScrollView(
+                  child: FinanceSyncBar(api: widget.api),
+                ),
+              ),
+              Expanded(child: _preview(bytes)),
+            ],
           );
-        }
-        final bytes = snapshot.data;
-        if (bytes == null) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        const failed = Center(child: Text('Не удалось открыть документ'));
-        if (String.fromCharCodes(bytes.take(5)) == '%PDF-') {
-          return PdfPreview(
-            build: (_) async => bytes,
-            useActions: false,
-            allowSharing: false,
-            allowPrinting: false,
-            onError: (_, _) => failed,
-          );
-        }
-        return Center(
-          child: InteractiveViewer(
-            child: Image(
-              image: _image ??= MemoryImage(bytes),
-              errorBuilder: (_, _, _) => failed,
-            ),
-          ),
-        );
-      },
-    ),
-  );
+        }),
+      ),
+    );
+  }
 }
 
 Widget _confirmation(
@@ -139,6 +211,9 @@ Widget _confirmation(
       : 0;
   final closed = p['status'] == 'closed';
   return _Editor(
+    api: data.scope.api,
+    onlineOnly: true,
+    checkFresh: () => _currentContract(data, c, period: p),
     title: act ? 'Приёмка результата' : 'Подтверждение расчёта',
     action: 'Проверить начисление',
     today: data.today,
@@ -249,22 +324,30 @@ Widget _confirmation(
           'К выплате должно остаться начисленное за вычетом удержаний',
         );
       }
-      final accepted = await _ask(e.context, 'Проверка начисления', [
-        Text('${_person(c)} · ${_contractLabel(c)} · ${_month(p['month'])}'),
-        if (finalPart)
+      final accepted = await _ask(
+        e.context,
+        'Проверка начисления',
+        [
+          Text('${_person(c)} · ${_contractLabel(c)} · ${_month(p['month'])}'),
+          if (finalPart)
+            Text(
+              'Итог месяца ${formatMoney(net)} · уже учтено ${formatMoney(first)}',
+            ),
+          Text('Начислить ${formatMoney(net - first)}'),
+          if (act) ...[
+            Text('Этап ${e.value('stage')} · ${e.value('result')}'),
+            Text(
+              'Останется к приёмке ${formatMoney(p['remaining_cents'] - acceptedAmount)}',
+            ),
+          ],
           Text(
-            'Итог месяца ${formatMoney(net)} · уже учтено ${formatMoney(first)}',
-          ),
-        Text('Начислить ${formatMoney(net - first)}'),
-        if (act) ...[
-          Text('Этап ${e.value('stage')} · ${e.value('result')}'),
-          Text(
-            'Останется к приёмке ${formatMoney(p['remaining_cents'] - acceptedAmount)}',
+            'Основание ${e.value('basis')} от ${_day(e.value('accrued_on'))}',
           ),
         ],
-        Text('Основание ${e.value('basis')} от ${_day(e.value('accrued_on'))}'),
-      ], 'Подтвердить');
-      if (!accepted || !e.mounted) return false;
+        'Подтвердить',
+        onlineApi: data.scope.api,
+      );
+      if (!accepted || !e.mounted || !await e.ensureFresh()) return false;
       await data.scope.api.post('/payroll/periods/${p['id']}/confirm', {
         'version': p['version'],
         'basis': e.value('basis'),
@@ -287,6 +370,9 @@ Widget _confirmation(
 }
 
 Widget _decline(_Data data, _Row c, _Row p) => _Editor(
+  api: data.scope.api,
+  onlineOnly: true,
+  checkFresh: () => _currentContract(data, c, period: p),
   title: 'Отказ от приёмки',
   action: 'Проверить решение',
   today: data.today,
@@ -300,11 +386,19 @@ Widget _decline(_Data data, _Row c, _Row p) => _Editor(
     e.input('reason', 'Основание отказа'),
   ],
   submit: (e) async {
-    final ok = await _ask(e.context, 'Завершить приёмку без остатка?', [
-      Text('После отказа новые акты за ${_month(p['month'])} принять нельзя.'),
-      Text(e.value('reason')),
-    ], 'Подтвердить отказ');
-    if (!ok || !e.mounted) return false;
+    final ok = await _ask(
+      e.context,
+      'Завершить приёмку без остатка?',
+      [
+        Text(
+          'После отказа новые акты за ${_month(p['month'])} принять нельзя.',
+        ),
+        Text(e.value('reason')),
+      ],
+      'Подтвердить отказ',
+      onlineApi: data.scope.api,
+    );
+    if (!ok || !e.mounted || !await e.ensureFresh()) return false;
     await data.scope.api.post('/payroll/periods/${p['id']}/decline', {
       'version': p['version'],
       'reason': e.value('reason'),
