@@ -227,6 +227,14 @@ class _Validation implements Exception {
   final String message;
 }
 
+// Unlike field validation, a server refusal keeps the original payment locked.
+class _FormRefusal implements Exception {
+  const _FormRefusal(this.message, {this.hint, this.action});
+  final String message;
+  final String? hint;
+  final ({String label, Future<_Json?> Function() open})? action;
+}
+
 int _amount(String value, {String label = 'сумму'}) {
   final cents = parseMoney(value);
   if (cents == null || cents <= 0 || cents > 1000000000000) {
@@ -261,16 +269,27 @@ class _FormPageState extends State<_FormPage> {
   bool _sending = false;
   bool _recheck = false;
   String? _error;
+  _FormRefusal? _refusal;
 
-  Future<void> _send() async {
+  Future<void> _send({Future<_Json?> Function()? open}) async {
     if (_sending) return;
     setState(() {
       _sending = true;
-      _error = null;
+      if (open == null) {
+        _error = null;
+        _refusal = null;
+      }
     });
     try {
-      final result = await (_recheck ? widget.check!() : widget.submit!());
-      if (mounted) Navigator.of(context).pop(result);
+      final run = open ?? (_recheck ? widget.check! : widget.submit!);
+      final result = await run();
+      if (!mounted) return;
+      if (result == null) {
+        // Back from a secondary form keeps the draft and the original refusal.
+        setState(() => _sending = false);
+        return;
+      }
+      Navigator.of(context).pop(result);
     } catch (error) {
       if (!mounted) return;
       final status = error is DioException ? error.response?.statusCode : null;
@@ -283,7 +302,12 @@ class _FormPageState extends State<_FormPage> {
       }
       setState(() {
         _sending = false;
-        _error = error is _Validation ? error.message : financeError(error);
+        _refusal = error is _FormRefusal ? error : null;
+        _error = switch (error) {
+          _Validation() => error.message,
+          _FormRefusal() => error.message,
+          _ => financeError(error),
+        };
       });
     }
   }
@@ -296,6 +320,12 @@ class _FormPageState extends State<_FormPage> {
       spacing: 8,
       children: [
         if (_error != null) _Hint(_error!, warning: true),
+        if (_refusal?.hint case final hint?) Text(hint),
+        if (_refusal?.action case final action?)
+          OutlinedButton(
+            onPressed: _sending ? null : () => _send(open: action.open),
+            child: Text(action.label),
+          ),
         if (widget.info case final message?)
           Text(message, textAlign: TextAlign.center),
         FilledButton(

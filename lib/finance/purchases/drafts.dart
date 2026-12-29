@@ -272,7 +272,7 @@ class _DraftNotice extends StatelessWidget {
   );
 }
 
-Future<void> _verifyAccess(_Session session, String permission) async {
+Future<_Json> _verifyAccess(_Session session, String permission) async {
   final current = await session.api.get('/context') as _Json;
   if (current['organization_id'] != session.info['organization_id'] ||
       current['enabled'] == false ||
@@ -280,12 +280,22 @@ Future<void> _verifyAccess(_Session session, String permission) async {
       !(current['permissions'] as List).contains(permission)) {
     throw const _Validation('Полномочия изменились. Откройте закупки заново.');
   }
+  return current;
 }
 
-Future<void> _verifyOrder(_Session session, _Json p, String action) async {
+Future<_Json> _verifyOrder(
+  _Session session,
+  _Json p,
+  String action, {
+  bool forControl = false,
+}) async {
   final fresh = await session.api.get('/purchases/${p['id']}') as _Json;
-  if (fresh['id'] != p['id'] ||
-      fresh['incident_id'] != p['incident_id'] ||
+  final sameOrder =
+      fresh['id'] == p['id'] && fresh['incident_id'] == p['incident_id'];
+  if (sameOrder && forControl && fresh['control_id'] != null) {
+    throw const _Validation(_controlled);
+  }
+  if (!sameOrder ||
       fresh['version'] != p['version'] ||
       fresh['revision'] != p['revision'] ||
       !(fresh['actions'] as List).contains(action) ||
@@ -304,4 +314,5 @@ Future<void> _verifyOrder(_Session session, _Json p, String action) async {
       'Закупка изменилась. Вернитесь к карточке и проверьте решение.',
     );
   }
+  return fresh;
 }

@@ -122,8 +122,8 @@ class _ActionState extends State<_Action> {
       final inTransit = row['status'] == 'transit';
       final value = parseMoney(_amount) ?? 0;
       final limit = row['paid_cents'] as int;
-      final individualBank = _individualBank(row);
-      final tooLong = individualBank && _document.trim().runes.length > 120;
+      final bankReference = _transfer || _individualBank(row);
+      final tooLong = bankReference && _document.trim().runes.length > 120;
       final invalidCandidate =
           _canMatch(row) &&
           _candidate.isNotEmpty &&
@@ -205,7 +205,7 @@ class _ActionState extends State<_Action> {
               }),
               number: true,
             ),
-          if (individualBank && invalidCandidate)
+          if (invalidCandidate)
             Text(
               'Укажите положительный номер строки выписки.',
               style: TextStyle(color: Theme.of(context).colorScheme.error),
@@ -233,7 +233,7 @@ class _ActionState extends State<_Action> {
             trailing: const Icon(Icons.calendar_today),
             onTap: _pickDay,
           ),
-          if (individualBank)
+          if (bankReference)
             const Text(
               'Введите только точный идентификатор банковской операции из выписки '
               'до 120 символов, без ФИО и назначения платежа. '

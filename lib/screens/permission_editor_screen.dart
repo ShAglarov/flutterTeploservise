@@ -268,7 +268,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       );
       if (!mounted || reason == null || request != _request ||
           !identical(original, _originalValues) || !identical(dio, ref.read(dioProvider)) ||
-          ref.read(isOfflineProvider) || _isSaving) return;
+          ref.read(isOfflineProvider) || _isSaving) {
+        return;
+      }
     }
     setState(() => _isSaving = true);
 
@@ -276,7 +278,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       final dio = ref.read(dioProvider);
       final resp = await dio.put(
         '/permissions/${widget.userId}',
-        data: {'permissions': delta, if (reason != null) 'reason': reason},
+        data: {'permissions': delta, 'reason': ?reason},
       );
 
       // Ответ PUT содержит матрицу КАК В БАЗЕ — ею и обновляем экран, чтобы

@@ -633,7 +633,12 @@ void main() {
     await _tap(tester, 'Деньги в пути');
     await _tap(tester, 'В пути · № 6');
     await _enter(tester, '№ строки выписки для сверки (если есть)', '123');
-    await _enter(tester, 'Подтверждение списания по ведомости', 'Реестр 1');
+    const proof = 'Подтверждение списания по ведомости';
+    await _enter(tester, proof, 'Д' * 121);
+    expect(find.textContaining('длиннее 120 символов'), findsOneWidget);
+    expect(api.calls, isEmpty);
+    await _enter(tester, proof, 'Реестр 1');
+    expect(find.textContaining('длиннее 120 символов'), findsNothing);
     await tester.tap(find.byType(CheckboxListTile));
     await tester.pumpAndSettle();
     await _tap(tester, 'Подтвердить операцию');
