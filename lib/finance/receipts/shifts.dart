@@ -144,6 +144,19 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (paused) const _Warning(cashierPauseNotice),
+                  if (cashier && accounts.any((a) => a['opening_date'] == null))
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.calculate_outlined),
+                      label: const Text('Пересчёт наличных'),
+                      onPressed: paused
+                          ? null
+                          : () async {
+                              await Navigator.of(
+                                context,
+                              ).pushNamed('/finance/counts');
+                              if (mounted) reload();
+                            },
+                    ),
                   Wrap(
                     spacing: 8,
                     runSpacing: 4,

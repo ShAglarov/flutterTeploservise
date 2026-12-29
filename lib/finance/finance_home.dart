@@ -11,6 +11,10 @@ import 'destinations.dart';
 import 'finance_api.dart';
 import 'finance_setup.dart';
 import 'finance_policy.dart';
+import 'year_reports.dart';
+import 'annual/screens.dart' show AnnualReportScreen;
+import 'activity/screens.dart' show ActivityReportScreen;
+import 'building_year/screens.dart' show BuildingYearScreen;
 import 'journal/screens.dart';
 import 'payroll/screens.dart';
 import 'payroll/payments.dart';
@@ -35,6 +39,10 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     '/finance/receipt' ||
     '/finance/shifts' => MoneyPage.shifts,
     '/finance/bank' => MoneyPage.bank,
+    '/finance/annual' ||
+    '/finance/activity' ||
+    '/finance/building-year' ||
+    '/finance/year' ||
     '/finance/reports' => MoneyPage.reports,
     '/finance/accounts' => MoneyPage.accounts,
     '/finance/periods' => MoneyPage.periods,
@@ -61,6 +69,10 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     builder: (_) => _SessionBoundary(
       builder: (access) {
         if (requiresId && id == null) return const _Denied();
+        if (path == '/finance/counts' &&
+            access.hasPermission(PermissionKey.financeCashier)) {
+          return const AccountsScreen();
+        }
         if (path == '/finance/document' &&
             access.hasPermission(PermissionKey.accountRead)) {
           return CashierDetailScreen(docId: id!);
@@ -80,6 +92,13 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
         if (page == null || !page.allowed(access)) return const _Denied();
         return switch (path) {
           '/finance/policy' => const FinancePolicy(),
+          '/finance/annual' => const AnnualReportScreen(),
+          '/finance/activity' => const ActivityReportScreen(),
+          '/finance/building-year' => const BuildingYearScreen(),
+          '/finance/year' => YearReports(
+            canManage: access.hasPermission(PermissionKey.financeManage),
+            canExport: access.hasPermission(PermissionKey.financeExport),
+          ),
           '/finance/entry' => JournalScreen(entryId: id),
           '/finance/bank' => BankScreen(candidateId: id),
           '/finance/shifts' => CashShiftsScreen(shiftId: id),
@@ -185,8 +204,9 @@ class _TabsState extends State<_Tabs> {
   @override
   void didUpdateWidget(_Tabs oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.access, oldWidget.access))
+    if (!identical(widget.access, oldWidget.access)) {
       journal = JournalPosition();
+    }
   }
 
   @override
@@ -204,8 +224,9 @@ class _TabsState extends State<_Tabs> {
             PermissionKey.payrollManage,
             PermissionKey.payrollRead,
             PermissionKey.payrollPay,
-          ].any(widget.access.hasPermission))
+          ].any(widget.access.hasPermission)) {
         return 'Выплаты';
+      }
       return p.label;
     }
 
@@ -291,27 +312,49 @@ class _Tools extends StatelessWidget {
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
-          child: ListView(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
-            children: [
-              for (final item in MoneyPage.utilities.where(
-                (p) => p.allowed(access),
-              ))
-                ListTile(
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 5,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (access.hasPermission(PermissionKey.financeRead))
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 5,
+                    ),
+                    leading: Icon(
+                      Icons.calendar_month_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: const Text('Годовые отчёты'),
+                    subtitle: const Text(
+                      'Бухгалтерская отчётность, деятельность УК и отчёт по дому',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () =>
+                        Navigator.of(context).pushNamed('/finance/year'),
                   ),
-                  leading: Icon(
-                    item.icon,
-                    color: Theme.of(context).colorScheme.primary,
+                for (final item in MoneyPage.utilities.where(
+                  (p) => p.allowed(access),
+                ))
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 5,
+                    ),
+                    leading: Icon(
+                      item.icon,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: Text(item.label),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(
+                      context,
+                    ).pushNamed('/finance/${item.name}'),
                   ),
-                  title: Text(item.label),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () =>
-                      Navigator.of(context).pushNamed('/finance/${item.name}'),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

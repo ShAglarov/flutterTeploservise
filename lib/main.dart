@@ -6,6 +6,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'utils/app_theme.dart';
 import 'finance/finance_home.dart';
+import 'finance/finance_api.dart';
+import 'finance/tasks/reminder.dart';
 import 'utils/image_cache_budget.dart';
 import 'utils/platform_info.dart';
 import 'providers/theme_provider.dart';
@@ -581,34 +583,55 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     final sequence = ++_tapSequence;
     bool current() => sequence == _tapSequence && currentSession();
     try {
-      final target = await pushTarget(
-        payload,
-        desktop: AppPlatform.isWindows,
-        session: (user: identity.user!, organization: identity.org, generation: _sessionEpoch),
-        current: current,
-        permissions: () => _pushPermissions(current),
-      );
-      if (target == null || !current()) return;
+      final reminder = payload['type'] == financeReminderType;
+      final Route<void> route;
+      if (reminder) {
+        final destination = await financeReminderTarget(
+          payload,
+          current: () => current() && identity.org != null &&
+              ref.read(currentOrganizationFunctionProvider).hasUk,
+          permissions: () async {
+            await ref.read(permissionStateProvider.notifier).loadFromServer();
+            return current() ? ref.read(permissionStateProvider) : const PermissionSnapshot();
+          },
+          api: () => ref.read(financeApiProvider),
+        );
+        if (destination == null || !current()) return;
+        route = financeRoute(RouteSettings(name: destination))! as Route<void>;
+      } else {
+        final target = await pushTarget(
+          payload,
+          desktop: AppPlatform.isWindows,
+          session: (user: identity.user!, organization: identity.org, generation: _sessionEpoch),
+          current: current,
+          permissions: () => _pushPermissions(current),
+        );
+        if (target == null || !current()) return;
+        route = MaterialPageRoute<void>(
+          settings: RouteSettings(arguments: target),
+          builder: (_) => switch (target.destination) {
+            PushDestination.chat => IncidentChatScreen(incidentId: target.id),
+            PushDestination.incident => IncidentDetailScreen(incidentId: target.id),
+            PushDestination.residentRequests =>
+              const ResidentsManagementScreen(initialStatusFilter: 'PENDING'),
+            PushDestination.boilerJournal => BoilerDigitalTwinScreen(
+              boilerHouseId: target.id,
+              initialSection: TwinSection.journal,
+            ),
+          },
+        );
+      }
       if (_mapKey.currentContext == null) await WidgetsBinding.instance.endOfFrame;
       if (!current()) return;
       final context = _mapKey.currentContext;
       if (context == null || !context.mounted) return;
       final navigator = Navigator.of(context, rootNavigator: true);
       final previous = _pushRoute;
-      if (previous?.isCurrent == true && previous?.settings.arguments == target) return;
-      final route = MaterialPageRoute<void>(
-        settings: RouteSettings(arguments: target),
-        builder: (_) => switch (target.destination) {
-          PushDestination.chat => IncidentChatScreen(incidentId: target.id),
-          PushDestination.incident => IncidentDetailScreen(incidentId: target.id),
-          PushDestination.residentRequests =>
-            const ResidentsManagementScreen(initialStatusFilter: 'PENDING'),
-          PushDestination.boilerJournal => BoilerDigitalTwinScreen(
-            boilerHouseId: target.id,
-            initialSection: TwinSection.journal,
-          ),
-        },
-      );
+      if (previous?.isCurrent == true &&
+          previous?.settings.name == route.settings.name &&
+          previous?.settings.arguments == route.settings.arguments) {
+        return;
+      }
       _pushRoute = route;
       final closed = navigator.push(route);
       if (previous != null && previous.isActive) navigator.removeRoute(previous);

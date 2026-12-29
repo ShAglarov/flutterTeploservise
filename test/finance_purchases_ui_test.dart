@@ -8,6 +8,10 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 
 typedef _Json = Map<String, dynamic>;
 const _day = '2026-07-14';
+const _shortage = 'Недостаточно свободных средств. Обратитесь к бухгалтеру';
+const _shortageAmount =
+    'На выбранном счёте не хватает 2 500,00 ₽. Обратитесь к бухгалтеру';
+const _handoff = 'Передать бухгалтеру';
 const _rights = {
   'purchase.create': true,
   'purchase.buy': true,
@@ -78,10 +82,18 @@ class _Api extends FinanceApi {
   }
 
   late _Json order;
+  final List<_Json> others = [];
   bool loseAnswer = false;
   bool managerOnly = false;
   bool legacy = false;
   bool conflict = false;
+  bool financeRead = false;
+  String? buyError;
+  int buyErrorStatus = 409;
+  Map<String, bool> get rights => {
+    ..._rights,
+    if (financeRead) 'finance.read': true,
+  };
   String? purpose;
   String? accountPurpose;
   int? expenseAmount;
@@ -96,7 +108,7 @@ class _Api extends FinanceApi {
         return <String, dynamic>{
           'permissions': managerOnly
               ? ['finance.manage']
-              : _rights.keys.toList(),
+              : rights.keys.toList(),
           'today': _day,
         };
       case '/purchases/settings':
@@ -146,9 +158,17 @@ class _Api extends FinanceApi {
           },
         ];
       case '/purchases':
-        return [order];
+        return [order, ...others];
       case '/purchases/52':
         return order;
+      case '/purchases/52/controllers':
+        return [
+          <String, dynamic>{
+            'id': 87,
+            'name': 'Елена Сергеева',
+            'position': 'Бухгалтер',
+          },
+        ];
       case '/purchases/incident/418':
         return <String, dynamic>{
           'id': 418,
@@ -179,12 +199,43 @@ class _Api extends FinanceApi {
   Future<dynamic> post(String path, [Object? data]) async {
     final body = data as _Json;
     writes.add((path, body));
+    if (path == '/purchases/52/buy' && buyError != null) {
+      final request = RequestOptions(path: path, method: 'POST');
+      throw DioException(
+        requestOptions: request,
+        type: DioExceptionType.badResponse,
+        response: Response(
+          requestOptions: request,
+          statusCode: buyErrorStatus,
+          data: <String, dynamic>{'detail': buyError},
+        ),
+      );
+    }
     if (conflict) {
       final request = RequestOptions(path: path, method: 'POST');
       throw DioException(
         requestOptions: request,
         response: Response(requestOptions: request, statusCode: 409),
       );
+    }
+    if (path == '/purchases/52/control') {
+      order = {
+        ...order,
+        'version': 6,
+        'control_id': body['control_id'],
+        'control_name': 'Елена Сергеева',
+        'exception': true,
+        'actions': <String>[],
+        'history': [
+          <String, dynamic>{
+            'action': 'Передано на отдельный контроль',
+            'actor_name': 'Мастер',
+            'reason': body['reason'],
+            'control_name': 'Елена Сергеева',
+            'created_at': _day,
+          },
+        ],
+      };
     }
     if (path == '/purchases/52/buy') {
       order = {
@@ -224,8 +275,7 @@ Future<void> _build(
       overrides: [
         financeApiProvider.overrideWithValue(api),
         permissionStateProvider.overrideWithBuild(
-          (_, _) =>
-              const PermissionSnapshot(permissions: _rights, isLoaded: true),
+          (_, _) => PermissionSnapshot(permissions: api.rights, isLoaded: true),
         ),
       ],
       child: MaterialApp(
@@ -263,6 +313,29 @@ Future<void> _buy(WidgetTester tester) async {
 
 Finder _field(String label) => find.widgetWithText(TextFormField, label);
 
+Future<_Api> _failedBuy(
+  WidgetTester tester, {
+  String detail = _shortage,
+  int status = 409,
+  bool canControl = true,
+  bool financeRead = false,
+  bool assigned = false,
+}) async {
+  final api = _Api()
+    ..financeRead = financeRead
+    ..buyError = detail
+    ..buyErrorStatus = status;
+  api.order.addAll({
+    'actions': ['buy', if (canControl && !assigned) 'control'],
+    if (assigned) 'control_id': 87,
+  });
+  await _build(tester, api);
+  await _buy(tester);
+  await _tap(tester, find.text('Подтвердить расход ${formatMoney(1850000)}'));
+  expect(api.writes.single.$1, '/purchases/52/buy');
+  return api;
+}
+
 Future<void> _approve(WidgetTester tester, _Api api, {String? method}) async {
   api.order.addAll({
     'status': 'submitted',
@@ -282,6 +355,250 @@ Future<void> _approve(WidgetTester tester, _Api api, {String? method}) async {
 }
 
 void main() {
+  testWidgets(
+    'Нехватка средств · возврат к чеку и передача без повторной покупки',
+    (tester) async {
+      final api = await _failedBuy(tester);
+      expect(find.textContaining(_shortage), findsOneWidget);
+      await _tap(tester, find.text(_handoff));
+      expect(api.reads, [
+        '/context',
+        '/purchases/52',
+        '/context',
+        '/purchases/52',
+        '/context',
+        '/purchases/52',
+        '/purchases/52/controllers',
+      ]);
+      expect(api.writes, hasLength(1));
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('17500,00'), findsOneWidget);
+      expect(find.text('Чек 17'), findsOneWidget);
+      await _tap(tester, find.text(_handoff));
+      expect(api.reads.where((path) => path == '/purchases/52'), hasLength(4));
+      await _tap(tester, find.text('Ответственный за контроль'));
+      await _tap(tester, find.text('Елена Сергеева · Бухгалтер · № 87').last);
+      await _edit(
+        tester,
+        _field('Причина и пояснения'),
+        'Проверить доступные средства',
+      );
+      expect(api.writes, hasLength(1));
+      await _tap(
+        tester,
+        find.widgetWithText(FilledButton, 'Передать на отдельный контроль'),
+      );
+      expect(api.writes.map((call) => call.$1), [
+        '/purchases/52/buy',
+        '/purchases/52/control',
+      ]);
+      expect(api.writes.last.$2, {
+        'version': 5,
+        'control_id': 87,
+        'reason': 'Проверить доступные средства',
+      });
+      expect(
+        find.text('Отдельный контроль · Елена Сергеева · № 87'),
+        findsOneWidget,
+      );
+      expect(find.text(_handoff), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Нехватка средств · сумма скрыта без finance.read даже при подробном ответе',
+    (tester) async {
+      final api = await _failedBuy(tester, detail: _shortageAmount);
+      expect(find.textContaining(_shortage), findsOneWidget);
+      expect(find.textContaining(RegExp(r'2\s?500,00')), findsNothing);
+      await _tap(tester, find.text(_handoff));
+      expect(find.textContaining(RegExp(r'2\s?500,00')), findsNothing);
+      expect(api.writes, hasLength(1));
+    },
+  );
+
+  testWidgets('Нехватка средств · с finance.read видна точная сумма', (
+    tester,
+  ) async {
+    await _failedBuy(tester, detail: _shortageAmount, financeRead: true);
+    expect(find.textContaining(RegExp(r'2\s?500,00')), findsOneWidget);
+    expect(find.text(_handoff), findsOneWidget);
+  });
+
+  testWidgets('Нехватка средств · уже назначен отдельный контроль', (
+    tester,
+  ) async {
+    await _failedBuy(tester, assigned: true);
+    expect(find.text(_handoff), findsNothing);
+    expect(
+      find.textContaining('Закупка уже передана на отдельный контроль.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('Нехватка средств · другого бухгалтера назначили после отказа', (
+    tester,
+  ) async {
+    final api = await _failedBuy(tester);
+    api.order = {
+      ...api.order,
+      'control_id': 87,
+      'version': 6,
+      'actions': ['buy'],
+    };
+    await _tap(tester, find.text(_handoff));
+    expect(
+      find.text('Закупка уже передана на отдельный контроль.'),
+      findsOneWidget,
+    );
+    expect(find.text(_handoff), findsNothing);
+    expect(api.reads, isNot(contains('/purchases/52/controllers')));
+    expect(api.writes, hasLength(1));
+  });
+
+  testWidgets('Нехватка средств · доступ к остатку отозван перед отправкой', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..financeRead = true
+      ..buyError = _shortageAmount;
+    api.order['actions'] = ['buy', 'control'];
+    await _build(tester, api);
+    await _buy(tester);
+    api.financeRead = false;
+    await _tap(tester, find.text('Подтвердить расход ${formatMoney(1850000)}'));
+    expect(find.text(_shortage), findsOneWidget);
+    expect(find.textContaining('2 500,00'), findsNothing);
+    expect(find.text(_handoff), findsOneWidget);
+    expect(api.writes, hasLength(1));
+  });
+
+  for (final (caseName, detail, canControl) in [
+    ('нет действия control', _shortage, false),
+    ('другой конфликт 409', 'Поручение истекло. Обратитесь к бухгалтеру', true),
+  ]) {
+    testWidgets('Нехватка средств · $caseName, доступна только проверка', (
+      tester,
+    ) async {
+      final api = await _failedBuy(
+        tester,
+        detail: detail,
+        canControl: canControl,
+      );
+      expect(find.text(_handoff), findsNothing);
+      await _tap(tester, find.text('Проверить состояние закупки'));
+      expect(api.reads.last, '/purchases/52');
+      expect(api.writes, hasLength(1));
+    });
+  }
+
+  testWidgets('Нехватка средств · отказ в доступе не даёт перейти к передаче', (
+    tester,
+  ) async {
+    await _failedBuy(tester, status: 403);
+    expect(find.text(_handoff), findsNothing);
+  });
+
+  for (final changedVersion in [true, false]) {
+    testWidgets(
+      'Нехватка средств · проверка перед передачей, ${changedVersion ? 'изменилась версия' : 'сняты права'}',
+      (tester) async {
+        final api = await _failedBuy(tester);
+        api.order = {
+          ...api.order,
+          if (changedVersion) 'version': 6 else 'actions': ['buy'],
+        };
+        await _tap(tester, find.text(_handoff));
+        expect(api.reads.last, '/purchases/52');
+        expect(api.reads, isNot(contains('/purchases/52/controllers')));
+        expect(find.text('Ответственный за контроль'), findsNothing);
+        expect(api.writes, hasLength(1));
+      },
+    );
+  }
+
+  testWidgets(
+    'Нехватка средств · смена сеанса закрывает и покупку, и выбор бухгалтера',
+    (tester) async {
+      final api = await _failedBuy(tester);
+      await _tap(tester, find.text(_handoff));
+      expect(find.text('Ответственный за контроль'), findsOneWidget);
+      final other = _Api();
+      await _build(tester, other);
+      expect(find.textContaining('Сеанс или доступ изменился'), findsOneWidget);
+      expect(
+        find.text('Ответственный за контроль', skipOffstage: false),
+        findsNothing,
+      );
+      expect(find.text('Чек 17', skipOffstage: false), findsNothing);
+      expect(api.writes, hasLength(1));
+      expect(other.reads, isEmpty);
+      expect(other.writes, isEmpty);
+    },
+  );
+
+  testWidgets('На моём контроле только назначенные мне поручения', (
+    tester,
+  ) async {
+    final api = _Api();
+    api.order.addAll({
+      'control_id': 7,
+      'control_name': 'Ольга',
+      'on_my_control': true,
+    });
+    api.others.add({
+      ...api.order,
+      'id': 53,
+      'title': 'Кабель',
+      'control_id': 9,
+      'control_name': 'Пётр',
+      'on_my_control': false,
+    });
+    await _build(tester, api, screen: const PurchasesScreen());
+    expect(find.text('На контроле · Пётр · № 9'), findsOneWidget);
+    await _tap(tester, find.text('На моём контроле'));
+    expect(find.text('На контроле · Ольга · № 7'), findsOneWidget);
+    expect(find.text('На контроле · Пётр · № 9'), findsNothing);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Передача закупки требует явного выбора ответственного и причины',
+    (tester) async {
+      final api = _Api();
+      api.order['actions'] = ['control'];
+      await _build(tester, api);
+      const label = 'Передать на отдельный контроль';
+      await _tap(tester, find.text(label));
+      final submit = find.widgetWithText(FilledButton, label);
+      expect(api.reads.last, '/purchases/52/controllers');
+      await _tap(tester, submit);
+      expect(find.text('Укажите конкретную причину.'), findsOneWidget);
+      await _edit(tester, _field('Причина и пояснения'), 'Ожидаем акт');
+      await _tap(tester, submit);
+      expect(find.text('Выберите ответственного за контроль.'), findsOneWidget);
+      expect(api.writes, isEmpty);
+      await _tap(tester, find.text('Ответственный за контроль'));
+      await _tap(tester, find.text('Елена Сергеева · Бухгалтер · № 87').last);
+      await _tap(tester, submit);
+      expect(api.writes.single.$1, '/purchases/52/control');
+      expect(api.writes.single.$2, {
+        'version': 5,
+        'control_id': 87,
+        'reason': 'Ожидаем акт',
+      });
+      expect(
+        find.text('Отдельный контроль · Елена Сергеева · № 87'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Ответственный за контроль · Елена Сергеева'),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('Настройка по одному finance.manage не читает ни одной заявки', (
     tester,
   ) async {

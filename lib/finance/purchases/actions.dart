@@ -35,6 +35,12 @@ const _actionLabels = {
 };
 const _receipts = {'issue', 'change', 'settle', 'refund', 'buy'};
 
+const _shortage = 'Недостаточно свободных средств. Обратитесь к бухгалтеру';
+const _controlled = 'Закупка уже передана на отдельный контроль.';
+final _shortageWithAmount = RegExp(
+  r'^На выбранном счёте не хватает \d[\d \u00A0\u202F]*(?:,\d{2})?\s*₽\. Обратитесь к бухгалтеру\.?$',
+);
+
 List<Widget> _cashSummary(_Json cash) => [
   if (cash['confirmed'] == true) const Text('Проверка наличных подтверждена'),
   Text('Происхождение наличных · ${cash['origin']}'),
@@ -117,10 +123,122 @@ class _OperationState extends State<_Operation> {
       : p['decision']?['method'] ?? 'direct';
   String _reference = '';
   String _conditions = '';
-  int? _buyer, _account;
+  int? _buyer, _account, _controlId;
   _Json? _entry;
 
+  late final _draft = op != 'buy'
+      ? null
+      : _Draft(
+          _draftKey(widget.session, 'buy', p['incident_id'], p),
+          p['version'],
+          () => {
+            'prices': _prices,
+            'date': _date,
+            'time': _time,
+            'supplier': _supplier,
+            'reference': _reference,
+            'reason': _reason,
+          },
+        );
+
+  void _edit(VoidCallback change) {
+    setState(change);
+    _draft?.changed();
+  }
+
+  @override
+  void dispose() {
+    _draft?.dispose();
+    super.dispose();
+  }
+
+  Future<({_Json order, bool readBalance})> _verify(
+    String action, {
+    bool forControl = false,
+  }) async {
+    final access = await _verifyAccess(widget.session, 'purchase.buy');
+    if (!mounted) throw const _Validation('Форма закрыта.');
+    final order = await _verifyOrder(
+      widget.session,
+      p,
+      action,
+      forControl: forControl,
+    );
+    if (!mounted) throw const _Validation('Форма закрыта.');
+    return (
+      order: order,
+      readBalance:
+          widget.session.can('finance.read') &&
+          (access['permissions'] as List).contains('finance.read'),
+    );
+  }
+
+  Future<_Json?> _handoff() async {
+    final current = (await _verify('buy', forControl: true)).order;
+    if (!mounted) return null;
+    if (!(current['actions'] as List).contains('control')) {
+      throw const _Validation(
+        'Передача недоступна. Проверьте состояние закупки.',
+      );
+    }
+    return _open<_Json>(
+      context,
+      _Operation(widget.session, current, 'control'),
+    );
+  }
+
+  Future<_Json> _postBuy(_Json data, _Json order, bool readBalance) async {
+    try {
+      return await api.post('$path/buy', data) as _Json;
+    } on DioException catch (error) {
+      if (!mounted || error.response?.statusCode != 409) rethrow;
+      final message = financeError(error);
+      final numbered = _shortageWithAmount.hasMatch(message);
+      if (!numbered && message != _shortage && message != '$_shortage.') {
+        // A changed server message cannot grant a handoff or expose a balance.
+        if (!readBalance &&
+            message.startsWith('На выбранном счёте не хватает')) {
+          throw const _FormRefusal(_shortage);
+        }
+        rethrow;
+      }
+      final assigned = order['control_id'] != null;
+      final canHandoff =
+          !assigned && (order['actions'] as List).contains('control');
+      throw _FormRefusal(
+        numbered && !readBalance ? _shortage : message,
+        hint: assigned ? _controlled : null,
+        action: canHandoff
+            ? (label: 'Передать бухгалтеру', open: _handoff)
+            : null,
+      );
+    }
+  }
+
+  Future<_Json> _check() async {
+    final session = widget.session;
+    final current = await api.get(path) as _Json;
+    await _clearAfterDecision(session, current);
+    return current;
+  }
+
   Future<void> _load() async {
+    if (op == 'buy') {
+      final saved = await _draft!.restore(context, () => _verify('buy'));
+      if (!mounted || saved == null) return;
+      final prices = (saved['prices'] as List).cast<String>();
+      if (prices.length != _items.length) {
+        throw const _Validation('Изменился состав закупки.');
+      }
+      _prices.setAll(0, prices);
+      _date = saved['date'];
+      _time = saved['time'];
+      if (_approvedSupplier.isEmpty) _supplier = saved['supplier'];
+      _reference = saved['reference'];
+      _reason = saved['reason'];
+      // Never restore an old link to a ledger entry. Pick it again from current expenses.
+      _entry = null;
+    }
     final lookupKind =
         op == 'settle' && _sourceKind == null && p['account_id'] != null;
     if (op == 'approve' || op == 'refund' || lookupKind) {
@@ -193,7 +311,7 @@ class _OperationState extends State<_Operation> {
       ),
     );
     if (!mounted || time == null) return;
-    setState(() => _time = '${_two(time.hour)}:${_two(time.minute)}');
+    _edit(() => _time = '${_two(time.hour)}:${_two(time.minute)}');
   }
 
   Future<void> _link(int total) async {
@@ -252,6 +370,12 @@ class _OperationState extends State<_Operation> {
         throw const _Validation('Укажите конкретную причину.');
       }
       data['reason'] = _reason.trim();
+    }
+    if (action == 'control') {
+      if (_controlId == null) {
+        throw const _Validation('Выберите ответственного за контроль.');
+      }
+      data['control_id'] = _controlId;
     }
     if (action == 'submit') {
       if (_rows(p['similar']).isNotEmpty && _reason.trim().isEmpty) {
@@ -337,7 +461,27 @@ class _OperationState extends State<_Operation> {
         if (_method == 'link') 'entry_id': _entry!['id'],
       });
     }
-    return await api.post('$path/$action', data);
+    final session = widget.session;
+    final draft = _draft;
+    if (draft != null) {
+      await draft.flush(force: true);
+      if (!mounted) throw const _Validation('Форма закрыта.');
+      final verified = await _verify(action);
+      if (!mounted) throw const _Validation('Форма закрыта.');
+      final result = action == 'buy'
+          ? await _postBuy(data, verified.order, verified.readBalance)
+          : await api.post('$path/$action', data) as _Json;
+      await draft.clear();
+      return result;
+    }
+    final result = await api.post('$path/$action', data) as _Json;
+    if (action == 'submit') {
+      // Submitting increments revision. Delete the estimate at its previous key.
+      await _clearAfterDecision(session, p, submitted: true);
+    } else {
+      await _clearAfterDecision(session, result);
+    }
+    return result;
   }
 
   Widget _cashForm() => _Section('Проверка наличных', [
@@ -499,7 +643,7 @@ class _OperationState extends State<_Operation> {
         _Field(
           'Цена за единицу',
           _prices[index],
-          (v) => setState(() {
+          (v) => _edit(() {
             _prices[index] = v;
             _entry = null;
           }),
@@ -527,7 +671,7 @@ class _OperationState extends State<_Operation> {
         if (_approvedSupplier.isNotEmpty)
           Text('Поставщик по договору · $_approvedSupplier')
         else
-          _Field('Поставщик', _supplier, (v) => _supplier = v),
+          _Field('Поставщик', _supplier, (v) => _edit(() => _supplier = v)),
         OutlinedButton.icon(
           onPressed: _pickTime,
           icon: const Icon(Icons.schedule),
@@ -589,6 +733,9 @@ class _OperationState extends State<_Operation> {
     future: _loaded,
     builder: (context, snap) {
       if (snap.hasError || snap.connectionState != ConnectionState.done) {
+        if (ModalRoute.isCurrentOf(context) == false) {
+          return const SizedBox.shrink();
+        }
         return Scaffold(
           appBar: AppBar(),
           body: _Loading(snap.error, () => setState(() => _loaded = _load())),
@@ -646,7 +793,10 @@ class _OperationState extends State<_Operation> {
           if (const ['buy', 'issue', 'settle'].contains(op))
             if (p['decision']?['cash'] case final _Json cash)
               _Section('Условия расчёта наличными', _cashSummary(cash)),
-          if (op == 'buy') ..._purchase(total, over),
+          if (op == 'buy') ...[
+            _DraftNotice(_draft!),
+            ..._purchase(total, over),
+          ],
           if (op == 'issue' || op == 'refund_request')
             _Section('Сумма', [
               _Field(
@@ -698,7 +848,7 @@ class _OperationState extends State<_Operation> {
                 _Date(
                   'Дата факта',
                   _date,
-                  (v) => setState(() => _date = v),
+                  (v) => _edit(() => _date = v),
                   first: switch (op) {
                     'buy' || 'issue' =>
                       p['decision']?['issue']?['occurred_on'] ??
@@ -715,7 +865,7 @@ class _OperationState extends State<_Operation> {
                     ? 'Номер подтверждения банка'
                     : 'Подтверждающий документ',
                 _reference,
-                (v) => _reference = v,
+                (v) => _edit(() => _reference = v),
                 key: ValueKey((_linkSettlement, _entry?['id'])),
                 helper: _bankSettlement
                     ? 'Укажите банковский номер исполненной операции.'
@@ -730,12 +880,18 @@ class _OperationState extends State<_Operation> {
                   ? 'Похожая заявка уже существует'
                   : 'Основание',
               [
+                if (action == 'control')
+                  ControlRecipient(
+                    api: api,
+                    purchaseId: p['id'],
+                    onChanged: (id) => _controlId = id,
+                  ),
                 _Field(
                   action == 'submit'
                       ? 'Зачем нужна ещё одна закупка'
                       : 'Причина и пояснения',
                   _reason,
-                  (v) => _reason = v,
+                  (v) => _edit(() => _reason = v),
                   lines: 3,
                 ),
               ],
@@ -743,7 +899,7 @@ class _OperationState extends State<_Operation> {
         ],
         _label(action, total),
         disabled ? null : () => _submit(action),
-        check: () async => await api.get(path),
+        check: _check,
         info: total != null && over ? 'Фактически ${formatMoney(total)}' : null,
       );
     },
