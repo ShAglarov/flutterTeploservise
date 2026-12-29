@@ -35,7 +35,9 @@ Map<int, Record> _decisions(_Review review) => {
 };
 
 Future<_Review> _review(FinanceApi api, int incidentId) async {
-  final data = await api.get('/purchases/incidents/$incidentId/completion');
+  final data = await api.getFresh(
+    '/purchases/incidents/$incidentId/completion',
+  );
   return (
     orders: (data['orders'] as List).map((e) => _Order.from(e as Map)).toList(),
     blocked: data['blocked'] as bool,

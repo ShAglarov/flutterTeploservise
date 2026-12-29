@@ -50,9 +50,9 @@ class _ActionState extends State<_Action> {
   Future<_Rows> _load() async {
     final api = widget.desk.api;
     final data = await Future.wait([
-      api.get('/context'),
-      api.get(_paymentsPath, query: {'payment_id': widget.original['id']}),
-      if (_transfer) api.get(_accountsPath),
+      api.getFresh('/context'),
+      api.getFresh(_paymentsPath, query: {'payment_id': widget.original['id']}),
+      if (_transfer) api.getFresh(_accountsPath),
     ]);
     if (!mounted) return [];
     if (widget.action == 'paid' &&

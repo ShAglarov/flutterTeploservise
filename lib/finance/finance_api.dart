@@ -1,4 +1,16 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart'
+    show BuildContext, Navigator, MaterialPageRoute;
+import '../providers/connectivity_provider.dart';
+import '../providers/offline_edit_permission.dart';
+import 'finance_live.dart';
+import 'finance_queue.dart';
+import 'finance_sync.dart';
+import 'finance_vault.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,15 +25,87 @@ import '../services/retry_interceptor.dart';
 import '../services/tenant_service.dart';
 import '../utils/network_errors.dart';
 
+part 'finance_offline.dart';
+part 'finance_pending.dart';
+
 /// Используйте ObjectKey(api) для состояния экрана. Диалог должен сохранить
 /// исходный экземпляр API и закрыться, если он больше не принадлежит сеансу.
 final financeApiProvider = Provider<FinanceApi>((ref) {
-  ref.watch(currentOrganizationProvider);
-  ref.watch(currentOrganizationFunctionProvider);
+  final org = ref.watch(currentOrganizationProvider);
+  final function = ref.watch(currentOrganizationFunctionProvider);
   ref.watch(tenantSessionProvider);
-  ref.watch(offlineIdentityProvider);
-  ref.watch(permissionStateProvider.select((p) => (p.isLoaded, p.version)));
-  final api = FinanceApi(ref.watch(dioProvider));
+  final identity = ref.watch(offlineIdentityProvider);
+  final grants = ref.watch(
+    permissionStateProvider.select(
+      (p) => (
+        p.isLoaded,
+        p.version,
+        jsonEncode(p.permissions.keys.where(p.hasPermission).toList()..sort()),
+      ),
+    ),
+  );
+  final dio = ref.watch(dioProvider);
+  final api = FinanceApi(dio);
+  if (org != null &&
+      org > 0 &&
+      identity.org == org &&
+      (identity.user ?? 0) > 0 &&
+      identity.folder.isNotEmpty &&
+      identity.folder != 'guest' &&
+      function.hasUk &&
+      grants.$1 &&
+      ref
+          .read(permissionStateProvider)
+          .permissions
+          .keys
+          .any(
+            (key) =>
+                (key.startsWith('finance.') ||
+                    key.startsWith('purchase.') ||
+                    key.startsWith('payroll.')) &&
+                ref.read(permissionStateProvider).hasPermission(key),
+          )) {
+    final owner = [
+      dio.options.baseUrl,
+      identity.folder,
+      org,
+      identity.user,
+      function.name,
+    ];
+    // Snapshots are tied to the exact grant revision. Keep user input across
+    // unrelated permission changes without ever sharing it across finance roles.
+    final financeRights =
+        ref
+            .read(permissionStateProvider)
+            .permissions
+            .entries
+            .where(
+              (e) =>
+                  e.value &&
+                  RegExp(
+                    r'^(finance|payroll|purchase|incident|scope)\.',
+                  ).hasMatch(e.key),
+            )
+            .map((e) => e.key)
+            .toList()
+          ..sort();
+    api.enableOffline(
+      FinanceVault(scope: jsonEncode([...owner, grants.$2, grants.$3])),
+      drafts: FinanceVault(
+        scope: jsonEncode([...owner, 'drafts', financeRights]),
+      ),
+      org: org,
+      offline: ref.read(isOfflineProvider),
+      canRead: () => ref.mounted && ref.read(canReadOfflineProvider),
+      canEdit: () => ref.mounted && ref.read(canEditOfflineProvider),
+      checkRights: () async {
+        if (ref.mounted) {
+          await ref.read(permissionStateProvider.notifier).loadFromServer();
+        }
+      },
+    );
+    ref.listen(isOfflineProvider, (_, next) => api._local?.network(next));
+  }
   ref.onDispose(api.close);
   return api;
 });
@@ -30,12 +114,41 @@ class FinanceApi {
   FinanceApi(this._dio);
 
   final Dio _dio;
+  _LocalFinance? _local;
+
+  void enableOffline(
+    FinanceVault vault, {
+    required int org,
+    required bool offline,
+    required Future<void> Function() checkRights,
+    FinanceVault? drafts,
+    bool Function()? canRead,
+    bool Function()? canEdit,
+  }) {
+    _checkSession();
+    if (_local != null) throw StateError('Сеанс уже привязан');
+    final local = _LocalFinance(
+      this,
+      vault,
+      drafts ?? vault,
+      org,
+      offline,
+      checkRights,
+      canRead,
+      canEdit,
+    );
+    _local = local;
+    bindFinanceSync(this, local);
+  }
+
   final _session = TenantService.sessionGeneration;
   final _pending = <CancelToken>{};
   bool _closed = false;
 
   void close() {
+    if (_closed) return;
     _closed = true;
+    _local?.dispose();
     for (final token in _pending) {
       token.cancel();
     }
@@ -65,8 +178,30 @@ class FinanceApi {
     if (!_route.hasMatch(path)) {
       throw ArgumentError('Некорректный адрес запроса');
     }
+    final local = _local;
+    if (local != null) {
+      final result = await local.request(method, path, data, query, download);
+      _checkSession();
+      return result;
+    }
+    return _remote(method, path, data: data, query: query, download: download);
+  }
+
+  Future<dynamic> _remote(
+    String method,
+    String path, {
+    Object? data,
+    Map<String, dynamic>? query,
+    bool download = false,
+    String? requestKey,
+    CancelToken? cancellation,
+  }) async {
+    _checkSession();
+    if (!_route.hasMatch(path)) {
+      throw ArgumentError('Некорректный адрес запроса');
+    }
     final write = method != 'GET';
-    final token = CancelToken();
+    final token = cancellation ?? CancelToken();
     _pending.add(token);
     try {
       final result = await _dio.request<dynamic>(
@@ -79,13 +214,17 @@ class FinanceApi {
           responseType: download ? ResponseType.bytes : ResponseType.json,
           followRedirects: false,
           sendTimeout: data is FormData ? const Duration(minutes: 2) : null,
-          receiveTimeout: download ? const Duration(minutes: 2) : null,
+          receiveTimeout: download
+              ? const Duration(minutes: 2)
+              : path == '/changes'
+              ? const Duration(seconds: 35)
+              : null,
           headers: {
             'Cache-Control': 'no-store',
-            if (write) 'Idempotency-Key': const Uuid().v4(),
+            if (write) 'Idempotency-Key': requestKey ?? const Uuid().v4(),
           },
-          // Исключаем локальные снимки, отложенные команды и повтор после
-          // обрыва связи или обновления токена. Без сети запрос отклоняется.
+          // Снимки и черновики обслуживает только приватное хранилище
+          // финансов. Общий кэш и автоматический повтор записи исключены.
           extra: {
             httpOnlyExtraKey: true,
             offlineNoStoreExtraKey: true,
@@ -97,6 +236,26 @@ class FinanceApi {
       );
       _checkSession();
       return result.data;
+    } on DioException catch (e) {
+      _checkSession();
+      if (e.requestOptions.extra[authRefreshOfflineExtraKey] == true) {
+        throw DioException(
+          requestOptions: e.requestOptions,
+          type: DioExceptionType.connectionError,
+        );
+      }
+      if (e.requestOptions.extra[authRefreshNoReplayExtraKey] == true) {
+        throw const FinanceOfflineException(
+          'Сеанс обновлён. Операция не повторялась. Проверьте данные перед отправкой.',
+        );
+      }
+      if (e.response?.statusCode == 401 ||
+          (e.response?.statusCode == 403 && path == '/context')) {
+        _local?._deny();
+      } else if (e.response?.statusCode == 403 && _local != null) {
+        unawaited(_local!.checkRights().catchError((Object _) {}));
+      }
+      rethrow;
     } catch (_) {
       _checkSession();
       rethrow;
@@ -126,11 +285,30 @@ class FinanceApi {
   }
 }
 
+/// Server-only read for confirmations. Written without an additional
+/// method on the interface so injected APIs keep the same contract.
+extension FinanceFresh on FinanceApi {
+  Future<dynamic> getFresh(String path, {Map<String, dynamic>? query}) async {
+    final local = financeSyncFor(this);
+    if (local is! _LocalFinance) return get(path, query: query);
+    local._start();
+    if (local._noNetwork) {
+      throw const FinanceOfflineException(
+        'Для подтверждения требуется подключение к серверу.',
+      );
+    }
+    final result = await _remote('GET', path, query: query);
+    local._guard();
+    return result;
+  }
+}
+
 class _SessionChanged implements Exception {
   const _SessionChanged();
 }
 
 String financeError(Object error) {
+  if (error is FinanceOfflineException) return error.message;
   if (error is _SessionChanged ||
       error is DioException && CancelToken.isCancel(error)) {
     return 'Сеанс или права изменились. Откройте раздел заново.';

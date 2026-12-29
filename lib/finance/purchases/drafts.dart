@@ -289,7 +289,7 @@ class _DraftNotice extends StatelessWidget {
 }
 
 Future<_Json> _verifyAccess(_Session session, String permission) async {
-  final current = await session.api.get('/context') as _Json;
+  final current = await session.api.getFresh('/context') as _Json;
   if (current['organization_id'] != session.info['organization_id'] ||
       current['enabled'] == false ||
       !session.can(permission) ||
@@ -305,7 +305,7 @@ Future<_Json> _verifyOrder(
   String action, {
   bool forControl = false,
 }) async {
-  final fresh = await session.api.get('/purchases/${p['id']}') as _Json;
+  final fresh = await session.api.getFresh('/purchases/${p['id']}') as _Json;
   final sameOrder =
       fresh['id'] == p['id'] && fresh['incident_id'] == p['incident_id'];
   if (sameOrder && forControl && fresh['control_id'] != null) {

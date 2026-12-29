@@ -9,6 +9,7 @@ import '../services/tenant_service.dart';
 import 'bank/screens.dart';
 import 'destinations.dart';
 import 'finance_api.dart';
+import 'finance_sync.dart';
 import 'finance_setup.dart';
 import 'finance_policy.dart';
 import 'year_reports.dart';
@@ -166,9 +167,17 @@ class _SessionBoundaryState extends ConsumerState<_SessionBoundary> {
         MoneyPage.tabs(rights, hasUk: hasUk).isEmpty) {
       return const _Denied();
     }
-    return KeyedSubtree(
-      key: ObjectKey(ref.watch(financeApiProvider)),
+    final api = ref.watch(financeApiProvider);
+    final sync = financeSyncFor(api);
+    final child = KeyedSubtree(
+      key: ObjectKey(api),
       child: widget.builder(rights),
+    );
+    if (sync == null) return child;
+    return ListenableBuilder(
+      listenable: sync,
+      child: child,
+      builder: (_, c) => sync.denied ? const _Denied() : c!,
     );
   }
 }
@@ -301,11 +310,11 @@ class _TabsState extends State<_Tabs> {
   }
 }
 
-class _Tools extends StatelessWidget {
+class _Tools extends ConsumerWidget {
   const _Tools(this.access);
   final PermissionSnapshot access;
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context, WidgetRef ref) => Scaffold(
     appBar: AppBar(title: const Text('Финансы')),
     body: SafeArea(
       child: Align(
@@ -317,6 +326,7 @@ class _Tools extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                FinanceSyncBar(api: ref.watch(financeApiProvider)),
                 if (access.hasPermission(PermissionKey.financeRead))
                   ListTile(
                     contentPadding: const EdgeInsets.symmetric(
