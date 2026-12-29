@@ -90,7 +90,7 @@ class _Editor extends StatefulWidget {
 class _EditorState extends State<_Editor> {
   FinanceApi get api => widget.session.api;
   late final _Json p = widget.purchase ?? {};
-  final _requestId = const Uuid().v4();
+  String _requestId = const Uuid().v4();
   late final items = _rows(p['items']).toList();
   late int? house = p['house_id'];
   late String? object = p['object_key'];
@@ -111,10 +111,92 @@ class _EditorState extends State<_Editor> {
   late Future<_Json> _load = _incident();
   late Map<int, String> houses;
 
+  _Json? _unfinished;
+  late final _draft = _Draft(
+    _draftKey(
+      widget.session,
+      'estimate',
+      widget.incidentId,
+      p,
+      related: widget.relatedId,
+    ),
+    p['version'],
+    () => {
+      'request_id': _requestId,
+      'items': items,
+      'line': _unfinished,
+      'house': house,
+      'object': object,
+      'name': name,
+      'direction': direction,
+      'reason': reason,
+      'supplier': supplier,
+      'offer': offer,
+      'date': date,
+      'consequences': consequences,
+      'source': source,
+      'urgent': urgent,
+      'split': split,
+      'shares': {for (final e in shares.entries) '${e.key}': e.value},
+    },
+  );
+
+  void _edit(VoidCallback change) {
+    setState(change);
+    _draft.changed();
+  }
+
+  @override
+  void dispose() {
+    _draft.dispose();
+    super.dispose();
+  }
+
+  Future<void> _verify() async {
+    await _verifyAccess(widget.session, 'purchase.create');
+    if (!mounted) throw const _Validation('Форма закрыта.');
+    if (p.isNotEmpty) await _verifyOrder(widget.session, p, 'edit');
+  }
+
   Future<_Json> _incident() async {
     final data =
         await api.get('/purchases/incident/${widget.incidentId}') as _Json;
+    if (!mounted) return data;
     houses = {for (final h in _rows(data['houses'])) h['id']: h['name']};
+    final saved = await _draft.restore(context, _verify);
+    if (!mounted) return data;
+    if (saved != null) {
+      _requestId = saved['request_id'];
+      items
+        ..clear()
+        ..addAll(_rows(saved['items']));
+      _unfinished = saved['line'];
+      house = saved['house'];
+      object = saved['object'];
+      name = saved['name'];
+      direction = saved['direction'];
+      reason = saved['reason'];
+      supplier = saved['supplier'];
+      offer = saved['offer'];
+      date = saved['date'];
+      consequences = saved['consequences'];
+      source = saved['source'];
+      urgent = saved['urgent'];
+      split = saved['split'];
+      shares
+        ..clear()
+        ..addAll({
+          for (final entry in (saved['shares'] as _Json).entries)
+            int.parse(entry.key): entry.value as String,
+        });
+      if (object != null &&
+          !_rows(
+            data['objects'],
+          ).any((item) => item['key'] == object && item['house_id'] == house)) {
+        object = null;
+        name = '';
+      }
+    }
     if (house == null && houses.length == 1 && object == null) {
       house = houses.keys.first;
     }
@@ -124,10 +206,23 @@ class _EditorState extends State<_Editor> {
   Future<void> _line([int? index]) async {
     final result = await _open<_Json>(
       context,
-      _LineEditor(widget.session, index == null ? null : items[index]),
+      _LineEditor(
+        widget.session,
+        index == null ? null : items[index],
+        pending: _unfinished?['fields'],
+        onEdit: (fields) {
+          _unfinished = {'index': index, 'fields': fields};
+          _draft.changed();
+        },
+      ),
     );
-    if (!mounted || result == null) return;
-    setState(() {
+    if (!mounted) return;
+    if (result == null) {
+      setState(() {});
+      return;
+    }
+    _edit(() {
+      _unfinished = null;
       if (index == null) {
         items.add(result);
       } else {
@@ -192,13 +287,34 @@ class _EditorState extends State<_Editor> {
       'related_id': widget.relatedId ?? p['related_id'],
       'duplicate_reason': p['duplicate_reason'] ?? '',
     };
-    if (p.isEmpty) {
-      return await api.post('/purchases', {...data, 'request_id': _requestId});
+    await _draft.flush(force: true);
+    if (!mounted) throw const _Validation('Форма закрыта.');
+    await _verify();
+    if (!mounted) throw const _Validation('Форма закрыта.');
+    final current =
+        await api.get('/purchases/incident/${widget.incidentId}') as _Json;
+    final active = _rows(current['houses']).map((h) => h['id']).toSet();
+    if (!mounted ||
+        current['id'] != widget.incidentId ||
+        (current['closed'] == true && p.isEmpty) ||
+        (house != null && !active.contains(house)) ||
+        allocations.any((a) => !active.contains(a['house_id'])) ||
+        (object != null &&
+            !_rows(current['objects']).any(
+              (item) => item['key'] == object && item['house_id'] == house,
+            ))) {
+      throw const _Validation(
+        'Инцидент изменился. Откройте смету заново и проверьте объект.',
+      );
     }
-    return await api.put('/purchases/${p['id']}', {
-      ...data,
-      'version': p['version'],
-    });
+    final result = p.isEmpty
+        ? await api.post('/purchases', {...data, 'request_id': _requestId})
+        : await api.put('/purchases/${p['id']}', {
+            ...data,
+            'version': p['version'],
+          });
+    await _draft.clear();
+    return result as _Json;
   }
 
   @override
@@ -207,6 +323,9 @@ class _EditorState extends State<_Editor> {
     builder: (context, snap) {
       final incident = snap.data;
       if (incident == null) {
+        if (ModalRoute.isCurrentOf(context) == false) {
+          return const SizedBox.shrink();
+        }
         return Scaffold(
           appBar: AppBar(),
           body: _Loading(snap.error, () => setState(() => _load = _incident())),
@@ -223,6 +342,7 @@ class _EditorState extends State<_Editor> {
       return _FormPage(
         'Смета · инцидент № ${widget.incidentId}',
         [
+          _DraftNotice(_draft),
           _Section(incident['title'] ?? 'Объект ремонта', [
             if (incident['closed'] == true)
               const _Hint(
@@ -236,7 +356,7 @@ class _EditorState extends State<_Editor> {
                 'Основной дом',
                 house ?? (equipment ? 0 : null),
                 {...houses, if (equipment) 0: 'Оборудование РСО'},
-                (v) => setState(() {
+                (v) => _edit(() {
                   if (house != v) {
                     house = v == 0 ? null : v;
                     object = null;
@@ -250,7 +370,7 @@ class _EditorState extends State<_Editor> {
                 'Объект ремонта',
                 object ?? '',
                 {...objects, '': 'Описать вручную'},
-                (v) => setState(() {
+                (v) => _edit(() {
                   object = v.isEmpty ? null : v;
                   name = objects[v] ?? '';
                 }),
@@ -259,7 +379,7 @@ class _EditorState extends State<_Editor> {
               _Field(
                 'Объект, подъезд, номер',
                 name,
-                (v) => name = v,
+                (v) => _edit(() => name = v),
                 key: ValueKey(house),
                 helper: 'Ручное описание нужно будет уточнить по реестру.',
               ),
@@ -268,21 +388,21 @@ class _EditorState extends State<_Editor> {
                 'Направление',
                 direction,
                 _directions,
-                (v) => setState(() => direction = v),
+                (v) => _edit(() => direction = v),
               ),
             if (houses.length > 1 && house != null) ...[
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 value: split,
                 title: const Text('Разделить расходы между домами'),
-                onChanged: (v) => setState(() => split = v),
+                onChanged: (v) => _edit(() => split = v),
               ),
               if (split)
                 for (final h in houses.entries)
                   _Field(
                     '${h.value} · %',
                     shares[h.key],
-                    (v) => shares[h.key] = v,
+                    (v) => _edit(() => shares[h.key] = v),
                     numeric: true,
                     key: ValueKey('share-${h.key}'),
                   ),
@@ -294,14 +414,25 @@ class _EditorState extends State<_Editor> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(_lineName(line)),
                 subtitle: Text(_lineText(line)),
-                onTap: () => _line(index),
+                onTap: _unfinished == null ? () => _line(index) : null,
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline),
                   tooltip: 'Убрать позицию',
-                  onPressed: () => setState(() => items.removeAt(index)),
+                  onPressed: _unfinished == null
+                      ? () => _edit(() => items.removeAt(index))
+                      : null,
                 ),
               ),
-            if (items.length < 100)
+            if (_unfinished != null) ...[
+              OutlinedButton(
+                onPressed: () => _line(_unfinished!['index']),
+                child: const Text('Продолжить незавершённую позицию'),
+              ),
+              TextButton(
+                onPressed: () => _edit(() => _unfinished = null),
+                child: const Text('Отменить ввод позиции'),
+              ),
+            ] else if (items.length < 100)
               OutlinedButton.icon(
                 onPressed: _line,
                 icon: const Icon(Icons.add),
@@ -315,7 +446,7 @@ class _EditorState extends State<_Editor> {
             _Field(
               'Обоснование и дополнения',
               reason,
-              (v) => reason = v,
+              (v) => _edit(() => reason = v),
               lines: 3,
               helper:
                   'Сумму и перечень позиций приложение добавит автоматически.',
@@ -323,32 +454,36 @@ class _EditorState extends State<_Editor> {
             _Field(
               'Поставщик',
               supplier,
-              (v) => supplier = v,
+              (v) => _edit(() => supplier = v),
               helper: 'Пустое поле означает «На выборе».',
             ),
             _Date(
               'Предложение до',
               offer,
-              (v) => setState(() => offer = v),
+              (v) => _edit(() => offer = v),
               optional: true,
             ),
-            _Field('Предлагаемый источник оплаты', source, (v) => source = v),
+            _Field(
+              'Предлагаемый источник оплаты',
+              source,
+              (v) => _edit(() => source = v),
+            ),
             _Date(
               'Нужно к',
               date,
-              (v) => setState(() => date = v),
+              (v) => _edit(() => date = v),
               first: widget.session.today,
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Срочно'),
               value: urgent,
-              onChanged: (v) => setState(() => urgent = v),
+              onChanged: (v) => _edit(() => urgent = v),
             ),
             _Field(
               'Последствия задержки',
               consequences,
-              (v) => consequences = v,
+              (v) => _edit(() => consequences = v),
               lines: 2,
             ),
             const _Hint(
@@ -357,7 +492,9 @@ class _EditorState extends State<_Editor> {
           ], icon: Icons.description_outlined),
         ],
         'Составить заявление',
-        incident['closed'] == true && p.isEmpty ? null : _save,
+        _unfinished != null || incident['closed'] == true && p.isEmpty
+            ? null
+            : _save,
         info: total == null ? 'Заполните смету' : 'Итого ${formatMoney(total)}',
       );
     },
@@ -365,7 +502,14 @@ class _EditorState extends State<_Editor> {
 }
 
 class _LineEditor extends StatefulWidget {
-  const _LineEditor(this.session, this.line);
+  const _LineEditor(
+    this.session,
+    this.line, {
+    required this.onEdit,
+    this.pending,
+  });
+  final _Json? pending;
+  final ValueChanged<_Json> onEdit;
   final _Session session;
   final _Json? line;
   @override
@@ -387,10 +531,45 @@ class _LineEditorState extends State<_LineEditor> {
   late bool tax = line['tax_included'] ?? true;
   int _revision = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    final pending = widget.pending;
+    if (pending == null) return;
+    id = pending['id'];
+    kind = pending['kind'];
+    name = pending['name'];
+    unit = pending['unit'];
+    model = pending['model'];
+    sku = pending['sku'];
+    category = pending['category'];
+    quantity = pending['quantity'];
+    price = pending['price'];
+    reason = pending['reason'];
+    tax = pending['tax'];
+  }
+
+  void _edit(VoidCallback apply) {
+    setState(apply);
+    widget.onEdit({
+      'id': id,
+      'kind': kind,
+      'name': name,
+      'unit': unit,
+      'model': model,
+      'sku': sku,
+      'category': category,
+      'quantity': quantity,
+      'price': price,
+      'reason': reason,
+      'tax': tax,
+    });
+  }
+
   Future<void> _pick() async {
     final item = await _open<_Json>(context, _Catalog(widget.session));
     if (!mounted || item == null) return;
-    setState(() {
+    _edit(() {
       id = item['id'];
       name = item['name'];
       unit = item['unit'];
@@ -418,7 +597,7 @@ class _LineEditorState extends State<_LineEditor> {
             'Вид строки',
             kind,
             _kinds,
-            (v) => setState(() => kind = v),
+            (v) => _edit(() => kind = v),
           ),
           OutlinedButton.icon(
             onPressed: _pick,
@@ -430,25 +609,24 @@ class _LineEditorState extends State<_LineEditor> {
               [name, model, sku, unit].where((s) => s.isNotEmpty).join(' · '),
             ),
             TextButton(
-              onPressed: () => setState(() => id = null),
+              onPressed: () => _edit(() => id = null),
               child: const Text('Заменить временной позицией'),
             ),
           ] else ...[
-            _Field('Название', name, (v) => name = v),
-            _Field('Модель и совместимость', model, (v) => model = v),
-            _Field('Артикул', sku, (v) => sku = v),
-            _Field('Категория', category, (v) => category = v),
+            _Field('Название', name, (v) => _edit(() => name = v)),
             _Field(
-              'Единица',
-              unit,
-              (v) => setState(() => unit = v),
-              length: 30,
+              'Модель и совместимость',
+              model,
+              (v) => _edit(() => model = v),
             ),
+            _Field('Артикул', sku, (v) => _edit(() => sku = v)),
+            _Field('Категория', category, (v) => _edit(() => category = v)),
+            _Field('Единица', unit, (v) => _edit(() => unit = v), length: 30),
           ],
           _Field(
             'Количество',
             quantity,
-            (v) => setState(() => quantity = v),
+            (v) => _edit(() => quantity = v),
             numeric: true,
             helper:
                 'Для штучных товаров — целое число, для мерных — до трёх знаков после запятой.',
@@ -456,7 +634,7 @@ class _LineEditorState extends State<_LineEditor> {
           _Field(
             'Цена за единицу',
             price,
-            (v) => setState(() => price = v),
+            (v) => _edit(() => price = v),
             money: true,
             key: ValueKey('price-$_revision'),
             helper: 'Проверьте актуальность цены перед сохранением.',
@@ -465,10 +643,15 @@ class _LineEditorState extends State<_LineEditor> {
             contentPadding: EdgeInsets.zero,
             value: tax,
             title: const Text('Налоги включены в цену'),
-            onChanged: (v) => setState(() => tax = v),
+            onChanged: (v) => _edit(() => tax = v),
           ),
           if (kind != 'item')
-            _Field('Основание', reason, (v) => reason = v, lines: 2),
+            _Field(
+              'Основание',
+              reason,
+              (v) => _edit(() => reason = v),
+              lines: 2,
+            ),
         ]),
       ],
       'Сохранить позицию',
