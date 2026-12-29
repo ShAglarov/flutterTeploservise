@@ -52,6 +52,10 @@ class _ActionState extends State<_Action> {
       if (_transfer) api.get(_accountsPath),
     ]);
     if (!mounted) return [];
+    if (widget.action == 'paid' &&
+        data.first['organization_id'] != widget.desk.organization) {
+      return [];
+    }
     _today = _day = data.first['today'];
     if (_transfer) {
       _accounts = _rows(
