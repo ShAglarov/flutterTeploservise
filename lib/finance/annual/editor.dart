@@ -14,6 +14,7 @@ String _measure(_Json section) =>
 
 class _Field extends StatelessWidget {
   const _Field({
+    super.key,
     required this.field,
     required this.report,
     required this.editable,
@@ -199,7 +200,7 @@ class _SheetState extends State<_Sheet> {
         final codes = (row['codes'] as List).cast<String>();
         final total = row['total'] == true;
         return Column(
-          key: ValueKey(key),
+          key: ValueKey((widget.report, key)),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (i == 1 || row['group'] != rows[i - 2]['group'])
@@ -336,7 +337,12 @@ class _SheetState extends State<_Sheet> {
 }
 
 class _Paste extends StatefulWidget {
-  const _Paste({required this.section, required this.report});
+  const _Paste({
+    required this.api,
+    required this.section,
+    required this.report,
+  });
+  final FinanceApi api;
   final _Json section;
   final _Report report;
   @override
@@ -376,6 +382,7 @@ class _PasteState extends State<_Paste> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                FinanceSyncBar(api: widget.api),
                 Text(
                   '${section['number']} · ${section['title']}',
                   style: Theme.of(context).textTheme.titleMedium,
