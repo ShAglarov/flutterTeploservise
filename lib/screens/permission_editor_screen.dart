@@ -7,6 +7,7 @@ import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -152,6 +153,10 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       // Build sections
       final grouped = <String, List<_RegistryItem>>{};
       for (final item in registryItems) {
+        // У старых матриц новые тумблеры отсутствуют до первой выдачи.
+        if (PermissionKey.financeKeys.contains(item.key)) {
+          rawPerms.putIfAbsent(item.key, () => false);
+        }
         grouped.putIfAbsent(item.category, () => []).add(item);
       }
 
@@ -312,6 +317,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         return;
       }
       final target = Map<String, bool>.from(permissions);
+      for (final key in PermissionKey.financeKeys) {
+        target[key] = original[key] ?? false;
+      }
       final keys = {...original.keys, ...target.keys}.toList()..sort();
       final changes = keys.where((k) => (original[k] ?? false) != (target[k] ?? false));
       final role = preset?['display_name'] ?? presetKey;
@@ -328,6 +336,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
               Text(widget.userName, style: const TextStyle(fontWeight: FontWeight.w700)),
               Text('Роль: $_roleName'),
               Text('Пресет: $role'),
+              if (ref.read(currentOrganizationFunctionProvider).hasUk)
+                const Text('Сохранённые права на финансы, закупки и выплаты останутся прежними.'),
               const SizedBox(height: 12),
               if (changes.isEmpty)
                 const Text('Сохранённые права уже соответствуют пресету.')
@@ -445,6 +455,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                                   final perms = (p['permissions'] as Map?)
                                           ?.map((k, v) => MapEntry(k.toString(), v == true)) ??
                                       <String, bool>{};
+                                  perms.removeWhere((key, _) => PermissionKey.financeKeys.contains(key));
                                   final enabledCount = perms.values.where((v) => v).length;
                                   final displayName = p['display_name']?.toString() ?? p['role_key']?.toString() ?? '';
                                   final desc = p['description']?.toString() ?? '';
@@ -522,7 +533,10 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         : snapshot.hasPermission(PermissionKey.userManagePermissions)
             ? _originalValues
             : const <String, bool>{};
-    final keys = saved.keys.toList()..sort();
+    final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final keys = saved.keys
+        .where((key) => hasUk || !PermissionKey.financeKeys.contains(key))
+        .toList()..sort();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final secondaryColor = isDark
         ? const Color(0xFFD1D1D6)
@@ -631,6 +645,15 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(currentOrganizationFunctionProvider, (_, org) {
+      if (!org.hasUk && _hasChanges) {
+        setState(() {
+          for (final key in PermissionKey.financeKeys) {
+            if (_originalValues.containsKey(key)) _values[key] = _originalValues[key]!;
+          }
+        });
+      }
+    });
     ref.listen(isOfflineProvider, (previous, offline) {
       if (offline) {
         ++_request;
@@ -720,6 +743,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   Widget _buildContent(ThemeData theme) {
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
+    final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
+    final sections = _sections.where((section) =>
+        hasUk || !section.items.any((item) => PermissionKey.financeKeys.contains(item.key)));
 
     return Align(
       alignment: Alignment.topCenter,
@@ -788,14 +814,14 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             ],
 
             // Permission sections
-            for (final section in _sections) ...[
+            for (final section in sections) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
                 child: Row(
                   children: [
                     Icon(section.icon, size: 16, color: accent),
                     const SizedBox(width: 7),
-                    Text(
+                    Expanded(child: Text(
                       section.title.toUpperCase(),
                       style: TextStyle(
                         fontSize: 12,
@@ -803,7 +829,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                         letterSpacing: 0.6,
                         color: theme.colorScheme.onSurface.withAlpha(145),
                       ),
-                    ),
+                    )),
                   ],
                 ),
               ),
@@ -812,6 +838,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                 children: [
                   for (final item in section.items)
                     SwitchListTile.adaptive(
+                      key: ValueKey(item.key),
                       title: Text(item.title,
                           style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
                       subtitle: Text(item.description,
@@ -840,6 +867,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   static String _localizedCategory(String category) {
     return switch (category) {
+      'finance' => 'Доходы и расходы',
+      'purchase' => 'Закупки по инцидентам',
+      'payroll' => 'Зарплата и ГПХ',
       'boiler_house' => 'Котельные',
       'saved_location' => 'Адреса',
       'account' => 'Лицевые счета',
@@ -870,6 +900,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   static IconData _categoryIcon(String category) {
     return switch (category) {
+      'finance' => Icons.account_balance_wallet_outlined,
+      'purchase' => Icons.shopping_cart_outlined,
+      'payroll' => Icons.payments_outlined,
       'boiler_house' => Icons.local_fire_department,
       'saved_location' => Icons.location_on,
       'account' => Icons.account_balance_wallet,
@@ -899,6 +932,27 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   }
 
   static String _localizedAction(String key) {
+    const financialTitles = {
+      PermissionKey.financeRead: 'Журнал и остатки',
+      PermissionKey.financeManage: 'Настройка касс и счетов',
+      PermissionKey.financePost: 'Проведение операций',
+      PermissionKey.financeCorrect: 'Исправления и возвраты',
+      PermissionKey.financeExport: 'Выгрузка отчётов',
+      PermissionKey.financeClose: 'Закрытие и открытие периодов',
+      PermissionKey.financeReconcile: 'Сверка с банком',
+      PermissionKey.financeCashier: 'Кассовые смены',
+      PermissionKey.purchaseRead: 'Просмотр закупок',
+      PermissionKey.purchaseCreate: 'Создание заявлений',
+      PermissionKey.purchaseApprove: 'Решение директора',
+      PermissionKey.purchaseBuy: 'Подтверждение покупки',
+      PermissionKey.purchaseDocuments: 'Документы закупки',
+      PermissionKey.payrollRead: 'Просмотр расчётов',
+      PermissionKey.payrollManage: 'Условия оплаты и начисления',
+      PermissionKey.payrollPay: 'Выплаты сотрудникам',
+      PermissionKey.payrollExport: 'Выгрузка ведомостей',
+    };
+    final title = financialTitles[key];
+    if (title != null) return title;
     final action = key.split('.').last;
     return switch (action) {
       'read' => 'Просмотр',
