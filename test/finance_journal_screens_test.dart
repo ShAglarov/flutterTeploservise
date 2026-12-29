@@ -343,6 +343,29 @@ void main() {
   });
 
   testWidgets(
+    'Позиция журнала хранит только отбор, данные после возврата читаются заново',
+    (tester) async {
+      final api = _Api();
+      final position = JournalPosition();
+      await _show(tester, JournalScreen(position: position), api);
+      await _tap(tester, find.text('Фильтры и поиск'));
+      await tester.enterText(find.byKey(const ValueKey('q')), 'Лифт');
+      await _tap(tester, find.text('Применить'));
+      final count = api.pages.length;
+      expect(position.filters['q'], 'Лифт');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _show(tester, JournalScreen(position: position), api);
+      expect(api.pages.length, greaterThan(count));
+      expect(api.pages.last['q'], 'Лифт');
+      expect(find.text('«Лифт»'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('Выбытие.*Лифт.*Офис')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
     'Касса и поиск переживают возврат из карточки. Ссылка ведёт в закупку',
     (tester) async {
       final api = _Api();
