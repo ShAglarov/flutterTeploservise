@@ -239,7 +239,7 @@ class _ShiftDetail extends ConsumerWidget {
   const _ShiftDetail(this.api, this.id, this.directory);
   final FinanceApi api;
   final int id;
-  final _Row directory;
+  final _Row? directory;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -247,9 +247,13 @@ class _ShiftDetail extends ConsumerWidget {
     final mayRead = permissions.hasPermission('finance.read');
     return _Page(
       title: 'Смена № $id',
-      load: () => api.get('$_shiftPath/$id'),
+      load: () async {
+        final shift = await api.get('$_shiftPath/$id') as _Row;
+        final contacts = directory ?? await api.get(_shiftPath) as _Row;
+        return (shift, contacts);
+      },
       content: (data, reload) {
-        final shift = data as _Row;
+        final (shift, directory) = data as (_Row, _Row);
         final cashiers = _rows(
           directory['accounts'],
         ).where((a) => a['id'] == shift['account_id']).firstOrNull?['cashiers'];

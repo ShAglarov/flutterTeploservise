@@ -69,7 +69,8 @@ Future<T?> _open<T>(BuildContext context, _Session session, Widget page) {
 }
 
 class BankScreen extends ConsumerWidget {
-  const BankScreen({super.key});
+  const BankScreen({super.key, this.candidateId});
+  final int? candidateId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -80,12 +81,17 @@ class BankScreen extends ConsumerWidget {
         body: const Center(child: Text('Нет доступа к банковским операциям')),
       );
     }
-    return _BankHome(key: ValueKey(session), session: session);
+    return _BankHome(
+      key: ValueKey((session, candidateId)),
+      session: session,
+      candidateId: candidateId,
+    );
   }
 }
 
 class _BankHome extends StatefulWidget {
-  const _BankHome({super.key, required this.session});
+  const _BankHome({super.key, required this.session, this.candidateId});
+  final int? candidateId;
   final _Session session;
   @override
   State<_BankHome> createState() => _BankHomeState();
@@ -94,7 +100,14 @@ class _BankHome extends StatefulWidget {
 class _BankHomeState extends State<_BankHome>
     with SingleTickerProviderStateMixin {
   _Session get session => widget.session;
-  late final _tabs = TabController(length: 4, vsync: this);
+  late final TabController _tabs;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabs = TabController(length: 4, vsync: this);
+  }
+
   final _search = TextEditingController();
   final _scroll = ScrollController();
   _Json query = {};
@@ -108,7 +121,11 @@ class _BankHomeState extends State<_BankHome>
 
   Future<dynamic> _fetch() => session.api.get(
     '/bank',
-    query: {...query, 'offset': offset, 'limit': _pageSize},
+    query: {
+      ...query,
+      'offset': offset,
+      'limit': widget.candidateId == null ? _pageSize : 1,
+    },
   );
 
   @override
@@ -198,9 +215,11 @@ class _BankHomeState extends State<_BankHome>
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Банк и сверка'),
+      title: widget.candidateId == null
+          ? const Text('Банк и сверка')
+          : Text('Операция № ${widget.candidateId}'),
       actions: [
-        if (session.export)
+        if (session.export && widget.candidateId == null)
           IconButton(
             tooltip: 'Выгрузить отобранные операции в Excel',
             onPressed: exporting ? null : _export,
@@ -212,17 +231,19 @@ class _BankHomeState extends State<_BankHome>
           icon: const Icon(Icons.refresh),
         ),
       ],
-      bottom: TabBar(
-        controller: _tabs,
-        isScrollable: true,
-        tabAlignment: TabAlignment.start,
-        tabs: const [
-          Tab(text: 'Операции'),
-          Tab(text: 'Версии реестров'),
-          Tab(text: 'Расхождения'),
-          Tab(text: 'Сверка дня'),
-        ],
-      ),
+      bottom: widget.candidateId != null
+          ? null
+          : TabBar(
+              controller: _tabs,
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              tabs: const [
+                Tab(text: 'Операции'),
+                Tab(text: 'Версии реестров'),
+                Tab(text: 'Расхождения'),
+                Tab(text: 'Сверка дня'),
+              ],
+            ),
     ),
     body: SafeArea(
       child: _Result(
@@ -230,6 +251,16 @@ class _BankHomeState extends State<_BankHome>
         reload: _reload,
         builder: (data) {
           final accounts = _rows(data['accounts']);
+          if (widget.candidateId case final int id) {
+            return _Detail(
+              key: ValueKey(id),
+              session: session,
+              id: id,
+              accounts: accounts,
+              accountId: null,
+              today: data['today'],
+            );
+          }
           final account = accounts
               .where((a) => a['id'] == accountId)
               .firstOrNull;

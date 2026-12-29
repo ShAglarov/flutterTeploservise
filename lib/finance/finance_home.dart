@@ -77,6 +77,8 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
         if (page == null || !page.allowed(access)) return const _Denied();
         return switch (path) {
           '/finance/entry' => JournalScreen(entryId: id),
+          '/finance/bank' => BankScreen(candidateId: id),
+          '/finance/shifts' => CashShiftsScreen(shiftId: id),
           '/finance/journal' => JournalScreen(accountId: id),
           '/finance/employee' => PayrollScreen(userId: id),
           '/finance/payout-entry' => PayrollPaymentsScreen(entryId: id),

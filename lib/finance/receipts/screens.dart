@@ -32,7 +32,8 @@ String _stamp(dynamic value) {
 }
 
 class CashShiftsScreen extends ConsumerWidget {
-  const CashShiftsScreen({super.key});
+  const CashShiftsScreen({super.key, this.shiftId});
+  final int? shiftId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -43,6 +44,12 @@ class CashShiftsScreen extends ConsumerWidget {
       'finance.reconcile',
       'finance.read',
     ].any(permissions.hasPermission)) {
+      if (shiftId case final int id) {
+        return KeyedSubtree(
+          key: ValueKey((api, id)),
+          child: _ShiftDetail(api, id, null),
+        );
+      }
       return _ShiftList(api, key: ObjectKey(api));
     }
     if (permissions.hasPermission('finance.correct')) {

@@ -209,12 +209,12 @@ class _EntryPageState extends _ReadState<_EntryPage> {
             ),
           if (details['shift_id'] != null)
             TextButton(
-              onPressed: () => source('shifts'),
+              onPressed: () => source('shifts', details['shift_id'] as int?),
               child: const Text('Смены кассиров'),
             ),
           if (row['source'] == 'bank')
             TextButton(
-              onPressed: () => source('bank'),
+              onPressed: () => source('bank', details['candidate_id'] as int?),
               child: const Text('Сверка с банком'),
             ),
         ] else if (['payroll.read', 'payroll.manage', 'payroll.pay'].any(can))
