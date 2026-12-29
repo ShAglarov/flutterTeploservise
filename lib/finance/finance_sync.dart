@@ -90,8 +90,9 @@ class FinanceSyncBar extends StatelessWidget {
       builder: (context, _) {
         final time = sync.snapshotTime?.toLocal();
         final count = sync.pending;
-        if (!sync.offline && !sync.denied && count == 0 && time == null)
+        if (!sync.offline && !sync.denied && count == 0 && time == null) {
           return const SizedBox.shrink();
+        }
         final stamp = time == null
             ? ''
             : ' · ${MaterialLocalizations.of(context).formatShortDate(time)} ${TimeOfDay.fromDateTime(time).format(context)}';
