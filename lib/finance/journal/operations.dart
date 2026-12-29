@@ -389,7 +389,20 @@ class _Totals extends StatelessWidget {
 
 String _category(_Data row) =>
     row['source'] == 'payroll' ? 'Выплаты сотрудникам' : row['category'];
-String _source(_Data row) => _sources[row['source']] ?? 'Прочее';
+String _source(_Data row) {
+  if (row['source'] == 'transfer' &&
+      row['kind'] == 'transfer' &&
+      row['reversal_of_id'] == null &&
+      row['delta_cents'] > 0) {
+    final origin = row['details']?['transfer_from_kind'];
+    if (origin == 'bank' && row['account_kind'] == 'cash') {
+      return 'С расчётного счёта';
+    }
+    if (origin == 'cash' && row['account_kind'] == 'bank') return 'Из кассы';
+  }
+  return _sources[row['source']] ?? 'Прочее';
+}
+
 String _status(_Data row) => _statuses[row['status']] ?? 'Состояние не указано';
 String _stamp(_Data value) =>
     "${_day(value['occurred_on'])} · ${value['occurred_time'] ?? 'Время не указано'}";

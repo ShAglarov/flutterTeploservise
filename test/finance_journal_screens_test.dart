@@ -321,6 +321,26 @@ void main() {
     expect(find.textContaining('Нет доступа'), findsOneWidget);
   });
 
+  testWidgets('Журнал и карточка указывают банк как источник своего перевода', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..entry = {
+        ..._entry,
+        'source': 'transfer',
+        'kind': 'transfer',
+        'account_kind': 'cash',
+        'category': 'Перевод между счетами',
+        'delta_cents': 100000,
+        'details': {'transfer_from_kind': 'bank'},
+      };
+    await _show(tester, const JournalScreen(), api);
+    expect(find.textContaining('С расчётного счёта'), findsOneWidget);
+    await _tap(tester, find.text('Перевод между счетами'));
+    expect(find.text('С расчётного счёта'), findsOneWidget);
+    expect(find.textContaining('Свой перевод'), findsWidgets);
+  });
+
   testWidgets('Строка, поиск и карточка не содержат полей зарплаты', (
     tester,
   ) async {

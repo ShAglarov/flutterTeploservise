@@ -13,6 +13,7 @@ import '../finance_api.dart';
 import 'screens.dart' show JournalScreen;
 
 part 'accounts.dart';
+part 'bank_requisites.dart';
 
 typedef _Row = Map<String, dynamic>;
 typedef _Records = List<_Row>;

@@ -12,6 +12,7 @@ import 'payments.dart';
 
 part 'directory.dart';
 part 'employee.dart';
+part 'settlement.dart';
 part 'forms.dart';
 part 'contract.dart';
 part 'accrual.dart';
