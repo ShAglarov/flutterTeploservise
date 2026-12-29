@@ -304,7 +304,8 @@ class PaymentSourcePicker extends ConsumerWidget {
             ),
           if (bank && options.isNotEmpty)
             const Text(
-              'Зачисление подтвердит бухгалтер по выписке. Наличные не изменятся.',
+              'Зачисление подтвердит бухгалтер по выписке. Наличные не изменятся. '
+              'Чтобы приложить подтверждение, после оплаты откройте «Чек» → «Карточка оплаты».',
               style: TextStyle(fontSize: 12),
             ),
           if (current == null &&
@@ -323,9 +324,15 @@ class PaymentSourcePicker extends ConsumerWidget {
                       ? null
                       : () async {
                           final api = ref.read(financeApiProvider);
+                          final shiftId =
+                              !bank &&
+                                  current == null &&
+                                  options.containsKey(selected)
+                              ? selected
+                              : null;
                           await Navigator.of(
                             context,
-                          ).pushNamed('/finance/shifts');
+                          ).pushNamed('/finance/shifts', arguments: shiftId);
                           if (!context.mounted ||
                               ref.read(financeApiProvider) != api) {
                             return;

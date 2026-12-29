@@ -70,6 +70,27 @@ const _payment = {
   'can_post': true,
 };
 
+final _posted = {
+  ..._payment,
+  'amount_cents': 300000,
+  'offline_accepted_cents': null,
+  'advance_cents': 0,
+  'status': 'posted',
+  'entry_id': 441,
+  'needs_review': false,
+  'can_review': false,
+  'can_post': false,
+  'can_allocate': true,
+  'services': [
+    {'label': 'Содержание', 'amount_cents': 180000},
+    {'label': 'Отопление', 'amount_cents': 120000},
+  ],
+  'allowed_directions': ['uk', 'rso', 'common', 'unallocated'],
+  'allocations': <_Json>[],
+};
+const _correct = ['finance.read', 'finance.correct'];
+const _card = CashReceiptScreen(paymentId: 22);
+
 class _Api extends FinanceApi {
   _Api({this.shift = _openShift, this.payment = _payment}) : super(Dio());
   _Json? shift;
@@ -120,12 +141,30 @@ class _Api extends FinanceApi {
         'needs_review': data['reviewer_id'] != null,
       };
     }
+    if (path.endsWith('/directions')) {
+      payment = {
+        ...payment,
+        'allocations': data['allocations'],
+        'version': data['version'] + 1,
+        'history': [
+          {
+            'action': 'Распределение по направлениям',
+            'at': '2026-04-04T01:30:00+03:00',
+            'actor_id': 4,
+            'entry_id': payment['entry_id'],
+            'reason': data['reason'],
+            'before_allocations': payment['allocations'],
+            'allocations': data['allocations'],
+          },
+        ],
+      };
+    }
     if (loseReply) {
       throw DioException(
         requestOptions: RequestOptions(path: path, method: 'POST'),
       );
     }
-    return shift;
+    return path.endsWith('/directions') ? payment : shift;
   }
 }
 
@@ -353,6 +392,25 @@ void main() {
     },
   );
 
+  for (final (flag, expected) in <(bool?, String)>[
+    (true, 'Расчётное время приёма по регистрации чека'),
+    (false, 'Приём 04.04.2026'),
+    (null, 'Время приёма не указано'),
+  ]) {
+    testWidgets('Исторический чек · $expected', (tester) async {
+      final api = _Api(
+        payment: {
+          ..._payment,
+          'channel': 'legacy',
+          'accepted_time_estimated': flag,
+        },
+      );
+      await _show(tester, api, home: const CashReceiptScreen(paymentId: 22));
+      expect(find.textContaining(expected), findsOneWidget);
+      expect(find.textContaining('История кассы'), findsOneWidget);
+    });
+  }
+
   testWidgets('После смены организации прежняя карточка скрывается', (
     tester,
   ) async {
@@ -495,5 +553,152 @@ void main() {
     expect(target?.name, '/finance/journal');
     expect(target?.arguments, 42);
     expect(api.writes, isEmpty);
+  });
+
+  Finder amount(String direction) =>
+      find.byKey(ValueKey('receipt-direction-$direction'));
+  final reason = find.byKey(const ValueKey('receipt-allocation-reason'));
+  bool enabled(WidgetTester tester) =>
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Сохранить распределение'),
+          )
+          .onPressed !=
+      null;
+
+  testWidgets('Один приход на 3000 ₽ распределяется между УК и РСО', (
+    tester,
+  ) async {
+    final api = _Api(payment: _posted);
+    await _show(tester, api, permissions: _correct, home: _card);
+    expect(find.text('Требует распределения'), findsOneWidget);
+    await _tap(tester, 'Распределить по направлениям');
+    expect(
+      tester.widget<TextField>(amount('unallocated')).controller!.text,
+      isEmpty,
+    );
+    expect(find.text('Содержание'), findsOneWidget);
+    expect(find.text('Отопление'), findsOneWidget);
+    await tester.enterText(reason, '  По услугам чека  ');
+    await tester.pumpAndSettle();
+    expect(enabled(tester), isFalse);
+    await tester.enterText(amount('uk'), '1 800,00');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Осталось распределить ${formatMoney(120000)}'),
+      findsOneWidget,
+    );
+    expect(enabled(tester), isFalse);
+    await tester.tap(
+      find.descendant(of: amount('rso'), matching: find.text('Остаток')),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(amount('rso')).controller!.text, '1200,00');
+    await _tap(tester, 'Сохранить распределение');
+    expect(api.writes, isEmpty);
+    await _tap(tester, 'Подтвердить');
+    expect(api.writes.single.$1, '/receipts/payments/22/directions');
+    expect(api.writes.single.$2, {
+      'version': 2,
+      'reason': 'По услугам чека',
+      'allocations': [
+        {'direction': 'uk', 'amount_cents': 180000},
+        {'direction': 'rso', 'amount_cents': 120000},
+      ],
+    });
+    expect(find.text('Управление домами'), findsOneWidget);
+    expect(find.text('Ресурсоснабжение'), findsOneWidget);
+    expect(find.text('Требует распределения'), findsNothing);
+    expect(find.text('Движение № 441'), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Было — Требует распределения ${formatMoney(300000)}',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining(
+        'Стало — Управление домами ${formatMoney(180000)} · Ресурсоснабжение ${formatMoney(120000)}',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'Только УК, проверка копеек, причин, повторов и потерянного ответа',
+    (tester) async {
+      final api = _Api(
+        payment: {
+          ..._posted,
+          'allowed_directions': ['uk', 'uk', 'common', 'unallocated'],
+          'allocations': [
+            {'direction': 'uk', 'amount_cents': 200000},
+            {'direction': 'common', 'amount_cents': 100000},
+          ],
+        },
+      )..loseReply = true;
+      await _show(tester, api, permissions: _correct, home: _card);
+      await _tap(tester, 'Распределить по направлениям');
+      expect(amount('rso'), findsNothing);
+      expect(amount('uk'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(amount('common')).controller!.text,
+        '1000,00',
+      );
+      await tester.enterText(reason, 'Исправление долей');
+      for (final value in ['0', '-1', '999,999', '1999.99', '2000.01']) {
+        await tester.enterText(amount('uk'), value);
+        await tester.pumpAndSettle();
+        expect(enabled(tester), isFalse);
+      }
+      expect(find.text('Сверх суммы чека ${formatMoney(1)}'), findsOneWidget);
+      await tester.enterText(reason, '  А  ');
+      await tester.enterText(amount('common'), '999.99');
+      await tester.pumpAndSettle();
+      expect(enabled(tester), isFalse);
+      await tester.enterText(reason, 'Исправление долей');
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Сохранить распределение');
+      await _tap(tester, 'Подтвердить');
+      await _tap(tester, 'Проверить результат');
+      expect(api.writes.single.$2['allocations'], [
+        {'direction': 'uk', 'amount_cents': 200001},
+        {'direction': 'common', 'amount_cents': 99999},
+      ]);
+      expect(find.text(formatMoney(200001)), findsOneWidget);
+    },
+  );
+
+  for (final permission in _correct) {
+    testWidgets('Одного права $permission недостаточно для распределения', (
+      tester,
+    ) async {
+      final api = _Api(payment: _posted);
+      await _show(tester, api, permissions: [permission], home: _card);
+      expect(find.text('Распределить по направлениям'), findsNothing);
+      expect(api.writes, isEmpty);
+    });
+  }
+  testWidgets('Запрет сервера сильнее локальных полномочий', (tester) async {
+    final api = _Api(payment: {..._posted, 'can_allocate': false});
+    await _show(tester, api, permissions: _correct, home: _card);
+    expect(find.text('Требует распределения'), findsOneWidget);
+    expect(find.text('Распределить по направлениям'), findsNothing);
+  });
+  testWidgets('Повтор одного направления в исходных данных требует проверки', (
+    tester,
+  ) async {
+    final api = _Api(
+      payment: {
+        ..._posted,
+        'allocations': [
+          {'direction': 'uk', 'amount_cents': 100000},
+          {'direction': 'uk', 'amount_cents': 200000},
+        ],
+      },
+    );
+    await _show(tester, api, permissions: _correct, home: _card);
+    expect(find.textContaining('Направления повторяются'), findsOneWidget);
+    expect(find.text('Распределить по направлениям'), findsNothing);
   });
 }

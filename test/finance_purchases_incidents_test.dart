@@ -14,6 +14,13 @@ class _Api extends FinanceApi {
 
   final calls = <String>[];
   final bodies = <Object?>[];
+  bool hidden = false;
+  bool networkError = false;
+  bool stale = false;
+  final candidates = [
+    {'id': 12, 'name': 'Пётр Коровин', 'position': 'Бухгалтер'},
+    {'id': 7, 'name': 'Лидия Зимина', 'position': 'Бухгалтер'},
+  ];
   final rows = <Map<String, dynamic>>[
     {
       'incident_id': 418,
@@ -45,6 +52,17 @@ class _Api extends FinanceApi {
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     calls.add(path);
+    if (path == '/purchases/incidents/418/completion') {
+      if (networkError) {
+        throw DioException.connectionError(
+          requestOptions: RequestOptions(path: path),
+          reason: 'нет связи',
+        );
+      }
+      return {'orders': rows, 'blocked': hidden};
+    }
+    if (path == '/purchases/53/controllers') return candidates;
+    expect(path, '/purchases');
     expect(query, {'incident_id': 418});
     return rows;
   }
@@ -53,8 +71,20 @@ class _Api extends FinanceApi {
   Future<dynamic> post(String path, [Object? data]) async {
     calls.add(path);
     bodies.add(data);
+    if (stale && path == '/purchases/incidents/418/completion') {
+      hidden = true;
+      final request = RequestOptions(path: path);
+      throw DioException(
+        requestOptions: request,
+        response: Response(requestOptions: request, statusCode: 409),
+      );
+    }
     if (path == '/purchases/53/control') {
-      rows.last.addAll({'control_id': 7, 'version': 6});
+      rows.last.addAll({
+        'control_id': 7,
+        'control_name': 'Лидия Зимина',
+        'version': 6,
+      });
     }
     return {};
   }
@@ -142,7 +172,8 @@ void main() {
     expect(find.textContaining('15.03.2025'), findsOneWidget);
     expect(find.textContaining('Касса участка'), findsOneWidget);
     expect(find.text('Добавить закупку'), findsOneWidget);
-    expect(find.text('Завершить инцидент'), findsOneWidget);
+    expect(find.text('Проверить поручения'), findsOneWidget);
+    expect(find.text('Завершить инцидент'), findsNothing);
     expect(api.calls, ['/purchases']);
   });
 
@@ -161,7 +192,7 @@ void main() {
     ('без полномочий', false, OrganizationFunction.uk, 418, false),
     ('для РСО', true, OrganizationFunction.rso, 418, false),
     ('без синхронизации', true, OrganizationFunction.both, -418, false),
-    ('без связи', true, OrganizationFunction.both, 418, true),
+    ('для РСО без связи', true, OrganizationFunction.rso, 418, true),
   ]) {
     testWidgets('Не запрашивает финансы при закрытии $label', (tester) async {
       final api = _Api();
@@ -183,6 +214,100 @@ void main() {
       expect(close, true);
     });
   }
+
+  for (final offline in [true, false]) {
+    testWidgets(
+      'Нет связи до проверки (offline=$offline) · только явное аварийное завершение',
+      (tester) async {
+        final api = _Api()..networkError = true;
+        bool? close;
+        await _build(
+          tester,
+          api,
+          kind: OrganizationFunction.both,
+          offline: offline,
+          completion: (done) => close = done,
+        );
+        await tester.tap(find.text('Проверить'));
+        await tester.pumpAndSettle();
+        expect(close, isNull);
+        expect(
+          find.textContaining('деньги и резервы сохранятся'),
+          findsOneWidget,
+        );
+        expect(find.text('Завершить без проверки'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('Завершить инцидент'),
+          ),
+          findsNothing,
+        );
+        await tester.tap(find.text('Продолжить работы'));
+        await tester.pumpAndSettle();
+        expect(close, false);
+        await tester.tap(find.text('Проверить'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Завершить аварийно'));
+        await tester.pumpAndSettle();
+        expect(close, true);
+        if (offline) expect(api.calls, isEmpty);
+        expect(api.bodies, isEmpty);
+      },
+    );
+  }
+
+  testWidgets(
+    'Скрытые поручения не раскрываются и мешают обычному завершению',
+    (tester) async {
+      final api = _Api()
+        ..rows.clear()
+        ..hidden = true;
+      bool? close;
+      await _build(tester, api, completion: (done) => close = done);
+      await tester.tap(find.text('Проверить'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('вне вашего доступа'), findsOneWidget);
+      expect(find.text('Завершить инцидент'), findsNothing);
+      expect(find.text('Передать на контроль'), findsNothing);
+      expect(find.text('Итог работ'), findsNothing);
+      expect(find.textContaining('Монтаж'), findsNothing);
+      await tester.tap(find.text('Аварийное завершение'));
+      await tester.pumpAndSettle();
+      expect(close, isNull);
+      await tester.tap(find.text('Завершить аварийно'));
+      await tester.pumpAndSettle();
+      expect(close, true);
+      expect(api.bodies, isEmpty);
+    },
+  );
+
+  testWidgets('После конфликта закрытие недоступно до новой проверки', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..rows.removeLast()
+      ..stale = true;
+    bool? close;
+    await _build(tester, api, completion: (done) => close = done);
+    await tester.tap(find.text('Проверить'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Проверили');
+    final finish = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.text('Завершить инцидент'),
+    );
+    await tester.tap(finish);
+    await tester.pumpAndSettle();
+    expect(finish, findsNothing);
+    await tester.ensureVisible(find.text('Проверить заново'));
+    await tester.tap(find.text('Проверить заново'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('вне вашего доступа'), findsOneWidget);
+    expect(finish, findsNothing);
+    expect(close, isNull);
+    expect(api.bodies, hasLength(1));
+  });
 
   testWidgets('Для ремонта без закупок нет обязательных полей', (tester) async {
     final api = _Api()..rows.clear();
@@ -214,7 +339,13 @@ void main() {
 
     await tester.tap(find.text('Проверить'));
     await tester.pumpAndSettle();
-    await tap('Завершить инцидент');
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Завершить инцидент'),
+      ),
+      findsNothing,
+    );
     expect(api.bodies, isEmpty);
     await tap('Передать на контроль');
     await tap('Подтвердить «Передать на контроль»');
@@ -225,11 +356,22 @@ void main() {
       'Ждём ответ поставщика',
     );
     await tap('Подтвердить «Передать на контроль»');
+    expect(api.bodies, isEmpty);
+    expect(find.text('Выберите ответственного за контроль'), findsOneWidget);
+    expect(api.calls.last, '/purchases/53/controllers');
+    await tap('Ответственный за контроль');
+    await tester.tap(find.textContaining('Лидия Зимина').last);
+    await tester.pumpAndSettle();
+    await tap('Подтвердить «Передать на контроль»');
     expect(api.bodies.single, {
       'version': 5,
       'reason': 'Ждём ответ поставщика',
+      'control_id': 7,
     });
-    expect(find.text('На отдельном контроле'), findsOneWidget);
+    expect(
+      find.text('На отдельном контроле · Лидия Зимина · № 7'),
+      findsOneWidget,
+    );
     await tap('Завершить инцидент');
     expect(find.text('Укажите итог работ'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Проверили работу дверей');

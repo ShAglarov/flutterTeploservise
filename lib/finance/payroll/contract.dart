@@ -314,10 +314,17 @@ enum _Change {
   final String title;
 }
 
-Widget _changeForm(_Data data, _Row c, _Change command, [_Row? accrual]) {
+Widget _changeForm(
+  _Data data,
+  _Row c,
+  _Change command, {
+  _Row? accrual,
+  _Row? draft,
+  void Function(Widget)? onVisit,
+}) {
   final today = DateTime.parse(data.today);
   final tracking = DateTime.parse(c['tracking_from']);
-  final previous = _rows(c['terms']).last;
+  final previous = _rows(c['terms']).lastOrNull;
   final staff = c['kind'] == 'staff';
   return _Editor(
     title: command.title,
@@ -332,6 +339,7 @@ Widget _changeForm(_Data data, _Row c, _Change command, [_Row? accrual]) {
       'month': _iso(DateTime(tracking.year, tracking.month - 1)),
       'due_on': _iso(DateTime(tracking.year, tracking.month, 0)),
       'sign': -1,
+      ...?draft,
     },
     fields: (e) => [
       Text('${_person(c)} · ${_contractLabel(c)}'),
@@ -351,6 +359,19 @@ Widget _changeForm(_Data data, _Row c, _Change command, [_Row? accrual]) {
         e.date('ends_on', 'Последний день'),
         e.input('reason', 'Причина'),
       ],
+      if (command == _Change.end)
+        _Settlement(
+          data,
+          c,
+          closing: true,
+          onVisit: (page) {
+            draft!.addAll({
+              'ends_on': e.value('ends_on'),
+              'reason': e.value('reason'),
+            });
+            onVisit!(page);
+          },
+        ),
       if (command == _Change.opening) ...[
         Text(
           'Долг до начала учёта ${_day(c['tracking_from'])}. Расход при переносе не создаётся.',
@@ -404,7 +425,7 @@ Widget _changeForm(_Data data, _Row c, _Change command, [_Row? accrual]) {
           _Change.terms =>
             'С ${_day(body['effective_on'])} · ${formatMoney(body['gross_cents'])} за месяц',
           _Change.end =>
-            'Последний день ${_day(body['ends_on'])}. История и долги сохранятся.',
+            'Последний день ${_day(body['ends_on'])} · ${body['reason']}. Долг по договору ${formatMoney(c['debt_cents'])}. Выплаты и приёмку можно завершить позднее.',
           _Change.exceptions =>
             '${_day(body['starts_on'])} – ${_day(body['ends_on'])} · ${body['reason']}',
           _Change.adjustments =>

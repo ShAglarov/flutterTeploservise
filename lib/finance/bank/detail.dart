@@ -3,6 +3,42 @@ part of 'screens.dart';
 bool _salary(_Json row) =>
     row['details']['purpose'] == 'Расчёты с сотрудниками';
 
+bool _unverifiedRecipient(_Json row) =>
+    row['source'] == 'xls' &&
+    row['details']['recipient_unverified'] == true &&
+    _present(row['details']['recipient']);
+
+Future<bool> _openDetail(
+  BuildContext context,
+  _Session session,
+  int id,
+  List<_Json> accounts,
+  String today, {
+  int? accountId,
+  int? originId,
+}) async {
+  var changed = false;
+  await _open<void>(
+    context,
+    session,
+    Scaffold(
+      appBar: AppBar(title: Text('Операция № $id')),
+      body: SafeArea(
+        child: _Detail(
+          session: session,
+          id: id,
+          afterWrite: () => changed = true,
+          accounts: accounts,
+          accountId: accountId,
+          today: today,
+          originId: originId,
+        ),
+      ),
+    ),
+  );
+  return changed;
+}
+
 class _Detail extends StatefulWidget {
   const _Detail({
     super.key,
@@ -13,11 +49,12 @@ class _Detail extends StatefulWidget {
     required this.today,
     this.onChanged,
     this.afterWrite,
+    this.originId,
   });
   final _Session session;
   final int id;
   final List<_Json> accounts;
-  final int? accountId;
+  final int? accountId, originId;
   final String today;
   final VoidCallback? onChanged, afterWrite;
 
@@ -64,10 +101,33 @@ class _DetailState extends State<_Detail> {
   Future<void> _act(Widget editor) async {
     final ok = await _open<bool>(context, session, editor);
     if (!mounted || ok != true) return;
-    widget.afterWrite?.call();
     _message(context, 'Решение сохранено');
+    _changed();
+  }
+
+  // У соседней части другой счёт. Не переносим фильтр исходной карточки.
+  Future<void> _openPart(int id) async {
+    if (id == widget.originId) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final changed = await _openDetail(
+      context,
+      session,
+      id,
+      widget.accounts,
+      widget.today,
+      originId: widget.id,
+    );
+    if (mounted && changed) _changed();
+  }
+
+  void _changed() {
+    widget.afterWrite?.call();
     search.clear();
     parts.clear();
+    // После разделения счёт строки может отличаться от последнего фильтра подбора.
+    accountId = null;
     final onChanged = widget.onChanged;
     if (onChanged != null) {
       onChanged();
@@ -150,7 +210,15 @@ class _DetailState extends State<_Detail> {
       if (_present(d['warning'])) Text(d['warning']),
       if (d['channel'] == 'csv') const Text('Загружено из CSV'),
       if (d['channel'] == 'manual') const Text('Введено по выписке вручную'),
-      if (d['recipient_unverified'] == true)
+      if (d['external_recipient'] == true)
+        const Text(
+          'Платёж направлен другому получателю. В остатке УК не учитывается.',
+        )
+      else if (_unverifiedRecipient(row))
+        const Text(
+          'Получатель не совпадает с банковским счётом УК. Проверьте реквизиты или подтвердите платёж другой организации.',
+        )
+      else if (d['recipient_unverified'] == true)
         const Text(
           'Проверьте счёт получателя. Прямую оплату другой организации нужно исключить.',
         ),
@@ -175,10 +243,13 @@ class _DetailState extends State<_Detail> {
         'version_id': 'Реестр №',
         'cashier_id': 'Кассир №',
         'tx_group_id': 'Группа',
-        'reason': 'Решение',
+        if (d['reason'] != d['verified_reason']) 'reason': 'Решение',
+        'excluded_by': 'Исключил сотрудник №',
         'verified_reason': 'Основание подтверждения после изменения чека',
       }.entries)
         if (_present(d[f.key])) _Fact(f.value, d[f.key].toString()),
+      if (_present(d['excluded_at']))
+        _Fact('Дата исключения', _decisionTime(d['excluded_at'])),
       if (services is Map)
         for (final f in const {
           'main': 'Основная оплата',
@@ -194,7 +265,7 @@ class _DetailState extends State<_Detail> {
           ).pushNamed('/finance/document', arguments: d['payment_document_id']),
           child: Text('Платёжный документ № ${d['payment_document_id']}'),
         ),
-      if (session.read && d['payment_id'] is int)
+      if (session.canOpenReceipt && d['payment_id'] is int)
         TextButton(
           onPressed: () => Navigator.of(
             context,
@@ -224,6 +295,7 @@ class _DetailState extends State<_Detail> {
         account != null &&
         !_salary(row) &&
         !_salary(candidate) &&
+        !_unverifiedRecipient(candidate) &&
         candidate['details']['missing_version_id'] == null &&
         (candidate['occurred_on'] ?? '').compareTo(widget.today) <= 0 &&
         candidate['source'] != row['source'] &&
@@ -247,6 +319,10 @@ class _DetailState extends State<_Detail> {
           Text('Совпало — ${reasons.join(', ')}'),
         if (_present(candidate['details']['purpose']))
           Text(candidate['details']['purpose']),
+        if (_unverifiedRecipient(candidate))
+          Text(
+            'Не подтверждён получатель — ${candidate['details']['recipient']}',
+          ),
         if (canAdd)
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
@@ -371,6 +447,31 @@ class _DetailState extends State<_Detail> {
           : null;
       final remaining = row['remaining_cents'] as int;
       final pending = row['status'] != 'matched' && row['status'] != 'ignored';
+      final d = row['details'] as _Json;
+      final hasParts = _rows(d['external_parts']).isNotEmpty;
+      final splitAccounts = _splitAccounts(widget.accounts, widget.today);
+      final untouched = row['entry_id'] == null && _rows(row['links']).isEmpty;
+      final canSplit =
+          session.reconcile &&
+          _canSplit(row) &&
+          (row['occurred_on'] ?? '').compareTo(widget.today) <= 0 &&
+          untouched &&
+          remaining >= 2 &&
+          splitAccounts.length >= 2 &&
+          (row['account_id'] == null ||
+              splitAccounts.containsKey(row['account_id']));
+      final canUndo =
+          session.reconcile &&
+          session.correct &&
+          untouched &&
+          d['parent_id'] == null &&
+          d['missing_version_id'] == null &&
+          d['external_recipient'] != true &&
+          (row['status'] == 'pending' ||
+              (row['status'] == 'ignored' &&
+                  d['split'] == null &&
+                  d['before_cancel_status'] == null)) &&
+          (d['split'] != null || hasParts);
       final candidates = _rows(row['candidates']);
       final entries = _rows(row['entries']);
       return ListView(
@@ -379,6 +480,38 @@ class _DetailState extends State<_Detail> {
         children: [
           _RowCard(row, accounts: widget.accounts),
           _evidence(row),
+          _SplitEvidence(row: row, accounts: widget.accounts, open: _openPart),
+          if (canSplit)
+            OutlinedButton(
+              onPressed: () => _act(
+                _Split(api: session.api, row: row, accounts: splitAccounts),
+              ),
+              child: const Text('Разделить по счетам'),
+            ),
+          if (canUndo)
+            TextButton(
+              onPressed: () => _act(
+                _Reason(
+                  title: 'Отменить разделение',
+                  description:
+                      'Отменятся все части квитанции № ${row['id']}, включая платежи другим получателям. Если хотя бы одна часть уже была связана с журналом, отмена невозможна.',
+                  save: (reason) => session.api.post('$path/undo-split', {
+                    'revision': row['revision'],
+                    'reason': reason,
+                  }),
+                ),
+              ),
+              child: const Text('Отменить разделение'),
+            ),
+          for (final hold in _rows(row['holds']))
+            _Hold(
+              session: session,
+              hold: hold,
+              account: current,
+              candidateId: widget.id,
+              onOpen: _act,
+              onEntry: _entry,
+            ),
           for (final link in _rows(row['links'])) _link(row, link, account),
           if (row['source'] == 'cashier' &&
               row['status'] == 'conflict' &&
@@ -405,6 +538,7 @@ class _DetailState extends State<_Detail> {
                 ),
             ], tint: AppTheme.orange(context)),
           if (pending &&
+              !_unverifiedRecipient(row) &&
               remaining != 0 &&
               row['details']['missing_version_id'] == null &&
               (row['occurred_on'] ?? '').compareTo(widget.today) <= 0) ...[
@@ -512,7 +646,7 @@ class _DetailState extends State<_Detail> {
                       onPressed: () => _section('/finance/payroll'),
                       child: const Text('Выплаты'),
                     ),
-                  if (session.read)
+                  if (session.canOpenAccounts)
                     TextButton(
                       onPressed: () => _section('/finance/accounts'),
                       child: const Text('Счета и переводы'),
@@ -521,13 +655,29 @@ class _DetailState extends State<_Detail> {
               ),
             ],
           ],
-          if (session.reconcile && pending && row['entry_id'] == null)
+          if (session.reconcile &&
+              !_hasSplit(row) &&
+              pending &&
+              (_canSplit(row) ||
+                  (!hasParts &&
+                      row['entry_id'] == null &&
+                      (row['source'] == 'xls' || row['source'] == 'cashier'))))
+            OutlinedButton(
+              onPressed: () => _act(_Exclude(api: session.api, row: row)),
+              child: const Text('Платёж другому получателю'),
+            ),
+          if (session.reconcile &&
+              !_hasSplit(row) &&
+              pending &&
+              row['entry_id'] == null &&
+              !hasParts &&
+              !_unverifiedRecipient(row))
             TextButton(
               onPressed: () => _act(
                 _Reason(
                   title: 'Исключить строку № ${row['id']}',
                   description:
-                      '${formatMoney(row['amount_cents'])}. Укажите, почему запись относится к другому получателю, повторяется или не подтверждает движение.',
+                      '${formatMoney(row['amount_cents'])}. Укажите, почему запись повторяется или не подтверждает движение.',
                   save: (reason) => session.api.post('$path/ignore', {
                     'revision': row['revision'],
                     'reason': reason,
