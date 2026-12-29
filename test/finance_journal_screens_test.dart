@@ -464,6 +464,35 @@ void main() {
   );
 
   testWidgets(
+    'Доля закупки по дому открывает полную разбивку по направлениям',
+    (tester) async {
+      final api = _Api()
+        ..entry = {
+          ..._entry,
+          'filtered_cents': -700000,
+          'details': {
+            'purchase_id': 88,
+            'allocations': [
+              {'house_id': 1, 'direction': 'uk', 'amount_cents': 700000},
+              {'house_id': 2, 'direction': 'rso', 'amount_cents': 1150000},
+            ],
+          },
+        };
+      await _show(
+        tester,
+        const JournalScreen(filters: {'house_id': 1, 'direction': 'uk'}),
+        api,
+      );
+      expect(api.pages.last, containsPair('house_id', 1));
+      expect(find.text(formatMoney(-700000)), findsOneWidget);
+      await _tap(tester, find.text('Лифт'));
+      expect(find.text(formatMoney(-1850000)), findsOneWidget);
+      expect(find.text('Дом № 1 · Управление домами'), findsOneWidget);
+      expect(find.text('Дом № 2 · Ресурсоснабжение'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'Отбор переводов в пути учитывает передачи из предыдущих периодов',
     (tester) async {
       final api = _Api();
