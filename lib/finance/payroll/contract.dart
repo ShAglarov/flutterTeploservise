@@ -15,7 +15,7 @@ class _NewContractState extends State<_NewContract> {
   Future<List<dynamic>> _options() {
     final api = widget.data.scope.api;
     return Future.wait([
-      api.get('/staff'),
+      api.get('/payroll/accountants'),
       api.get('/accounts'),
       api.get('/context'),
     ]);
@@ -39,6 +39,20 @@ class _NewContractState extends State<_NewContract> {
               : const Center(child: CircularProgressIndicator()),
         );
       }
+      final eligible = {
+        for (final row in _rows(result[0]['eligible']))
+          row['id'] as int: _person(row),
+      };
+      if (eligible.isEmpty) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('Новый договор')),
+          body: const Center(
+            child: Text(
+              'Нет действующих бухгалтеров с правом ведения расчётов',
+            ),
+          ),
+        );
+      }
       final person = widget.person;
       final data = widget.data;
       final month = '${data.today.substring(0, 7)}-01';
@@ -51,7 +65,7 @@ class _NewContractState extends State<_NewContract> {
           ..._termDefaults(null),
           'kind': 'staff',
           'direction': 'uk',
-          'accountant_id': 0,
+          if (eligible.length == 1) 'accountant_id': eligible.keys.single,
           'account_id': 0,
           'starts_on': month,
           'tracking_from': month,
@@ -77,10 +91,7 @@ class _NewContractState extends State<_NewContract> {
             e.choice('direction', 'Направление', _directions),
             e.input('workplace', 'Место работы или подразделение'),
             if (!staff) e.input('subject', 'Предмет договора'),
-            e.choice<int>('accountant_id', 'Ответственный бухгалтер', {
-              0: 'Я',
-              for (final row in _rows(result[0])) row['id']: _person(row),
-            }),
+            e.choice<int>('accountant_id', 'Ответственный бухгалтер', eligible),
             e.choice<int>('account_id', 'Предпочтительный источник', {
               0: 'Выбрать при выплате',
               for (final row in _rows(result[1]))
@@ -93,6 +104,9 @@ class _NewContractState extends State<_NewContract> {
         },
         submit: (e) async {
           final staff = e.value('kind') == 'staff';
+          if (!eligible.containsKey(e.values['accountant_id'])) {
+            throw const _InputError('Выберите ответственного бухгалтера');
+          }
           if (e.value('ends_on').isNotEmpty &&
               e.value('ends_on').compareTo(e.value('starts_on')) < 0) {
             throw const _InputError('Окончание договора раньше начала');
@@ -107,8 +121,7 @@ class _NewContractState extends State<_NewContract> {
             'starts_on': e.value('starts_on'),
             'ends_on': e.values['ends_on'],
             'tracking_from': e.value('tracking_from'),
-            if (e.number('accountant_id') != 0)
-              'accountant_id': e.number('accountant_id'),
+            'accountant_id': e.number('accountant_id'),
             if (e.number('account_id') != 0)
               'account_id': e.number('account_id'),
             'allow_advance':
@@ -127,6 +140,9 @@ class _NewContractState extends State<_NewContract> {
           final accepted = await _ask(e.context, 'Проверка условий', [
             Text('${preview['name']} · № $userId'),
             Text(_contractLabel(body)),
+            Text(
+              'Ответственный бухгалтер · ${eligible[body['accountant_id']]}',
+            ),
             Text(
               'Учёт с ${_day(body['tracking_from'])} · ${e.value('source')}',
             ),

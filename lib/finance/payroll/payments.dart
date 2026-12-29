@@ -29,11 +29,15 @@ class PayrollPaymentsScreen extends ConsumerWidget {
     this.userId,
     this.contractId,
     this.paymentId,
+    this.entryId,
   });
 
   final int? userId;
   final int? contractId;
   final int? paymentId;
+
+  /// Номер операции журнала. Общее списание может объединять несколько выдач.
+  final int? entryId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -52,6 +56,7 @@ class PayrollPaymentsScreen extends ConsumerWidget {
         userId,
         contractId,
         paymentId,
+        entryId,
         prepare,
         has('payroll.pay'),
         has('finance.cashier'),
@@ -86,7 +91,8 @@ class _DeskState extends State<_Desk> {
   late bool _draft =
       widget.canPrepare &&
       widget.scope.contractId != null &&
-      widget.scope.paymentId == null;
+      widget.scope.paymentId == null &&
+      widget.scope.entryId == null;
   bool _leaveDraft = true;
   _Json? _retry;
   _Json? _selected;
@@ -418,6 +424,7 @@ class _HistoryState extends State<_History> {
       await widget.desk.api.get(
         _paymentsPath,
         query: {
+          if (scope.entryId != null) 'entry_id': scope.entryId,
           if (scope.paymentId != null)
             'payment_id': widget.focus.length == 1
                 ? widget.focus.single
@@ -433,7 +440,9 @@ class _HistoryState extends State<_History> {
   Widget build(BuildContext context) => _Load<_Rows>(
     load: _load,
     child: (rows) {
-      final single = widget.desk.scope.paymentId != null;
+      final journal = widget.desk.scope.entryId != null;
+      final single =
+          widget.desk.scope.paymentId != null || journal && rows.length <= 1;
       final sheets = {
         for (final row in rows) row['sheet_id'] as int: row['account_name'],
       };
@@ -465,7 +474,7 @@ class _HistoryState extends State<_History> {
       final focused = visible.where((row) => widget.focus.contains(row['id']));
       return _List(
         children: [
-          if (widget.desk.canPrepare && !single)
+          if (widget.desk.canPrepare && !single && !journal)
             FilledButton.icon(
               onPressed: widget.onDraft,
               icon: const Icon(Icons.add),
@@ -562,6 +571,7 @@ class _HistoryState extends State<_History> {
     final actions = (row['actions'] as List).cast<String>();
     final retry =
         widget.desk.canPrepare &&
+        widget.desk.scope.entryId == null &&
         row['contract_id'] != null &&
         ['rejected', 'absent'].contains(row['status']);
     return Card(
