@@ -52,7 +52,8 @@ enum MoneyPage {
         has(PermissionKey.financeRead) || has(PermissionKey.financeReconcile),
       accounts =>
         has(PermissionKey.financeRead) || has(PermissionKey.financeManage),
-      periods => has(PermissionKey.financeClose),
+      periods =>
+        has(PermissionKey.financeClose) || has(PermissionKey.financeReopen),
       purchaseSettings || settings => has(PermissionKey.financeManage),
       readiness =>
         has(PermissionKey.financeRead) &&

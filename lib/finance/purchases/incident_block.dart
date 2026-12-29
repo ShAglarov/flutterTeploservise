@@ -6,9 +6,27 @@ import '../../providers/connectivity_provider.dart';
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
 import '../finance_api.dart';
+import 'control_recipient.dart';
 import 'screens.dart';
 
 typedef _Order = Map<String, dynamic>;
+typedef _Review = ({List<_Order> orders, bool blocked});
+
+Future<_Review> _review(FinanceApi api, int incidentId) async {
+  final data = await api.get('/purchases/incidents/$incidentId/completion');
+  return (
+    orders: (data['orders'] as List).map((e) => _Order.from(e as Map)).toList(),
+    blocked: data['blocked'] as bool,
+  );
+}
+
+String _controller(_Order p) => [
+  'На отдельном контроле',
+  if (p['control_name'] != null) p['control_name'],
+  '№ ${p['control_id']}',
+].join(' · ');
+
+bool _pending(_Order p) => p['unresolved'] == true && p['control_id'] == null;
 
 bool _hasAccess(PermissionSnapshot rights) => const [
   'purchase.read',
@@ -178,7 +196,11 @@ class _OrdersCardState extends State<_OrdersCard> {
                     ),
                     OutlinedButton(
                       onPressed: widget.onComplete,
-                      child: const Text('Завершить инцидент'),
+                      child: Text(
+                        rows.any(_pending)
+                            ? 'Проверить поручения'
+                            : 'Завершить инцидент',
+                      ),
                     ),
                   ],
                 ],
@@ -208,7 +230,7 @@ class _OrdersCardState extends State<_OrdersCard> {
       ],
       if (p['buyer_name'] != null) p['buyer_name'],
       if (p['account_name'] != null) p['account_name'],
-      if (p['control_id'] != null) 'На отдельном контроле',
+      if (p['control_id'] != null) _controller(p),
       if (p['blocked'] != p['status_label'] &&
           p['status'] != 'purchased' &&
           p['blocked'] != null)
@@ -251,6 +273,31 @@ Future<bool> canDeleteIncidentWithPurchases(
   return false;
 }
 
+Future<bool> _emergency(BuildContext context, String title) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: const Text(
+        'Для обычного завершения проверьте все поручения при подключении к сети. '
+        'При аварийном завершении деньги и резервы сохранятся. '
+        'Когда сервер получит статус, он направит открытые вопросы в бухгалтерию.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Продолжить работы'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Завершить аварийно'),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
 /// Manual completion only. No accounting command is ever queued with the
 /// offline status update. The server independently flags unresolved work.
 Future<bool> reviewIncidentPurchases(
@@ -261,52 +308,43 @@ Future<bool> reviewIncidentPurchases(
   final rights = ref.read(permissionStateProvider);
   if (incidentId <= 0 ||
       !_hasAccess(rights) ||
-      !ref.read(currentOrganizationFunctionProvider).hasUk ||
-      ref.read(isOfflineProvider)) {
+      !ref.read(currentOrganizationFunctionProvider).hasUk) {
     return true;
   }
   final api = ref.read(financeApiProvider);
   bool current() =>
       context.mounted &&
+      ref.read(currentOrganizationFunctionProvider).hasUk &&
       identical(api, ref.read(financeApiProvider)) &&
       identical(rights, ref.read(permissionStateProvider));
 
-  final List<_Order> rows;
+  if (ref.read(isOfflineProvider)) {
+    return await _emergency(context, 'Нет связи для проверки закупок') &&
+        current();
+  }
+  final _Review review;
   try {
-    rows = await _orders(api, incidentId);
+    review = await _review(api, incidentId);
   } catch (e) {
     if (!context.mounted || !current()) return false;
-    if (_unavailable(e)) return true;
-    final proceed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Не удалось проверить закупки'),
-        content: const Text(
-          'При завершении незаконченные поручения останутся на контроле бухгалтерии.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Продолжить работы'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Завершить без проверки'),
-          ),
-        ],
-      ),
-    );
-    return proceed == true && current();
+    if (e is DioException && (e.response?.statusCode ?? 500) < 500) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(financeError(e))));
+      return false;
+    }
+    return await _emergency(context, 'Не удалось проверить закупки') &&
+        current();
   }
   if (!context.mounted || !current()) return false;
-  if (rows.isEmpty) return true;
+  if (review.orders.isEmpty && !review.blocked) return true;
   final proceed = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (context) => _Completion(
       api: api,
       incidentId: incidentId,
-      rows: rows,
+      review: review,
       rights: rights,
     ),
   );
@@ -317,12 +355,12 @@ class _Completion extends ConsumerStatefulWidget {
   const _Completion({
     required this.api,
     required this.incidentId,
-    required this.rows,
+    required this.review,
     required this.rights,
   });
   final FinanceApi api;
   final int incidentId;
-  final List<_Order> rows;
+  final _Review review;
   final PermissionSnapshot rights;
 
   @override
@@ -330,11 +368,13 @@ class _Completion extends ConsumerStatefulWidget {
 }
 
 class _CompletionState extends ConsumerState<_Completion> {
-  late List<_Order> _rows = widget.rows;
+  late _Review _state = widget.review;
   final _summary = TextEditingController();
   String? _error;
   bool _sending = false;
+  bool _needsRefresh = false;
   int? _selected;
+  int? _controlId;
   String? _action;
   final _reason = TextEditingController();
 
@@ -345,7 +385,8 @@ class _CompletionState extends ConsumerState<_Completion> {
     super.dispose();
   }
 
-  bool _pending(_Order p) => p['unresolved'] == true && p['control_id'] == null;
+  bool get _blocked =>
+      _needsRefresh || _state.blocked || _state.orders.any(_pending);
 
   static const _actions = {
     'control': 'Передать на контроль',
@@ -353,12 +394,48 @@ class _CompletionState extends ConsumerState<_Completion> {
     'revoke': 'Отозвать поручение',
   };
 
-  Future<void> _save([_Order? order]) async {
+  Future<void> _run(Future<void> Function() action) async {
     if (_sending ||
+        ref.read(isOfflineProvider) ||
         !identical(ref.read(financeApiProvider), widget.api) ||
         !identical(ref.read(permissionStateProvider), widget.rights)) {
       return;
     }
+    setState(() {
+      _error = null;
+      _sending = true;
+    });
+    try {
+      await action();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = financeError(error);
+        _needsRefresh = true;
+      });
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _refresh() async {
+    final next = await _review(widget.api, widget.incidentId);
+    if (!mounted) return;
+    if (next.orders.isEmpty && !next.blocked) {
+      Navigator.pop(context, false);
+      return;
+    }
+    setState(() {
+      _state = next;
+      _needsRefresh = false;
+      _selected = null;
+      _controlId = null;
+      _reason.clear();
+    });
+  }
+
+  Future<void> _save([_Order? order]) async {
+    if (order == null && _blocked) return;
     if (order == null && _summary.text.trim().isEmpty) {
       setState(() => _error = 'Укажите итог работ');
       return;
@@ -367,17 +444,19 @@ class _CompletionState extends ConsumerState<_Completion> {
       setState(() => _error = 'Укажите причину решения');
       return;
     }
-    setState(() {
-      _error = null;
-      _sending = true;
-    });
-    try {
+    if (order != null && _action == 'control' && _controlId == null) {
+      setState(() => _error = 'Выберите ответственного за контроль');
+      return;
+    }
+    await _run(() async {
       if (order == null) {
         await widget.api.post(
           '/purchases/incidents/${widget.incidentId}/completion',
           {
             'summary': _summary.text.trim(),
-            'versions': {for (final p in _rows) '${p['id']}': p['version']},
+            'versions': {
+              for (final p in _state.orders) '${p['id']}': p['version'],
+            },
           },
         );
         if (mounted) Navigator.pop(context, true);
@@ -385,21 +464,12 @@ class _CompletionState extends ConsumerState<_Completion> {
         await widget.api.post('/purchases/${order['id']}/$_action', {
           'version': order['version'],
           'reason': _reason.text.trim(),
+          if (_action == 'control') 'control_id': _controlId,
         });
         if (!mounted) return;
-        final rows = await _orders(widget.api, widget.incidentId);
-        if (!mounted) return;
-        setState(() {
-          _rows = rows;
-          _selected = null;
-          _reason.clear();
-        });
+        await _refresh();
       }
-    } catch (error) {
-      if (mounted) setState(() => _error = financeError(error));
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
+    });
   }
 
   @override
@@ -416,6 +486,7 @@ class _CompletionState extends ConsumerState<_Completion> {
       return const SizedBox.shrink();
     }
 
+    final offline = ref.watch(isOfflineProvider);
     return PopScope(
       canPop: !_sending,
       child: AlertDialog(
@@ -426,33 +497,45 @@ class _CompletionState extends ConsumerState<_Completion> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final p in _rows) ...[
+              if (offline)
+                const Text(
+                  'Нет связи. Подключитесь к сети, чтобы проверить поручения.',
+                ),
+              if (_state.blocked)
+                const Text(
+                  'Есть нерешённые вопросы вне вашего доступа. Обратитесь к ответственному сотруднику.',
+                ),
+              for (final p in _state.orders) ...[
                 Text('Закупка № ${p['id']} · ${p['title']}'),
                 Text(
-                  p['control_id'] != null
-                      ? 'На отдельном контроле'
-                      : p['status_label'],
+                  p['control_id'] != null ? _controller(p) : p['status_label'],
                 ),
-                if (_pending(p)) _decision(p),
+                if (_pending(p) && !_needsRefresh) _decision(p, offline),
                 const Divider(),
               ],
-              TextField(
-                controller: _summary,
-                minLines: 2,
-                maxLines: 6,
-                maxLength: 1000,
-                enabled: !_sending,
-                decoration: const InputDecoration(
-                  labelText: 'Итог работ',
-                  helperText:
-                      'Сохранится в истории закупок. В ответ жильцу не попадёт.',
-                  helperMaxLines: 3,
+              if (_state.orders.isNotEmpty)
+                TextField(
+                  controller: _summary,
+                  minLines: 2,
+                  maxLines: 6,
+                  maxLength: 1000,
+                  enabled: !_sending,
+                  decoration: const InputDecoration(
+                    labelText: 'Итог работ',
+                    helperText:
+                        'Сохранится в истории закупок. В ответ жильцу не попадёт.',
+                    helperMaxLines: 3,
+                  ),
                 ),
-              ),
               if (_error != null)
                 Text(
                   _error!,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              if (!offline && (_needsRefresh || _state.blocked))
+                TextButton(
+                  onPressed: _sending ? null : () => _run(_refresh),
+                  child: const Text('Проверить заново'),
                 ),
               if (_sending) const LinearProgressIndicator(),
             ],
@@ -463,16 +546,30 @@ class _CompletionState extends ConsumerState<_Completion> {
             onPressed: _sending ? null : () => Navigator.pop(context, false),
             child: const Text('Продолжить работы'),
           ),
-          FilledButton(
-            onPressed: _sending || _rows.any(_pending) ? null : () => _save(),
-            child: const Text('Завершить инцидент'),
-          ),
+          if (_blocked || offline)
+            TextButton(
+              onPressed: _sending
+                  ? null
+                  : () async {
+                      final ok = await _emergency(
+                        context,
+                        'Аварийное завершение инцидента',
+                      );
+                      if (ok && context.mounted) Navigator.pop(context, true);
+                    },
+              child: const Text('Аварийное завершение'),
+            )
+          else
+            FilledButton(
+              onPressed: _sending ? null : () => _save(),
+              child: const Text('Завершить инцидент'),
+            ),
         ],
       ),
     );
   }
 
-  Widget _decision(_Order p) {
+  Widget _decision(_Order p, bool offline) {
     final choices = _actions.keys.where(
       (key) => (p['actions'] as List).contains(key),
     );
@@ -488,11 +585,15 @@ class _CompletionState extends ConsumerState<_Completion> {
           children: [
             for (final key in choices)
               TextButton(
-                onPressed: _sending
+                onPressed:
+                    _sending ||
+                        offline ||
+                        (_selected == p['id'] && _action == key)
                     ? null
                     : () => setState(() {
                         _selected = p['id'];
                         _action = key;
+                        _controlId = null;
                         _reason.clear();
                         _error = null;
                       }),
@@ -501,6 +602,14 @@ class _CompletionState extends ConsumerState<_Completion> {
           ],
         ),
         if (_selected == p['id']) ...[
+          if (_action == 'control')
+            ControlRecipient(
+              key: ValueKey(p['id']),
+              api: widget.api,
+              purchaseId: p['id'],
+              enabled: !_sending && !offline,
+              onChanged: (id) => _controlId = id,
+            ),
           TextField(
             controller: _reason,
             enabled: !_sending,
@@ -508,7 +617,7 @@ class _CompletionState extends ConsumerState<_Completion> {
             decoration: const InputDecoration(labelText: 'Причина решения'),
           ),
           OutlinedButton(
-            onPressed: _sending ? null : () => _save(p),
+            onPressed: _sending || offline ? null : () => _save(p),
             child: Text('Подтвердить «${_actions[_action]}»'),
           ),
         ],

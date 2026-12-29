@@ -26,7 +26,7 @@ const _sources = {
   'bank': 'Банк',
   'cashier': 'Касса жильцов',
   'purchase': 'Закупки',
-  'payroll': 'Выплаты сотрудникам',
+  'payroll': 'Оплата труда',
   'manual': 'Ручной ввод',
   'transfer': 'Свой перевод',
 };
@@ -364,7 +364,8 @@ class _ResultDialogState extends ConsumerState<_ResultDialog> {
         {'entry_id': final int entryId} when entryId > 0 => JournalScreen(
           entryId: entryId,
         ),
-        {'name': String()} => const AccountsScreen(),
+        {'name': String()} ||
+        {'id': int(), 'version': int()} => const AccountsScreen(),
         {'through': String()} => const PeriodsScreen(),
         _ => throw const FormatException(),
       };
@@ -385,8 +386,10 @@ class _ResultDialogState extends ConsumerState<_ResultDialog> {
     final can = ref.watch(permissionStateProvider).hasPermission;
     final allowed =
         ref.watch(financeApiProvider) == widget.api &&
-        can('finance.read') &&
-        (can('finance.post') || can('finance.correct'));
+        (can('finance.cashier') ||
+            can('finance.manage') ||
+            (can('finance.read') &&
+                (can('finance.post') || can('finance.correct'))));
     return AlertDialog(
       scrollable: true,
       title: const Text(_checkTitle),

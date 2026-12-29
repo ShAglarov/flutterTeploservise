@@ -12,9 +12,11 @@ import '../../providers/incident_providers.dart';
 import '../../services/permission_service.dart';
 import '../../services/secure_storage_service.dart';
 import '../finance_api.dart';
+import 'control_recipient.dart';
 import 'documents.dart';
 
 part 'actions.dart';
+part 'act_template.dart';
 part 'detail.dart';
 part 'drafts.dart';
 part 'editor.dart';
@@ -81,6 +83,15 @@ class PurchaseSettingsScreen extends StatelessWidget {
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => _open<_Json>(inner, _Settings(session)),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.description_outlined),
+                    title: const Text('Форма внутреннего акта'),
+                    subtitle: const Text(
+                      'Название, основание и подписи для печати',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => _open<_Json>(inner, _ActTemplate(session)),
                   ),
                   ListTile(
                     leading: const Icon(Icons.inventory_2_outlined),
