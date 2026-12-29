@@ -282,6 +282,8 @@ class _ShiftDetail extends ConsumerWidget {
               'transfer_out_cents': 'Переводы из кассы',
             }.entries)
               _amount(field.value, shift[field.key]),
+            if ((shift['correction_cents'] ?? 0) != 0)
+              _amount('Исправления без выдачи', shift['correction_cents']),
             if ((shift['in_transit_cents'] ?? 0) > 0)
               _amount(
                 shift['status'] == 'open'
@@ -393,6 +395,7 @@ class _ShiftDetail extends ConsumerWidget {
     'expense' => 'Расход',
     'transfer' => 'Перевод',
     'refund_income' => 'Возврат прихода',
+    'correction' => 'Исправление без выдачи',
     'refund_expense' => 'Возврат расхода',
     _ => 'Движение',
   };
