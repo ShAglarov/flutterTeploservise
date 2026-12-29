@@ -35,6 +35,22 @@ const _actionLabels = {
 };
 const _receipts = {'issue', 'change', 'settle', 'refund', 'buy'};
 
+List<Widget> _cashSummary(_Json cash) => [
+  if (cash['confirmed'] == true) const Text('Проверка наличных подтверждена'),
+  Text('Происхождение наличных · ${cash['origin']}'),
+  Text('Разрешённая цель · ${cash['purpose']}'),
+  if ((cash['contract'] ?? '') != '') ...[
+    Text('Договор · ${cash['contract']} · ${cash['supplier']}'),
+    Text(
+      cash['limit_cents'] == null
+          ? 'Лимит по договору не указан'
+          : 'Лимит по договору · ${formatMoney(cash['limit_cents'])}',
+    ),
+    Text('Оплачено вне приложения · ${formatMoney(cash['prior_cents'] ?? 0)}'),
+  ] else
+    const Text('Без договора'),
+];
+
 class _Operation extends StatefulWidget {
   const _Operation(
     this.session,
@@ -73,9 +89,28 @@ class _OperationState extends State<_Operation> {
       ? today
       : p['needed_on'];
   late String _time = p['local_time'] ?? '';
-  late String _supplier = p['supplier'] == 'На выборе'
-      ? ''
-      : p['supplier'] ?? '';
+  String get _estimateSupplier =>
+      p['supplier'] == 'На выборе' ? '' : p['supplier'] ?? '';
+  String get _approvedSupplier => p['decision']?['cash']?['supplier'] ?? '';
+  late String _supplier = _approvedSupplier.isEmpty
+      ? _estimateSupplier
+      : _approvedSupplier;
+  String _origin = '';
+  String _purpose = '';
+  String _contract = '';
+  late String _contractSupplier = _estimateSupplier;
+  String _cashLimit = '';
+  String _prior = '0';
+  bool _confirmed = false;
+  bool _linkSettlement = false;
+  late String? _sourceKind = p['decision']?['account_kind'];
+  final _purposes = <int, String>{};
+  bool get _bankSettlement =>
+      op == 'settle' && const ['bank', 'special'].contains(_sourceKind);
+  bool get _cashApproval =>
+      op == 'approve' &&
+      _account != null &&
+      _allAccounts.any((a) => a['id'] == _account && a['kind'] == 'cash');
   late String _reason = op == 'submit' ? p['duplicate_reason'] ?? '' : '';
   late String _method = op == 'approve'
       ? 'direct'
@@ -86,15 +121,47 @@ class _OperationState extends State<_Operation> {
   _Json? _entry;
 
   Future<void> _load() async {
-    if (op == 'approve' || op == 'refund') {
+    final lookupKind =
+        op == 'settle' && _sourceKind == null && p['account_id'] != null;
+    if (op == 'approve' || op == 'refund' || lookupKind) {
       _allAccounts = _rows(await api.get('/accounts'));
       if (!mounted) return;
+      if (lookupKind) {
+        _sourceKind = _allAccounts
+            .where((a) => a['id'] == p['account_id'])
+            .firstOrNull?['kind'];
+      }
     }
     if (op == 'approve') {
       _buyers = _staff(
         _rows(await api.get('/purchases/staff')),
         right: 'can_buy',
       );
+      if (!mounted) return;
+      final cash = _allAccounts.where((a) => a['kind'] == 'cash');
+      if (cash.isEmpty) return;
+      _purposes.clear();
+      for (final account in cash) {
+        final purpose = account['details']?['purpose'];
+        if (purpose is String && purpose.trim().isNotEmpty) {
+          _purposes[account['id']] = purpose.trim();
+        }
+      }
+      try {
+        final purposes = await api.get('/purchases/cash-purposes');
+        if (!mounted || purposes is! List) return;
+        for (final row in _rows(purposes)) {
+          final purpose = row['purpose'];
+          if (purpose is String && purpose.trim().isNotEmpty) {
+            _purposes[row['id']] = purpose.trim();
+          }
+        }
+      } on DioException catch (error) {
+        // Older servers only include the purpose in a full account listing.
+        if (!const [404, 405, 422].contains(error.response?.statusCode)) {
+          rethrow;
+        }
+      }
     }
   }
 
@@ -132,8 +199,48 @@ class _OperationState extends State<_Operation> {
   Future<void> _link(int total) async {
     final entry = await _open<_Json>(context, _Expenses(api, path, total));
     if (mounted && entry != null) {
-      setState(() => _entry = entry);
+      setState(() {
+        _entry = entry;
+        if (_bankSettlement) {
+          _date = entry['occurred_on'];
+          _reference = entry['reference'] ?? '';
+        }
+      });
     }
+  }
+
+  _Json _cashData() {
+    if (_origin.trim().isEmpty || _purpose.trim().isEmpty) {
+      throw const _Validation(
+        'Укажите происхождение наличных и разрешённую цель.',
+      );
+    }
+    final contract = _contract.trim();
+    final supplier = contract.isEmpty ? '' : _contractSupplier.trim();
+    if (contract.isNotEmpty && supplier.isEmpty) {
+      throw const _Validation('Укажите поставщика по договору.');
+    }
+    final limit = contract.isEmpty || _cashLimit.trim().isEmpty
+        ? null
+        : _amount(_cashLimit, label: 'подтверждённый лимит по договору');
+    final prior = contract.isEmpty ? 0 : parseMoney(_prior);
+    if (prior == null || prior < 0 || prior > 1000000000000) {
+      throw const _Validation('Проверьте сумму прошлых оплат вне приложения.');
+    }
+    if (!_confirmed) {
+      throw const _Validation(
+        'Подтвердите проверку условий расчёта наличными.',
+      );
+    }
+    return {
+      'origin': _origin.trim(),
+      'purpose': _purpose.trim(),
+      'confirmed': true,
+      'contract': contract,
+      'supplier': supplier,
+      'limit_cents': limit,
+      'prior_cents': prior,
+    };
   }
 
   Future<_Json> _submit(String action) async {
@@ -179,6 +286,7 @@ class _OperationState extends State<_Operation> {
         throw const _Validation('Выберите действующую кассу или счёт.');
       }
       data['account_id'] = _account;
+      if (_cashApproval) data['cash'] = _cashData();
     }
     if (action == 'issue' || action == 'refund_request') {
       final amount = _amount(_amountText);
@@ -191,9 +299,27 @@ class _OperationState extends State<_Operation> {
       }
       data['amount_cents'] = amount;
     }
+    if (_bankSettlement && _linkSettlement) {
+      if (_entry == null) {
+        throw const _Validation('Выберите проведённый банковский расход.');
+      }
+      final number = _entry!['reference'] as String?;
+      if (number != null &&
+          number.trim().isNotEmpty &&
+          _reference.trim() != number.trim()) {
+        throw const _Validation(
+          'Номер подтверждения должен совпадать с банковским расходом.',
+        );
+      }
+      data['entry_id'] = _entry!['id'];
+    }
     if (_receipts.contains(action)) {
       if (_reference.trim().isEmpty) {
-        throw const _Validation('Укажите документ, подтверждающий операцию.');
+        throw _Validation(
+          _bankSettlement
+              ? 'Укажите номер подтверждения банка.'
+              : 'Укажите документ, подтверждающий операцию.',
+        );
       }
       data.addAll({'reference': _reference.trim(), 'occurred_on': _date});
     }
@@ -214,6 +340,79 @@ class _OperationState extends State<_Operation> {
     return await api.post('$path/$action', data);
   }
 
+  Widget _cashForm() => _Section('Проверка наличных', [
+    _Field(
+      'Происхождение наличных',
+      _origin,
+      (v) => setState(() {
+        _origin = v;
+        _confirmed = false;
+      }),
+      key: ValueKey(('origin', _account)),
+    ),
+    if (_purposes[_account] case final String approvedPurpose)
+      _Hint('Разрешённая цель кассы · $approvedPurpose')
+    else
+      _Field(
+        'Разрешённая цель',
+        _purpose,
+        (v) => setState(() {
+          _purpose = v;
+          _confirmed = false;
+        }),
+        key: ValueKey(('purpose', _account)),
+        length: 500,
+      ),
+    _Field(
+      'Договор, если есть',
+      _contract,
+      (v) => setState(() {
+        _contract = v;
+        _confirmed = false;
+      }),
+    ),
+    if (_contract.trim().isNotEmpty) ...[
+      _Field(
+        'Поставщик по договору',
+        _contractSupplier,
+        (v) => setState(() {
+          _contractSupplier = v;
+          _confirmed = false;
+        }),
+      ),
+      _Field(
+        'Лимит по договору',
+        _cashLimit,
+        (v) => setState(() {
+          _cashLimit = v;
+          _confirmed = false;
+        }),
+        money: true,
+        helper: 'Укажите лимит, если его подтвердила УК.',
+      ),
+      _Field(
+        'Оплачено вне приложения',
+        _prior,
+        (v) => setState(() {
+          _prior = v;
+          _confirmed = false;
+        }),
+        money: true,
+        helper:
+            'Ранее оплачено вне приложения, в т.ч. по прошлым закупкам. Платежи в приложении учитываются автоматически.',
+      ),
+    ],
+    CheckboxListTile(
+      value: _confirmed,
+      onChanged: (v) => setState(() => _confirmed = v == true),
+      contentPadding: EdgeInsets.zero,
+      controlAffinity: ListTileControlAffinity.leading,
+      title: const Text(
+        'Подтверждаю проверку источника, цели, прошлых оплат и применимого лимита наличных',
+      ),
+    ),
+  ], icon: Icons.payments_outlined);
+
   Widget _approval() {
     final smaller = (parseMoney(_limit) ?? 0) < p['total_cents'];
     return _Section('Поручение', [
@@ -231,7 +430,10 @@ class _OperationState extends State<_Operation> {
       _Field(
         'Максимальная сумма',
         _limit,
-        (v) => setState(() => _limit = v),
+        (v) => setState(() {
+          _limit = v;
+          _confirmed = false;
+        }),
         money: true,
       ),
       if (smaller)
@@ -246,6 +448,7 @@ class _OperationState extends State<_Operation> {
         (v) => setState(() {
           _method = v;
           _account = null;
+          _confirmed = false;
         }),
       ),
       if (_method != 'external') ...[
@@ -258,7 +461,14 @@ class _OperationState extends State<_Operation> {
           'Источник оплаты',
           _account,
           _sources,
-          (v) => setState(() => _account = v),
+          (v) => setState(() {
+            if (_account != v) {
+              _origin = '';
+              _purpose = _purposes[v] ?? '';
+            }
+            _account = v;
+            _confirmed = false;
+          }),
         ),
       ] else
         const _Hint(
@@ -314,7 +524,10 @@ class _OperationState extends State<_Operation> {
           warning: true,
         ),
       if (!over) ...[
-        _Field('Поставщик', _supplier, (v) => _supplier = v),
+        if (_approvedSupplier.isNotEmpty)
+          Text('Поставщик по договору · $_approvedSupplier')
+        else
+          _Field('Поставщик', _supplier, (v) => _supplier = v),
         OutlinedButton.icon(
           onPressed: _pickTime,
           icon: const Icon(Icons.schedule),
@@ -361,6 +574,9 @@ class _OperationState extends State<_Operation> {
         _ => 'Подтвердить расход',
       };
       return '$label ${formatMoney(total)}';
+    }
+    if (_bankSettlement && _linkSettlement) {
+      return 'Связать с банковским расходом';
     }
     if (action == 'settle' && _method == 'personal') {
       return 'Подтвердить возмещение';
@@ -426,6 +642,10 @@ class _OperationState extends State<_Operation> {
             if (op == 'resolve') Text(p['correction'] ?? ''),
           ]),
           if (op == 'approve') _approval(),
+          if (_cashApproval) _cashForm(),
+          if (const ['buy', 'issue', 'settle'].contains(op))
+            if (p['decision']?['cash'] case final _Json cash)
+              _Section('Условия расчёта наличными', _cashSummary(cash)),
           if (op == 'buy') ..._purchase(total, over),
           if (op == 'issue' || op == 'refund_request')
             _Section('Сумма', [
@@ -445,27 +665,61 @@ class _OperationState extends State<_Operation> {
                   _sources,
                   (v) => setState(() => _account = v),
                 ),
-              _Date(
-                'Дата факта',
-                _date,
-                (v) => setState(() => _date = v),
-                first: switch (op) {
-                  'buy' || 'issue' =>
-                    p['decision']?['issue']?['occurred_on'] ??
-                        p['decision']?['date'],
-                  'change' || 'refund' || 'settle' =>
-                    p['actual']?['occurred_on'] ??
-                        p['decision']?['issue']?['occurred_on'],
-                  _ => null,
-                },
-                last: today,
-              ),
+              if (_bankSettlement) ...[
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Расход уже проведён в журнале'),
+                  value: _linkSettlement,
+                  onChanged: (v) => setState(() {
+                    _linkSettlement = v;
+                    _entry = null;
+                    _date = today;
+                    _reference = '';
+                  }),
+                ),
+                if (_linkSettlement) ...[
+                  const _Hint(
+                    'Связь с проведённым расходом не создаёт второго списания.',
+                  ),
+                  OutlinedButton(
+                    onPressed: () => _link(p['actual_cents']),
+                    child: Text(
+                      _entry == null
+                          ? 'Выбрать банковский расход'
+                          : 'Расход № ${_entry!['id']} · ${_day(_entry!['occurred_on'])}',
+                    ),
+                  ),
+                ] else
+                  const _Hint(
+                    'В журнале появится новый расход. Если оплата уже учтена, выберите её выше.',
+                  ),
+              ],
+              if (!_linkSettlement)
+                _Date(
+                  'Дата факта',
+                  _date,
+                  (v) => setState(() => _date = v),
+                  first: switch (op) {
+                    'buy' || 'issue' =>
+                      p['decision']?['issue']?['occurred_on'] ??
+                          p['decision']?['date'],
+                    'change' || 'refund' || 'settle' =>
+                      p['actual']?['occurred_on'] ??
+                          p['decision']?['issue']?['occurred_on'],
+                    _ => null,
+                  },
+                  last: today,
+                ),
               _Field(
-                'Подтверждающий документ',
+                _bankSettlement
+                    ? 'Номер подтверждения банка'
+                    : 'Подтверждающий документ',
                 _reference,
                 (v) => _reference = v,
-                helper:
-                    'Укажите вид, номер и дату чека, накладной или платёжного документа.',
+                key: ValueKey((_linkSettlement, _entry?['id'])),
+                helper: _bankSettlement
+                    ? 'Укажите банковский номер исполненной операции.'
+                    : 'Укажите вид, номер и дату чека, накладной или платёжного документа.',
               ),
             ]),
           if (_explain.containsKey(action) ||
@@ -542,7 +796,7 @@ class _ExpensesState extends State<_Expenses> {
                 final entries = _rows(snapshot.data)
                     .where(
                       (e) =>
-                          '${e['id']} ${_day(e['occurred_on'])} ${e['description']}'
+                          '${e['id']} ${_day(e['occurred_on'])} ${e['description']} ${e['reference'] ?? ''}'
                               .toLowerCase()
                               .contains(_query),
                     )
@@ -562,7 +816,13 @@ class _ExpensesState extends State<_Expenses> {
                       title: Text(
                         '№ ${row['id']} · ${_day(row['occurred_on'])} · ${formatMoney(row['amount_cents'])}',
                       ),
-                      subtitle: Text(row['description'] ?? ''),
+                      subtitle: Text(
+                        [
+                          row['description'] ?? '',
+                          if ((row['reference'] ?? '') != '')
+                            'Подтверждение банка · ${row['reference']}',
+                        ].join('\n'),
+                      ),
                       onTap: () => Navigator.pop(context, row),
                     );
                   },

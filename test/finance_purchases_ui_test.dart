@@ -80,6 +80,11 @@ class _Api extends FinanceApi {
   late _Json order;
   bool loseAnswer = false;
   bool managerOnly = false;
+  bool legacy = false;
+  bool conflict = false;
+  String? purpose;
+  String? accountPurpose;
+  int? expenseAmount;
   final reads = <String>[];
   final writes = <(String, _Json)>[];
 
@@ -110,12 +115,24 @@ class _Api extends FinanceApi {
             'position': 'Ремонтник',
           },
         ];
+      case '/purchases/cash-purposes':
+        if (legacy) {
+          final request = RequestOptions(path: path);
+          throw DioException(
+            requestOptions: request,
+            response: Response(requestOptions: request, statusCode: 404),
+          );
+        }
+        return [
+          if (purpose != null) <String, dynamic>{'id': 11, 'purpose': purpose},
+        ];
       case '/accounts':
         return [
           <String, dynamic>{
             'id': 11,
             'name': 'Касса участка',
             'kind': 'cash',
+            if (accountPurpose != null) 'details': {'purpose': accountPurpose},
             'active': true,
           },
         ];
@@ -135,10 +152,12 @@ class _Api extends FinanceApi {
           'objects': [],
         };
       case '/purchases/52/expenses':
+        expenseAmount = query!['amount_cents'];
         return [
           <String, dynamic>{
             'id': 789,
-            'amount_cents': query!['amount_cents'],
+            'amount_cents': expenseAmount,
+            if (order['actions'].contains('settle')) 'reference': 'BANK-1234',
             'occurred_on': _day,
             'description': 'Счёт поставщика',
           },
@@ -151,6 +170,13 @@ class _Api extends FinanceApi {
   Future<dynamic> post(String path, [Object? data]) async {
     final body = data as _Json;
     writes.add((path, body));
+    if (conflict) {
+      final request = RequestOptions(path: path, method: 'POST');
+      throw DioException(
+        requestOptions: request,
+        response: Response(requestOptions: request, statusCode: 409),
+      );
+    }
     if (path == '/purchases/52/buy') {
       order = {
         ...order,
@@ -224,6 +250,26 @@ Future<void> _buy(WidgetTester tester) async {
   await _tap(tester, find.byType(SwitchListTile));
   await _edit(tester, find.byType(TextFormField).first, '17500,00');
   await _edit(tester, find.byType(TextFormField).last, 'Чек 17');
+}
+
+Finder _field(String label) => find.widgetWithText(TextFormField, label);
+
+Future<void> _approve(WidgetTester tester, _Api api, {String? method}) async {
+  api.order.addAll({
+    'status': 'submitted',
+    'actions': ['approve'],
+    'decision': <String, dynamic>{},
+  });
+  await _build(tester, api);
+  await _tap(tester, find.text('Согласовать и поручить'));
+  await _tap(tester, find.text('Исполнитель'));
+  await _tap(tester, find.text('Мастер № 42 · Ремонтник').last);
+  if (method != null) {
+    await _tap(tester, find.text('Прямая оплата из кассы'));
+    await _tap(tester, find.text(method).last);
+  }
+  await _tap(tester, find.text('Источник оплаты'));
+  await _tap(tester, find.text('Касса участка № 11').last);
 }
 
 void main() {
@@ -333,7 +379,7 @@ void main() {
       await _build(tester, api);
       await _buy(tester);
       await _tap(tester, find.text('Связать с оплатой'));
-      await _tap(tester, find.text('Счёт поставщика'));
+      await _tap(tester, find.textContaining('Счёт поставщика'));
       await _tap(
         tester,
         find.text('Связать с оплатой ${formatMoney(1850000)}'),
@@ -494,10 +540,18 @@ void main() {
       await _tap(tester, find.text('Мастер № 42 · Ремонтник').last);
       await _tap(tester, find.text('Источник оплаты'));
       await _tap(tester, find.text('Касса участка № 11').last);
-      await _tap(
-        tester,
-        find.widgetWithText(FilledButton, 'Согласовать и поручить'),
+      final submit = find.widgetWithText(
+        FilledButton,
+        'Согласовать и поручить',
       );
+      await _tap(tester, submit);
+      expect(api.writes, isEmpty);
+      await _edit(tester, _field('Происхождение наличных'), 'Средства УК');
+      await _edit(tester, _field('Разрешённая цель'), 'Ремонт');
+      await _tap(tester, submit);
+      expect(api.writes, isEmpty);
+      await _tap(tester, find.byType(CheckboxListTile));
+      await _tap(tester, submit);
       expect(api.writes.single.$2, {
         'version': 5,
         'buyer_id': 42,
@@ -506,6 +560,15 @@ void main() {
         'limit_cents': 2000000,
         'conditions': '',
         'method': 'direct',
+        'cash': {
+          'origin': 'Средства УК',
+          'purpose': 'Ремонт',
+          'confirmed': true,
+          'contract': '',
+          'supplier': '',
+          'limit_cents': null,
+          'prior_cents': 0,
+        },
       });
     },
   );
@@ -593,5 +656,192 @@ void main() {
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Договор при выдаче под отчёт · поставщик, лимит УК и прошлые оплаты',
+    (tester) async {
+      final api = _Api()..purpose = 'Ремонт лифтов';
+      await _approve(tester, api, method: 'Под отчёт');
+      expect(
+        find.text('Разрешённая цель кассы · Ремонт лифтов'),
+        findsOneWidget,
+      );
+      expect(_field('Разрешённая цель'), findsNothing);
+      await _edit(tester, _field('Происхождение наличных'), 'Выручка');
+      await _edit(tester, _field('Договор, если есть'), 'П-15');
+      expect(find.text('Магазин'), findsOneWidget);
+      await _edit(tester, _field('Лимит по договору'), '50000,05');
+      await _edit(tester, _field('Оплачено вне приложения'), '1500,02');
+      await _tap(tester, find.byType(CheckboxListTile));
+      await _tap(
+        tester,
+        find.widgetWithText(FilledButton, 'Согласовать и поручить'),
+      );
+      final data = api.writes.single.$2;
+      expect(data['method'], 'advance');
+      expect(data['cash'], {
+        'origin': 'Выручка',
+        'purpose': 'Ремонт лифтов',
+        'confirmed': true,
+        'contract': 'П-15',
+        'supplier': 'Магазин',
+        'limit_cents': 5000005,
+        'prior_cents': 150002,
+      });
+    },
+  );
+
+  testWidgets(
+    'При старом API цель берётся из кассы, лимит по договору необязателен',
+    (tester) async {
+      final api = _Api()
+        ..legacy = true
+        ..accountPurpose = 'Обслуживание лифта';
+      await _approve(tester, api, method: 'Отсрочка поставщика');
+      await _edit(tester, _field('Происхождение наличных'), 'Снятие со счёта');
+      await _edit(tester, _field('Договор, если есть'), 'Д-25');
+      await _tap(tester, find.byType(CheckboxListTile));
+      await _tap(
+        tester,
+        find.widgetWithText(FilledButton, 'Согласовать и поручить'),
+      );
+      expect(api.writes.single.$2['cash']['purpose'], 'Обслуживание лифта');
+      expect(api.writes.single.$2['cash']['limit_cents'], isNull);
+    },
+  );
+
+  testWidgets('Согласованный по договору поставщик закреплён при покупке', (
+    tester,
+  ) async {
+    final api = _Api();
+    api.order['decision']['cash'] = <String, dynamic>{
+      'origin': 'Средства УК',
+      'purpose': 'Обслуживание',
+      'confirmed': true,
+      'contract': 'Д-7',
+      'supplier': 'ЛифтСнаб',
+      'limit_cents': 3000000,
+      'prior_cents': 22000,
+    };
+    await _build(tester, api);
+    expect(find.text('Договор · Д-7 · ЛифтСнаб'), findsOneWidget);
+    await _buy(tester);
+    expect(find.text('Поставщик по договору · ЛифтСнаб'), findsOneWidget);
+    expect(
+      find.text('Оплачено вне приложения · ${formatMoney(22000)}'),
+      findsOneWidget,
+    );
+    await _tap(tester, find.text('Подтвердить расход ${formatMoney(1850000)}'));
+    expect(api.writes.single.$2['supplier'], 'ЛифтСнаб');
+  });
+
+  for (final (kind, method) in [
+    ('bank', 'deferred'),
+    ('special', 'personal'),
+  ]) {
+    testWidgets(
+      'Оплата с $kind связывается с готовым расходом по факту $method',
+      (tester) async {
+        final api = _Api(method: method);
+        api.order.addAll({
+          'status': method == 'personal' ? 'reimbursement' : 'deferred',
+          'actions': ['settle'],
+          'actual_cents': 1850000,
+          'today': '2026-07-18',
+        });
+        api.order['decision']['account_kind'] = kind;
+        await _build(tester, api);
+        await _tap(
+          tester,
+          find.text(
+            method == 'personal'
+                ? 'Подтвердить возмещение'
+                : 'Подтвердить оплату',
+          ),
+        );
+        await _edit(
+          tester,
+          _field('Номер подтверждения банка'),
+          'Старый номер',
+        );
+        await _tap(tester, find.text('Расход уже проведён в журнале'));
+        await _tap(tester, find.text('Выбрать банковский расход'));
+        await _tap(tester, find.textContaining('Счёт поставщика'));
+        expect(find.text('BANK-1234'), findsOneWidget);
+        expect(
+          find.textContaining('Расход № 789 · 14.07.2026'),
+          findsOneWidget,
+        );
+        expect(api.expenseAmount, 1850000);
+        await _tap(tester, find.text('Связать с банковским расходом'));
+        expect(api.writes.single.$1, '/purchases/52/settle');
+        expect(api.writes.single.$2, {
+          'entry_id': 789,
+          'reference': 'BANK-1234',
+          'occurred_on': _day,
+          'version': 5,
+        });
+      },
+    );
+  }
+
+  testWidgets('Конфликт 409 на выдаче разрешает только проверку через GET', (
+    tester,
+  ) async {
+    final api = _Api(method: 'advance')..conflict = true;
+    api.order['actions'] = ['issue'];
+    await _build(tester, api);
+    await _tap(tester, find.text('Выдать под отчёт'));
+    await _edit(tester, _field('Подтверждающий документ'), 'РКО № 3');
+    await _tap(tester, find.widgetWithText(FilledButton, 'Выдать под отчёт'));
+    await _tap(tester, find.text('Проверить состояние закупки'));
+    expect(api.writes.single.$1, '/purchases/52/issue');
+    expect(api.reads.last, '/purchases/52');
+  });
+
+  for (final (label, code) in [
+    ('Личные средства с возмещением', 'personal'),
+    ('Связать с готовой оплатой', 'link'),
+  ]) {
+    testWidgets('Проверка наличных при способе оплаты «$label»', (
+      tester,
+    ) async {
+      final api = _Api();
+      await _approve(tester, api, method: label);
+      await _edit(tester, _field('Происхождение наличных'), 'Средства УК');
+      await _edit(tester, _field('Разрешённая цель'), 'Ремонт');
+      await _tap(tester, find.byType(CheckboxListTile));
+      await _tap(
+        tester,
+        find.widgetWithText(FilledButton, 'Согласовать и поручить'),
+      );
+      expect(api.writes.single.$2['method'], code);
+      expect(api.writes.single.$2['cash']['confirmed'], isTrue);
+    });
+  }
+
+  testWidgets('Новая банковская оплата требует номер и не передаёт привязку', (
+    tester,
+  ) async {
+    final api = _Api(method: 'personal');
+    api.order['decision']['account_kind'] = 'bank';
+    api.order.addAll({
+      'status': 'reimbursement',
+      'actions': ['settle'],
+      'actual_cents': 1850000,
+    });
+    await _build(tester, api);
+    await _tap(tester, find.text('Подтвердить возмещение'));
+    final submit = find.widgetWithText(FilledButton, 'Подтвердить возмещение');
+    await _tap(tester, submit);
+    expect(api.writes, isEmpty);
+    await _edit(tester, _field('Номер подтверждения банка'), 'V-428');
+    await _tap(tester, submit);
+    expect(api.writes.single.$2, {
+      'occurred_on': _day,
+      'version': 5,
+      'reference': 'V-428',
+    });
   });
 }
