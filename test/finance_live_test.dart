@@ -202,12 +202,38 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(seconds: 59));
       expect(p.calls, hasLength(1));
-      expect(p.events, ['offline']);
+      expect(p.events, ['online']);
       await tester.pump(const Duration(seconds: 17));
       expect(p.calls, hasLength(2));
       p.answer('new-server');
       await tester.pump();
-      expect(p.events, ['offline', 'online', 'changed']);
+      expect(p.events, ['online', 'changed']);
+      p.live.close();
+    },
+  );
+
+  testWidgets(
+    'A legacy server stays online and reloads once per reconnection',
+    (tester) async {
+      final p = _Polls();
+      p.live.start();
+      p.answer('initial');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      p.error(404);
+      await tester.pump();
+      expect(p.events, ['online']);
+      p.live
+        ..setOffline(true)
+        ..setOffline(false);
+      expect(p.calls.last, (null, 0));
+      p.error(404);
+      await tester.pump();
+      expect(p.events, ['online', 'offline', 'online', 'changed']);
+      await tester.pump(const Duration(seconds: 76));
+      p.error(404);
+      await tester.pump();
+      expect(p.events, ['online', 'offline', 'online', 'changed']);
       p.live.close();
     },
   );

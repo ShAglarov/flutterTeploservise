@@ -28,6 +28,7 @@ class FinanceLive with WidgetsBindingObserver {
   bool _offline = false;
   bool _hidden = false;
   bool _catchUp = false;
+  bool _legacy = false;
   bool _busy = false;
   int _epoch = 0;
   int _failures = 0;
@@ -123,14 +124,30 @@ class FinanceLive with WidgetsBindingObserver {
           onDenied();
           return;
         }
-        _catchUp = true;
         delay = _retry(http);
+        if (status == 404) {
+          // The server is reachable, but live updates are not available yet.
+          // Refresh once on reconnect and once when revision support appears.
+          final refresh = _catchUp;
+          _legacy = true;
+          _revision = null;
+          _failures = 0;
+          _catchUp = false;
+          _connection(true);
+          if (_active && epoch == _epoch && refresh) onChanged();
+          return;
+        }
+        _catchUp = true;
         _connection(false);
         return;
       }
       if (!_active || epoch != _epoch) return;
       final refresh =
-          _catchUp || changed || (since != null && revision != since);
+          _catchUp ||
+          _legacy ||
+          changed ||
+          (since != null && revision != since);
+      _legacy = false;
       _revision = revision;
       _failures = 0;
       _catchUp = false;
