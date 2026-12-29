@@ -27,6 +27,7 @@ class _Api extends FinanceApi {
       paidQuery = query;
       return <Map<String, dynamic>>[];
     }
+    if (path == '/journal/counts') return [];
     if (path == '/policy') {
       return {
         'versions': versions,
@@ -84,6 +85,7 @@ Future<ProviderContainer> _show(
   WidgetTester tester,
   _Api api, {
   OrganizationFunction mode = OrganizationFunction.both,
+  Widget home = const FinanceHome(initial: MoneyPage.tools),
   List<String> grants = const ['finance.manage', 'finance.read'],
 }) async {
   final scope = ProviderContainer(
@@ -99,10 +101,7 @@ Future<ProviderContainer> _show(
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: scope,
-      child: const MaterialApp(
-        onGenerateRoute: financeRoute,
-        home: FinanceHome(initial: MoneyPage.tools),
-      ),
+      child: MaterialApp(onGenerateRoute: financeRoute, home: home),
     ),
   );
   await tester.pumpAndSettle();
@@ -110,6 +109,25 @@ Future<ProviderContainer> _show(
 }
 
 void main() {
+  testWidgets(
+    'Кассир переходит к пересчёту без доступа к справочнику и чужим кассам',
+    (tester) async {
+      final api = _Api();
+      await _show(
+        tester,
+        api,
+        grants: ['finance.cashier'],
+        home: const Scaffold(),
+      );
+      final ctx = tester.element(find.byType(Scaffold));
+      Navigator.of(ctx).pushNamed('/finance/counts');
+      await tester.pumpAndSettle();
+      expect(api.paths, contains('/journal/counts'));
+      expect(api.paths, isNot(contains('/journal/accounts')));
+      expect(api.paths, isNot(contains('/staff')));
+      expect(find.text('Пересчёт наличных'), findsOneWidget);
+    },
+  );
   testWidgets(
     'Пять решений организации сохраняются только после подтверждения',
     (tester) async {

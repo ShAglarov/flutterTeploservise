@@ -61,6 +61,10 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     builder: (_) => _SessionBoundary(
       builder: (access) {
         if (requiresId && id == null) return const _Denied();
+        if (path == '/finance/counts' &&
+            access.hasPermission(PermissionKey.financeCashier)) {
+          return const AccountsScreen();
+        }
         if (path == '/finance/document' &&
             access.hasPermission(PermissionKey.accountRead)) {
           return CashierDetailScreen(docId: id!);
