@@ -86,6 +86,24 @@ class _Api extends FinanceApi {
     if (path.startsWith('/journal/results/')) return {'entry_id': 9};
     return switch (path) {
       '/context' => {'today': today},
+      '/journal/bank-requisites' => [
+        {
+          'id': 27,
+          'bank_name': 'Банк УК',
+          'bank_account': '40702810000000001234',
+          'is_default': true,
+          'exists': false,
+          'currency': 'RUB',
+        },
+        {
+          'id': 28,
+          'bank_name': 'Резервный банк',
+          'bank_account': '40702810000000004321',
+          'is_default': false,
+          'exists': true,
+          'currency': 'RUB',
+        },
+      ],
       '/journal/options' => {
         if (both != null) 'both': both,
         'today': today,
@@ -448,6 +466,67 @@ void main() {
     expect(data['restricted_cents'], 600000);
     expect(data['details']['restriction_reason'], 'Средства получателя');
     expect(data.containsKey('balance_cents'), isFalse);
+  });
+
+  testWidgets('Реквизиты УК загружаются по выбору и заполняют рублёвый счёт', (
+    t,
+  ) async {
+    final api = await _open(t, const AccountsScreen());
+    await _tap(t, 'Добавить кассу или счёт');
+    expect(find.text('Заполнить из реквизитов УК'), findsNothing);
+    await _tap(t, 'Касса');
+    await _tap(t, 'Расчётный счёт');
+    expect(api.gets, isNot(contains('/journal/bank-requisites')));
+    await _tap(t, 'Заполнить из реквизитов УК');
+    expect(api.gets.last, '/journal/bank-requisites');
+    expect(find.textContaining('4070281000000000'), findsNothing);
+    expect(find.textContaining('Уже добавлен'), findsOneWidget);
+    final existing = find.widgetWithText(
+      ListTile,
+      'Резервный банк · •••• 4321',
+    );
+    expect(t.widget<ListTile>(existing).onTap, isNull);
+    await _tap(t, 'Банк УК · •••• 1234');
+    expect(
+      find.textContaining('Номер счёта · 40702810000000001234'),
+      findsOneWidget,
+    );
+    expect(api.writes, isEmpty);
+    await _tap(t, 'Проверить');
+    expect(find.textContaining('российский рубль (RUB)'), findsOneWidget);
+    await _tap(t, 'Подтвердить');
+    final data = api.writes.single.$2;
+    expect(data['bank_requisites_id'], 27);
+    expect(data['name'], 'Банк УК · •••• 1234');
+    expect(data['details']['bank_name'], 'Банк УК');
+    expect(data['details']['bank_account'], '40702810000000001234');
+    expect(data['details']['currency'], 'RUB');
+  });
+
+  testWidgets('Ручное исправление номера снимает привязку к реквизитам', (
+    t,
+  ) async {
+    final api = await _open(t, const AccountsScreen());
+    await _tap(t, 'Добавить кассу или счёт');
+    await _tap(t, 'Касса');
+    await _tap(t, 'Расчётный счёт');
+    await _fill(t, {'name': 'Платежи жителей'});
+    await _tap(t, 'Заполнить из реквизитов УК');
+    await _tap(t, 'Банк УК · •••• 1234');
+    await _tap(t, 'Изменить реквизиты');
+    await _fill(t, {'bank_account': '40702810000000006789'});
+    await _tap(t, 'Проверить');
+    await _tap(t, 'Подтвердить');
+    final data = api.writes.single.$2;
+    expect(data, isNot(contains('bank_requisites_id')));
+    expect(data['name'], 'Платежи жителей');
+    expect(data['details']['bank_account'], '40702810000000006789');
+  });
+
+  testWidgets('Чтение журнала не открывает реквизиты УК', (t) async {
+    final api = await _open(t, const AccountsScreen(), readOnly: true);
+    expect(find.text('Добавить кассу или счёт'), findsNothing);
+    expect(api.gets, isNot(contains('/journal/bank-requisites')));
   });
 
   testWidgets('Повторное открытие требует основания, сохраняет номер версии', (
