@@ -174,6 +174,14 @@ class _PaymentDetail extends ConsumerWidget {
           'reconcile' => 'Сверка чеков',
           _ => '—',
         };
+        final historical =
+            row['channel'] == 'legacy' || row['channel'] == 'reconcile';
+        final acceptance = switch (row['accepted_time_estimated']) {
+          true =>
+            'Расчётное время приёма по регистрации чека ${_stamp(row['accepted_at'])}',
+          null when historical => 'Время приёма не указано',
+          _ => 'Приём ${_stamp(row['accepted_at'])}',
+        };
         final local = row['offline_accepted_cents'] as int?;
         final amount = row['amount_cents'] as int;
         final history = _rows(row['history']);
@@ -196,7 +204,7 @@ class _PaymentDetail extends ConsumerWidget {
             Text('Платёжный документ № ${row['payment_document_id']}'),
             if (period.isNotEmpty) Text('Период $period'),
             Text('Дата оплаты ${_stamp(row['payment_date'])}'),
-            Text('Приём ${_stamp(row['accepted_at'])} · $channel'),
+            Text('$acceptance · $channel'),
             Text('Синхронизация ${_stamp(row['synced_at'])}'),
             Text('Кассир · ${row['cashier_name'] ?? 'Не указан'}'),
             if (row['shift_id'] != null) Text('Смена № ${row['shift_id']}'),
