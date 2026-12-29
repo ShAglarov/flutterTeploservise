@@ -1,0 +1,486 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/receipts/screens.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+
+typedef _Json = Map<String, dynamic>;
+
+const _account = {
+  'id': 42,
+  'name': 'Касса № 2',
+  'kind': 'cash',
+  'active': true,
+  'opening_date': '2026-03-01',
+  'cashiers': [
+    {'id': 8, 'name': 'Петрова'},
+  ],
+};
+const _openShift = {
+  'id': 13,
+  'account_id': 42,
+  'name': 'Касса № 2',
+  'cashier_id': 4,
+  'cashier_name': 'Иванов',
+  'status': 'open',
+  'opened_at': '2026-04-04T00:12:34+03:00',
+  'opening_cents': 400000,
+  'income_cents': 50000,
+  'expense_cents': 0,
+  'refund_income_cents': 0,
+  'refund_expense_cents': 0,
+  'transfer_in_cents': 0,
+  'transfer_out_cents': 100000,
+  'in_transit_cents': 100000,
+  'expected_cents': 350000,
+  'version': 2,
+  'last_entry_id': 137,
+  'pending_count': 0,
+  'can_close': true,
+};
+
+const _payment = {
+  'id': 22,
+  'amount_cents': 100000,
+  'advance_cents': 5000,
+  'offline_accepted_cents': 99000,
+  'payment_document_id': 123,
+  'payment_date': '2026-04-04',
+  'cashier_name': 'Иванов',
+  'accepted_at': '2026-04-04T00:12:34+03:00',
+  'synced_at': '2026-04-04T01:22:00+03:00',
+  'status': 'pending',
+  'method': 'cashier',
+  'channel': 'offline',
+  'review_reason': 'Разница',
+  'account_number': '00123',
+  'version': 2,
+  'shift_id': 13,
+  'account_id': 42,
+  'services': [
+    {'label': 'Отопление', 'amount_cents': 99090},
+    {'label': 'Содержание', 'amount_cents': 910},
+  ],
+  'needs_review': true,
+  'can_review': true,
+  'can_post': true,
+};
+
+class _Api extends FinanceApi {
+  _Api({this.shift = _openShift, this.payment = _payment}) : super(Dio());
+  _Json? shift;
+  _Json payment;
+  final reads = <String>[];
+  final writes = <(String, _Json)>[];
+  _Json? queryParams;
+  bool loseReply = false;
+
+  @override
+  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    reads.add(path);
+    if (query != null) queryParams = query;
+    return switch (path) {
+      '/receipts/shifts' => {
+        'accounts': [
+          _account,
+          {'id': 9, 'name': 'Запасная', 'opening_date': null},
+        ],
+        'reviewers': [
+          {'id': 6, 'name': 'Бухгалтер'},
+        ],
+        'shifts': [?shift],
+      },
+      '/receipts/shifts/13' => shift!,
+      '/receipts/payments' => [payment],
+      '/receipts/payments/22' => payment,
+      '/context' => {'today': '2026-04-06'},
+      '/accounts' => [
+        _account,
+        {..._account, 'id': 500, 'name': 'Чужая смена'},
+      ],
+      _ => throw StateError(path),
+    };
+  }
+
+  @override
+  Future<dynamic> post(String path, [Object? data]) async {
+    writes.add((path, data as _Json));
+    if (path == '/receipts/shifts') shift = _openShift;
+    if (path.endsWith('/close')) {
+      shift = {
+        ..._openShift,
+        'status': 'closed',
+        'can_close': false,
+        'counted_cents': data['counted_cents'],
+        'difference_cents': data['counted_cents'] - 350000,
+        'needs_review': data['reviewer_id'] != null,
+      };
+    }
+    if (loseReply) {
+      throw DioException(
+        requestOptions: RequestOptions(path: path, method: 'POST'),
+      );
+    }
+    return shift;
+  }
+}
+
+OfflineOutboxDb _local(int id, String json, {int organization = 1}) =>
+    OfflineOutboxDb(
+      id: id,
+      organizationId: organization,
+      userId: 4,
+      idempotencyKey: '$id',
+      operationType: OutboxOperationType.cashierPayment,
+      title: '',
+      endpoint: '',
+      method: 'POST',
+      payloadJson: json,
+      status: 'pending',
+      retryCount: 0,
+      clientCreatedAt: DateTime(2026, 4),
+      updatedAt: DateTime(2026, 4),
+    );
+
+Future<void> _show(
+  WidgetTester tester,
+  _Api api, {
+  List<OfflineOutboxDb> queue = const [],
+  List<String> permissions = const [
+    'finance.cashier',
+    'finance.reconcile',
+    'finance.post',
+  ],
+  Widget home = const CashShiftsScreen(),
+  double scale = 1,
+  double width = 680,
+  RouteFactory? onGenerateRoute,
+}) async {
+  tester.view.physicalSize = Size(width, 1250);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        financeApiProvider.overrideWithValue(api),
+        outboxActorScopeProvider.overrideWithValue(
+          const OutboxActorScope(organizationId: 1, userId: 4),
+        ),
+        outboxActiveItemsProvider.overrideWith((_) => Stream.value(queue)),
+        permissionStateProvider.overrideWithBuild(
+          (_, _) => PermissionSnapshot(
+            permissions: {for (final key in permissions) key: true},
+            isLoaded: true,
+          ),
+        ),
+      ],
+      child: MaterialApp(
+        home: home,
+        onGenerateRoute: onGenerateRoute,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  final finder = find.text(label);
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    'Только подтверждённая точка, смена открывается после подтверждения',
+    (tester) async {
+      final api = _Api(shift: null);
+      await _show(tester, api);
+      expect(find.text('Запасная · Остаток не задан'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Открыть смену'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await _tap(tester, 'Касса № 2');
+      await _tap(tester, 'Открыть смену');
+      expect(api.writes, isEmpty);
+      await _tap(tester, 'Подтвердить');
+      expect(api.writes.single.$1, '/receipts/shifts');
+      expect(api.writes.single.$2['account_id'], 42);
+      expect(api.writes.single.$2['request_id'], hasLength(36));
+      expect(find.text('Начало 04.04.2026 · 00:12'), findsOneWidget);
+      expect(find.text('Из них в пути'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Недостача, устройства и передача фиксируются одним закрытием без расхода',
+    (tester) async {
+      final api = _Api();
+      await _show(
+        tester,
+        api,
+        queue: [
+          _local(1, '{"shift_id":13}'),
+          _local(2, '{"shift_id":14}'),
+          _local(3, '{"payment_method":"bank"}'),
+          _local(4, '{"shift_id":13}', organization: 2),
+        ],
+      );
+      await _tap(tester, 'Касса № 2 · № 13');
+      await _tap(tester, 'Закрыть смену');
+      expect(find.textContaining('операции кассы (1)'), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('counted')), '3 450,00');
+      await tester.pumpAndSettle();
+      expect(find.text('Недостача ${formatMoney(5000)}'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(
+                FilledButton,
+                'Закрыть с передачей на сверку',
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      await _tap(tester, 'Бухгалтер');
+      await tester.enterText(find.byType(TextField).last, 'Пересчитано дважды');
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Петрова');
+      await _tap(tester, 'Закрыть с передачей на сверку');
+      await _tap(tester, 'Подтвердить');
+      expect(api.writes.single.$1, '/receipts/shifts/13/close');
+      expect(api.writes.single.$2, {
+        'version': 2,
+        'expected_cents': 350000,
+        'counted_cents': 345000,
+        'pending_count': 0,
+        'last_entry_id': 137,
+        'comment': 'Пересчитано дважды',
+        'reviewer_id': 6,
+        'receiver_id': 8,
+        'devices': 'На этом устройстве ждут синхронизации операции кассы (1)',
+      });
+      expect(find.textContaining('Закрыта · Нужна сверка'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Приёмка требует точного физического пересчёта', (tester) async {
+    final api = _Api(
+      shift: {
+        ..._openShift,
+        'status': 'closed',
+        'counted_cents': 345000,
+        'difference_cents': -5000,
+        'can_close': false,
+        'can_receive': true,
+        'receiver_id': 4,
+      },
+    );
+    await _show(tester, api);
+    await _tap(tester, 'Касса № 2 · № 13');
+    await _tap(tester, 'Принять кассу');
+    await tester.enterText(find.byType(TextField), '3449,99');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+      isNull,
+    );
+    await tester.enterText(find.byType(TextField), '3450');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Подтвердить');
+    expect(api.writes.single.$1, '/receipts/shifts/13/receive');
+    expect(api.writes.single.$2, {'version': 2, 'counted_cents': 345000});
+  });
+
+  testWidgets(
+    'Разбор старой оплаты и проверка автономной суммы не создают доход автоматически',
+    (tester) async {
+      final api = _Api();
+      await _show(tester, api);
+      await _tap(tester, 'Оплаты на сверке');
+      expect(api.queryParams?['review'], true);
+      await _tap(tester, 'Касса · № 22');
+      for (final cents in [99090, 910, 5000, 1000]) {
+        expect(find.text(formatMoney(cents)), findsOneWidget);
+      }
+      expect(find.text('Синхронизация 04.04.2026 · 01:22'), findsOneWidget);
+      await _tap(tester, 'Разобрать расхождение');
+      await _tap(tester, 'Провести в кассе');
+      expect(find.text('Чужая смена'), findsNothing);
+      expect(api.writes, isEmpty);
+      await _tap(tester, 'Закрыть без движения денег');
+      await tester.enterText(find.byType(TextField), 'Включено в начало дня');
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Завершить сверку');
+      await _tap(tester, 'Подтвердить');
+      expect(api.writes.single.$1, '/receipts/payments/22/review');
+      expect(api.writes.single.$2, {
+        'version': 2,
+        'action': 'resolve',
+        'reason': 'Включено в начало дня',
+      });
+    },
+  );
+
+  testWidgets('После смены организации прежняя карточка скрывается', (
+    tester,
+  ) async {
+    final api = _Api(
+      payment: {
+        ..._payment,
+        'method': 'bank',
+        'status': 'bank',
+        'can_post': false,
+      },
+    );
+    await _show(tester, api, home: const CashReceiptScreen(paymentId: 22));
+    expect(find.textContaining('Лицевой счёт 00123'), findsOneWidget);
+    await _tap(tester, 'Разобрать расхождение');
+    expect(find.text('Провести в кассе'), findsNothing);
+    expect(api.reads, ['/receipts/payments/22']);
+    final next = _Api();
+    await _show(tester, next, home: const CashReceiptScreen(paymentId: 22));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('00123'), findsNothing);
+    expect(
+      find.textContaining('Проверьте выбранную организацию'),
+      findsOneWidget,
+    );
+    expect(next.reads, isEmpty);
+  });
+
+  testWidgets('Без финансовых прав запросы не выполняются', (tester) async {
+    final api = _Api();
+    await _show(tester, api, permissions: ['account.read']);
+    expect(api.reads, isEmpty);
+    expect(find.text('Открыть смену'), findsNothing);
+  });
+
+  testWidgets('Поздний приход требует кассу, дату и основание', (tester) async {
+    final api = _Api();
+    await _show(tester, api, home: const CashReceiptScreen(paymentId: 22));
+    await _tap(tester, 'Разобрать расхождение');
+    await _tap(tester, 'Провести в кассе');
+    await _tap(tester, 'Касса № 2');
+    await tester.enterText(find.byType(TextField), 'Проверили чек');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+      isNull,
+    );
+    await _tap(tester, 'Указать дату проведения');
+    await _tap(tester, 'OK');
+    await _tap(tester, 'Подтвердить приход');
+    await _tap(tester, 'Подтвердить');
+    expect(api.writes.single.$1, '/receipts/payments/22/review');
+    expect(api.writes.single.$2, {
+      'version': 2,
+      'action': 'post',
+      'reason': 'Проверили чек',
+      'account_id': 42,
+      'occurred_on': '2026-04-06',
+    });
+  });
+  testWidgets('Отдельное решение по закрытой смене не меняет пересчёт', (
+    tester,
+  ) async {
+    final api = _Api(
+      shift: {
+        ..._openShift,
+        'status': 'closed',
+        'counted_cents': 345000,
+        'difference_cents': -5000,
+        'can_close': false,
+        'can_review': true,
+        'needs_review': true,
+        'late_count': 2,
+      },
+    );
+    await _show(tester, api, permissions: ['finance.reconcile']);
+    await _tap(tester, 'Касса № 2 · № 13');
+    expect(find.textContaining('Поздних оплат — 2'), findsOneWidget);
+    await _tap(tester, 'Подтвердить сверку');
+    await tester.enterText(find.byType(TextField), 'Выявили двойную запись');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Подтвердить');
+    expect(api.writes.single.$1, '/receipts/shifts/13/review');
+    expect(api.writes.single.$2, {
+      'version': 2,
+      'decision': 'Выявили двойную запись',
+    });
+  });
+  testWidgets('Узкий экран и крупный шрифт при длинном названии точки', (
+    tester,
+  ) async {
+    final api = _Api(
+      shift: {
+        ..._openShift,
+        'name': 'Длинное название точки приёма платежей управляющей компании',
+        'cashier_name': 'Петрова Иванна Александровна',
+      },
+    );
+    await _show(tester, api, width: 320, scale: 1.6);
+    await tester.tap(find.textContaining('Длинное название'));
+    await tester.pumpAndSettle();
+    expect(find.text('На начало смены'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('После потери ответа сверяем смену без повторной отправки', (
+    tester,
+  ) async {
+    final api = _Api()..loseReply = true;
+    await _show(tester, api);
+    await _tap(tester, 'Касса № 2 · № 13');
+    await _tap(tester, 'Закрыть смену');
+    await tester.enterText(find.byKey(const ValueKey('counted')), '3500');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Подтвердить');
+    await _tap(tester, 'Проверить результат');
+    expect(api.writes, hasLength(1));
+    expect(api.reads.last, '/receipts/shifts/13');
+    expect(find.textContaining('Иванов · Закрыта'), findsOneWidget);
+  });
+  testWidgets('Сдача выручки открывает перевод именно из этой кассы', (
+    tester,
+  ) async {
+    final api = _Api();
+    RouteSettings? target;
+    await _show(
+      tester,
+      api,
+      permissions: ['finance.read', 'finance.post'],
+      onGenerateRoute: (settings) {
+        target = settings;
+        return MaterialPageRoute<void>(builder: (_) => const Scaffold());
+      },
+    );
+    await _tap(tester, 'Касса № 2 · № 13');
+    await _tap(tester, 'Сдать выручку через «Свой перевод»');
+    expect(target?.name, '/finance/journal');
+    expect(target?.arguments, 42);
+    expect(api.writes, isEmpty);
+  });
+}

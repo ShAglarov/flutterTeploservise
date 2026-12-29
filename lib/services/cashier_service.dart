@@ -192,10 +192,11 @@ class CashierService {
     int docId, {
     String? ifUnmodifiedSince,
     String? reason,
+    Map<String, dynamic>? receiptChange,
   }) async {
     final resp = await _dio.post(
       '/payment-documents/$docId/undo',
-      data: reason == null || reason.trim().isEmpty ? null : {'reason': reason.trim()},
+      data: receiptChange ?? (reason == null || reason.trim().isEmpty ? null : {'reason': reason.trim()}),
       options: Options(
         headers: _mutationHeaders(
           idempotencyKey: _uuid.v4(),
@@ -210,10 +211,11 @@ class CashierService {
     int docId, {
     String? ifUnmodifiedSince,
     String? reason,
+    Map<String, dynamic>? receiptChange,
   }) async {
     final resp = await _dio.post(
       '/payment-documents/$docId/redo',
-      data: reason == null || reason.trim().isEmpty ? null : {'reason': reason.trim()},
+      data: receiptChange ?? (reason == null || reason.trim().isEmpty ? null : {'reason': reason.trim()}),
       options: Options(
         headers: _mutationHeaders(
           idempotencyKey: _uuid.v4(),
