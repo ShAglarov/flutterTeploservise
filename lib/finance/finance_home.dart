@@ -10,6 +10,7 @@ import 'bank/screens.dart';
 import 'destinations.dart';
 import 'finance_api.dart';
 import 'finance_setup.dart';
+import 'finance_policy.dart';
 import 'journal/screens.dart';
 import 'payroll/screens.dart';
 import 'payroll/payments.dart';
@@ -40,7 +41,7 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     '/finance/overview' => MoneyPage.overview,
     '/finance/purchaseSettings' => MoneyPage.purchaseSettings,
     '/finance/tasks' => MoneyPage.tasks,
-    '/finance/settings' => MoneyPage.settings,
+    '/finance/policy' || '/finance/settings' => MoneyPage.settings,
     '/finance/readiness' => MoneyPage.readiness,
     _ => null,
   };
@@ -78,6 +79,7 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
         }
         if (page == null || !page.allowed(access)) return const _Denied();
         return switch (path) {
+          '/finance/policy' => const FinancePolicy(),
           '/finance/entry' => JournalScreen(entryId: id),
           '/finance/bank' => BankScreen(candidateId: id),
           '/finance/shifts' => CashShiftsScreen(shiftId: id),
