@@ -7,24 +7,27 @@ class _Detail extends StatefulWidget {
     super.key,
     this.back,
     this.inline = false,
+    this.refreshId = 0,
     this.onChanged,
   });
   final _Session session;
   final int id;
   final Widget? back;
   final bool inline;
+  final int refreshId;
   final Future<void> Function()? onChanged;
 
   @override
   State<_Detail> createState() => _DetailState();
 }
 
-class _DetailState extends State<_Detail> {
+class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
   _Session get session => widget.session;
   int _serial = 0;
   _Json? _data;
   Object? _error;
   bool _busy = false;
+  bool _pending = false;
   final _scroll = ScrollController();
 
   @override
@@ -39,31 +42,64 @@ class _DetailState extends State<_Detail> {
     super.dispose();
   }
 
-  Future<void> _refresh({bool markRead = false}) async {
+  @override
+  void didUpdateWidget(_Detail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.refreshId != oldWidget.refreshId) unawaited(_onLive());
+  }
+
+  Future<void> _onLive() async {
+    if (_busy) {
+      _pending = true;
+      return;
+    }
+    await _refresh(live: true);
+  }
+
+  Future<void> _refresh({bool markRead = false, bool live = false}) async {
+    if (financeSyncFor(session.api)?.denied == true) return;
     final serial = ++_serial;
     final path = '/purchases/${widget.id}';
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
+    if (!live) {
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+    }
     try {
+      if (markRead && financeIsOffline(session.api)) {
+        throw const _Validation(
+          'Чтобы отметить уведомление, подключитесь к сети.',
+        );
+      }
       final result = markRead
           ? await session.api.post('$path/seen', {'version': _data!['version']})
+          : live
+          ? await session.liveOrder(widget.id)
           : await session.api.get(path);
       if (!mounted || serial != _serial) return;
-      unawaited(_clearAfterDecision(session, result as _Json));
+      if (markRead) _confirmedOrder(result, expectedId: widget.id);
+      if (!live && !financeIsOffline(session.api)) {
+        unawaited(_clearAfterDecision(session, result as _Json));
+      }
       setState(() {
         _data = result;
         _busy = false;
+        _error = null;
       });
       if (markRead) widget.onChanged?.call();
     } catch (error) {
       if (!mounted || serial != _serial) return;
       setState(() {
-        _data = null;
+        if (_mustHide(session.api, error)) _data = null;
         _error = error;
         _busy = false;
       });
+    } finally {
+      if (mounted && !_busy && _pending) {
+        _pending = false;
+        await _onLive();
+      }
     }
   }
 
@@ -75,7 +111,9 @@ class _DetailState extends State<_Detail> {
   Future<void> _apply(Widget page) async {
     final result = await _open<_Json>(context, page);
     if (!mounted) return;
-    if (result == null || result['id'] != widget.id) {
+    if (result == null ||
+        result['id'] != widget.id ||
+        (result['version'] as int? ?? 0) < (_data?['version'] as int? ?? 0)) {
       await _refresh();
     } else {
       _serial++;
@@ -118,6 +156,7 @@ class _DetailState extends State<_Detail> {
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(session.api, _onLive);
     final p = _data;
     return Scaffold(
       appBar: AppBar(
@@ -133,7 +172,7 @@ class _DetailState extends State<_Detail> {
         ],
       ),
       body: p == null
-          ? _Loading(_error, _refresh)
+          ? _Loading(_error, _refresh, api: widget.inline ? null : session.api)
           : SafeArea(
               child: RefreshIndicator(
                 onRefresh: _afterDocuments,
@@ -149,7 +188,16 @@ class _DetailState extends State<_Detail> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            if (!widget.inline)
+                              FinanceSyncBar(api: session.api),
                             if (_busy) const LinearProgressIndicator(),
+                            if (_error case final error?)
+                              _Hint(
+                                error is _Validation
+                                    ? error.message
+                                    : financeError(error),
+                                warning: true,
+                              ),
                             ..._sections(p),
                           ],
                         ),
@@ -413,7 +461,11 @@ class _DetailState extends State<_Detail> {
         icon: Icons.description_outlined,
       ),
       if (session.can('purchase.documents'))
-        PurchaseDocuments(purchase: p, onChanged: _afterDocuments)
+        PurchaseDocuments(
+          key: ValueKey('documents-${p['id']}'),
+          purchase: p,
+          onChanged: _afterDocuments,
+        )
       else if (p['status'] == 'approved' && p['has_act'] != true ||
           actions.contains('edit') ||
           actions.contains('approve'))

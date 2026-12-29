@@ -1,7 +1,8 @@
 part of 'screens.dart';
 
 class _Loading extends StatelessWidget {
-  const _Loading(this.error, this.retry);
+  const _Loading(this.error, this.retry, {this.api});
+  final FinanceApi? api;
   final Object? error;
   final VoidCallback retry;
 
@@ -13,6 +14,7 @@ class _Loading extends StatelessWidget {
             padding: const EdgeInsets.all(20),
             child: Column(
               children: [
+                if (api != null) FinanceSyncBar(api: api!),
                 Text(financeError(error!), textAlign: TextAlign.center),
                 TextButton(onPressed: retry, child: const Text('Повторить')),
               ],
