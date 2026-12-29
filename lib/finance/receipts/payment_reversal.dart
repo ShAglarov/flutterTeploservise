@@ -26,9 +26,17 @@ Future<Map<String, dynamic>?> confirmPaymentReversal(
   }
   final Map receipt;
   try {
-    receipt = await api.get('/receipts/operation/$operationId') as Map;
+    receipt = await api.getFresh('/receipts/operation/$operationId') as Map;
   } on DioException catch (error) {
-    if (error.response?.statusCode == 404) return const {};
+    if (error.response?.statusCode == 404) {
+      if (!context.mounted ||
+          ref.read(financeApiProvider) != api ||
+          financeSyncFor(api)?.denied == true ||
+          financeIsOffline(api)) {
+        return null;
+      }
+      return const {};
+    }
     rethrow;
   }
   if (!context.mounted || ref.read(financeApiProvider) != api) return null;
@@ -123,7 +131,8 @@ class _ConfirmReversalState extends ConsumerState<_ConfirmReversal>
     setState(() => _checking = true);
     try {
       final result =
-          await api.get('/receipts/operation/${widget.operationId}') as Map;
+          await api.getFresh('/receipts/operation/${widget.operationId}')
+              as Map;
       if (!mounted || ref.read(financeApiProvider) != api) return;
       if (financeIsOffline(api) || financeSyncFor(api)?.denied == true) {
         _error = 'Не удалось проверить актуальность оплаты.';

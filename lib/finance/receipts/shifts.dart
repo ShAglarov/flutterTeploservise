@@ -2,10 +2,33 @@ part of 'screens.dart';
 
 const _shiftPath = '/receipts/shifts';
 
-Future<_Row> _loadShift(WidgetRef ref, FinanceApi api, String path) async {
+Future<_Row> _loadShift(
+  WidgetRef ref,
+  FinanceApi api,
+  String path, {
+  bool verify = false,
+}) async {
   final context = ref.context;
-  final data = await api.get(path) as _Row;
-  if (context.mounted && identical(ref.read(financeApiProvider), api)) {
+  bool current() =>
+      context.mounted &&
+      identical(ref.read(financeApiProvider), api) &&
+      financeSyncFor(api)?.denied != true &&
+      !financeIsOffline(api);
+  if (!verify) {
+    final copy = await api.get(path) as _Row;
+    // Снимок подходит для чтения, но не для смены режима всей кассы.
+    // При расхождении с известной паузой перепроверяем её на сервере.
+    if (!current() || financeSyncFor(api)?.snapshotTime != null) {
+      return copy;
+    }
+    final paused = copy['enabled'] == false;
+    if (copy['enabled'] is! bool ||
+        paused == ref.read(cashierPausedProvider.notifier).serverPaused) {
+      return copy;
+    }
+  }
+  final data = await api.getFresh(path) as _Row;
+  if (current()) {
     ref.read(cashierPausedProvider.notifier).updateFrom(data);
   }
   return data;
@@ -99,6 +122,19 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
       api: api,
       title: 'Кассовые смены',
       load: () => _loadShift(ref, api, _shiftPath),
+      loadFresh: () async {
+        final directory = await _loadShift(ref, api, _shiftPath, verify: true);
+        // Первый POST мог сохраниться, даже если его ответ был потерян.
+        // Только сервер может подтвердить, что касса уже открыта.
+        if (mounted && !financeIsOffline(api)) {
+          for (final shift in _rows(directory['shifts'])) {
+            if (shift['status'] == 'open' && shift['can_close'] == true) {
+              requests.remove(shift['account_id']);
+            }
+          }
+        }
+        return directory;
+      },
       content: (data, reload) {
         final paused = data['enabled'] == false;
         final starting = data['cashier_started'] == false;
@@ -106,8 +142,6 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
         final all = _rows(data['shifts']);
         final active = all.where((s) => s['status'] == 'open');
         final own = active.any((s) => s['can_close'] == true);
-        // Первый POST мог сохраниться, даже если его ответ был потерян.
-        if (own) requests.clear();
         final shifts = all
             .where(
               (s) =>
@@ -275,19 +309,24 @@ class _ShiftDetail extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final permissions = ref.watch(permissionStateProvider);
     final mayRead = permissions.hasPermission('finance.read');
+    Future<(_Row, _Row)> load({bool verify = false}) async {
+      final values = await Future.wait([
+        if (directory != null && !verify && financeIsOffline(api))
+          Future.value(directory!)
+        else if (verify)
+          api.getFresh(_shiftPath)
+        else
+          api.get(_shiftPath),
+        _loadShift(ref, api, '$_shiftPath/$id', verify: verify),
+      ]);
+      return (values.last as _Row, values.first as _Row);
+    }
+
     return _Page(
       api: api,
       title: 'Смена № $id',
-      load: () async {
-        final values = await Future.wait([
-          if (directory != null && financeIsOffline(api))
-            Future.value(directory!)
-          else
-            api.get(_shiftPath),
-          _loadShift(ref, api, '$_shiftPath/$id'),
-        ]);
-        return (values.last as _Row, values.first as _Row);
-      },
+      load: load,
+      loadFresh: () => load(verify: true),
       content: (data, reload) {
         final (shift, directory) = data as (_Row, _Row);
         final paused = shift['enabled'] == false;
@@ -531,17 +570,24 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
     if (checking || !current || financeIsOffline(widget.api)) return;
     setState(() => checking = true);
     try {
-      final next = await _loadShift(
+      var next = await _loadShift(
         ref,
         widget.api,
         '$_shiftPath/${shift['id']}',
+        verify: true,
       );
       if (!current) return;
       var nextCashiers = cashiers;
       var nextReviewers = reviewers;
       if (widget.action == _Action.close && next['can_close'] == true) {
-        final directory = await _loadShift(ref, widget.api, _shiftPath);
+        final directory = await _loadShift(
+          ref,
+          widget.api,
+          _shiftPath,
+          verify: true,
+        );
         if (!current) return;
+        if (directory['enabled'] == false) next = {...next, 'enabled': false};
         nextCashiers = _rows(
           _rows(directory['accounts'])
               .where((a) => a['id'] == next['account_id'])
@@ -964,6 +1010,7 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
                       if (comment.trim().isNotEmpty) comment.trim(),
                     ].join('\n'),
                     check: () => Navigator.pop(context),
+                    verify: _refresh,
                     submit: () async {
                       if (!current ||
                           checking ||
