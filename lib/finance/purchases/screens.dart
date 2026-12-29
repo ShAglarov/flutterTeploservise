@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -12,6 +13,7 @@ import '../../providers/incident_providers.dart';
 import '../../services/permission_service.dart';
 import '../../services/secure_storage_service.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 import 'control_recipient.dart';
 import 'documents.dart';
 
@@ -26,6 +28,23 @@ part 'widgets.dart';
 typedef _Json = Map<String, dynamic>;
 
 List<_Json> _rows(dynamic value) => (value as List? ?? const []).cast<_Json>();
+
+// A deferred request or an incomplete reply cannot confirm a purchase.
+_Json _confirmedOrder(dynamic result, {int? expectedId}) {
+  if (result is! _Json ||
+      result['id'] is! int ||
+      result['id'] <= 0 ||
+      (expectedId != null && result['id'] != expectedId) ||
+      result['version'] is! int) {
+    throw StateError('Сервер не подтвердил изменение закупки.');
+  }
+  return result;
+}
+
+bool _mustHide(FinanceApi api, Object error) =>
+    financeSyncFor(api)?.denied == true ||
+    error is DioException &&
+        const [401, 403, 404].contains(error.response?.statusCode);
 
 String _day(Object? value) {
   final date = DateTime.tryParse('$value');
@@ -75,6 +94,7 @@ class PurchaseSettingsScreen extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(12),
                 children: [
+                  FinanceSyncBar(api: session.api),
                   ListTile(
                     leading: const Icon(Icons.assignment_ind_outlined),
                     title: const Text('Директор и замещение'),
@@ -121,14 +141,32 @@ class _PurchaseWorkspace extends ConsumerStatefulWidget {
   ConsumerState<_PurchaseWorkspace> createState() => _PurchaseWorkspaceState();
 }
 
-class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
+class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace>
+    with FinanceLiveState<_PurchaseWorkspace> {
   final _navigator = GlobalKey<NavigatorState>();
   late final _api = ref.read(financeApiProvider);
   late Future<dynamic> _context = _api.get('/context');
 
+  Future<void> _retryContext() async {
+    if (financeSyncFor(_api)?.denied == true) {
+      setState(() {});
+      return;
+    }
+    try {
+      await _context;
+    } catch (_) {
+      if (mounted &&
+          !financeIsOffline(_api) &&
+          financeSyncFor(_api)?.denied != true) {
+        setState(() => _context = _api.get('/context'));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final api = ref.watch(financeApiProvider);
+    watchFinance(api, _retryContext);
     if (!identical(_api, api)) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),
@@ -139,7 +177,7 @@ class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
     }
     final rights = ref.watch(permissionStateProvider);
     final identity = ref.watch(offlineIdentityProvider);
-    return FutureBuilder(
+    final workspace = FutureBuilder(
       future: _context,
       builder: (context, snapshot) {
         if (!snapshot.hasData ||
@@ -149,6 +187,7 @@ class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
             body: _Loading(
               snapshot.error,
               () => setState(() => _context = api.get('/context')),
+              api: api,
             ),
           );
         }
@@ -170,15 +209,41 @@ class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace> {
         );
       },
     );
+    final sync = financeSyncFor(api);
+    if (sync == null) return workspace;
+    return ListenableBuilder(
+      listenable: sync,
+      child: workspace,
+      builder: (_, child) => sync.denied
+          ? Scaffold(
+              appBar: AppBar(title: Text(widget.title)),
+              body: SafeArea(
+                child: ListView(children: [FinanceSyncBar(api: api)]),
+              ),
+            )
+          : child!,
+    );
   }
 }
 
 class _Session {
-  const _Session(this.api, this.info, this.rights, this.identity);
+  _Session(this.api, this.info, this.rights, this.identity);
   final OfflineIdentity identity;
   final FinanceApi api;
   final _Json info;
   final PermissionSnapshot rights;
+  final _reading = <int, Future<_Json>>{};
+
+  // The card and any form over it share just the in-flight GET for a signal.
+  Future<_Json> liveOrder(int id) => _reading.putIfAbsent(id, () async {
+    try {
+      // Let all subscribers to the same broadcast reach the shared request.
+      await Future<void>.delayed(Duration.zero);
+      return await api.get('/purchases/$id') as _Json;
+    } finally {
+      _reading.remove(id);
+    }
+  });
 
   bool can(String key) =>
       rights.hasPermission(key) &&

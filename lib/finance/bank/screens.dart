@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -8,7 +10,9 @@ import '../../utils/app_theme.dart';
 import '../../widgets/ios_ui.dart';
 import '../destinations.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 
+part 'live.dart';
 part 'widgets.dart';
 part 'statement.dart';
 part 'detail.dart';
@@ -59,21 +63,37 @@ _Session _session(WidgetRef ref) {
 
 // Маршрут формы живёт дольше исходного экрана. Закрываем и его, если
 // пользователь сменил организацию или у него отозвали право на действие.
-Future<T?> _open<T>(BuildContext context, _Session session, Widget page) {
+Future<T?> _open<T>(BuildContext context, _Session session, Widget page) async {
+  var revoked = false;
   final navigator = Navigator.of(context);
   late final MaterialPageRoute<T> route;
   route = MaterialPageRoute<T>(
     builder: (_) => Consumer(
       builder: (_, ref, _) {
-        if (_session(ref) == session) return page;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (route.isActive && navigator.mounted) navigator.removeRoute(route);
-        });
-        return const SizedBox.shrink();
+        final same = _session(ref) == session;
+        Widget close() {
+          revoked = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (route.isActive && navigator.mounted) {
+              navigator.removeRoute(route);
+            }
+          });
+          return const SizedBox.shrink();
+        }
+
+        if (!same) return close();
+        return _syncState(
+          session.api,
+          () => financeSyncFor(session.api)?.denied == true ? close() : page,
+        );
       },
     ),
   );
-  return navigator.push(route);
+  final result = await navigator.push(route);
+  // Nested routes are removed together on logout. Let Flutter dispose the
+  // former account's card before its editor can request a refresh.
+  if (revoked) await WidgetsBinding.instance.endOfFrame;
+  return result;
 }
 
 class BankScreen extends ConsumerWidget {
@@ -89,11 +109,21 @@ class BankScreen extends ConsumerWidget {
         body: const Center(child: Text('Нет доступа к банковским операциям')),
       );
     }
-    return _BankHome(
-      key: ValueKey((session, candidateId)),
-      session: session,
-      candidateId: candidateId,
-    );
+    return _syncState(session.api, () {
+      if (financeSyncFor(session.api)?.denied == true) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('Банк и сверка')),
+          body: SafeArea(
+            child: ListView(children: [FinanceSyncBar(api: session.api)]),
+          ),
+        );
+      }
+      return _BankHome(
+        key: ValueKey((session, candidateId)),
+        session: session,
+        candidateId: candidateId,
+      );
+    });
   }
 }
 
@@ -106,7 +136,7 @@ class _BankHome extends StatefulWidget {
 }
 
 class _BankHomeState extends State<_BankHome>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, FinanceLiveState<_BankHome> {
   _Session get session => widget.session;
   late final TabController _tabs;
 
@@ -124,20 +154,42 @@ class _BankHomeState extends State<_BankHome>
   int offset = 0;
   bool exporting = false;
   late Future<dynamic> request = _fetch();
+  final directory = ValueNotifier<_Directory?>(null);
+  int generation = 0;
+  bool keepData = false;
 
   int? get accountId => query['account_id'] as int?;
 
-  Future<dynamic> _fetch() => session.api.get(
-    '/bank',
-    query: {
-      ...query,
-      'offset': offset,
-      'limit': widget.candidateId == null ? _pageSize : 1,
-    },
-  );
+  Future<dynamic> _fetch() async {
+    final current = ++generation;
+    final data = await session.api.get(
+      '/bank',
+      query: {
+        ...query,
+        'offset': offset,
+        'limit': widget.candidateId == null ? _pageSize : 1,
+      },
+    );
+    if (mounted && current == generation) {
+      directory.value = (
+        accounts: _rows(data['accounts']),
+        today: data['today'] as String,
+      );
+    }
+    return data;
+  }
+
+  Future<void> _refresh() {
+    final prior = request;
+    return _afterRequest(prior, () => mounted && identical(request, prior), () {
+      _reload();
+      return request;
+    });
+  }
 
   @override
   void dispose() {
+    directory.dispose();
     _tabs.dispose();
     _search.dispose();
     _scroll.dispose();
@@ -145,6 +197,7 @@ class _BankHomeState extends State<_BankHome>
   }
 
   void _reload() => setState(() {
+    keepData = true;
     request = _fetch();
   });
 
@@ -157,15 +210,17 @@ class _BankHomeState extends State<_BankHome>
       }
       selected = null;
       offset = start;
+      keepData = false;
       request = _fetch();
     });
   }
 
   Future<void> _export() async {
+    if (_unavailable(session.api)) return;
     setState(() => exporting = true);
     try {
       final bytes = await session.api.bytes('/bank/export.xlsx', query: query);
-      if (!mounted) return;
+      if (!mounted || _unavailable(session.api)) return;
       await FilePicker.saveFile(
         bytes: bytes,
         fileName: 'Банк_${DateTime.now().microsecondsSinceEpoch}.xlsx',
@@ -191,7 +246,10 @@ class _BankHomeState extends State<_BankHome>
         upload: upload,
       ),
     );
-    if (mounted && message != null) {
+    if (!mounted) return;
+    if (message == null) {
+      await _refresh();
+    } else {
       _message(context, message.message);
       _tabs.animateTo(0);
       _apply({'account_id': message.accountId, 'source': 'statement'});
@@ -199,157 +257,163 @@ class _BankHomeState extends State<_BankHome>
   }
 
   Future<void> _detail(_Json data, int id) async {
-    final changed = await _openDetail(
-      context,
-      session,
-      id,
-      _rows(data['accounts']),
-      data['today'],
-      accountId: accountId,
-    );
-    if (mounted && changed) _reload();
+    await _openDetail(context, session, id, directory, accountId: accountId);
+    if (mounted) await _refresh();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: widget.candidateId == null
-          ? const Text('Банк и сверка')
-          : Text('Операция № ${widget.candidateId}'),
-      actions: [
-        if (session.export && widget.candidateId == null)
+  Widget build(BuildContext context) {
+    watchFinance(session.api, _refresh);
+    return Scaffold(
+      appBar: AppBar(
+        title: widget.candidateId == null
+            ? const Text('Банк и сверка')
+            : Text('Операция № ${widget.candidateId}'),
+        actions: [
+          if (session.export && widget.candidateId == null)
+            IconButton(
+              tooltip: 'Выгрузить отобранные операции в Excel',
+              onPressed: exporting || _unavailable(session.api)
+                  ? null
+                  : _export,
+              icon: const Icon(Icons.file_download_outlined),
+            ),
           IconButton(
-            tooltip: 'Выгрузить отобранные операции в Excel',
-            onPressed: exporting ? null : _export,
-            icon: const Icon(Icons.file_download_outlined),
+            onPressed: _reload,
+            tooltip: 'Обновить',
+            icon: const Icon(Icons.refresh),
           ),
-        IconButton(
-          onPressed: _reload,
-          tooltip: 'Обновить',
-          icon: const Icon(Icons.refresh),
-        ),
-      ],
-      bottom: widget.candidateId != null
-          ? null
-          : TabBar(
-              controller: _tabs,
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              tabs: const [
-                Tab(text: 'Операции'),
-                Tab(text: 'Версии реестров'),
-                Tab(text: 'Расхождения'),
-                Tab(text: 'Сверка дня'),
-              ],
-            ),
-    ),
-    body: SafeArea(
-      child: _Result(
-        future: request,
-        reload: _reload,
-        builder: (data) {
-          final accounts = _rows(data['accounts']);
-          if (widget.candidateId case final int id) {
-            return _Detail(
-              key: ValueKey(id),
-              session: session,
-              id: id,
-              accounts: accounts,
-              accountId: null,
-              today: data['today'],
-            );
-          }
-          final account = accounts
-              .where((a) => a['id'] == accountId)
-              .firstOrNull;
-          final versions = _rows(data['versions']);
-          final issues = _rows(data['issues']);
-          return Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: AppTheme.pageHorizontalPadding(
-                MediaQuery.sizeOf(context).width,
+        ],
+        bottom: widget.candidateId != null
+            ? null
+            : TabBar(
+                controller: _tabs,
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                tabs: const [
+                  Tab(text: 'Операции'),
+                  Tab(text: 'Версии реестров'),
+                  Tab(text: 'Расхождения'),
+                  Tab(text: 'Сверка дня'),
+                ],
               ),
-            ),
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _Choice<int>(
-                          'Расчётный счёт',
-                          {
-                            0: 'Все счета',
-                            for (final a in accounts) a['id']: a['name'],
-                          },
-                          account?['id'] ?? 0,
-                          (id) {
-                            _apply(
-                              {...query}
-                                ..remove('version_id')
-                                ..remove('account_id')
-                                ..addAll({if (id != 0) 'account_id': id}),
-                            );
-                          },
-                          key: ValueKey(accountId),
-                        ),
-                      ),
-                      if (session.reconcile &&
-                          accounts.any((a) => a['active'] == true))
-                        PopupMenuButton<bool>(
-                          tooltip: 'Добавить выписку',
-                          onSelected: (upload) => _statement(data, upload),
-                          icon: const Icon(Icons.add_circle_outline),
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: false,
-                              child: Text('Ввести строку вручную'),
-                            ),
-                            PopupMenuItem(
-                              value: true,
-                              child: Text('Загрузить выписку CSV'),
-                            ),
-                          ],
-                        ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: TabBarView(
-                    controller: _tabs,
-                    children: [
-                      _operations(data, account),
-                      _list(
-                        versions,
-                        'Реестров пока нет. После импорта оплат 2BD9 здесь появятся версии и изменения.',
-                        (v) => _version(v, accounts),
-                      ),
-                      _list(
-                        issues,
-                        'Нет зарегистрированных расхождений',
-                        (i) => _issue(i, data),
-                      ),
-                      _DayCheck(
-                        key: ValueKey((accountId, day)),
-                        day: day ?? data['today'],
-                        onDay: (s) => setState(() => day = s),
-                        session: session,
-                        account: account,
-                        today: data['today'],
-                        onSaved: _reload,
-                        openCandidate: (id) => _detail(data, id),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
       ),
-    ),
-  );
+      body: SafeArea(
+        child: _BankPage(
+          api: session.api,
+          child: _Result(
+            keepData: keepData,
+            future: request,
+            reload: _reload,
+            builder: (data) {
+              final accounts = _rows(data['accounts']);
+              if (widget.candidateId case final int id) {
+                return _Detail(
+                  key: ValueKey(id),
+                  directory: directory,
+                  session: session,
+                  id: id,
+                  accounts: accounts,
+                  accountId: null,
+                  today: data['today'],
+                );
+              }
+              final account = accounts
+                  .where((a) => a['id'] == accountId)
+                  .firstOrNull;
+              final versions = _rows(data['versions']);
+              final issues = _rows(data['issues']);
+              return Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: AppTheme.pageHorizontalPadding(
+                    MediaQuery.sizeOf(context).width,
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _Choice<int>(
+                              'Расчётный счёт',
+                              {
+                                0: 'Все счета',
+                                for (final a in accounts) a['id']: a['name'],
+                              },
+                              account?['id'] ?? 0,
+                              (id) {
+                                _apply(
+                                  {...query}
+                                    ..remove('version_id')
+                                    ..remove('account_id')
+                                    ..addAll({if (id != 0) 'account_id': id}),
+                                );
+                              },
+                              key: ValueKey(accountId),
+                            ),
+                          ),
+                          if (session.reconcile &&
+                              accounts.any((a) => a['active'] == true))
+                            PopupMenuButton<bool>(
+                              tooltip: 'Добавить выписку',
+                              onSelected: (upload) => _statement(data, upload),
+                              icon: const Icon(Icons.add_circle_outline),
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: false,
+                                  child: Text('Ввести строку вручную'),
+                                ),
+                                PopupMenuItem(
+                                  value: true,
+                                  child: Text('Загрузить выписку CSV'),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: TabBarView(
+                        controller: _tabs,
+                        children: [
+                          _operations(data, account),
+                          _list(
+                            versions,
+                            'Реестров пока нет. После импорта оплат 2BD9 здесь появятся версии и изменения.',
+                            (v) => _version(v, accounts),
+                          ),
+                          _list(
+                            issues,
+                            'Нет зарегистрированных расхождений',
+                            (i) => _issue(i, data),
+                          ),
+                          _DayCheck(
+                            key: ValueKey((
+                              account?['id'],
+                              day ?? data['today'],
+                            )),
+                            day: day ?? data['today'],
+                            onDay: (s) => setState(() => day = s),
+                            session: session,
+                            account: account,
+                            today: data['today'],
+                            onSaved: _reload,
+                            openCandidate: (id) => _detail(data, id),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _list(List<_Json> rows, String hint, Widget Function(_Json) item) =>
       rows.isEmpty
@@ -421,6 +485,7 @@ class _BankHomeState extends State<_BankHome>
                 ? const Center(child: _Notice('Выберите операцию для сверки'))
                 : _Detail(
                     key: ValueKey(selected),
+                    directory: directory,
                     session: session,
                     id: selected!,
                     accounts: _rows(data['accounts']),
@@ -483,7 +548,12 @@ class _BankHomeState extends State<_BankHome>
                   session,
                   _Filters(today: data['today'], initial: query),
                 );
-                if (mounted && next != null) _apply(next);
+                if (!mounted) return;
+                if (next != null) {
+                  _apply(next);
+                } else {
+                  await _refresh();
+                }
               },
             ),
           ],
@@ -613,7 +683,7 @@ class _BankHomeState extends State<_BankHome>
             if (open && !reserve && session.reconcile)
               FilledButton.tonal(
                 onPressed: () async {
-                  final ok = await _open<bool>(
+                  await _open<bool>(
                     context,
                     session,
                     _Reason(
@@ -625,7 +695,7 @@ class _BankHomeState extends State<_BankHome>
                       ),
                     ),
                   );
-                  if (mounted && ok == true) _reload();
+                  if (mounted) await _refresh();
                 },
                 child: const Text('Закрыть с пояснением'),
               ),

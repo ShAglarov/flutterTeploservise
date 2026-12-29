@@ -8,6 +8,7 @@ import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 
 part 'data.dart';
 part 'preview.dart';
@@ -21,15 +22,24 @@ class ActivityReportScreen extends ConsumerWidget {
     if (org == null ||
         !ref.watch(currentOrganizationFunctionProvider).hasUk ||
         !ref.watch(permissionStateProvider).hasPermission('finance.read')) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Годовой отчёт')),
-        body: const Center(child: Text('Нет доступа к финансовым отчётам.')),
-      );
+      return _denied();
     }
     final api = ref.watch(financeApiProvider);
-    return _Page(api, org, key: ValueKey((api, org)));
+    final sync = financeSyncFor(api);
+    Widget page() => _Page(api, org, key: ValueKey((api, org)));
+    if (sync == null) return page();
+    // Статус соединения и отзыв доступа могут прийти без события журнала.
+    return ListenableBuilder(
+      listenable: sync,
+      builder: (_, _) => sync.denied ? _denied() : page(),
+    );
   }
 }
+
+Widget _denied() => Scaffold(
+  appBar: AppBar(title: const Text('Годовой отчёт')),
+  body: const Center(child: Text('Нет доступа к финансовым отчётам.')),
+);
 
 class _Page extends ConsumerStatefulWidget {
   const _Page(this.api, this.org, {super.key});
@@ -41,11 +51,13 @@ class _Page extends ConsumerStatefulWidget {
   ConsumerState<_Page> createState() => _PageState();
 }
 
-class _PageState extends ConsumerState<_Page> {
-  int? _year;
+class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
+  int? _year, _defaultYear;
   _Report? _report;
   String? _error;
   bool _busy = false;
+  bool _refreshPending = false;
+  bool get _revoked => financeSyncFor(widget.api)?.denied ?? false;
 
   @override
   void initState() {
@@ -54,8 +66,42 @@ class _PageState extends ConsumerState<_Page> {
     _load(null);
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) != false && _refreshPending) {
+      // Сначала даём меню года применить выбор и запустить свой запрос.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _refreshPending) _refresh();
+      });
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (_revoked) {
+      setState(() {
+        _refreshPending = false;
+        _report = null;
+      });
+      return;
+    }
+    if (_busy || ModalRoute.isCurrentOf(context) == false) {
+      _refreshPending = true;
+      return;
+    }
+    await _load(_year);
+  }
+
+  void _finish() {
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (_refreshPending) _refresh();
+  }
+
   bool _allowed({bool export = false}) {
     if (!mounted ||
+        _revoked ||
+        (export && financeIsOffline(widget.api)) ||
         ref.read(currentOrganizationProvider) != widget.org ||
         !ref.read(currentOrganizationFunctionProvider).hasUk ||
         !identical(ref.read(financeApiProvider), widget.api)) {
@@ -69,26 +115,50 @@ class _PageState extends ConsumerState<_Page> {
   Future<void> _load(int? year) async {
     if (_busy || !_allowed()) return;
     setState(() {
+      _refreshPending = false;
       _year = year;
-      _report = null;
       _busy = true;
       _error = null;
     });
     try {
-      final result = await widget.api.get('/activity', query: {'year': ?year});
+      // Первое открытие предыдущего года хранится под запросом без параметров.
+      final explicit = financeIsOffline(widget.api) && year == _defaultYear
+          ? null
+          : year;
+      final result = await widget.api.get(
+        '/activity',
+        query: {'year': ?explicit},
+      );
       if (!_allowed()) return;
       final data = _Report(result as _Json);
       if (data.org != widget.org || (year != null && data.year != year)) {
+        setState(() => _report = null);
         throw const FormatException();
       }
       setState(() {
+        if (year == null) _defaultYear = data.year;
         _year = data.year;
         _report = data;
       });
     } catch (error) {
-      if (_allowed()) setState(() => _error = financeError(error));
+      if (!_allowed()) return;
+      final status = error is DioException ? error.response?.statusCode : null;
+      setState(() {
+        if (status == 401 || status == 403) {
+          _report = null;
+          _refreshPending = false;
+        }
+        final previous = _report;
+        if (previous != null && previous.year != year) {
+          _year = previous.year;
+          _error =
+              'Не удалось открыть $year год. Показан ${previous.year} год.';
+        } else {
+          _error = financeError(error);
+        }
+      });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _finish();
     }
   }
 
@@ -138,23 +208,51 @@ class _PageState extends ConsumerState<_Page> {
       if (!_allowed()) return;
       final status = error is DioException ? error.response?.statusCode : null;
       setState(() {
-        if (status == 401 || status == 403 || status == 409) _report = null;
+        if (status == 401 || status == 403 || status == 409) {
+          _report = null;
+          _refreshPending = false;
+        }
         _error = switch (status) {
           409 => 'Данные изменились. Обновите отчёт перед выгрузкой.',
           _ => saving ? 'Не удалось сохранить PDF.' : financeError(error),
         };
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _finish();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(widget.api, _refresh);
+    if (_revoked) return _denied();
     final data = _report;
     final canExport = ref
         .watch(permissionStateProvider)
         .hasPermission('finance.export');
+    final status = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FinanceSyncBar(api: widget.api),
+        if (_busy) const LinearProgressIndicator(),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                TextButton(
+                  onPressed: _busy ? null : () => _load(_year),
+                  child: const Text('Обновить'),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
     return Scaffold(
       appBar: AppBar(
         title: const FittedBox(
@@ -174,38 +272,17 @@ class _PageState extends ConsumerState<_Page> {
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 840),
-            child: Column(
-              children: [
-                if (_busy) const LinearProgressIndicator(),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      children: [
-                        Text(
-                          _error!,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _busy ? null : () => _load(_year),
-                          child: const Text('Обновить'),
-                        ),
-                      ],
-                    ),
+            child: data == null
+                ? ListView(children: [status])
+                : _Preview(
+                    data,
+                    status: status,
+                    onYear: _busy ? null : _load,
+                    canExport: canExport,
+                    onSave: _busy || financeIsOffline(widget.api)
+                        ? null
+                        : _save,
                   ),
-                if (data != null)
-                  Expanded(
-                    child: _Preview(
-                      data,
-                      onYear: _busy ? null : _load,
-                      canExport: canExport,
-                      onSave: _busy ? null : _save,
-                    ),
-                  ),
-              ],
-            ),
           ),
         ),
       ),

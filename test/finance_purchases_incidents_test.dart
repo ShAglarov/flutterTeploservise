@@ -3,11 +3,35 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
+import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/providers/incident_providers.dart';
 import 'package:teploservice_flutter/finance/purchases/incident_block.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
+
+class FakeSync extends FinanceSync {
+  @override
+  bool offline = false;
+  @override
+  bool denied = false;
+  @override
+  DateTime? snapshotTime;
+  @override
+  int get pending => 0;
+  @override
+  Future<Map<String, dynamic>?> readDraft(String key) async => null;
+  @override
+  Future<void> saveDraft(String key, Map<String, dynamic> value) async {}
+  @override
+  Future<void> deleteDraft(String key) async {}
+  @override
+  void openQueue(BuildContext context) {}
+  @override
+  void reconnect() {}
+}
 
 class _Api extends FinanceApi {
   _Api() : super(Dio());
@@ -97,6 +121,7 @@ Future<void> _build(
   bool offline = false,
   int id = 418,
   bool closed = false,
+  List<IncidentResponse> local = const [],
   OrganizationFunction kind = OrganizationFunction.uk,
   ValueChanged<bool>? completion,
 }) async {
@@ -104,10 +129,15 @@ Future<void> _build(
     ProviderScope(
       overrides: [
         financeApiProvider.overrideWithValue(api),
+        allIncidentsProvider.overrideWith((_) => Stream.value(local)),
         currentOrganizationFunctionProvider.overrideWithBuild((_, _) => kind),
         permissionStateProvider.overrideWithBuild(
           (_, _) => PermissionSnapshot(
-            permissions: {'purchase.create': access, 'incident.update': true},
+            permissions: {
+              'purchase.create': access,
+              'incident.update': true,
+              'incident.read': true,
+            },
             isLoaded: true,
           ),
         ),
@@ -431,4 +461,184 @@ void main() {
     expect(close, false);
     expect(api.bodies, isEmpty);
   });
+
+  testWidgets(
+    'Сигнал обновляет только текущий инцидент и убирает отозванный доступ',
+    (tester) async {
+      final api = _Api();
+      final sync = FakeSync();
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _build(tester, api);
+      expect(api.calls, ['/purchases']);
+      api.rows.last['title'] = 'Монтаж после согласования';
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Монтаж после согласования'), findsOneWidget);
+      expect(api.calls, ['/purchases', '/purchases']);
+      sync.denied = true;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Монтаж'), findsNothing);
+      expect(find.text('Добавить закупку'), findsNothing);
+      expect(api.calls, hasLength(2));
+    },
+  );
+
+  for (final deviceOffline in [true, false]) {
+    testWidgets('Снимок не разрешает завершение, режим сети $deviceOffline', (
+      tester,
+    ) async {
+      final api = _Api()..rows.removeLast();
+      final sync = FakeSync()
+        ..offline = deviceOffline
+        ..snapshotTime = DateTime(2026, 12, 1, 12);
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      bool? close;
+      await _build(
+        tester,
+        api,
+        offline: deviceOffline,
+        completion: (done) => close = done,
+      );
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      expect(find.textContaining('Блок управления'), findsOneWidget);
+      expect(find.text('Добавить закупку'), findsOneWidget);
+      expect(find.text('Завершить инцидент'), findsNothing);
+      await tester.ensureVisible(find.text('Проверить'));
+      await tester.tap(find.text('Проверить'));
+      await tester.pumpAndSettle();
+      expect(find.text('Завершить аварийно'), findsOneWidget);
+      expect(close, isNull);
+      await tester.tap(find.text('Продолжить работы'));
+      await tester.pumpAndSettle();
+      expect(close, false);
+      expect(api.calls, ['/purchases']);
+      expect(api.bodies, isEmpty);
+    });
+  }
+
+  for (final hasUuid in [true, false]) {
+    testWidgets('Черновик для локального инцидента при наличии UUID $hasUuid', (
+      tester,
+    ) async {
+      final api = _Api();
+      final sync = FakeSync()..offline = true;
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _build(
+        tester,
+        api,
+        id: -418,
+        offline: true,
+        local: [
+          IncidentResponse(
+            id: -418,
+            localUUID: hasUuid ? '192ba7bc-7d59-4298-a857-e4d540a3eea2' : null,
+          ),
+        ],
+      );
+      expect(
+        find.text('Добавить закупку'),
+        hasUuid ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('Закупки доступны после синхронизации'),
+        hasUuid ? findsNothing : findsOneWidget,
+      );
+      expect(api.calls, isEmpty);
+    });
+  }
+
+  testWidgets(
+    'Проверка сохраняет введённый итог, новая версия требует подтверждения',
+    (tester) async {
+      final api = _Api()..rows.removeLast();
+      final sync = FakeSync();
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _build(tester, api);
+      await tester.tap(find.text('Проверить'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Проверили двери');
+      api.rows.single['local_time'] = '10:25';
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Проверить заново'), findsNothing);
+      api.rows.single['version'] = 5;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Проверили двери'), findsOneWidget);
+      expect(find.textContaining('Закупки изменились'), findsOneWidget);
+      final finish = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Завершить инцидент'),
+      );
+      expect(finish, findsNothing);
+      expect(api.bodies, isEmpty);
+      await tester.ensureVisible(find.text('Проверить заново'));
+      await tester.tap(find.text('Проверить заново'));
+      await tester.pumpAndSettle();
+      expect(find.text('Проверили двери'), findsOneWidget);
+      await tester.tap(finish);
+      await tester.pumpAndSettle();
+      expect(api.bodies.single, {
+        'summary': 'Проверили двери',
+        'versions': {'52': 5},
+      });
+    },
+  );
+
+  testWidgets(
+    'Сигнал сохраняет выбор и причину, при отзыве прав сбрасывает только адресата',
+    (tester) async {
+      final api = _Api();
+      final sync = FakeSync();
+      addTearDown(sync.dispose);
+      bindFinanceSync(api, sync);
+      await _build(tester, api);
+      Future<void> tap(String label) async {
+        final target = find.text(label);
+        await tester.ensureVisible(target);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Проверить');
+      await tap('Передать на контроль');
+      await tester.enterText(
+        find.byType(TextField).first,
+        'Ждём ответ поставщика',
+      );
+      await tap('Ответственный за контроль');
+      await tester.tap(find.textContaining('Лидия Зимина').last);
+      await tester.pumpAndSettle();
+      api.candidates.add({
+        'id': 42,
+        'name': 'Егор Васин',
+        'position': 'Бухгалтер',
+      });
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Ждём ответ поставщика'), findsOneWidget);
+      expect(find.textContaining('Лидия Зимина'), findsOneWidget);
+      api.candidates.removeWhere((person) => person['id'] == 7);
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Полномочия сотрудника изменились'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Лидия Зимина'), findsNothing);
+      expect(find.text('Ждём ответ поставщика'), findsOneWidget);
+      await tap('Подтвердить «Передать на контроль»');
+      expect(find.text('Выберите ответственного за контроль'), findsOneWidget);
+      expect(
+        api.calls.where((p) => p == '/purchases/53/controllers'),
+        hasLength(3),
+      );
+      expect(api.bodies, isEmpty);
+    },
+  );
 }

@@ -107,6 +107,8 @@ class _Money extends StatelessWidget {
     this.label,
     this.onChanged, {
     this.initial,
+    this.initialText,
+    this.onRawChanged,
     this.optional = false,
     this.allowZero = false,
     super.key,
@@ -114,14 +116,19 @@ class _Money extends StatelessWidget {
   final String label;
   final ValueChanged<int?> onChanged;
   final int? initial;
+  final String? initialText;
+  final ValueChanged<String>? onRawChanged;
   final bool optional, allowZero;
 
   @override
   Widget build(BuildContext context) => TextFormField(
-    initialValue: initial == null ? '' : _input(initial!),
+    initialValue: initialText ?? (initial == null ? '' : _input(initial!)),
     decoration: InputDecoration(labelText: label, suffixText: '₽'),
     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-    onChanged: (value) => onChanged(parseMoney(value)),
+    onChanged: (value) {
+      onRawChanged?.call(value);
+      onChanged(parseMoney(value));
+    },
     autovalidateMode: AutovalidateMode.onUserInteraction,
     validator: (value) {
       final text = value?.trim() ?? '';
@@ -142,13 +149,14 @@ class _Field extends StatelessWidget {
     this.onChanged, {
     this.initial,
     this.optional = false,
+    this.trim = true,
     this.max = 160,
     super.key,
   });
   final String label;
   final ValueChanged<String> onChanged;
   final String? initial;
-  final bool optional;
+  final bool optional, trim;
   final int max;
 
   @override
@@ -164,7 +172,7 @@ class _Field extends StatelessWidget {
     validator: (v) => !optional && (v == null || v.trim().isEmpty)
         ? 'Заполните поле «$label»'
         : null,
-    onChanged: (v) => onChanged(v.trim()),
+    onChanged: (v) => onChanged(trim ? v.trim() : v),
   );
 }
 
@@ -306,10 +314,12 @@ class _RowCard extends StatelessWidget {
 class _Result extends StatelessWidget {
   const _Result({
     required this.future,
+    this.keepData = false,
     required this.reload,
     required this.builder,
   });
   final Future<dynamic> future;
+  final bool keepData;
   final VoidCallback reload;
   final Widget Function(_Json data) builder;
 
@@ -317,7 +327,8 @@ class _Result extends StatelessWidget {
   Widget build(BuildContext context) => FutureBuilder<dynamic>(
     future: future,
     builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
+      if (snapshot.connectionState != ConnectionState.done &&
+          !(keepData && snapshot.hasData)) {
         return const Center(child: CircularProgressIndicator());
       }
       if (snapshot.hasError) {
@@ -332,30 +343,90 @@ class _Result extends StatelessWidget {
   );
 }
 
-class _Editor<T> extends StatefulWidget {
+class _Editor<T> extends ConsumerStatefulWidget {
   const _Editor({
     required this.title,
     required this.action,
     required this.children,
     required this.submit,
     this.validate,
+    this.draft,
+    this.localOnly = false,
   });
   final String title, action;
   final List<Widget> children;
   final Future<T> Function() submit;
   final String? Function()? validate;
+  final _BankDraft? draft;
+  final bool localOnly;
 
   @override
-  State<_Editor<T>> createState() => _EditorState<T>();
+  ConsumerState<_Editor<T>> createState() => _EditorState<T>();
 }
 
-class _EditorState<T> extends State<_Editor<T>> {
+class _EditorState<T> extends ConsumerState<_Editor<T>>
+    with FinanceLiveState<_Editor<T>> {
   final _form = GlobalKey<FormState>();
+  late final FinanceApi api = ref.read(financeApiProvider);
+  bool get _current => mounted && identical(ref.read(financeApiProvider), api);
   bool busy = false;
   String? error;
 
+  bool changed = false;
+  int restored = 0;
+  _Json? saved;
+  String? feedback;
+
+  Future<void> _draftAction(String action) async {
+    if (!_current) return;
+    final sync = financeSyncFor(api);
+    final draft = widget.draft;
+    if (busy || sync == null || sync.denied || draft == null) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      busy = true;
+      error = feedback = null;
+    });
+    try {
+      if (action == 'save') {
+        final data = draft.capture();
+        await sync.saveDraft(draft.key, data);
+        saved = data;
+        feedback = 'Черновик сохранён';
+      } else if (action == 'restore') {
+        final data = await sync.readDraft(draft.key);
+        if (!_current || sync.denied) return;
+        if (data == null) {
+          feedback = 'Сохранённого черновика нет';
+        } else {
+          draft.restore(data);
+          saved = data;
+          restored++;
+          feedback = 'Черновик восстановлен';
+        }
+      } else {
+        await sync.deleteDraft(draft.key);
+        saved = null;
+        feedback = 'Черновик удалён';
+      }
+    } on FormatException catch (exception) {
+      error = action == 'restore'
+          ? exception.message
+          : 'Не удалось сохранить черновик';
+    } catch (_) {
+      error = switch (action) {
+        'save' => 'Не удалось сохранить черновик',
+        'restore' => 'Не удалось восстановить черновик',
+        _ => 'Не удалось удалить черновик',
+      };
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> _submit() async {
-    if (busy) return;
+    if (!_current) return;
+    if (busy || !widget.localOnly && _unavailable(api)) return;
     FocusScope.of(context).unfocus();
     if (!_form.currentState!.validate()) {
       setState(() => error = 'Проверьте выделенные поля');
@@ -372,7 +443,38 @@ class _EditorState<T> extends State<_Editor<T>> {
     });
     try {
       final result = await widget.submit();
-      if (mounted) Navigator.of(context).pop<T>(result);
+      if (!_current) return;
+      if (!widget.localOnly && _unavailable(api)) {
+        setState(() {
+          busy = false;
+          error =
+              'Подтверждения сервера нет. Проверьте операцию после восстановления связи.';
+        });
+        return;
+      }
+      final draft = widget.draft;
+      final sync = financeSyncFor(api);
+      if (draft != null && saved != null && sync != null) {
+        try {
+          final current = await sync.readDraft(draft.key);
+          // A different editor may have saved a newer local version.
+          if (_current &&
+              !sync.denied &&
+              jsonEncode(current) == jsonEncode(saved)) {
+            await sync.deleteDraft(draft.key);
+          }
+        } catch (_) {
+          if (mounted) {
+            _message(
+              context,
+              'Сервер подтвердил операцию. Не удалось удалить черновик',
+            );
+          }
+        }
+      }
+      if (mounted && identical(ref.read(financeApiProvider), api)) {
+        Navigator.of(context).pop<T>(result);
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -384,7 +486,17 @@ class _EditorState<T> extends State<_Editor<T>> {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope<T>(
+  Widget build(BuildContext context) {
+    if (!identical(ref.watch(financeApiProvider), api)) {
+      return const SizedBox.shrink();
+    }
+    watchFinance(api, () {
+      if (!widget.localOnly && !changed) setState(() => changed = true);
+    });
+    return _syncState(api, _page);
+  }
+
+  Widget _page() => PopScope<T>(
     canPop: !busy,
     child: Scaffold(
       appBar: AppBar(title: Text(widget.title)),
@@ -405,7 +517,43 @@ class _EditorState<T> extends State<_Editor<T>> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           spacing: 14,
-                          children: widget.children,
+                          children: [
+                            FinanceSyncBar(api: api),
+                            if (changed)
+                              const Text(
+                                'Данные могли измениться. Сверьте сведения перед подтверждением.',
+                              ),
+                            if (!widget.localOnly && financeIsOffline(api))
+                              const Text(
+                                'Для отправки нужна связь с сервером. Введённые данные не отправятся автоматически.',
+                              ),
+                            if (widget.draft != null &&
+                                financeSyncFor(api) != null)
+                              Wrap(
+                                spacing: 8,
+                                children: [
+                                  OutlinedButton(
+                                    onPressed: () => _draftAction('save'),
+                                    child: const Text('Сохранить черновик'),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => _draftAction('restore'),
+                                    child: const Text('Восстановить черновик'),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => _draftAction('delete'),
+                                    child: const Text('Удалить черновик'),
+                                  ),
+                                ],
+                              ),
+                            if (feedback != null) Text(feedback!),
+                            Column(
+                              key: ValueKey(restored),
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              spacing: 14,
+                              children: widget.children,
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -425,7 +573,9 @@ class _EditorState<T> extends State<_Editor<T>> {
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: FilledButton(
-                    onPressed: busy ? null : _submit,
+                    onPressed: busy || !widget.localOnly && _unavailable(api)
+                        ? null
+                        : _submit,
                     child: Text(widget.action),
                   ),
                 ),
@@ -489,6 +639,7 @@ class _FiltersState extends State<_Filters> {
     final today = DateTime.parse(widget.today);
     final yesterday = _iso(today.subtract(const Duration(days: 1)));
     return _Editor<_Json>(
+      localOnly: true,
       title: 'Отбор операций',
       action: 'Применить',
       validate: () =>

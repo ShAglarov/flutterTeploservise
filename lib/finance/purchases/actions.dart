@@ -77,7 +77,8 @@ class _Operation extends StatefulWidget {
   State<_Operation> createState() => _OperationState();
 }
 
-class _OperationState extends State<_Operation> {
+class _OperationState extends State<_Operation>
+    with FinanceLiveState<_Operation> {
   FinanceApi get api => widget.session.api;
   _Json get p => widget.purchase;
   String get op => widget.action;
@@ -125,6 +126,85 @@ class _OperationState extends State<_Operation> {
   String _conditions = '';
   int? _buyer, _account, _controlId;
   _Json? _entry;
+  String? _notice;
+  bool _changed = false;
+  bool get _requiresServer => _receipts.contains(op) || op == 'approve';
+  bool get _offline => _requiresServer && financeIsOffline(api);
+  late final String _original;
+
+  // Ignore unrelated events and server clock ticks. Compare just the decision,
+  // permissions and facts that this form asks the user to confirm.
+  String _facts(_Json order) => jsonEncode([
+    for (final key in [
+      'id',
+      'version',
+      'revision',
+      'status',
+      'buyer_id',
+      'account_id',
+      'limit_cents',
+      'deadline',
+      'has_act',
+      'control_id',
+      'entry_id',
+      if (op == 'submit') ...['preview_hash', 'recipient_name', 'similar'],
+    ])
+      order[key],
+    (order['actions'] as List?)?.contains(op),
+  ]);
+
+  @override
+  void initState() {
+    super.initState();
+    _original = _facts(p);
+  }
+
+  Future<void> _onLive() async {
+    if (financeSyncFor(api)?.denied == true) return;
+    try {
+      await _loaded;
+    } catch (_) {
+      if (mounted && !financeIsOffline(api)) setState(() => _loaded = _load());
+      return;
+    }
+    if (!mounted) return;
+    try {
+      final current = await widget.session.liveOrder(p['id']);
+      if (!mounted) return;
+      final changed = _facts(current) != _original;
+      String? notice;
+      if (changed) {
+        notice =
+            'Закупка изменилась. Введённые данные остались на экране. Вернитесь в карточку и проверьте новую версию.';
+      } else if (op == 'approve' || op == 'refund') {
+        final purpose = _purposes[_account];
+        await _loadOptions();
+        if (!mounted) return;
+        if (_account != null &&
+            (!_sources.containsKey(_account) ||
+                purpose != _purposes[_account])) {
+          _confirmed = false;
+          _account = null;
+          notice = 'Условия оплаты изменились. Выберите источник заново.';
+        }
+        if (_buyer != null && !_buyers.containsKey(_buyer)) {
+          _buyer = null;
+          notice =
+              'Исполнитель больше недоступен. Выберите другого сотрудника.';
+        }
+      }
+      setState(() {
+        _changed = changed;
+        _notice = notice;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (_mustHide(api, error)) _changed = true;
+        _notice = financeError(error);
+      });
+    }
+  }
 
   late final _draft = op != 'buy'
       ? null
@@ -217,7 +297,15 @@ class _OperationState extends State<_Operation> {
 
   Future<_Json> _check() async {
     final session = widget.session;
+    if (financeIsOffline(api)) {
+      throw const _Validation(
+        'Для проверки результата нужна связь с сервером.',
+      );
+    }
     final current = await api.get(path) as _Json;
+    if (financeIsOffline(api)) {
+      throw const _Validation('Доступна только сохранённая копия закупки.');
+    }
     await _clearAfterDecision(session, current);
     return current;
   }
@@ -239,6 +327,10 @@ class _OperationState extends State<_Operation> {
       // Never restore an old link to a ledger entry. Pick it again from current expenses.
       _entry = null;
     }
+    await _loadOptions();
+  }
+
+  Future<void> _loadOptions() async {
     final lookupKind =
         op == 'settle' && _sourceKind == null && p['account_id'] != null;
     if (op == 'approve' || op == 'refund' || lookupKind) {
@@ -257,8 +349,8 @@ class _OperationState extends State<_Operation> {
       );
       if (!mounted) return;
       final cash = _allAccounts.where((a) => a['kind'] == 'cash');
-      if (cash.isEmpty) return;
       _purposes.clear();
+      if (cash.isEmpty) return;
       for (final account in cash) {
         final purpose = account['details']?['purpose'];
         if (purpose is String && purpose.trim().isNotEmpty) {
@@ -362,6 +454,12 @@ class _OperationState extends State<_Operation> {
   }
 
   Future<_Json> _submit(String action) async {
+    if (_changed) {
+      throw const _Validation('Откройте актуальную версию закупки.');
+    }
+    if (_offline) {
+      throw const _Validation('Для подтверждения нужна связь с сервером.');
+    }
     final data = <String, dynamic>{'version': p['version']};
     if (_explain.containsKey(action) ||
         action == 'refund_request' ||
@@ -468,13 +566,20 @@ class _OperationState extends State<_Operation> {
       if (!mounted) throw const _Validation('Форма закрыта.');
       final verified = await _verify(action);
       if (!mounted) throw const _Validation('Форма закрыта.');
+      if (_offline || _changed) {
+        throw const _Validation('Проверьте связь и актуальность закупки.');
+      }
       final result = action == 'buy'
           ? await _postBuy(data, verified.order, verified.readBalance)
           : await api.post('$path/$action', data) as _Json;
+      _confirmedOrder(result, expectedId: p['id']);
       await draft.clear();
       return result;
     }
-    final result = await api.post('$path/$action', data) as _Json;
+    final result = _confirmedOrder(
+      await api.post('$path/$action', data),
+      expectedId: action == 'join' ? null : p['id'],
+    );
     if (action == 'submit') {
       // Submitting increments revision. Delete the estimate at its previous key.
       await _clearAfterDecision(session, p, submitted: true);
@@ -729,181 +834,195 @@ class _OperationState extends State<_Operation> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<void>(
-    future: _loaded,
-    builder: (context, snap) {
-      if (snap.hasError || snap.connectionState != ConnectionState.done) {
-        if (ModalRoute.isCurrentOf(context) == false) {
-          return const SizedBox.shrink();
+  Widget build(BuildContext context) {
+    watchFinance(api, _onLive);
+    return FutureBuilder<void>(
+      future: _loaded,
+      builder: (context, snap) {
+        if (snap.hasError || snap.connectionState != ConnectionState.done) {
+          if (ModalRoute.isCurrentOf(context) == false) {
+            return const SizedBox.shrink();
+          }
+          return Scaffold(
+            appBar: AppBar(),
+            body: _Loading(
+              snap.error,
+              () => setState(() => _loaded = _load()),
+              api: api,
+            ),
+          );
         }
-        return Scaffold(
-          appBar: AppBar(),
-          body: _Loading(snap.error, () => setState(() => _loaded = _load())),
-        );
-      }
-      final total = op == 'buy' ? _sum(_items, _prices) : null;
-      final over = total != null && total > p['limit_cents'];
-      final action = over ? 'revise' : op;
-      final disabled =
-          op == 'buy' &&
-          (total == null ||
-              (over && !_canRevise) ||
-              (_method == 'advance' && total > p['advance_cents']));
-      return _FormPage(
-        _actionLabels[op]!,
-        [
-          _Section('Закупка № ${p['id']} · ${p['title']}', [
-            Text('${p['address']} · ${p['object_name']}'),
-            Text('Смета ${formatMoney(p['total_cents'])}'),
-            if (p['decision']?['method'] != null)
-              Text(
-                [
-                  _methods[_method],
-                  p['account_name'] ?? p['decision']['account_name'],
-                  p['buyer_name'] ?? p['decision']['buyer_name'],
-                ].whereType<String>().where((s) => s.isNotEmpty).join(' · '),
-              ),
-            if (op == 'submit' && p['recipient_name'] != null)
-              Text('Получатель · ${p['recipient_name']}'),
-            if (op == 'submit') Text(p['preview'] ?? ''),
-            if (op == 'join')
-              Text(
-                'Существующая заявка № ${widget.other!['id']} · ${widget.other!['title']}',
-              ),
-            if (op == 'match')
-              Text(
-                '${_lineName(_items[widget.index!])} → ${_lineName(widget.product!)}',
-              ),
-            if (op == 'settle')
-              Text('К оплате ${formatMoney(p['actual_cents'])}'),
-            if (op == 'change')
-              Text('Остаток к возврату ${formatMoney(p['advance_cents'])}'),
-            if (op == 'refund')
-              Text(
-                'Возвращено поставщиком ${formatMoney(p['pending_refund_cents'])}',
-              ),
-            if (op == 'refund_request')
-              const _Hint(
-                'Счёт пополнится только после подтверждения поступления.',
-              ),
-            if (op == 'resolve') Text(p['correction'] ?? ''),
-          ]),
-          if (op == 'approve') _approval(),
-          if (_cashApproval) _cashForm(),
-          if (const ['buy', 'issue', 'settle'].contains(op))
-            if (p['decision']?['cash'] case final _Json cash)
-              _Section('Условия расчёта наличными', _cashSummary(cash)),
-          if (op == 'buy') ...[
-            _DraftNotice(_draft!),
-            ..._purchase(total, over),
-          ],
-          if (op == 'issue' || op == 'refund_request')
-            _Section('Сумма', [
-              _Field(
-                'Сумма операции',
-                _amountText,
-                (v) => _amountText = v,
-                money: true,
-              ),
-            ]),
-          if (_receipts.contains(action))
-            _Section('Подтверждение', [
+        final total = op == 'buy' ? _sum(_items, _prices) : null;
+        final over = total != null && total > p['limit_cents'];
+        final action = over ? 'revise' : op;
+        final disabled =
+            op == 'buy' &&
+            (total == null ||
+                (over && !_canRevise) ||
+                (_method == 'advance' && total > p['advance_cents']));
+        return _FormPage(
+          _actionLabels[op]!,
+          [
+            FinanceSyncBar(api: api),
+            _Section('Закупка № ${p['id']} · ${p['title']}', [
+              Text('${p['address']} · ${p['object_name']}'),
+              Text('Смета ${formatMoney(p['total_cents'])}'),
+              if (p['decision']?['method'] != null)
+                Text(
+                  [
+                    _methods[_method],
+                    p['account_name'] ?? p['decision']['account_name'],
+                    p['buyer_name'] ?? p['decision']['buyer_name'],
+                  ].whereType<String>().where((s) => s.isNotEmpty).join(' · '),
+                ),
+              if (op == 'submit' && p['recipient_name'] != null)
+                Text('Получатель · ${p['recipient_name']}'),
+              if (op == 'submit') Text(p['preview'] ?? ''),
+              if (op == 'join')
+                Text(
+                  'Существующая заявка № ${widget.other!['id']} · ${widget.other!['title']}',
+                ),
+              if (op == 'match')
+                Text(
+                  '${_lineName(_items[widget.index!])} → ${_lineName(widget.product!)}',
+                ),
+              if (op == 'settle')
+                Text('К оплате ${formatMoney(p['actual_cents'])}'),
+              if (op == 'change')
+                Text('Остаток к возврату ${formatMoney(p['advance_cents'])}'),
               if (op == 'refund')
-                _Choice<int>(
-                  'Счёт поступления',
-                  _account,
-                  _sources,
-                  (v) => setState(() => _account = v),
+                Text(
+                  'Возвращено поставщиком ${formatMoney(p['pending_refund_cents'])}',
                 ),
-              if (_bankSettlement) ...[
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Расход уже проведён в журнале'),
-                  value: _linkSettlement,
-                  onChanged: (v) => setState(() {
-                    _linkSettlement = v;
-                    _entry = null;
-                    _date = today;
-                    _reference = '';
-                  }),
+              if (op == 'refund_request')
+                const _Hint(
+                  'Счёт пополнится только после подтверждения поступления.',
                 ),
-                if (_linkSettlement) ...[
-                  const _Hint(
-                    'Связь с проведённым расходом не создаёт второго списания.',
-                  ),
-                  OutlinedButton(
-                    onPressed: () => _link(p['actual_cents']),
-                    child: Text(
-                      _entry == null
-                          ? 'Выбрать банковский расход'
-                          : 'Расход № ${_entry!['id']} · ${_day(_entry!['occurred_on'])}',
-                    ),
-                  ),
-                ] else
-                  const _Hint(
-                    'В журнале появится новый расход. Если оплата уже учтена, выберите её выше.',
-                  ),
-              ],
-              if (!_linkSettlement)
-                _Date(
-                  'Дата факта',
-                  _date,
-                  (v) => _edit(() => _date = v),
-                  first: switch (op) {
-                    'buy' || 'issue' =>
-                      p['decision']?['issue']?['occurred_on'] ??
-                          p['decision']?['date'],
-                    'change' || 'refund' || 'settle' =>
-                      p['actual']?['occurred_on'] ??
-                          p['decision']?['issue']?['occurred_on'],
-                    _ => null,
-                  },
-                  last: today,
-                ),
-              _Field(
-                _bankSettlement
-                    ? 'Номер подтверждения банка'
-                    : 'Подтверждающий документ',
-                _reference,
-                (v) => _edit(() => _reference = v),
-                key: ValueKey((_linkSettlement, _entry?['id'])),
-                helper: _bankSettlement
-                    ? 'Укажите банковский номер исполненной операции.'
-                    : 'Укажите вид, номер и дату чека, накладной или платёжного документа.',
-              ),
+              if (op == 'resolve') Text(p['correction'] ?? ''),
             ]),
-          if (_explain.containsKey(action) ||
-              const ['refund', 'refund_request'].contains(action) ||
-              action == 'submit' && _rows(p['similar']).isNotEmpty)
-            _Section(
-              action == 'submit'
-                  ? 'Похожая заявка уже существует'
-                  : 'Основание',
-              [
-                if (action == 'control')
-                  ControlRecipient(
-                    api: api,
-                    purchaseId: p['id'],
-                    onChanged: (id) => _controlId = id,
+            if (op == 'approve') _approval(),
+            if (_cashApproval) _cashForm(),
+            if (const ['buy', 'issue', 'settle'].contains(op))
+              if (p['decision']?['cash'] case final _Json cash)
+                _Section('Условия расчёта наличными', _cashSummary(cash)),
+            if (op == 'buy') ...[
+              _DraftNotice(_draft!),
+              ..._purchase(total, over),
+            ],
+            if (op == 'issue' || op == 'refund_request')
+              _Section('Сумма', [
+                _Field(
+                  'Сумма операции',
+                  _amountText,
+                  (v) => _amountText = v,
+                  money: true,
+                ),
+              ]),
+            if (_receipts.contains(action))
+              _Section('Подтверждение', [
+                if (op == 'refund')
+                  _Choice<int>(
+                    'Счёт поступления',
+                    _account,
+                    _sources,
+                    (v) => setState(() => _account = v),
+                  ),
+                if (_bankSettlement) ...[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Расход уже проведён в журнале'),
+                    value: _linkSettlement,
+                    onChanged: (v) => setState(() {
+                      _linkSettlement = v;
+                      _entry = null;
+                      _date = today;
+                      _reference = '';
+                    }),
+                  ),
+                  if (_linkSettlement) ...[
+                    const _Hint(
+                      'Связь с проведённым расходом не создаёт второго списания.',
+                    ),
+                    OutlinedButton(
+                      onPressed: () => _link(p['actual_cents']),
+                      child: Text(
+                        _entry == null
+                            ? 'Выбрать банковский расход'
+                            : 'Расход № ${_entry!['id']} · ${_day(_entry!['occurred_on'])}',
+                      ),
+                    ),
+                  ] else
+                    const _Hint(
+                      'В журнале появится новый расход. Если оплата уже учтена, выберите её выше.',
+                    ),
+                ],
+                if (!_linkSettlement)
+                  _Date(
+                    'Дата факта',
+                    _date,
+                    (v) => _edit(() => _date = v),
+                    first: switch (op) {
+                      'buy' || 'issue' =>
+                        p['decision']?['issue']?['occurred_on'] ??
+                            p['decision']?['date'],
+                      'change' || 'refund' || 'settle' =>
+                        p['actual']?['occurred_on'] ??
+                            p['decision']?['issue']?['occurred_on'],
+                      _ => null,
+                    },
+                    last: today,
                   ),
                 _Field(
-                  action == 'submit'
-                      ? 'Зачем нужна ещё одна закупка'
-                      : 'Причина и пояснения',
-                  _reason,
-                  (v) => _edit(() => _reason = v),
-                  lines: 3,
+                  _bankSettlement
+                      ? 'Номер подтверждения банка'
+                      : 'Подтверждающий документ',
+                  _reference,
+                  (v) => _edit(() => _reference = v),
+                  key: ValueKey((_linkSettlement, _entry?['id'])),
+                  helper: _bankSettlement
+                      ? 'Укажите банковский номер исполненной операции.'
+                      : 'Укажите вид, номер и дату чека, накладной или платёжного документа.',
                 ),
-              ],
-            ),
-        ],
-        _label(action, total),
-        disabled ? null : () => _submit(action),
-        check: _check,
-        info: total != null && over ? 'Фактически ${formatMoney(total)}' : null,
-      );
-    },
-  );
+              ]),
+            if (_explain.containsKey(action) ||
+                const ['refund', 'refund_request'].contains(action) ||
+                action == 'submit' && _rows(p['similar']).isNotEmpty)
+              _Section(
+                action == 'submit'
+                    ? 'Похожая заявка уже существует'
+                    : 'Основание',
+                [
+                  if (action == 'control')
+                    ControlRecipient(
+                      api: api,
+                      purchaseId: p['id'],
+                      onChanged: (id) => _controlId = id,
+                    ),
+                  _Field(
+                    action == 'submit'
+                        ? 'Зачем нужна ещё одна закупка'
+                        : 'Причина и пояснения',
+                    _reason,
+                    (v) => _edit(() => _reason = v),
+                    lines: 3,
+                  ),
+                ],
+              ),
+          ],
+          _label(action, total),
+          disabled || _changed || _offline ? null : () => _submit(action),
+          check: _check,
+          info:
+              _notice ??
+              (_offline
+                  ? 'Для подтверждения нужна связь с сервером.'
+                  : total != null && over
+                  ? 'Фактически ${formatMoney(total)}'
+                  : null),
+        );
+      },
+    );
+  }
 }
 
 class _Expenses extends StatefulWidget {
@@ -915,7 +1034,7 @@ class _Expenses extends StatefulWidget {
   State<_Expenses> createState() => _ExpensesState();
 }
 
-class _ExpensesState extends State<_Expenses> {
+class _ExpensesState extends State<_Expenses> with FinanceLiveState<_Expenses> {
   String _query = '';
   late Future<dynamic> _load = _fetch();
 
@@ -925,69 +1044,80 @@ class _ExpensesState extends State<_Expenses> {
   );
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text('Оплата ${formatMoney(widget.total)}')),
-    body: SafeArea(
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: TextField(
-              onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
-              decoration: const InputDecoration(
-                labelText: 'Номер, дата, описание',
+  Widget build(BuildContext context) {
+    watchFinance(widget.api, () async {
+      if (financeSyncFor(widget.api)?.denied == true) return;
+      final next = _fetch();
+      setState(() => _load = next);
+      await next;
+    });
+    return Scaffold(
+      appBar: AppBar(title: Text('Оплата ${formatMoney(widget.total)}')),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: TextField(
+                onChanged: (v) =>
+                    setState(() => _query = v.trim().toLowerCase()),
+                decoration: const InputDecoration(
+                  labelText: 'Номер, дата, описание',
+                ),
               ),
             ),
-          ),
-          Expanded(
-            child: FutureBuilder(
-              future: _load,
-              builder: (_, snapshot) {
-                if (!snapshot.hasData) {
-                  return _Loading(
-                    snapshot.error,
-                    () => setState(() => _load = _fetch()),
-                  );
-                }
-                final entries = _rows(snapshot.data)
-                    .where(
-                      (e) =>
-                          '${e['id']} ${_day(e['occurred_on'])} ${e['description']} ${e['reference'] ?? ''}'
-                              .toLowerCase()
-                              .contains(_query),
-                    )
-                    .toList();
-                if (entries.isEmpty) {
-                  return const Center(
-                    child: Text(
-                      'Нет подходящих расходов по заданному источнику.',
-                    ),
-                  );
-                }
-                return ListView.builder(
-                  itemCount: entries.length,
-                  itemBuilder: (_, index) {
-                    final row = entries[index];
-                    return ListTile(
-                      title: Text(
-                        '№ ${row['id']} · ${_day(row['occurred_on'])} · ${formatMoney(row['amount_cents'])}',
-                      ),
-                      subtitle: Text(
-                        [
-                          row['description'] ?? '',
-                          if ((row['reference'] ?? '') != '')
-                            'Подтверждение банка · ${row['reference']}',
-                        ].join('\n'),
-                      ),
-                      onTap: () => Navigator.pop(context, row),
+            Expanded(
+              child: FutureBuilder(
+                future: _load,
+                builder: (_, snapshot) {
+                  if (!snapshot.hasData) {
+                    return _Loading(
+                      snapshot.error,
+                      () => setState(() => _load = _fetch()),
+                      api: widget.api,
                     );
-                  },
-                );
-              },
+                  }
+                  final entries = _rows(snapshot.data)
+                      .where(
+                        (e) =>
+                            '${e['id']} ${_day(e['occurred_on'])} ${e['description']} ${e['reference'] ?? ''}'
+                                .toLowerCase()
+                                .contains(_query),
+                      )
+                      .toList();
+                  return ListView.builder(
+                    itemCount: entries.isEmpty ? 2 : entries.length + 1,
+                    itemBuilder: (_, index) {
+                      if (index == 0) return FinanceSyncBar(api: widget.api);
+                      if (entries.isEmpty) {
+                        return const Center(
+                          child: Text(
+                            'Нет подходящих расходов по заданному источнику.',
+                          ),
+                        );
+                      }
+                      final row = entries[index - 1];
+                      return ListTile(
+                        title: Text(
+                          '№ ${row['id']} · ${_day(row['occurred_on'])} · ${formatMoney(row['amount_cents'])}',
+                        ),
+                        subtitle: Text(
+                          [
+                            row['description'] ?? '',
+                            if ((row['reference'] ?? '') != '')
+                              'Подтверждение банка · ${row['reference']}',
+                          ].join('\n'),
+                        ),
+                        onTap: () => Navigator.pop(context, row),
+                      );
+                    },
+                  );
+                },
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

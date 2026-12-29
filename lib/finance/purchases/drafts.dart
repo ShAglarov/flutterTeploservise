@@ -8,6 +8,7 @@ String? _draftKey(
   int incident,
   _Json p, {
   int? related,
+  String? localUuid,
 }) {
   final scope = session.identity;
   if (scope.org == null ||
@@ -16,8 +17,13 @@ String? _draftKey(
       scope.user! <= 0 ||
       scope.org != session.info['organization_id'] ||
       scope.folder == 'guest' ||
-      incident <= 0) {
+      incident <= 0 && localUuid == null) {
     return null;
+  }
+  // Use the existing encrypted autosave and keep all previously issued keys.
+  // Only provisional estimates need a UUID before the server assigns an ID.
+  if (localUuid != null) {
+    return 'ui/purchases/${scope.folder}/${scope.org}/${scope.user}/estimate/$localUuid';
   }
   return [
     'finance_purchase_v1',
@@ -71,7 +77,7 @@ class _Draft {
     _lifecycle = AppLifecycleListener(onInactive: () => unawaited(flush()));
   }
 
-  final String? key;
+  String? key;
   final int? version;
   final _Json Function() snapshot;
   late final AppLifecycleListener _lifecycle;
@@ -90,8 +96,9 @@ class _Draft {
 
   Future<_Json?> restore(
     BuildContext context,
-    Future<void> Function() verify,
-  ) async {
+    Future<void> Function() verify, {
+    String? pendingKey,
+  }) async {
     final id = key;
     if (id == null) {
       _report(
@@ -101,9 +108,17 @@ class _Draft {
     }
     _Json? stored;
     try {
-      final raw = await SecureStorageService.synchronized(
-        () => appSecureStorage.read(key: id),
-      );
+      final raw = await SecureStorageService.synchronized(() async {
+        final value = await appSecureStorage.read(key: id);
+        // Keep the original UUID key until the user discards or submits the
+        // draft. Never rename it based on a reused temporary incident number.
+        if (value != null || pendingKey == null || pendingKey == id) {
+          return value;
+        }
+        final pending = await appSecureStorage.read(key: pendingKey);
+        if (pending != null) key = pendingKey;
+        return pending;
+      });
       if (raw != null) stored = jsonDecode(raw) as _Json;
     } catch (_) {
       _report(
@@ -156,7 +171,8 @@ class _Draft {
     }
     if (!choice) {
       try {
-        await _deleteDraft(id);
+        await _deleteDraft(key!);
+        key = id;
         _ready = true;
       } catch (_) {
         _report(

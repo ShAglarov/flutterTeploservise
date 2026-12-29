@@ -14,12 +14,14 @@ enum _View {
 class _Preview extends StatefulWidget {
   const _Preview(
     this.data, {
+    required this.status,
     required this.onYear,
     required this.canExport,
     required this.onSave,
   });
 
   final _Report data;
+  final Widget status;
   final ValueChanged<int?>? onYear;
   final bool canExport;
   final VoidCallback? onSave;
@@ -51,6 +53,7 @@ class _PreviewState extends State<_Preview> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                widget.status,
                 Text(
                   'Финансово-хозяйственная деятельность',
                   style: theme.textTheme.titleLarge,

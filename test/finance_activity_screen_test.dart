@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/activity/screens.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
@@ -138,13 +139,20 @@ class _Api extends FinanceApi {
   final queries = <_Json>[];
   final exports = <(String, _Json)>[];
   int? failure;
+  int? missingYear;
   Completer<Uint8List>? pending;
+  Completer<_Json>? pendingRead;
+  String? name;
 
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     expect(path, '/activity');
     queries.add(query!);
-    return _response(org, query['year'] ?? 2027);
+    if (missingYear != null && missingYear == query['year']) {
+      throw DioException(requestOptions: RequestOptions(path: path));
+    }
+    return pendingRead?.future ??
+        {..._response(org, query['year'] ?? 2027), 'organization_name': ?name};
   }
 
   @override
@@ -159,6 +167,34 @@ class _Api extends FinanceApi {
     }
     return pending?.future ?? _pdf;
   }
+}
+
+class FakeSync extends FinanceSync {
+  FakeSync(FinanceApi api) {
+    bindFinanceSync(api, this);
+    addTearDown(dispose);
+  }
+
+  @override
+  bool offline = false;
+  @override
+  bool denied = false;
+  @override
+  int pending = 0;
+  @override
+  DateTime? snapshotTime;
+  void publish() => notifyListeners();
+
+  @override
+  void reconnect() {}
+  @override
+  void openQueue(BuildContext context) {}
+  @override
+  Future<Map<String, dynamic>?> readDraft(String key) async => null;
+  @override
+  Future<void> saveDraft(String key, Map<String, dynamic> value) async {}
+  @override
+  Future<void> deleteDraft(String key) async {}
 }
 
 Future<void> _mount(
@@ -399,11 +435,153 @@ void main() {
     expect(find.textContaining('Не удалось получить данные'), findsOneWidget);
   });
 
+  testWidgets(
+    'Обновление на месте сохраняет год, раздел, раскрытие и прокрутку',
+    (tester) async {
+      final api = _Api();
+      final sync = FakeSync(api);
+      await _mount(tester, api);
+      await tester.tap(find.byType(DropdownButton<int>));
+      await tester.pumpAndSettle();
+      await _tap(tester, '2028 год');
+      await _tap(tester, 'Дома');
+      await _tap(tester, 'Начисления по видам услуг');
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+      await tester.pumpAndSettle();
+      final scroll = tester.state<ScrollableState>(
+        find.byType(Scrollable).first,
+      );
+      final offset = scroll.position.pixels;
+      expect(offset, greaterThan(0));
+      api.name = 'Обновлённая УК';
+      sync.publish();
+      await tester.pumpAndSettle();
+      expect(api.queries, hasLength(2));
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.queries, hasLength(3));
+      expect(api.queries.last, {'year': 2028});
+      expect(find.text('УК · месяцев с документами — 8'), findsOneWidget);
+      expect(scroll.position.pixels, offset);
+      scroll.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(find.text('Обновлённая УК'), findsOneWidget);
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+    },
+  );
+
+  testWidgets('Очередь обновлений дожидается закрытия меню года', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = FakeSync(api);
+    await _mount(tester, api);
+    await tester.tap(find.byType(DropdownButton<int>));
+    await tester.pumpAndSettle();
+    sync.changed();
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(api.queries, hasLength(1));
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pumpAndSettle();
+    expect(api.queries, hasLength(2));
+    expect(api.queries.last, {'year': 2027});
+  });
+
+  testWidgets('Пока идёт запрос, события объединяются в одно обновление', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = FakeSync(api);
+    await _mount(tester, api);
+    final load = api.pendingRead = Completer<_Json>();
+    await tester.tap(find.byTooltip('Обновить отчёт'));
+    await tester.pump();
+    expect(find.text('Учебная УК 11'), findsOneWidget);
+    sync.changed();
+    sync.changed();
+    await tester.pump();
+    expect(api.queries, hasLength(2));
+    api.pendingRead = null;
+    api.name = 'После обновления';
+    load.complete(_response(api.org, 2027));
+    await tester.pumpAndSettle();
+    expect(api.queries, hasLength(3));
+    expect(find.text('После обновления'), findsOneWidget);
+  });
+
+  testWidgets('Без сети данные доступны, но сохранить PDF нельзя', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = FakeSync(api)
+      ..offline = true
+      ..snapshotTime = DateTime(2028, 3, 1)
+      ..pending = 3;
+    await _mount(tester, api, width: 320, scale: 2, export: true);
+    expect(find.byType(FinanceSyncBar), findsOneWidget);
+    expect(find.textContaining('Без сети'), findsOneWidget);
+    expect(find.text('Учебная УК 11'), findsOneWidget);
+    await _tap(tester, 'Сохранить PDF');
+    expect(api.exports, isEmpty);
+    expect(tester.takeException(), isNull);
+    sync.offline = false;
+    sync.snapshotTime = null;
+    sync.publish();
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(api.queries, hasLength(2));
+    expect(find.textContaining('Без сети'), findsNothing);
+    final calls = _saveCalls(tester);
+    await _tap(tester, 'Сохранить PDF');
+    expect(calls, hasLength(1));
+  });
+
+  testWidgets(
+    'Отзыв доступа во время выгрузки скрывает отчёт и исключает сохранение',
+    (tester) async {
+      final api = _Api()..pending = Completer<Uint8List>();
+      final sync = FakeSync(api);
+      final calls = _saveCalls(tester);
+      await _mount(tester, api, export: true);
+      await tester.tap(find.text('Сохранить PDF'));
+      await tester.pump();
+      sync.denied = true;
+      sync.publish();
+      await tester.pumpAndSettle();
+      api.pending!.complete(_pdf);
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Нет доступа'), findsOneWidget);
+      expect(find.text('Учебная УК 11'), findsNothing);
+      expect(find.byType(FinanceSyncBar), findsNothing);
+      expect(api.queries, hasLength(1));
+      expect(calls, isEmpty);
+    },
+  );
+
   testWidgets('Узкий экран с крупным шрифтом', (tester) async {
     await _mount(tester, _Api(), export: true, width: 320, scale: 2);
     await _tap(tester, 'Дома');
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -900));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Промах офлайн-кэша не лишает выбора доступного года', (
+    tester,
+  ) async {
+    final api = _Api()..missingYear = 2028;
+    final sync = FakeSync(api)..offline = true;
+    await _mount(tester, api);
+    await tester.tap(find.byType(DropdownButton<int>));
+    await tester.pumpAndSettle();
+    await _tap(tester, '2028 год');
+    expect(find.textContaining('Показан 2027 год'), findsOneWidget);
+    expect(find.text('01.01.2027 – 31.12.2027'), findsOneWidget);
+    expect(find.byType(DropdownButton<int>), findsOneWidget);
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(api.queries.last, isEmpty);
   });
 }

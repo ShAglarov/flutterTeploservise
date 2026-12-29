@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/bank/screens.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
@@ -53,7 +55,61 @@ Map<String, dynamic> _row(int id, int amount, {String source = 'statement'}) =>
       },
     };
 
+class _FakeSync extends FinanceSync {
+  final drafts = <String, String>{};
+  bool failSave = false;
+
+  @override
+  bool offline = false;
+  @override
+  bool denied = false;
+
+  void revoke() {
+    denied = true;
+    notifyListeners();
+  }
+
+  @override
+  int get pending => 1;
+  @override
+  DateTime? get snapshotTime => null;
+  @override
+  void openQueue(BuildContext context) {}
+
+  void disconnect() {
+    offline = true;
+    notifyListeners();
+  }
+
+  @override
+  void reconnect() {
+    offline = false;
+    notifyListeners();
+    changed();
+  }
+
+  @override
+  Future<void> saveDraft(String key, Map<String, dynamic> value) async {
+    if (failSave) throw StateError('Storage unavailable');
+    drafts[key] = jsonEncode(value);
+  }
+
+  @override
+  Future<Map<String, dynamic>?> readDraft(String key) async {
+    final value = drafts[key];
+    return value == null ? null : jsonDecode(value) as Map<String, dynamic>;
+  }
+
+  @override
+  Future<void> deleteDraft(String key) async {
+    drafts.remove(key);
+  }
+}
+
 class _Fixture {
+  _Fixture({this.sync});
+  final _FakeSync? sync;
+  int dayClosing = 500000;
   final requests = <RequestOptions>[];
   Iterable<RequestOptions> get writes =>
       requests.where((r) => r.method == 'POST');
@@ -121,7 +177,7 @@ class _Fixture {
 
   final grant = {'read', 'reconcile', 'export', 'correct', 'post'};
   late final permissions = _Permissions(grant);
-  Completer<void>? postWait;
+  Completer<void>? postWait, listWait;
 
   Future<void> start(
     WidgetTester tester, {
@@ -133,12 +189,17 @@ class _Fixture {
     tester.view.physicalSize = Size(width, height);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    final binding = sync;
+    if (binding != null) addTearDown(binding.dispose);
     final dio = Dio();
     addTearDown(dio.close);
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
           requests.add(options);
+          if (options.path == '/finance/bank' && listWait != null) {
+            await listWait!.future;
+          }
           if (options.method == 'POST' && postWait != null) {
             await postWait!.future;
           }
@@ -193,7 +254,7 @@ class _Fixture {
             },
             '/finance/bank/day' => {
               'opening_cents': 500000,
-              'closing_cents': 500000,
+              'closing_cents': dayClosing,
               'pending_count': 1,
               'statement_cents': 985000,
               'candidate_ids': [7],
@@ -220,6 +281,7 @@ class _Fixture {
           financeApiProvider.overrideWith((ref) {
             ref.watch(currentOrganizationProvider);
             final api = FinanceApi(dio);
+            if (binding != null) bindFinanceSync(api, binding);
             ref.onDispose(api.close);
             return api;
           }),
@@ -250,7 +312,496 @@ Future<void> _type(WidgetTester tester, String label, String value) async {
   await tester.pump();
 }
 
+List<MethodCall> _mockCsvPicker(WidgetTester tester) {
+  const channel = MethodChannel('miguelruivo.flutter.plugins.filepicker');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  final calls = <MethodCall>[];
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    calls.add(call);
+    if (call.method == 'save') return null;
+    final data = Uint8List.fromList('12.05.2026;123;55,00;AA;BB;100'.codeUnits);
+    return [
+      {
+        'name': 'bank.csv',
+        'size': data.length,
+        'bytes': data,
+        'path': 'bank.csv',
+      },
+    ];
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  return calls;
+}
+
+void _oneSyncBar() {
+  expect(find.byType(FinanceSyncBar), findsOneWidget);
+  expect(find.text('На проверке · 1'), findsOneWidget);
+}
+
+Future<void> _openDay(WidgetTester tester) async {
+  await _tap(tester, 'Все счета');
+  await _tap(tester, 'Счёт УК');
+  await _tap(tester, 'Сверка дня');
+}
+
+Future<void> _roundTripDraft(
+  WidgetTester tester,
+  _Fixture bank,
+  String reopen,
+  Map<String, String> fields,
+) async {
+  final sync = bank.sync!;
+  _oneSyncBar();
+  for (final field in fields.entries) {
+    await _type(tester, field.key, field.value);
+  }
+  await _tap(tester, 'Сохранить черновик');
+  expect(find.text('Черновик сохранён'), findsOneWidget);
+  expect(sync.drafts.keys.single, startsWith('ui/bank/'));
+  expect(bank.writes, isEmpty);
+  await tester.pageBack();
+  await tester.pumpAndSettle();
+  await _tap(tester, reopen);
+  expect(find.text(fields.values.last), findsNothing);
+  await _tap(tester, 'Восстановить черновик');
+  expect(find.text('Черновик восстановлен'), findsOneWidget);
+  for (final field in fields.entries) {
+    final input = find.widgetWithText(TextField, field.key).last;
+    expect(tester.widget<TextField>(input).controller!.text, field.value);
+  }
+  expect(bank.writes, isEmpty);
+  await _tap(tester, 'Удалить черновик');
+  expect(find.text('Черновик удалён'), findsOneWidget);
+  expect(sync.drafts, isEmpty);
+  expect(bank.writes, isEmpty);
+}
+
 void main() {
+  testWidgets(
+    'Сигналы во время запроса догружают список один раз и сохраняют поиск',
+    (tester) async {
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester);
+      await _type(tester, 'Номер, контрагент, ЛС', 'Текст без отправки');
+      bank.requests.clear();
+      bank.listWait = Completer<void>();
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(bank.requests, hasLength(1));
+      expect(find.text('Текст без отправки'), findsOneWidget);
+      for (int i = 0; i < 10; i++) {
+        sync.changed();
+      }
+      await tester.pumpAndSettle();
+      expect(bank.requests, hasLength(1));
+      bank.listWait!.complete();
+      await tester.pumpAndSettle();
+      expect(bank.requests, hasLength(2));
+      expect(bank.requests.last.queryParameters.containsKey('q'), isFalse);
+      expect(find.text('Текст без отправки'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Отзыв доступа через синхронизацию закрывает вложенный редактор',
+    (tester) async {
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester, height: 1900);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Новое движение');
+      await _type(tester, 'Основание подтверждения', 'Не оставлять на экране');
+      sync.revoke();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(find.text('Плательщик 7'), findsNothing);
+      expect(find.text('Не оставлять на экране'), findsNothing);
+      expect(bank.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Введённая вручную строка отправляется один раз после проверки и удаляется из черновиков',
+    (tester) async {
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester, height: 1900);
+      Future<void> open() async {
+        await tester.tap(find.byTooltip('Добавить выписку'));
+        await tester.pumpAndSettle();
+        await _tap(tester, 'Ввести строку вручную');
+      }
+
+      await open();
+      sync.disconnect();
+      await tester.pumpAndSettle();
+      await _type(tester, 'Сумма по выписке', '25,');
+      await _type(tester, 'Номер операции банка', '00029');
+      await _type(tester, 'Контрагент', 'Ромашка');
+      await _type(tester, 'Назначение платежа', 'Оплата по счёту');
+      await _tap(tester, 'Сохранить черновик');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await open();
+      await _tap(tester, 'Восстановить черновик');
+      expect(find.text('25,'), findsOneWidget);
+      await _type(tester, 'Сумма по выписке', '25,07');
+      sync.reconnect();
+      await tester.pumpAndSettle();
+      expect(bank.writes, isEmpty);
+      await _tap(tester, 'Добавить для сверки');
+      expect(bank.writes.single.data['amount_cents'], 2507);
+      expect(bank.writes.single.data['reference'], '00029');
+      expect(sync.drafts, isEmpty);
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(bank.writes, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'Черновик распределения хранит основание и сумму без снятия резерва',
+    (tester) async {
+      final bank = _Fixture(sync: _FakeSync())..reserve();
+      await bank.start(tester, candidateId: 7, height: 2000);
+      await _tap(tester, 'Распределить');
+      await _roundTripDraft(tester, bank, 'Распределить', {
+        'Сумма к распределению': '155,02',
+        'Уточнённая статья': 'Отопление',
+        'Основание решения': 'Проверен лицевой счёт',
+      });
+    },
+  );
+
+  testWidgets('Черновик внешней доли не исключает платёж при восстановлении', (
+    tester,
+  ) async {
+    final bank = _Fixture(sync: _FakeSync())..otherAccounts();
+    await bank.start(tester, candidateId: 7, height: 2000);
+    await _tap(tester, 'Платёж другому получателю');
+    await _roundTripDraft(tester, bank, 'Платёж другому получателю', {
+      'Сумма другому получателю': '99,15',
+      'Фактический получатель': 'Внешняя организация',
+      'Основание исключения': 'Прямой договор',
+    });
+  });
+  for (final width in [390.0, 1300.0]) {
+    testWidgets('Сигнал обновляет список и открытую операцию, ширина $width', (
+      tester,
+    ) async {
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester, width: width, height: 1700);
+      _oneSyncBar();
+      await _type(tester, 'Номер, контрагент, ЛС', '007');
+      await tester.tap(find.byTooltip('Найти'));
+      await tester.pumpAndSettle();
+      final query = {...bank.requests.last.queryParameters};
+      expect(query['q'], '007');
+      bank.requests.clear();
+      bank.row['details']['payer'] = 'Житель 007';
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(
+        bank.requests
+            .where((r) => r.path == '/finance/bank')
+            .last
+            .queryParameters,
+        query,
+      );
+      expect(find.text('Житель 007'), findsOneWidget);
+      expect(find.text('Сбросить'), findsOneWidget);
+
+      await _tap(tester, 'Житель 007');
+      _oneSyncBar();
+      bank.requests.clear();
+      bank.row['revision'] = 'r7-next';
+      bank.row['details']['purpose'] = 'Уточнённая оплата за май';
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(bank.requests.map((r) => r.path), contains('/finance/bank/7'));
+      expect(find.text('Уточнённая оплата за май'), findsOneWidget);
+      expect(find.text('Основание'), findsOneWidget);
+      _oneSyncBar();
+      if (width < 940) {
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Сбросить'), findsOneWidget);
+      expect(bank.writes, isEmpty);
+    });
+  }
+
+  testWidgets(
+    'Сверка дня обновляет итог и сохраняет выбранную вкладку и счёт',
+    (tester) async {
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester, width: 1000);
+      await _openDay(tester);
+      _oneSyncBar();
+      bank.requests.clear();
+      bank.dayClosing = 512345;
+      sync.changed();
+      await tester.pumpAndSettle();
+      final day = bank.requests
+          .where((r) => r.path == '/finance/bank/day')
+          .last;
+      expect(day.queryParameters, {'account_id': 1, 'day': today});
+      expect(find.text(formatMoney(512345)), findsOneWidget);
+      expect(find.text('Сверить по выписке'), findsOneWidget);
+      _oneSyncBar();
+      expect(bank.writes, isEmpty);
+    },
+  );
+
+  testWidgets('Изменение данных и возврат связи не отправляют открытую форму', (
+    tester,
+  ) async {
+    final sync = _FakeSync();
+    final bank = _Fixture(sync: sync);
+    await bank.start(tester, candidateId: 7, height: 1900);
+    _oneSyncBar();
+    await _tap(tester, 'Новое движение');
+    await _type(tester, 'Статья поступления', 'Оплата услуг');
+    await _type(tester, 'Основание подтверждения', 'Экземпляр бухгалтера');
+    await _type(tester, 'Сумма зачисления', '150,07');
+    bank.row['revision'] = 'r7-updated';
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Данные могли измениться'), findsOneWidget);
+    expect(find.text('Экземпляр бухгалтера'), findsOneWidget);
+    expect(find.text('150,07'), findsOneWidget);
+    sync.disconnect();
+    await tester.pumpAndSettle();
+    _oneSyncBar();
+    expect(find.textContaining('Без сети'), findsWidgets);
+    final action = find.widgetWithText(FilledButton, 'Подтвердить проведение');
+    expect(tester.widget<FilledButton>(action).onPressed, isNull);
+    await tester.tap(action, warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(bank.writes, isEmpty);
+    await _tap(tester, 'Обновить');
+    expect(sync.offline, isFalse);
+    expect(find.text('Экземпляр бухгалтера'), findsOneWidget);
+    expect(find.text('150,07'), findsOneWidget);
+    expect(bank.writes, isEmpty);
+    expect(sync.drafts, isEmpty);
+  });
+
+  testWidgets(
+    'Без сети нет экспорта и импорта CSV, после подключения нет отправки',
+    (tester) async {
+      final calls = _mockCsvPicker(tester);
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester);
+      sync.disconnect();
+      await tester.pumpAndSettle();
+      final export = find.byWidgetPredicate(
+        (widget) =>
+            widget is IconButton &&
+            widget.tooltip == 'Выгрузить отобранные операции в Excel',
+      );
+      expect(tester.widget<IconButton>(export).onPressed, isNull);
+      await tester.tap(export, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(bank.requests.any((r) => r.path.endsWith('export.xlsx')), isFalse);
+      expect(calls, isEmpty);
+      await _tap(tester, 'Обновить');
+      await tester.tap(find.byTooltip('Добавить выписку'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Загрузить выписку CSV');
+      await _tap(tester, 'Выбрать CSV');
+      sync.disconnect();
+      await tester.pumpAndSettle();
+      expect(find.text('bank.csv'), findsOneWidget);
+      final submit = find.widgetWithText(FilledButton, 'Загрузить для сверки');
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await tester.tap(submit, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Обновить');
+      expect(bank.writes, isEmpty);
+      expect(sync.drafts, isEmpty);
+      expect(find.text('bank.csv'), findsOneWidget);
+      await _tap(tester, 'Загрузить для сверки');
+      sync.reconnect();
+      await tester.pumpAndSettle();
+      expect(bank.writes.single.path, '/finance/bank/import');
+      expect(calls, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'Черновик сверки дня доступен без сети только после явного восстановления',
+    (tester) async {
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester, width: 1000, height: 1700);
+      await _openDay(tester);
+      await _tap(tester, 'Сверить по выписке');
+      sync.disconnect();
+      await tester.pumpAndSettle();
+      await _roundTripDraft(tester, bank, 'Сверить по выписке', {
+        'По выписке на начало': '5020,03',
+        'По выписке на конец': '5511,09',
+        'Основание и пояснение разницы': 'Сверка по бумажному экземпляру',
+      });
+      sync.reconnect();
+      await tester.pumpAndSettle();
+      expect(bank.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Черновик разделения сохраняет выбранный счёт, обе суммы и основание',
+    (tester) async {
+      final bank = _Fixture(sync: _FakeSync())..otherAccounts();
+      await bank.start(tester, height: 1900);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Разделить по счетам');
+      await _tap(tester, 'Счёт части 2');
+      await _tap(tester, 'Капремонт');
+      await _roundTripDraft(tester, bank, 'Разделить по счетам', {
+        'Сумма части 1': '399,94',
+        'Сумма части 2': '600,06',
+        'Основание разделения': 'Счета двух получателей',
+      });
+      expect(find.text('Капремонт'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Черновик подтверждения хранит сумму, комиссию и введённый текст',
+    (tester) async {
+      final bank = _Fixture(sync: _FakeSync());
+      await bank.start(tester, height: 1900);
+      await _tap(tester, 'Плательщик 7');
+      await _tap(tester, 'Новое движение');
+      await _roundTripDraft(tester, bank, 'Новое движение', {
+        'Сумма зачисления': '1485,37',
+        'Удержанная комиссия': '10,03',
+        'Статья поступления': 'Услуги по договору',
+        'Основание подтверждения': 'Сводная выписка за май',
+      });
+    },
+  );
+
+  testWidgets(
+    'Изменение версии строки блокирует подтверждение и восстановление подбора',
+    (tester) async {
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      bank.suggestions.add(_row(8, 600000, source: 'xls'));
+      await bank.start(tester, height: 2100);
+      await _tap(tester, 'Плательщик 7');
+      const label = 'Включить строку № 8';
+      final choice = find.widgetWithText(CheckboxListTile, label);
+      bool? selected() => tester.widget<CheckboxListTile>(choice).value;
+
+      await _tap(tester, label);
+      await _tap(tester, 'Сохранить подбор');
+      expect(find.text('Подбор сохранён'), findsOneWidget);
+      final key = sync.drafts.keys.single;
+      expect(key, 'ui/bank/selection/7/1');
+      expect(await sync.readDraft(key), {
+        'revision': 'r7',
+        'parts': [
+          {'id': 8, 'revision': 'r8'},
+        ],
+      });
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Плательщик 7');
+      expect(selected(), isFalse);
+      await _tap(tester, 'Восстановить подбор');
+      expect(selected(), isTrue);
+      expect(find.textContaining('Подбор восстановлен'), findsOneWidget);
+
+      bank.suggestions[0] = {...bank.suggestions.single, 'revision': 'r8-next'};
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Выбранные данные изменились'),
+        findsOneWidget,
+      );
+      expect(selected(), isTrue);
+      final save = find.widgetWithText(TextButton, 'Сохранить подбор');
+      expect(tester.widget<TextButton>(save).onPressed, isNull);
+      await _tap(tester, 'Новое движение');
+      expect(
+        find.textContaining('Сверьте изменившиеся строки'),
+        findsOneWidget,
+      );
+      expect(find.text('Подтвердить проведение'), findsNothing);
+      await _tap(tester, 'Сбросить подбор');
+      expect(selected(), isFalse);
+      await _tap(tester, 'Восстановить подбор');
+      expect(find.text('Данные изменились. Повторите подбор.'), findsOneWidget);
+      expect(selected(), isFalse);
+      await _tap(tester, 'Удалить сохранённый подбор');
+      expect(sync.drafts, isEmpty);
+      expect(bank.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Черновик прежней версии операции не заменяет текущий ввод подтверждения',
+    (tester) async {
+      final sync = _FakeSync();
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester, candidateId: 7, height: 1900);
+      await _tap(tester, 'Новое движение');
+      await _type(tester, 'Сумма зачисления', '625,34');
+      await _type(tester, 'Основание подтверждения', 'Первоначальные сведения');
+      await _tap(tester, 'Сохранить черновик');
+      final saved = sync.drafts.values.single;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      bank.row['revision'] = 'r7-next';
+      sync.changed();
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Новое движение');
+      await _type(tester, 'Сумма зачисления', '643,52');
+      await _type(tester, 'Основание подтверждения', 'Уточнённые сведения');
+      await _tap(tester, 'Восстановить черновик');
+      expect(
+        find.textContaining('Строка, счёт или движение изменились'),
+        findsOneWidget,
+      );
+      expect(find.text('Черновик восстановлен'), findsNothing);
+      expect(find.text('Уточнённые сведения'), findsOneWidget);
+      expect(find.text('643,52'), findsOneWidget);
+      expect(find.text('Первоначальные сведения'), findsNothing);
+      expect(sync.drafts.values.single, saved);
+      expect(bank.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Ошибка сохранения не стирает текст и не отправляет подтверждение',
+    (tester) async {
+      final sync = _FakeSync()..failSave = true;
+      final bank = _Fixture(sync: sync);
+      await bank.start(tester, candidateId: 7, height: 1800);
+      await _tap(tester, 'Новое движение');
+      await _type(tester, 'Основание подтверждения', 'Незаполненный документ');
+      await _tap(tester, 'Сохранить черновик');
+      expect(
+        find.textContaining('Не удалось сохранить черновик'),
+        findsOneWidget,
+      );
+      expect(find.text('Незаполненный документ'), findsOneWidget);
+      expect(sync.drafts, isEmpty);
+      sync.failSave = false;
+      await _tap(tester, 'Сохранить черновик');
+      expect(sync.drafts.keys.single, startsWith('ui/bank/'));
+      expect(bank.writes, isEmpty);
+    },
+  );
+
   testWidgets(
     'Переход по задаче банка загружает конкретную операцию без проведения',
     (tester) async {
@@ -551,25 +1102,7 @@ void main() {
   });
 
   testWidgets('Импорт CSV и Excel без постраничного лимита', (tester) async {
-    const channel = MethodChannel('miguelruivo.flutter.plugins.filepicker');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    final calls = <MethodCall>[];
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      if (call.method == 'save') return null;
-      final data = Uint8List.fromList(
-        '12.05.2026;123;55,00;AA;BB;100'.codeUnits,
-      );
-      return [
-        {
-          'name': 'bank.csv',
-          'size': data.length,
-          'bytes': data,
-          'path': 'bank.csv',
-        },
-      ];
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final calls = _mockCsvPicker(tester);
     final bank = _Fixture();
     await bank.start(tester);
     await tester.tap(find.byTooltip('Добавить выписку'));
