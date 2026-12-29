@@ -9,7 +9,12 @@ class OverviewScreen extends ConsumerWidget {
     if (!rights.hasPermission('finance.read')) {
       return const _Unavailable('Нет доступа к обзору денег.');
     }
-    return _Overview(key: ObjectKey(ref.watch(financeApiProvider)));
+    return _Overview(
+      key: ValueKey((
+        ref.watch(financeApiProvider),
+        _canViewPayouts(rights.hasPermission),
+      )),
+    );
   }
 }
 
@@ -28,7 +33,7 @@ class _OverviewState extends _ReadState<_Overview> {
           as _Data;
 
   Future<void> calendar() async {
-    final selected = await _calendar(context, data!['today'], data!);
+    final selected = await _calendar(context, data!['today'], dates);
     if (!mounted || selected == null) return;
     dates = selected;
     await refresh(reset: true);
@@ -39,8 +44,8 @@ class _OverviewState extends _ReadState<_Overview> {
       JournalScreen(
         filters: {
           if (forPeriod) ...{
-            'from_date': data!['from_date'],
-            'to_date': data!['to_date'],
+            'from_date': ?data!['from_date'],
+            'to_date': ?data!['to_date'],
           },
           ...filters,
         },
@@ -93,13 +98,23 @@ class _OverviewState extends _ReadState<_Overview> {
     final current = response['current'] as _Data;
     final period = response['period'] as _Data;
     final accounts = _rows(response['accounts']);
-    final recent = _rows(response['recent']);
+    final recent = _rows(
+      response['recent'],
+    ).where((row) => row['source'] != 'payroll' || _canViewPayouts(can));
+    final summaryOnly =
+        !_canViewPayouts(can) &&
+        _rows(
+          period['expenses'],
+        ).any((item) => item['category'] == _payrollCategory);
     final attention = response['attention'] as _Data;
     final updated = DateTime.parse(response['updated_at']);
     final past = response['to_date'] != response['today'];
     final theme = Theme.of(context);
     final balances = <String, int>{};
-    for (final account in accounts.where((a) => a['active'] == true)) {
+    final hiddenBalances = accounts.any((a) => a['balance_private'] == true);
+    for (final account in accounts.where(
+      (a) => a['active'] == true && !hiddenBalances,
+    )) {
       final kind = account['kind'] as String;
       balances[kind] =
           (balances[kind] ?? 0) + (account['balance_cents'] as int);
@@ -135,7 +150,9 @@ class _OverviewState extends _ReadState<_Overview> {
                   ? 'Нет сверки'
                   : 'Сверка ${_day(account['reconciled_on'])}',
           ].join(' · '),
-          account['opening_date'] == null
+          account['balance_private'] == true
+              ? 'Скрыто'
+              : account['opening_date'] == null
               ? 'Остаток не задан'
               : formatMoney(account['balance_cents']),
           tap: () => journal({'account_id': account['id']}, false),
@@ -282,6 +299,7 @@ class _OverviewState extends _ReadState<_Overview> {
           ),
         ],
       ),
+      if (response['period_adjusted'] == true) _periodNotice(response),
       const SizedBox(height: 12),
       Card(
         color: theme.colorScheme.primaryContainer,
@@ -315,6 +333,10 @@ class _OverviewState extends _ReadState<_Overview> {
                       ),
                   ],
                 ),
+                if (hiddenBalances)
+                  const Text(
+                    'Остатки отдельных счетов скрыты для защиты данных об оплате труда.',
+                  ),
                 if (incomplete)
                   const Text(
                     'Часть начальных остатков не подтверждена. Итог неполный.',
@@ -328,7 +350,12 @@ class _OverviewState extends _ReadState<_Overview> {
       _columns(expenses, breakdown),
       if (tasks.isNotEmpty) _Section('Требует внимания', tasks),
       _Section('Последние операции', [
-        if (recent.isEmpty) const Text('За этот период операций нет'),
+        if (recent.isEmpty)
+          Text(
+            summaryOnly
+                ? 'Оплата труда включена в общий итог. Отдельные выплаты скрыты.'
+                : 'За этот период операций нет',
+          ),
         for (final row in recent)
           _CompactEntry(row, () => navigate(JournalScreen(entryId: row['id']))),
         FilledButton.tonal(
@@ -359,7 +386,7 @@ class _OverviewState extends _ReadState<_Overview> {
               onPressed: () => source('purchases'),
               child: const Text('Закупки'),
             ),
-          if (['payroll.read', 'payroll.manage', 'payroll.pay'].any(can))
+          if (_canViewPayouts(can))
             OutlinedButton(
               onPressed: () => source('payroll'),
               child: const Text('Сотрудники'),

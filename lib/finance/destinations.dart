@@ -9,6 +9,7 @@ enum MoneyPage {
   journal('Операции', Icons.receipt_long_outlined),
   purchases('Закупки', Icons.shopping_bag_outlined),
   payroll('Сотрудники', Icons.people_outline_rounded),
+  tasks('Задачи', Icons.task_alt_rounded),
   tools('Ещё', Icons.more_horiz_rounded),
   shifts('Смены и выдачи', Icons.point_of_sale_outlined),
   bank('Банк и сверка', Icons.account_balance_outlined),
@@ -51,17 +52,25 @@ enum MoneyPage {
         has(PermissionKey.financeRead) || has(PermissionKey.financeReconcile),
       accounts =>
         has(PermissionKey.financeRead) || has(PermissionKey.financeManage),
-      periods => has(PermissionKey.financeClose),
+      periods =>
+        has(PermissionKey.financeClose) || has(PermissionKey.financeReopen),
       purchaseSettings || settings => has(PermissionKey.financeManage),
       readiness =>
         has(PermissionKey.financeRead) &&
             (has(PermissionKey.financeClose) ||
                 has(PermissionKey.financeManage)),
+      tasks => [
+        purchases,
+        payroll,
+        shifts,
+        bank,
+      ].any((item) => item.allowed(rights)),
       tools => utilities.any((item) => item.allowed(rights)),
     };
   }
 
   static const utilities = [
+    tasks,
     shifts,
     bank,
     reports,
@@ -84,9 +93,16 @@ enum MoneyPage {
       payroll,
       tools,
     ].where((page) => page.allowed(rights)).toList();
-    if (tabs.length == 1 && tabs.first == tools) {
+    if (rights.hasPermission(PermissionKey.financeCashier) &&
+        !rights.hasPermission(PermissionKey.financeRead) &&
+        !rights.hasPermission(PermissionKey.payrollManage) &&
+        !rights.hasPermission(PermissionKey.payrollRead)) {
+      tabs.insert(0, shifts);
+    }
+    if (tabs.contains(tools)) {
       final pages = utilities.where((page) => page.allowed(rights)).toList();
-      if (pages.length == 1) return pages;
+      if (tabs.contains(shifts)) pages.remove(shifts);
+      if (pages.length == 1) tabs[tabs.indexOf(tools)] = pages.single;
     }
     return tabs;
   }

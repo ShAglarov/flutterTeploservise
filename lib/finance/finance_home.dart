@@ -10,11 +10,17 @@ import 'bank/screens.dart';
 import 'destinations.dart';
 import 'finance_api.dart';
 import 'finance_setup.dart';
+import 'finance_policy.dart';
+import 'year_reports.dart';
+import 'annual/screens.dart' show AnnualReportScreen;
+import 'activity/screens.dart' show ActivityReportScreen;
+import 'building_year/screens.dart' show BuildingYearScreen;
 import 'journal/screens.dart';
 import 'payroll/screens.dart';
 import 'payroll/payments.dart';
 import 'purchases/screens.dart';
 import 'receipts/screens.dart';
+import 'tasks/screens.dart';
 import 'reports/screens.dart' as finance;
 
 Route<dynamic>? financeRoute(RouteSettings settings) {
@@ -33,12 +39,17 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     '/finance/receipt' ||
     '/finance/shifts' => MoneyPage.shifts,
     '/finance/bank' => MoneyPage.bank,
+    '/finance/annual' ||
+    '/finance/activity' ||
+    '/finance/building-year' ||
+    '/finance/year' ||
     '/finance/reports' => MoneyPage.reports,
     '/finance/accounts' => MoneyPage.accounts,
     '/finance/periods' => MoneyPage.periods,
     '/finance/overview' => MoneyPage.overview,
     '/finance/purchaseSettings' => MoneyPage.purchaseSettings,
-    '/finance/settings' => MoneyPage.settings,
+    '/finance/tasks' => MoneyPage.tasks,
+    '/finance/policy' || '/finance/settings' => MoneyPage.settings,
     '/finance/readiness' => MoneyPage.readiness,
     _ => null,
   };
@@ -58,6 +69,10 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     builder: (_) => _SessionBoundary(
       builder: (access) {
         if (requiresId && id == null) return const _Denied();
+        if (path == '/finance/counts' &&
+            access.hasPermission(PermissionKey.financeCashier)) {
+          return const AccountsScreen();
+        }
         if (path == '/finance/document' &&
             access.hasPermission(PermissionKey.accountRead)) {
           return CashierDetailScreen(docId: id!);
@@ -76,7 +91,17 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
         }
         if (page == null || !page.allowed(access)) return const _Denied();
         return switch (path) {
+          '/finance/policy' => const FinancePolicy(),
+          '/finance/annual' => const AnnualReportScreen(),
+          '/finance/activity' => const ActivityReportScreen(),
+          '/finance/building-year' => const BuildingYearScreen(),
+          '/finance/year' => YearReports(
+            canManage: access.hasPermission(PermissionKey.financeManage),
+            canExport: access.hasPermission(PermissionKey.financeExport),
+          ),
           '/finance/entry' => JournalScreen(entryId: id),
+          '/finance/bank' => BankScreen(candidateId: id),
+          '/finance/shifts' => CashShiftsScreen(shiftId: id),
           '/finance/journal' => JournalScreen(accountId: id),
           '/finance/employee' => PayrollScreen(userId: id),
           '/finance/payout-entry' => PayrollPaymentsScreen(entryId: id),
@@ -96,6 +121,7 @@ Widget _screen(MoneyPage page, PermissionSnapshot rights) => switch (page) {
   MoneyPage.journal => const JournalScreen(),
   MoneyPage.purchases => const PurchasesScreen(),
   MoneyPage.payroll => const PayrollScreen(),
+  MoneyPage.tasks => const FinanceTasksScreen(),
   MoneyPage.tools => _Tools(rights),
   MoneyPage.accounts => const AccountsScreen(),
   MoneyPage.periods => const PeriodsScreen(),
@@ -173,12 +199,37 @@ class _Tabs extends StatefulWidget {
 
 class _TabsState extends State<_Tabs> {
   late MoneyPage? selected = widget.initial;
+  JournalPosition journal = JournalPosition();
+
+  @override
+  void didUpdateWidget(_Tabs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.access, oldWidget.access)) {
+      journal = JournalPosition();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = MoneyPage.tabs(widget.access, hasUk: true);
     final index = pages.indexOf(selected ?? pages.first);
     final current = index < 0 ? 0 : index;
-    final content = _screen(pages[current], widget.access);
+    final content = pages[current] == MoneyPage.journal
+        ? JournalScreen(key: ObjectKey(journal), position: journal)
+        : _screen(pages[current], widget.access);
+    String label(MoneyPage p) {
+      if (p == MoneyPage.shifts) return 'Смены';
+      if (p == MoneyPage.payroll &&
+          ![
+            PermissionKey.payrollManage,
+            PermissionKey.payrollRead,
+            PermissionKey.payrollPay,
+          ].any(widget.access.hasPermission)) {
+        return 'Выплаты';
+      }
+      return p.label;
+    }
+
     if (pages.length == 1) return content;
     void change(int i) {
       if (i == current) return;
@@ -220,7 +271,7 @@ class _TabsState extends State<_Tabs> {
                   for (final p in pages)
                     NavigationRailDestination(
                       icon: Icon(p.icon),
-                      label: Text(p.label),
+                      label: Text(label(p)),
                     ),
                 ],
               ),
@@ -241,7 +292,7 @@ class _TabsState extends State<_Tabs> {
                 for (final p in pages)
                   NavigationDestination(
                     icon: Icon(p.icon),
-                    label: p.label,
+                    label: label(p),
                     tooltip: p.label,
                   ),
               ],
@@ -261,27 +312,49 @@ class _Tools extends StatelessWidget {
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
-          child: ListView(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 32),
-            children: [
-              for (final item in MoneyPage.utilities.where(
-                (p) => p.allowed(access),
-              ))
-                ListTile(
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 5,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (access.hasPermission(PermissionKey.financeRead))
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 5,
+                    ),
+                    leading: Icon(
+                      Icons.calendar_month_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: const Text('Годовые отчёты'),
+                    subtitle: const Text(
+                      'Бухгалтерская отчётность, деятельность УК и отчёт по дому',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () =>
+                        Navigator.of(context).pushNamed('/finance/year'),
                   ),
-                  leading: Icon(
-                    item.icon,
-                    color: Theme.of(context).colorScheme.primary,
+                for (final item in MoneyPage.utilities.where(
+                  (p) => p.allowed(access),
+                ))
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 5,
+                    ),
+                    leading: Icon(
+                      item.icon,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: Text(item.label),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(
+                      context,
+                    ).pushNamed('/finance/${item.name}'),
                   ),
-                  title: Text(item.label),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () =>
-                      Navigator.of(context).pushNamed('/finance/${item.name}'),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

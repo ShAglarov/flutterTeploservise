@@ -6,12 +6,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/ios_ui.dart';
+import '../destinations.dart';
 import '../finance_api.dart';
 
 part 'widgets.dart';
 part 'statement.dart';
 part 'detail.dart';
 part 'confirmation.dart';
+part 'holds.dart';
+part 'split.dart';
 
 const _sources = {'statement': 'Выписка', 'cashier': 'Кассир', 'xls': 'Реестр'};
 const _statuses = {
@@ -26,6 +29,8 @@ typedef _Session = ({
   FinanceApi api,
   bool read,
   bool accountRead,
+  bool canOpenReceipt,
+  bool canOpenAccounts,
   bool purchaseRead,
   bool payrollRead,
   bool reconcile,
@@ -35,13 +40,16 @@ typedef _Session = ({
 });
 
 _Session _session(WidgetRef ref) {
-  final has = ref.watch(permissionStateProvider).hasPermission;
+  final rights = ref.watch(permissionStateProvider);
+  final has = rights.hasPermission;
   return (
     api: ref.watch(financeApiProvider),
     read: has('finance.read'),
     accountRead: has('account.read'),
-    purchaseRead: has('purchase.read'),
-    payrollRead: has('payroll.read'),
+    canOpenReceipt: MoneyPage.shifts.allowed(rights),
+    canOpenAccounts: MoneyPage.accounts.allowed(rights),
+    purchaseRead: MoneyPage.purchases.allowed(rights),
+    payrollRead: MoneyPage.payroll.allowed(rights),
     reconcile: has('finance.reconcile'),
     correct: has('finance.correct'),
     post: has('finance.post'),
@@ -69,7 +77,8 @@ Future<T?> _open<T>(BuildContext context, _Session session, Widget page) {
 }
 
 class BankScreen extends ConsumerWidget {
-  const BankScreen({super.key});
+  const BankScreen({super.key, this.candidateId});
+  final int? candidateId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -80,12 +89,17 @@ class BankScreen extends ConsumerWidget {
         body: const Center(child: Text('Нет доступа к банковским операциям')),
       );
     }
-    return _BankHome(key: ValueKey(session), session: session);
+    return _BankHome(
+      key: ValueKey((session, candidateId)),
+      session: session,
+      candidateId: candidateId,
+    );
   }
 }
 
 class _BankHome extends StatefulWidget {
-  const _BankHome({super.key, required this.session});
+  const _BankHome({super.key, required this.session, this.candidateId});
+  final int? candidateId;
   final _Session session;
   @override
   State<_BankHome> createState() => _BankHomeState();
@@ -94,7 +108,14 @@ class _BankHome extends StatefulWidget {
 class _BankHomeState extends State<_BankHome>
     with SingleTickerProviderStateMixin {
   _Session get session => widget.session;
-  late final _tabs = TabController(length: 4, vsync: this);
+  late final TabController _tabs;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabs = TabController(length: 4, vsync: this);
+  }
+
   final _search = TextEditingController();
   final _scroll = ScrollController();
   _Json query = {};
@@ -108,7 +129,11 @@ class _BankHomeState extends State<_BankHome>
 
   Future<dynamic> _fetch() => session.api.get(
     '/bank',
-    query: {...query, 'offset': offset, 'limit': _pageSize},
+    query: {
+      ...query,
+      'offset': offset,
+      'limit': widget.candidateId == null ? _pageSize : 1,
+    },
   );
 
   @override
@@ -174,23 +199,13 @@ class _BankHomeState extends State<_BankHome>
   }
 
   Future<void> _detail(_Json data, int id) async {
-    var changed = false;
-    await _open<void>(
+    final changed = await _openDetail(
       context,
       session,
-      Scaffold(
-        appBar: AppBar(title: Text('Операция № $id')),
-        body: SafeArea(
-          child: _Detail(
-            session: session,
-            id: id,
-            afterWrite: () => changed = true,
-            accounts: _rows(data['accounts']),
-            accountId: accountId,
-            today: data['today'],
-          ),
-        ),
-      ),
+      id,
+      _rows(data['accounts']),
+      data['today'],
+      accountId: accountId,
     );
     if (mounted && changed) _reload();
   }
@@ -198,9 +213,11 @@ class _BankHomeState extends State<_BankHome>
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Банк и сверка'),
+      title: widget.candidateId == null
+          ? const Text('Банк и сверка')
+          : Text('Операция № ${widget.candidateId}'),
       actions: [
-        if (session.export)
+        if (session.export && widget.candidateId == null)
           IconButton(
             tooltip: 'Выгрузить отобранные операции в Excel',
             onPressed: exporting ? null : _export,
@@ -212,17 +229,19 @@ class _BankHomeState extends State<_BankHome>
           icon: const Icon(Icons.refresh),
         ),
       ],
-      bottom: TabBar(
-        controller: _tabs,
-        isScrollable: true,
-        tabAlignment: TabAlignment.start,
-        tabs: const [
-          Tab(text: 'Операции'),
-          Tab(text: 'Версии реестров'),
-          Tab(text: 'Расхождения'),
-          Tab(text: 'Сверка дня'),
-        ],
-      ),
+      bottom: widget.candidateId != null
+          ? null
+          : TabBar(
+              controller: _tabs,
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              tabs: const [
+                Tab(text: 'Операции'),
+                Tab(text: 'Версии реестров'),
+                Tab(text: 'Расхождения'),
+                Tab(text: 'Сверка дня'),
+              ],
+            ),
     ),
     body: SafeArea(
       child: _Result(
@@ -230,6 +249,16 @@ class _BankHomeState extends State<_BankHome>
         reload: _reload,
         builder: (data) {
           final accounts = _rows(data['accounts']);
+          if (widget.candidateId case final int id) {
+            return _Detail(
+              key: ValueKey(id),
+              session: session,
+              id: id,
+              accounts: accounts,
+              accountId: null,
+              today: data['today'],
+            );
+          }
           final account = accounts
               .where((a) => a['id'] == accountId)
               .firstOrNull;
@@ -501,6 +530,8 @@ class _BankHomeState extends State<_BankHome>
       const Text('Остаток не задан')
     else if (a['balance_cents'] != null)
       _Fact('По журналу', formatMoney(a['balance_cents'])),
+    if (a['opening_date'] != null && a['available_cents'] is int)
+      _Fact('Доступно к расходованию', formatMoney(a['available_cents'])),
     if (a['reconciled_on'] != null)
       Text('Сверено по выписке за ${_date(a['reconciled_on'])}'),
     if (a['reconciled_on'] == null) const Text('Неполные данные банка'),
@@ -541,9 +572,14 @@ class _BankHomeState extends State<_BankHome>
 
   Widget _issue(_Json issue, _Json data) {
     final open = issue['status'] == 'open';
+    final reserve = issue['kind'] == 'unallocated';
     return _Section(
       '№ ${issue['id']} · ${open ? 'Требует проверки' : 'Закрыто'}',
       [
+        if (reserve && open)
+          const Text(
+            'Поступление до выяснения. Чтобы закрыть расхождение, распределите деньги или снимите резерв в карточке.',
+          ),
         Text(issue['description']),
         Text(
           '${_date(issue['created_at'])} · ${_accountName(_rows(data['accounts']), issue['account_id'])}',
@@ -558,7 +594,11 @@ class _BankHomeState extends State<_BankHome>
             if (issue['candidate_id'] != null)
               TextButton(
                 onPressed: () => _detail(data, issue['candidate_id']),
-                child: Text('Операция № ${issue['candidate_id']}'),
+                child: Text(
+                  reserve
+                      ? 'Резерв по операции № ${issue['candidate_id']}'
+                      : 'Операция № ${issue['candidate_id']}',
+                ),
               ),
             if (issue['previous_id'] != null)
               TextButton(
@@ -570,7 +610,7 @@ class _BankHomeState extends State<_BankHome>
                 onPressed: () => _byVersion(issue['version_id']),
                 child: Text('Стало · № ${issue['version_id']}'),
               ),
-            if (open && session.reconcile)
+            if (open && !reserve && session.reconcile)
               FilledButton.tonal(
                 onPressed: () async {
                   final ok = await _open<bool>(

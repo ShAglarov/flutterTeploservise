@@ -259,6 +259,20 @@ class _FinanceSetupState extends ConsumerState<FinanceSetup> {
                       onPressed: busy ? null : save,
                       child: const Text('Сохранить настройки'),
                     ),
+                    const Divider(height: 32),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.policy_outlined),
+                      title: const Text('Правила организации'),
+                      subtitle: const Text(
+                        'Пять решений, дата применения и история утверждений',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: busy
+                          ? null
+                          : () =>
+                                Navigator.pushNamed(context, '/finance/policy'),
+                    ),
                   ],
               ],
             ),

@@ -61,6 +61,10 @@ const _period = {
 class _Rights extends PermissionStateNotifier {
   _Rights(this.rights);
   final Set<String> rights;
+  void withdrawPayroll() => state = const PermissionSnapshot(
+    isLoaded: true,
+    permissions: {'finance.read': true},
+  );
   @override
   PermissionSnapshot build() => PermissionSnapshot(
     isLoaded: true,
@@ -76,6 +80,9 @@ class _Api extends FinanceApi {
   int total = 1;
   _Json entry = _entry;
   _Json tasks = {};
+  _Json overview = {};
+  _Json page = {};
+  _Json totals = {};
   List<_Json> periods = [];
   _Json result = {'entry_id': 15};
 
@@ -116,6 +123,7 @@ class _Api extends FinanceApi {
             'unallocated_count': 0,
           },
           'recent': [entry],
+          ...overview,
         };
       case '/journal/entries':
         return {
@@ -132,7 +140,9 @@ class _Api extends FinanceApi {
             'refund_income_cents': 10000,
             'refund_expense_cents': 25000,
             'change_cents': 350000,
+            ...totals,
           },
+          ...page,
         };
       case '/journal/entries/15':
         return entry;
@@ -321,26 +331,251 @@ void main() {
     expect(find.textContaining('Нет доступа'), findsOneWidget);
   });
 
-  testWidgets('Строка, поиск и карточка не содержат полей зарплаты', (
+  testWidgets('Журнал и карточка указывают банк как источник своего перевода', (
     tester,
   ) async {
     final api = _Api()
       ..entry = {
         ..._entry,
-        'source': 'payroll',
-        'category': 'Секрет',
-        'actor_name': 'Секрет',
-        'description': 'Секрет',
-        'details': {'document': 'Секрет', 'purchase_id': 77},
+        'source': 'transfer',
+        'kind': 'transfer',
+        'account_kind': 'cash',
+        'category': 'Перевод между счетами',
+        'delta_cents': 100000,
+        'details': {'transfer_from_kind': 'bank'},
       };
-    await _show(tester, const JournalScreen(), api, scale: 1.55, width: 375);
-    expect(find.textContaining('Секрет'), findsNothing);
-    await _tap(tester, find.text('Выплаты сотрудникам'));
-    expect(find.textContaining('Секрет'), findsNothing);
-    expect(find.text('Расчёты с сотрудниками'), findsNothing);
-    expect(find.text('Закупка'), findsNothing);
+    await _show(tester, const JournalScreen(), api);
+    expect(find.textContaining('С расчётного счёта'), findsOneWidget);
+    await _tap(tester, find.text('Перевод между счетами'));
+    expect(find.text('С расчётного счёта'), findsOneWidget);
+    expect(find.textContaining('Свой перевод'), findsWidgets);
+  });
+
+  final privateEntry = {
+    ..._entry,
+    'source': 'payroll',
+    'category': 'Секрет',
+    'actor_name': 'Секрет',
+    'description': 'Секрет',
+    'details': {'document': 'Секрет', 'purchase_id': 77},
+  };
+
+  testWidgets(
+    'Журнал скрывает старый ответ с персональными выплатами без допуска',
+    (tester) async {
+      final api = _Api()..entry = privateEntry;
+      await _show(tester, const JournalScreen(), api, scale: 1.55, width: 375);
+      expect(find.textContaining('Секрет'), findsNothing);
+      expect(find.text(formatMoney(-1850000)), findsNothing);
+      expect(find.textContaining('№ 15'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Устаревшая ссылка не показывает сумму даже при старом ответе сервера',
+    (tester) async {
+      final api = _Api()..entry = privateEntry;
+      await _show(tester, const JournalScreen(entryId: 15), api);
+      expect(
+        find.text('Запись не найдена или больше недоступна.'),
+        findsOneWidget,
+      );
+      expect(find.text(formatMoney(-1850000)), findsNothing);
+      expect(find.text('Расчёты с сотрудниками'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Отзыв права сразу скрывает открытую карточку даже до смены сеанса',
+    (tester) async {
+      final api = _Api()..entry = privateEntry;
+      final container = await _show(
+        tester,
+        const JournalScreen(entryId: 15),
+        api,
+        rights: {'finance.read', 'payroll.pay'},
+      );
+      expect(find.text(formatMoney(-1850000)), findsOneWidget);
+      final rights =
+          container.read(permissionStateProvider.notifier) as _Rights;
+      rights.withdrawPayroll();
+      await tester.pumpAndSettle();
+      expect(find.text(formatMoney(-1850000)), findsNothing);
+      expect(find.textContaining('№ 15'), findsNothing);
+      expect(find.text('Расчёты с сотрудниками'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Ответ 404 при перепроверке старой выплаты очищает последнюю запись',
+    (tester) async {
+      final api = _Api()..entry = privateEntry;
+      await _show(
+        tester,
+        const JournalScreen(entryId: 15),
+        api,
+        rights: {'finance.read', 'payroll.read'},
+      );
+      expect(find.text(formatMoney(-1850000)), findsOneWidget);
+      api.failure = 404;
+      await _tap(tester, find.byTooltip('Обновить'));
+      expect(find.text(formatMoney(-1850000)), findsNothing);
+      expect(find.text('Расчёты с сотрудниками'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Вместо пустого списка показан общий итог оплаты труда за полный период',
+    (tester) async {
+      final api = _Api()
+        ..page = {
+          'items': [],
+          'total': 0,
+          'period_adjusted': true,
+          'from_date': null,
+          'to_date': '2026-02-28',
+        }
+        ..totals = {'payroll_cents': 378451};
+      await _show(tester, const JournalScreen(), api);
+      expect(find.textContaining('Отдельные выплаты скрыты'), findsOneWidget);
+      expect(
+        find.textContaining('с начала учёта по 28.02.2026'),
+        findsOneWidget,
+      );
+      expect(find.text('Операций по этим условиям нет'), findsNothing);
+      expect(find.text('Оплата труда'), findsOneWidget);
+      expect(find.text(formatMoney(378451)), findsOneWidget);
+      await _tap(tester, find.text('Оплата труда'));
+      expect(api.paths, ['/journal/entries']);
+    },
+  );
+
+  testWidgets(
+    'По счёту видны предупреждение и закрытые остатки в таблице и карточке',
+    (tester) async {
+      final api = _Api()
+        ..page = {'payroll_excluded': true}
+        ..entry = {
+          ..._entry,
+          'balance_private': true,
+          'balance_before_cents': null,
+          'balance_after_cents': null,
+          'linked': [privateEntry],
+        };
+      await _show(tester, const JournalScreen(accountId: 5), api, width: 1440);
+      expect(find.text('Отбор и итоги без оплаты труда'), findsOneWidget);
+      expect(find.text('Скрыто'), findsOneWidget);
+      await _tap(tester, find.textContaining('Лифт'));
+      expect(find.text('Скрыто'), findsNWidgets(3));
+      expect(find.text('Остаток не задан'), findsNothing);
+      expect(find.text('Связанные операции'), findsNothing);
+    },
+  );
+
+  testWidgets('Вместо оборотов зарплатных счетов остаются итоги компании', (
+    tester,
+  ) async {
+    final hidden = {
+      ..._account,
+      'balance_private': true,
+      'balance_cents': null,
+      'available_cents': null,
+      'reserved_cents': null,
+      'in_cents': null,
+      'out_cents': null,
+    };
+    final api = _Api()
+      ..overview = {
+        'accounts': [
+          hidden,
+          {...hidden, 'id': 8, 'kind': 'bank', 'name': 'Банк'},
+        ],
+      };
+    await _show(tester, const OverviewScreen(), api);
+    expect(
+      find.textContaining('Остатки отдельных счетов скрыты'),
+      findsOneWidget,
+    );
+    expect(find.text(formatMoney(20750000)), findsWidgets);
+    await tester.scrollUntilVisible(find.text('Кассы и счета'), 120);
+    expect(find.text('Скрыто'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Позиция журнала хранит только отбор, данные после возврата читаются заново',
+    (tester) async {
+      final api = _Api();
+      final position = JournalPosition();
+      await _show(tester, JournalScreen(position: position), api);
+      await _tap(tester, find.text('Фильтры и поиск'));
+      await tester.enterText(find.byKey(const ValueKey('q')), 'Лифт');
+      await _tap(tester, find.text('Применить'));
+      final count = api.pages.length;
+      expect(position.filters['q'], 'Лифт');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _show(tester, JournalScreen(position: position), api);
+      expect(api.pages.length, greaterThan(count));
+      expect(api.pages.last['q'], 'Лифт');
+      expect(find.text('«Лифт»'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('Выбытие.*Лифт.*Офис')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Из обзора доступна только статья оплаты труда за фактический период',
+    (tester) async {
+      final api = _Api()
+        ..overview = {
+          'period_adjusted': true,
+          'from_date': '2026-02-01',
+          'to_date': '2026-02-28',
+          'period': {
+            ..._period,
+            'expenses': [
+              {'category': 'Оплата труда', 'amount_cents': 378451},
+            ],
+          },
+          'recent': [privateEntry],
+        }
+        ..page = {'items': [], 'total': 0}
+        ..totals = {'payroll_cents': 378451};
+      await _show(tester, const OverviewScreen(), api);
+      expect(find.textContaining('полные месяцы'), findsOneWidget);
+      expect(find.textContaining('с 01.02.2026 по 28.02.2026'), findsWidgets);
+      await tester.scrollUntilVisible(find.text('Последние операции'), 220);
+      expect(find.textContaining('Отдельные выплаты скрыты'), findsOneWidget);
+      expect(find.text(formatMoney(-1850000)), findsNothing);
+      await _tap(tester, find.text('Оплата труда'));
+      expect(api.pages.last, containsPair('category', 'Оплата труда'));
+      expect(api.pages.last, containsPair('from_date', '2026-02-01'));
+      expect(api.pages.last, containsPair('to_date', '2026-02-28'));
+      expect(find.text('Общий итог'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Поиск и явная зарплатная статья не отправляются вместе без допуска',
+    (tester) async {
+      final api = _Api()
+        ..page = {'items': [], 'total': 0}
+        ..totals = {'payroll_cents': 0};
+      await _show(
+        tester,
+        const JournalScreen(filters: {'category': 'Оплата труда'}),
+        api,
+      );
+      await _tap(tester, find.text('Фильтры и поиск'));
+      await tester.enterText(find.byKey(const ValueKey('q')), '15');
+      await _tap(tester, find.text('Применить'));
+      expect(find.textContaining('Уберите уточняющие фильтры'), findsOneWidget);
+      expect(api.pages, hasLength(1));
+    },
+  );
 
   testWidgets(
     'Касса и поиск переживают возврат из карточки. Ссылка ведёт в закупку',

@@ -57,6 +57,17 @@ _Json _row(bool personal) => {
   'balance_after_cents': personal ? 139999 : 160001,
 };
 
+const _summary = {
+  'id': 0,
+  'aggregate': true,
+  'source': 'payroll',
+  'delta_cents': -20002,
+  'balance_after_cents': null,
+  'occurred_on': null,
+  'created_at': null,
+  'account_id': null,
+};
+
 _Json _response(_Json query, String organisation) => {
   'organization_id': 10,
   'organization_name': organisation,
@@ -98,7 +109,7 @@ _Json _response(_Json query, String organisation) => {
       {..._totals, 'key': 'uk', 'label': 'Управление домами'},
     ],
   },
-  'reconciliation': {
+  'reconciliation': <String, dynamic>{
     ..._balance,
     'filtered': query.containsKey('q'),
     'pending_count': 1,
@@ -109,7 +120,7 @@ _Json _response(_Json query, String organisation) => {
     'undated_cents': 156,
     'accounts': [
       for (final difference in [-1, 1])
-        {
+        <String, dynamic>{
           ..._balance,
           'id': 10 + difference,
           'kind': 'cash',
@@ -137,8 +148,10 @@ _Json _response(_Json query, String organisation) => {
         'balance_after_cents': 99400,
         'direction_label': 'Управление домами · 2,01 ₽, Общие · 7,00 ₽',
       }
+    else if (query['offset'] == 1)
+      _summary
     else
-      _row(query['offset'] == 1),
+      _row(false),
   ],
 };
 
@@ -149,6 +162,7 @@ class _Api extends FinanceApi {
   final queries = <_Json>[];
   final exports = <(String, _Json)>[];
   int? failure;
+  void Function(_Json)? adjust;
   String day = _today;
   Completer<_Json>? pendingPage;
 
@@ -176,9 +190,12 @@ class _Api extends FinanceApi {
       result['groups']['day'] = [
         {..._totals, 'key': day, 'label': day.split('-').reversed.join('.')},
       ];
-      result['rows'].first['occurred_on'] = day;
-      result['rows'].first['created_at'] = stamp;
+      if (result['rows'].first['aggregate'] != true) {
+        result['rows'].first['occurred_on'] = day;
+        result['rows'].first['created_at'] = stamp;
+      }
     }
+    adjust?.call(result);
     return result;
   }
 
@@ -199,6 +216,7 @@ Future<void> _mount(
   double height = 980,
   Locale locale = const Locale("en"),
   bool reconcile = false,
+  String? payrollPermission,
 }) async {
   tester.view.physicalSize = Size(width, height);
   tester.view.devicePixelRatio = 1;
@@ -215,6 +233,7 @@ Future<void> _mount(
               'finance.read': read,
               'finance.export': export,
               'finance.reconcile': reconcile,
+              ?payrollPermission: true,
             },
           ),
         ),
@@ -231,6 +250,9 @@ Future<void> _mount(
           child: child!,
         ),
         routes: {
+          '/finance/payout-entry': (context) => Scaffold(
+            body: Text('Выплата ${ModalRoute.of(context)!.settings.arguments}'),
+          ),
           '/finance/entry': (context) => Scaffold(
             body: Text(
               'Карточка ${ModalRoute.of(context)!.settings.arguments}',
@@ -298,9 +320,12 @@ void main() {
       'offset': 1,
     });
     expect(find.text('№ 46 · Ремонт'), findsOneWidget);
-    expect(find.text('Выплаты сотрудникам'), findsOneWidget);
+    expect(find.text('Оплата труда'), findsOneWidget);
     expect(find.textContaining('Секрет'), findsNothing);
     expect(find.text('Инцидент № 89'), findsNothing);
+    await _tap(tester, 'Оплата труда');
+    expect(find.text('Выплата 0'), findsNothing);
+    expect(find.text('Карточка 0'), findsNothing);
     await _tap(tester, '№ 46 · Ремонт');
     expect(find.text('Карточка 46'), findsOneWidget);
   });
@@ -326,7 +351,7 @@ void main() {
       'offset': 1,
     });
     await tester.scrollUntilVisible(
-      find.text('Выплаты сотрудникам'),
+      find.text('Оплата труда'),
       180,
       scrollable: find
           .descendant(
@@ -337,7 +362,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('Секрет'), findsNothing);
-    expect(find.text('Выплаты сотрудникам'), findsOneWidget);
+    expect(find.text('Оплата труда'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -349,6 +374,7 @@ void main() {
     await _tap(tester, 'Вчера');
     expect(api.queries.last['from_date'], '2026-02-28');
     await _tap(tester, 'Поиск и фильтры');
+    expect(find.text('Без оплаты труда'), findsNothing);
     await tester.enterText(find.byKey(const ValueKey('q')), '№ 435');
     final low = find.byKey(const ValueKey('min_cents'));
     await tester.ensureVisible(low);
@@ -576,4 +602,166 @@ void main() {
       expect(find.textContaining('Общие · 7,00 ₽'), findsOneWidget);
     },
   );
+
+  for (final (permission, width) in [
+    ('payroll.read', 410.0),
+    ('payroll.manage', 1200.0),
+    ('payroll.pay', 1200.0),
+  ]) {
+    testWidgets('Переход по реальной выплате с $permission', (tester) async {
+      final api = _Api()..adjust = (result) => result['rows'] = [_row(true)];
+      await _mount(tester, api, width: width, payrollPermission: permission);
+      await _tap(tester, 'Операции');
+      expect(find.textContaining('Секрет'), findsNothing);
+      expect(find.text('Инцидент № 89'), findsNothing);
+      await _tap(tester, 'Выплаты сотрудникам');
+      expect(find.text('Выплата 45'), findsOneWidget);
+    });
+  }
+
+  testWidgets('Одно payroll.export не даёт перейти к реальной выплате', (
+    tester,
+  ) async {
+    final api = _Api()..adjust = (result) => result['rows'] = [_row(true)];
+    await _mount(tester, api, payrollPermission: 'payroll.export');
+    await _tap(tester, 'Операции');
+    expect(find.text('Выплаты сотрудникам'), findsNothing);
+    expect(find.textContaining('Секрет'), findsNothing);
+    expect(find.textContaining('Касса участка'), findsNothing);
+  });
+
+  testWidgets('Сводная зарплата без даты, графика и расшифровки', (
+    tester,
+  ) async {
+    const note = 'Расчёты с сотрудниками показаны одной строкой.';
+    final api = _Api()
+      ..adjust = (result) {
+        result['privacy_note'] = note;
+        result['reconciliation']['change_cents'] = null;
+        result['reconciliation']['accounts'].first['change_cents'] = null;
+        result['rows'] = [
+          {..._summary, 'description': 'Секрет', 'account_name': 'Секрет'},
+        ];
+        final groups = result['groups'] as _Json;
+        for (final key in [
+          'day',
+          'account_id',
+          'method',
+          'house_id',
+          'direction',
+        ]) {
+          groups[key] = [
+            {
+              ..._totals,
+              'key': null,
+              'label': 'Оплата труда',
+              'change_cents': -20002,
+            },
+            if (key == 'day') ...groups['day'],
+          ];
+        }
+      };
+    await _mount(tester, api, width: 1200);
+    expect(find.text(note), findsOneWidget);
+    expect(find.text('Дни с операциями'), findsNothing);
+    await _tap(tester, 'Неделя');
+    expect(find.text('Дни с операциями'), findsOneWidget);
+    expect(find.byKey(const ValueKey('day-null')), findsNothing);
+    expect(find.byKey(const ValueKey('day-2026-03-01')), findsOneWidget);
+    for (final group in [
+      'По дням',
+      'По счетам',
+      'По способам оплаты',
+      'По домам',
+      'По направлениям',
+    ]) {
+      await _tap(tester, group);
+      await _tap(tester, 'Оплата труда');
+      expect(api.queries, hasLength(2));
+    }
+    await _tap(tester, 'Операции');
+    expect(find.text(note), findsOneWidget);
+    expect(find.text('Оплата труда'), findsOneWidget);
+    expect(find.text(formatMoney(-20002)), findsOneWidget);
+    expect(find.textContaining('Секрет'), findsNothing);
+    expect(find.textContaining('№ 0'), findsNothing);
+    expect(find.textContaining('Регистрация'), findsNothing);
+    expect(find.text('До операции'), findsNothing);
+    expect(find.text('После операции'), findsNothing);
+    await _tap(tester, 'Оплата труда');
+    expect(find.text(note), findsOneWidget);
+    expect(api.queries, hasLength(2));
+    await _tap(tester, 'Сверка');
+    expect(find.text(note), findsOneWidget);
+  });
+
+  for (final width in [410.0, 1200.0]) {
+    testWidgets('Скрытые остатки обычной операции при ширине $width', (
+      tester,
+    ) async {
+      final api = _Api()
+        ..adjust = (result) =>
+            result['rows'].first['balance_after_cents'] = null;
+      await _mount(tester, api, width: width);
+      await _tap(tester, 'Операции');
+      if (width > 1024) await _tap(tester, '№ 46 · Ремонт');
+      expect(find.text('Чек № 435'), findsOneWidget);
+      expect(find.text('До операции'), findsNothing);
+      expect(find.textContaining('После '), findsNothing);
+      expect(find.textContaining('Не задано'), findsNothing);
+    });
+  }
+
+  testWidgets('Фильтр без оплаты труда передаётся только при включении', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..adjust = (result) {
+        result['privacy_note'] = 'Оплата труда показана одной строкой.';
+      };
+    await _mount(tester, api);
+    await _tap(tester, 'Поиск и фильтры');
+    await _tap(tester, 'Без оплаты труда');
+    await _tap(tester, 'Применить');
+    expect(api.queries.last['exclude_payroll'], isTrue);
+    await _tap(tester, 'Вчера');
+    expect(api.queries.last, {
+      'from_date': '2026-02-28',
+      'to_date': '2026-02-28',
+      'exclude_payroll': true,
+    });
+    await _tap(tester, 'Поиск и фильтры');
+    await _tap(tester, 'Без оплаты труда');
+    await _tap(tester, 'Применить');
+    expect(api.queries.last, {
+      'from_date': '2026-02-28',
+      'to_date': '2026-02-28',
+    });
+  });
+
+  testWidgets('День из графика и списка исключает сводную оплату труда', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..adjust = (result) {
+        result['privacy_note'] = 'Оплата труда показана одной строкой.';
+      };
+    await _mount(tester, api, width: 1200, height: 1800);
+    await _tap(tester, 'Неделя');
+    await tester.tap(find.byKey(const ValueKey('day-2026-03-01')));
+    await tester.pumpAndSettle();
+    expect(api.queries.last, {
+      'from_date': _today,
+      'to_date': _today,
+      'exclude_payroll': true,
+    });
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _tap(tester, '28.02.2026 · 2');
+    expect(api.queries.last, {
+      'from_date': '2026-02-28',
+      'to_date': '2026-02-28',
+      'exclude_payroll': true,
+    });
+  });
 }

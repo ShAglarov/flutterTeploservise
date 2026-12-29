@@ -71,7 +71,7 @@ class _Filters extends ConsumerStatefulWidget {
 class _FiltersState extends ConsumerState<_Filters> {
   final form = GlobalKey<FormState>();
   late final _Data selected = {...widget.initial};
-  String? rangeError;
+  String? filterError;
 
   void dates([_Data? values]) {
     setState(() {
@@ -218,7 +218,28 @@ class _FiltersState extends ConsumerState<_Filters> {
     form.currentState!.save();
     if (selected['max_cents'] != null &&
         (selected['min_cents'] ?? 0) > selected['max_cents']) {
-      setState(() => rangeError = 'Минимальная сумма больше максимальной');
+      setState(() => filterError = 'Минимальная сумма больше максимальной');
+      return;
+    }
+    final salary =
+        selected['source'] == 'payroll' ||
+        selected['category'] == _payrollCategory ||
+        selected['category'] == 'Выплаты сотрудникам';
+    const companyFields = {
+      'from_date',
+      'to_date',
+      'source',
+      'category',
+      'movement',
+    };
+    if (salary &&
+        !_canViewPayouts(ref.read(permissionStateProvider).hasPermission) &&
+        (selected['movement'] == 'refund' ||
+            selected.keys.any((key) => !companyFields.contains(key)))) {
+      setState(
+        () => filterError =
+            'Оплата труда доступна только общим итогом. Уберите уточняющие фильтры или измените статью и источник.',
+      );
       return;
     }
     Navigator.of(context).pop(selected);
@@ -254,6 +275,12 @@ class _FiltersState extends ConsumerState<_Filters> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         spacing: 14,
                         children: [
+                          if (!_canViewPayouts(
+                            ref.watch(permissionStateProvider).hasPermission,
+                          ))
+                            const Text(
+                              'Оплата труда доступна общим итогом по организации. Поиск, отбор по счёту и другие уточнения исключают её из итогов.',
+                            ),
                           field('q'),
                           periods(),
                           choice('account_id', {
@@ -280,9 +307,9 @@ class _FiltersState extends ConsumerState<_Filters> {
                       ),
                     ),
                   ),
-                  if (rangeError != null)
+                  if (filterError != null)
                     Text(
-                      rangeError!,
+                      filterError!,
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.error,
                       ),

@@ -1,15 +1,25 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_home.dart';
+import 'package:teploservice_flutter/finance/destinations.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/finance/payroll/payments.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/secure_storage_service.dart';
 
 typedef _Map = Map<String, dynamic>;
+
+// Each widget test runs in a separate FakeAsync zone. Never chain its futures
+// to a previously disposed test zone through the app-wide platform lock.
+Future<T> _isolated<T>(Future<T> Function() action) => action();
 
 class _Rights extends PermissionStateNotifier {
   _Rights(this.permissions);
@@ -25,6 +35,8 @@ class _Api extends FinanceApi {
   final calls = <(String, _Map)>[];
   final reads = <(String, _Map?)>[];
   bool failAfterPosting = false;
+  bool failBeforePosting = false;
+  String? savedBeforePost;
   final otherPayments = <_Map>[];
   _Map payment = {
     'id': 20,
@@ -54,8 +66,9 @@ class _Api extends FinanceApi {
   @override
   Future<dynamic> get(String path, {_Map? query}) async {
     reads.add((path, query));
+    if (failBeforePosting && query?['request_key'] != null) return <_Map>[];
     return switch (path) {
-      '/context' => {'today': '2026-06-02'},
+      '/context' => {'today': '2026-06-02', 'organization_id': 1},
       '/payroll/payment-accounts' => [
         {'id': 4, 'kind': 'bank', 'name': 'Банк', 'cashiers': []},
         {'id': 6, 'kind': 'transit', 'name': 'В пути', 'cashiers': []},
@@ -96,6 +109,22 @@ class _Api extends FinanceApi {
   Future<dynamic> post(String path, [Object? data]) async {
     final body = data! as _Map;
     calls.add((path, body));
+    if (body['action'] == 'paid') {
+      savedBeforePost = (await appSecureStorage.readAll()).values.single;
+    }
+    if (path == '/payroll/payments/20/review') {
+      payment.addAll({'actions': [], 'review': 'review'});
+      return {
+        'state': 'open',
+        'payment_id': 20,
+        'checked_at': '2026-06-02T10:00:00Z',
+      };
+    }
+    if (failBeforePosting) {
+      throw DioException(
+        requestOptions: RequestOptions(path: path, method: 'POST'),
+      );
+    }
     if (path.endsWith('/preview')) {
       return [
         {
@@ -144,6 +173,9 @@ Future<void> _open(
   bool narrow = false,
   bool register = false,
   int? entryId,
+  int org = 1,
+  int user = 7,
+  bool platformLock = false,
   _Rights? rights,
 }) async {
   tester.view.physicalSize = narrow
@@ -155,6 +187,13 @@ Future<void> _open(
     ProviderScope(
       overrides: [
         financeApiProvider.overrideWithValue(api),
+        if (!platformLock)
+          payrollStorageLockProvider.overrideWithValue(_isolated),
+        currentOrganizationProvider.overrideWithBuild((_, _) => org),
+        offlineIdentityProvider.overrideWithBuild(
+          (_, _) =>
+              (org: org, user: user, folder: 'server_${org}_$user', suffix: ''),
+        ),
         permissionStateProvider.overrideWith(
           () =>
               rights ??
@@ -195,6 +234,112 @@ Future<void> _enter(WidgetTester tester, String label, String value) async {
 }
 
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets(
+    'Без подтверждённого владельца защищённого хранилища выдача не отправляется',
+    (tester) async {
+      final api = _Api();
+      await _open(tester, api, user: 0);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      await _tap(tester, 'Подтвердить операцию');
+      expect(api.calls, isEmpty);
+      expect(await appSecureStorage.readAll(), isEmpty);
+      expect(find.textContaining('Выплата не отправлена'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Перезапуск сохраняет только номер и версию для своего сотрудника и УК',
+    (tester) async {
+      final api = _Api()..failAfterPosting = true;
+      await _open(tester, api, platformLock: true);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      await _tap(tester, 'Подтвердить операцию');
+      final key = api.calls.single.$2['request_key'];
+      expect(jsonDecode(api.savedBeforePost!), [
+        {'payment_id': 20, 'version': 3, 'request_key': key},
+      ]);
+      final saved = await appSecureStorage.readAll();
+      expect(saved.values.single, api.savedBeforePost);
+      for (final (org, user) in [(2, 7), (1, 8)]) {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _open(tester, api, org: org, user: user, platformLock: true);
+        expect(find.text('Проверить выдачу по номеру'), findsNothing);
+        expect(find.textContaining(key), findsNothing);
+        expect(await appSecureStorage.readAll(), saved);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _open(tester, api, platformLock: true);
+      expect(find.textContaining(key), findsOneWidget);
+      expect(find.text('Оформить возврат'), findsNothing);
+      await _tap(tester, 'Проверить выдачу по номеру');
+      expect(api.reads.where((r) => r.$2?['request_key'] == key), hasLength(1));
+      expect(api.calls, hasLength(1));
+      expect(find.text('Операция № 45'), findsOneWidget);
+      expect(await appSecureStorage.readAll(), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Неизвестная выдача передаётся по исходному номеру без повторной оплаты',
+    (tester) async {
+      final api = _Api()..failBeforePosting = true;
+      await _open(tester, api);
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(tester, 'Банк подтвердил выплату получателю');
+      await _tap(tester, 'Подтвердить операцию');
+      expect(find.text('Передать бухгалтеру на сверку'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _open(tester, api);
+      expect(find.text('Подтвердить выдачу'), findsNothing);
+      await _tap(tester, 'Проверить выдачу по номеру');
+      expect(find.textContaining('Отправить ту же запись'), findsNothing);
+      final key = api.calls.single.$2['request_key'];
+      expect(api.reads.last.$2, {'request_key': key});
+      await _tap(tester, 'Передать бухгалтеру на сверку');
+      expect(find.textContaining('Задача передана'), findsOneWidget);
+      expect(find.textContaining('Последняя проверка ·'), findsOneWidget);
+      expect(api.calls.map((c) => c.$1), [
+        '/payroll/payments/20/action',
+        '/payroll/payments/20/review',
+      ]);
+      expect(api.calls.last.$2, {'request_key': key, 'version': 3});
+      expect(await appSecureStorage.readAll(), isEmpty);
+      await _tap(tester, 'К списку для сверки');
+      expect(find.textContaining('Выдача на сверке'), findsOneWidget);
+      expect(find.text('Подтвердить выдачу'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'После проверки уже переданных денег доступна только запись с номером сверки',
+    (tester) async {
+      final api = _Api();
+      api.payment.addAll({
+        'review': 'document',
+        'review_id': 34,
+        'actions': ['paid'],
+      });
+      await _open(tester, api);
+      expect(find.text('Подтвердить выдачу'), findsNothing);
+      await _tap(tester, 'Оформить запись по документу');
+      await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
+      await _tap(
+        tester,
+        'Деньги уже переданы. Подтверждаю только запись ранее совершённой выплаты.',
+      );
+      await _tap(tester, 'Записать состоявшуюся выплату');
+      expect(api.calls.single.$2['review_id'], 34);
+      expect(await appSecureStorage.readAll(), isEmpty);
+    },
+  );
+
   testWidgets(
     'Смена вкладки и поворот не сбрасывают ключ выдачи при потере ответа',
     (tester) async {
@@ -216,7 +361,11 @@ void main() {
         ProviderScope(
           overrides: [
             tenantSessionProvider.overrideWithValue(1),
+            payrollStorageLockProvider.overrideWithValue(_isolated),
             currentOrganizationProvider.overrideWithBuild((_, _) => 1),
+            offlineIdentityProvider.overrideWithBuild(
+              (_, _) => (org: 1, user: 7, folder: 'server_1_7', suffix: ''),
+            ),
             currentOrganizationFunctionProvider.overrideWithBuild(
               (_, _) => OrganizationFunction.uk,
             ),
@@ -227,7 +376,7 @@ void main() {
           ],
           child: const MaterialApp(
             onGenerateRoute: financeRoute,
-            home: FinanceHome(),
+            home: FinanceHome(initial: MoneyPage.payroll),
           ),
         ),
       );
@@ -239,7 +388,7 @@ void main() {
       await _tap(tester, 'Подтвердить операцию');
       expect(api.calls, hasLength(1));
       expect(find.text('Не передавайте деньги повторно'), findsOneWidget);
-      await _tap(tester, 'Ещё');
+      await _tap(tester, 'Задачи');
       expect(find.text('Не передавайте деньги повторно'), findsOneWidget);
       tester.view.physicalSize = const Size(1050, 1280);
       await tester.pumpAndSettle();
@@ -484,7 +633,12 @@ void main() {
     await _tap(tester, 'Деньги в пути');
     await _tap(tester, 'В пути · № 6');
     await _enter(tester, '№ строки выписки для сверки (если есть)', '123');
-    await _enter(tester, 'Подтверждение списания по ведомости', 'Реестр 1');
+    const proof = 'Подтверждение списания по ведомости';
+    await _enter(tester, proof, 'Д' * 121);
+    expect(find.textContaining('длиннее 120 символов'), findsOneWidget);
+    expect(api.calls, isEmpty);
+    await _enter(tester, proof, 'Реестр 1');
+    expect(find.textContaining('длиннее 120 символов'), findsNothing);
     await tester.tap(find.byType(CheckboxListTile));
     await tester.pumpAndSettle();
     await _tap(tester, 'Подтвердить операцию');

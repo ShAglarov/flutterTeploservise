@@ -51,6 +51,7 @@ class _DetailState extends State<_Detail> {
           ? await session.api.post('$path/seen', {'version': _data!['version']})
           : await session.api.get(path);
       if (!mounted || serial != _serial) return;
+      unawaited(_clearAfterDecision(session, result as _Json));
       setState(() {
         _data = result;
         _busy = false;
@@ -168,7 +169,13 @@ class _DetailState extends State<_Detail> {
     ),
     Text('Исполнитель · ${decision['buyer_name']}'),
     Text('${_methods[decision['method']]} · ${decision['account_name']}'),
+    if (decision['act_template'] case final _Json template)
+      Text(
+        'Форма · ${template['title']}'
+        "${template['version'] == 0 ? '' : ' · редакция № ${template['version']}'}",
+      ),
     if ((decision['conditions'] ?? '') != '') Text(decision['conditions']),
+    if (decision['cash'] case final _Json cash) ..._cashSummary(cash),
   ];
 
   List<Widget> _sections(_Json p) {
@@ -227,9 +234,13 @@ class _DetailState extends State<_Detail> {
             icon: const Icon(Icons.mark_email_read_outlined),
             label: const Text('Отметить уведомление прочитанным'),
           ),
-        if (p['exception'] == true)
+        if (p['exception'] == true || p['control_id'] != null)
           _Hint(
-            'Отдельный контроль${p['control_id'] == null ? '' : ' · сотрудник № ${p['control_id']}'}',
+            [
+              'Отдельный контроль',
+              if ((p['control_name'] ?? '') != '') p['control_name'],
+              if (p['control_id'] != null) '№ ${p['control_id']}',
+            ].join(' · '),
           ),
         if (p['correction'] != null)
           _Hint('Запрос исправления · ${p['correction']}', warning: true),
@@ -412,6 +423,14 @@ class _DetailState extends State<_Detail> {
             'Для просмотра и загрузки файлов нужно право доступа к закрытым документам закупок.',
           ),
         ),
+      if (actions.contains('approve'))
+        const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: _Hint(
+            'Сверьте заявление, смету и приложения. При расхождении верните заявку на доработку. '
+            'Согласование фиксирует внутреннее решение без электронной подписи.',
+          ),
+        ),
       if (actions.any(
         const [
           'submit',
@@ -448,6 +467,8 @@ class _DetailState extends State<_Detail> {
               '${event['action']} · ${event['actor_name']} · ${_day(event['created_at'])}',
             ),
             if ((event['reason'] ?? '') != '') Text(event['reason']),
+            if ((event['control_name'] ?? '') != '')
+              Text('Ответственный за контроль · ${event['control_name']}'),
             if (event['decision'] case final _Json snapshot)
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,

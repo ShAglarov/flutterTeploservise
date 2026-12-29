@@ -1,0 +1,251 @@
+part of 'screens.dart';
+
+bool _hasSplit(_Json row) =>
+    row['details']['split'] != null ||
+    row['details']['parent_id'] != null ||
+    row['details']['split_cancelled'] == true;
+
+Map<int, String> _splitAccounts(List<_Json> accounts, String today) => {
+  for (final account in accounts)
+    if (account['active'] == true &&
+        account['opening_date'] != null &&
+        account['opening_date'].compareTo(today) <= 0 &&
+        (account['kind'] == null ||
+            const {'bank', 'special'}.contains(account['kind'])))
+      account['id'] as int: account['name'] as String,
+};
+
+class _Share {
+  _Share([this.accountId]);
+  int? accountId;
+  int? amount;
+  int edits = 0;
+}
+
+class _Split extends StatefulWidget {
+  const _Split({required this.api, required this.row, required this.accounts});
+  final FinanceApi api;
+  final _Json row;
+  final Map<int, String> accounts;
+
+  @override
+  State<_Split> createState() => _SplitState();
+}
+
+class _SplitState extends State<_Split> {
+  late final parts = [_Share(widget.row['account_id']), _Share()];
+  String reason = '';
+  int get total => widget.row['remaining_cents'];
+  int get left => total - parts.fold<int>(0, (sum, p) => sum + (p.amount ?? 0));
+
+  String? _validate() {
+    if (parts.map((p) => p.accountId).toSet().length != parts.length) {
+      return 'Для каждой части нужен отдельный счёт';
+    }
+    if (left != 0) return 'Сумма частей должна точно совпадать с остатком';
+    return null;
+  }
+
+  Future<bool> _save() async {
+    await widget.api.post('/bank/${widget.row['id']}/split', {
+      'revision': widget.row['revision'],
+      'reason': reason,
+      'parts': [
+        for (final part in parts)
+          {'account_id': part.accountId, 'amount_cents': part.amount},
+      ],
+    });
+    return true;
+  }
+
+  Widget _part(int index) {
+    final p = parts[index];
+    final locked = index == 0 && widget.row['account_id'] != null;
+    final options = {
+      for (final account in widget.accounts.entries)
+        if (!parts.any((other) => other != p && other.accountId == account.key))
+          account.key: account.value,
+    };
+    final remainder = left + (p.amount ?? 0);
+    return KeyedSubtree(
+      key: ObjectKey(p),
+      child: _Section('Часть ${index + 1}', [
+        if (locked)
+          _Fact('Счёт по документу', options[p.accountId]!)
+        else
+          _Choice<int>(
+            'Счёт части ${index + 1}',
+            options,
+            p.accountId,
+            (id) => setState(() => p.accountId = id),
+          ),
+        _Money(
+          'Сумма части ${index + 1}',
+          (v) => setState(() => p.amount = v),
+          initial: p.amount,
+          key: ValueKey(p.edits),
+        ),
+        if ((parts.length > 2 && !locked) ||
+            (p == parts.last && remainder > 0 && left != 0))
+          Wrap(
+            spacing: 8,
+            children: [
+              if (p == parts.last && remainder > 0 && left != 0)
+                TextButton(
+                  onPressed: () => setState(() {
+                    p.amount = remainder;
+                    p.edits++;
+                  }),
+                  child: Text('Внести остаток ${formatMoney(remainder)}'),
+                ),
+              if (parts.length > 2 && !locked)
+                TextButton(
+                  onPressed: () => setState(() => parts.remove(p)),
+                  child: const Text('Убрать часть'),
+                ),
+            ],
+          ),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => _Editor<bool>(
+    title: 'Разделить по счетам',
+    action: 'Подтвердить разделение',
+    validate: _validate,
+    submit: _save,
+    children: [
+      _Section('Квитанция № ${widget.row['id']}', [
+        _Fact('К распределению', formatMoney(total)),
+        const Text(
+          'Выберите отдельный счёт УК для каждой части. Остатки счетов не изменятся. Подтвердите каждое зачисление отдельно по банку.',
+        ),
+        const Text(
+          'После первого подтверждения отменить разделение будет нельзя.',
+        ),
+      ]),
+      for (var i = 0; i < parts.length; i++) _part(i),
+      if (parts.length < 20 &&
+          parts.length < widget.accounts.length &&
+          parts.length < total)
+        OutlinedButton.icon(
+          onPressed: () => setState(() => parts.add(_Share())),
+          icon: const Icon(Icons.add),
+          label: const Text('Добавить счёт'),
+        ),
+      _Fact(
+        left < 0 ? 'Превышение' : 'Осталось распределить',
+        formatMoney(left.abs()),
+      ),
+      _Field('Основание разделения', (v) => reason = v, max: 500),
+    ],
+  );
+}
+
+String _decisionTime(String raw) {
+  final iso = DateTime.parse(raw).toUtc().toIso8601String();
+  return '${_date(iso)}, ${iso.substring(11, 16)} UTC';
+}
+
+class _SplitEvidence extends StatelessWidget {
+  const _SplitEvidence({
+    required this.row,
+    required this.accounts,
+    required this.open,
+  });
+  final _Json row;
+  final List<_Json> accounts;
+  final ValueChanged<int> open;
+
+  List<Widget> _author(_Json event) => [
+    Text('${_decisionTime(event['at'])} · сотрудник № ${event['actor_id']}'),
+    Text(event['reason']),
+  ];
+
+  List<Widget> _accounts(_Json split) => [
+    ..._author(split),
+    for (final part in _rows(split['parts'])) ...[
+      const Divider(),
+      _Fact(
+        _accountName(accounts, part['account_id']),
+        formatMoney(part['amount_cents']),
+      ),
+      if (part['candidate_id'] == row['id'])
+        Text('Текущая строка № ${row['id']}')
+      else
+        TextButton(
+          onPressed: () => open(part['candidate_id']),
+          child: Text('Открыть часть № ${part['candidate_id']}'),
+        ),
+    ],
+  ];
+
+  List<Widget> _external(List<_Json> parts) => [
+    _Fact(
+      'Вне счёта УК',
+      formatMoney(
+        parts.fold<int>(0, (sum, p) => sum + (p['amount_cents'] as int)),
+      ),
+    ),
+    for (final part in parts) ...[
+      const Divider(),
+      _Fact(part['recipient'], formatMoney(part['amount_cents'])),
+      Text(part['reason']),
+      Text(
+        '${_decisionTime(part['excluded_at'])} · сотрудник № ${part['excluded_by']}',
+      ),
+    ],
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final d = row['details'] as _Json;
+    final outside = _rows(d['external_parts']);
+    final history = _rows(d['split_history']);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (outside.isNotEmpty)
+          _Section('Платежи другим получателям', [
+            ..._external(outside),
+            _Fact('Осталось сверить', formatMoney(row['remaining_cents'])),
+          ]),
+        if (d['split'] != null)
+          _Section('Части по счетам УК', _accounts(d['split'])),
+        if (d['parent_id'] != null)
+          _Section(
+            d['split_cancelled'] == true
+                ? 'Разделение отменено'
+                : 'Часть квитанции',
+            [
+              if (d['split_undo'] != null)
+                ..._author(d['split_undo'])
+              else if (d['split_decision'] != null)
+                ..._author(d['split_decision']),
+              TextButton(
+                onPressed: () => open(d['parent_id']),
+                child: Text('Исходная строка № ${d['parent_id']}'),
+              ),
+            ],
+          ),
+        if (history.isNotEmpty)
+          ExpansionTile(
+            title: Text('История отмен (${history.length})'),
+            children: [
+              for (final item in history.reversed)
+                _Section('Отмена разделения', [
+                  ..._author(item),
+                  if (item['split'] != null) ...[
+                    const Text('Прежнее распределение по счетам'),
+                    ..._accounts(item['split']),
+                  ],
+                  if (_rows(item['external_parts']).isNotEmpty)
+                    ..._external(_rows(item['external_parts'])),
+                ]),
+            ],
+          ),
+      ],
+    );
+  }
+}

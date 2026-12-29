@@ -134,6 +134,7 @@ class PermissionKey {
   static const financeCorrect = 'finance.correct';
   static const financeExport = 'finance.export';
   static const financeClose = 'finance.close';
+  static const financeReopen = 'finance.reopen';
   static const financeReconcile = 'finance.reconcile';
   static const financeCashier = 'finance.cashier';
   static const purchaseRead = 'purchase.read';
@@ -148,7 +149,7 @@ class PermissionKey {
 
   static const financeKeys = <String>{
     financeRead, financeManage, financePost, financeCorrect, financeExport,
-    financeClose, financeReconcile, financeCashier,
+    financeClose, financeReopen, financeReconcile, financeCashier,
     purchaseRead, purchaseCreate, purchaseApprove, purchaseBuy, purchaseDocuments,
     payrollRead, payrollManage, payrollPay, payrollExport,
   };

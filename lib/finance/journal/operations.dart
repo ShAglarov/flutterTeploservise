@@ -1,12 +1,46 @@
 part of 'screens.dart';
 
+/// Held by one set of finance tabs. Keep view settings only, never cached balances.
+class JournalPosition {
+  Map<String, dynamic> filters = {};
+  int page = 0;
+  double pixels = 0;
+}
+
+const _payrollCategory = 'Оплата труда';
+
+bool _canViewPayouts(bool Function(String) can) =>
+    const ['payroll.read', 'payroll.manage', 'payroll.pay'].any(can);
+
+String _balance(_Data row, String key) {
+  if (row['balance_private'] == true) return 'Скрыто';
+  return row[key] == null ? 'Остаток не задан' : formatMoney(row[key]);
+}
+
+Widget _periodNotice(_Data response) {
+  final start = response['from_date'];
+  final end = response['to_date'];
+  final interval = [
+    start == null ? 'с начала учёта' : 'с ${_day(start)}',
+    if (end != null) 'по ${_day(end)}',
+  ].join(' ');
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Text(
+      'Для конфиденциальности оплата труда и итоги объединены за полные месяцы. Текущий месяц учитывается по сегодняшний день. Период $interval.',
+    ),
+  );
+}
+
 class JournalScreen extends ConsumerStatefulWidget {
   const JournalScreen({
     super.key,
     this.accountId,
     this.entryId,
     this.filters = const {},
+    this.position,
   });
+  final JournalPosition? position;
   final int? accountId;
   final int? entryId;
   final Map<String, dynamic> filters;
@@ -17,6 +51,9 @@ class JournalScreen extends ConsumerStatefulWidget {
 
 class _JournalScreenState extends ConsumerState<JournalScreen> {
   late final FinanceApi owner = ref.read(financeApiProvider);
+  late final bool payoutsAllowed = _canViewPayouts(
+    ref.read(permissionStateProvider).hasPermission,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -24,18 +61,22 @@ class _JournalScreenState extends ConsumerState<JournalScreen> {
     if (!rights.hasPermission('finance.read')) {
       return const _Unavailable('Нет доступа к финансовому журналу.');
     }
-    if (owner != ref.watch(financeApiProvider)) return const _Unavailable();
+    if (owner != ref.watch(financeApiProvider) ||
+        payoutsAllowed != _canViewPayouts(rights.hasPermission)) {
+      return const _Unavailable();
+    }
     final entry = widget.entryId;
     if (entry != null) return _EntryPage(entry, key: ValueKey(entry));
     return _Operations({
       ...widget.filters,
       if (widget.accountId != null) 'account_id': widget.accountId,
-    });
+    }, widget.position);
   }
 }
 
 class _Operations extends ConsumerStatefulWidget {
-  const _Operations(this.initial);
+  const _Operations(this.initial, this.position);
+  final JournalPosition? position;
   final _Data initial;
   @override
   ConsumerState<_Operations> createState() => _OperationsState();
@@ -43,11 +84,19 @@ class _Operations extends ConsumerStatefulWidget {
 
 class _OperationsState extends _ReadState<_Operations> {
   static const _limit = 50;
-  late _Data query = {...widget.initial}..remove('snapshot');
-  int offset = 0;
+  late _Data query = {...?widget.position?.filters, ...widget.initial}
+    ..remove('snapshot');
+  late int offset = widget.position?.page ?? 0;
   int? _pageSnapshot;
   int? selected;
-  final _scroll = ScrollController(keepScrollOffset: false);
+  late final _scroll = ScrollController(
+    keepScrollOffset: false,
+    initialScrollOffset: widget.position?.pixels ?? 0,
+  )..addListener(_rememberScroll);
+
+  void _rememberScroll() {
+    if (_scroll.hasClients) widget.position?.pixels = _scroll.offset;
+  }
 
   @override
   Future<_Data> fetch() async {
@@ -73,6 +122,8 @@ class _OperationsState extends _ReadState<_Operations> {
       if (mounted && error.response?.statusCode == 409) {
         _pageSnapshot = null;
         offset = 0;
+        widget.position?.page = 0;
+        widget.position?.pixels = 0;
       }
       rethrow;
     }
@@ -89,6 +140,9 @@ class _OperationsState extends _ReadState<_Operations> {
     _pageSnapshot = identical(query, values) ? (data?['snapshot']) : null;
     offset = position;
     query = values;
+    widget.position?.filters = {...values};
+    widget.position?.page = position;
+    widget.position?.pixels = 0;
     selected = null;
     refresh(reset: true);
   }
@@ -119,6 +173,12 @@ class _OperationsState extends _ReadState<_Operations> {
   @override
   Widget build(BuildContext context) {
     final rights = ref.watch(permissionStateProvider);
+    // В старой выборке итог и число строк могли включать отдельные выплаты.
+    // Если права уже изменились, такую выборку не показываем даже при сбое сети.
+    if (!_canViewPayouts(rights.hasPermission) &&
+        _rows(data?['items']).any((item) => item['source'] == 'payroll')) {
+      return const _Unavailable();
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('Журнал операций'),
@@ -176,6 +236,9 @@ class _OperationsState extends _ReadState<_Operations> {
   Widget operations(_Data page, bool desktop, bool split) {
     final items = _rows(page['items']);
     final total = page['total'] as int;
+    final excluded = page['payroll_excluded'] == true;
+    final summaryOnly = !excluded && page['totals']['payroll_cents'] is int;
+    final adjusted = page['period_adjusted'] == true;
     final accounts = _rows(page['accounts']);
     return RefreshIndicator(
       onRefresh: refresh,
@@ -202,7 +265,9 @@ class _OperationsState extends _ReadState<_Operations> {
                         label: const Text('Фильтры и поиск'),
                       ),
                       Text(
-                        'Найдено · $total',
+                        summaryOnly
+                            ? 'Доступно строк · $total'
+                            : 'Найдено · $total',
                         style: Theme.of(context).textTheme.titleSmall,
                       ),
                       if (query.isNotEmpty)
@@ -219,7 +284,12 @@ class _OperationsState extends _ReadState<_Operations> {
                       if (query['from_date'] != null ||
                           query['to_date'] != null)
                         InputChip(
-                          label: Text(_periodLabel(query, page['today'])),
+                          label: Text(
+                            _periodLabel(
+                              adjusted ? page : query,
+                              page['today'],
+                            ),
+                          ),
                           onDeleted: () => remove('from_date'),
                         ),
                       for (final item in query.entries.where(
@@ -234,7 +304,13 @@ class _OperationsState extends _ReadState<_Operations> {
                         ),
                     ],
                   ),
-                  if (desktop)
+                  if (adjusted) _periodNotice(page),
+                  if (excluded) const Text('Отбор и итоги без оплаты труда'),
+                  if (summaryOnly)
+                    const Text(
+                      'Оплата труда включена в общий итог. Отдельные выплаты скрыты.',
+                    ),
+                  if (desktop && items.isNotEmpty)
                     const Text(
                       'Остаток после регистрации учитывает все движения счёта, включая скрытые фильтрами.',
                     ),
@@ -242,14 +318,14 @@ class _OperationsState extends _ReadState<_Operations> {
               ),
             ),
           ),
-          if (desktop)
+          if (desktop && items.isNotEmpty)
             PinnedHeaderSliver(
               child: Material(
                 color: Theme.of(context).colorScheme.surfaceContainer,
                 child: const _Columns(),
               ),
             ),
-          if (items.isEmpty)
+          if (items.isEmpty && !summaryOnly)
             const SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.all(24),
@@ -269,17 +345,31 @@ class _OperationsState extends _ReadState<_Operations> {
                 }
               }
 
-              return desktop
-                  ? Material(
-                      color: selected == row['id']
-                          ? Theme.of(context).colorScheme.secondaryContainer
-                          : null,
-                      child: InkWell(
-                        onTap: select,
-                        child: _Columns(row: row),
-                      ),
-                    )
-                  : _CompactEntry(row, select);
+              final amount = _amount(row);
+              return Semantics(
+                button: true,
+                excludeSemantics: true,
+                onTap: select,
+                label: [
+                  amount < 0 ? 'Выбытие' : 'Поступление',
+                  formatMoney(amount.abs()),
+                  _category(row),
+                  row['account_name'],
+                  _stamp(row),
+                  _status(row),
+                ].join(', '),
+                child: desktop
+                    ? Material(
+                        color: selected == row['id']
+                            ? Theme.of(context).colorScheme.secondaryContainer
+                            : null,
+                        child: InkWell(
+                          onTap: select,
+                          child: _Columns(row: row),
+                        ),
+                      )
+                    : _CompactEntry(row, select),
+              );
             },
           ),
           SliverToBoxAdapter(
@@ -311,7 +401,7 @@ class _OperationsState extends _ReadState<_Operations> {
                         ),
                       ],
                     ),
-                  _Totals(page['totals'], total),
+                  _Totals(page['totals'], total, summaryOnly),
                 ],
               ),
             ),
@@ -323,11 +413,20 @@ class _OperationsState extends _ReadState<_Operations> {
 }
 
 class _Totals extends StatelessWidget {
-  const _Totals(this.values, this.count);
+  const _Totals(this.values, this.count, this.summaryOnly);
   final _Data values;
   final int count;
+  final bool summaryOnly;
   @override
-  Widget build(BuildContext context) => _Section('Вся выборка · $count', [
+  Widget build(
+    BuildContext context,
+  ) => _Section(summaryOnly ? 'Общий итог' : 'Вся выборка · $count', [
+    if (summaryOnly)
+      _Field(
+        _payrollCategory,
+        formatMoney(values['payroll_cents']),
+        emphasize: true,
+      ),
     _Field('Вход с переводами', formatMoney(values['in_cents'])),
     _Field('Выход с переводами', formatMoney(values['out_cents'])),
     if (values['transfer_in_cents'] case final int amount)
@@ -351,8 +450,21 @@ class _Totals extends StatelessWidget {
 }
 
 String _category(_Data row) =>
-    row['source'] == 'payroll' ? 'Выплаты сотрудникам' : row['category'];
-String _source(_Data row) => _sources[row['source']] ?? 'Прочее';
+    row['source'] == 'payroll' ? _payrollCategory : row['category'];
+String _source(_Data row) {
+  if (row['source'] == 'transfer' &&
+      row['kind'] == 'transfer' &&
+      row['reversal_of_id'] == null &&
+      row['delta_cents'] > 0) {
+    final origin = row['details']?['transfer_from_kind'];
+    if (origin == 'bank' && row['account_kind'] == 'cash') {
+      return 'С расчётного счёта';
+    }
+    if (origin == 'cash' && row['account_kind'] == 'bank') return 'Из кассы';
+  }
+  return _sources[row['source']] ?? 'Прочее';
+}
+
 String _status(_Data row) => _statuses[row['status']] ?? 'Состояние не указано';
 String _stamp(_Data value) =>
     "${_day(value['occurred_on'])} · ${value['occurred_time'] ?? 'Время не указано'}";
@@ -396,9 +508,7 @@ class _Columns extends StatelessWidget {
             r['account_name'],
             amounts > 0 ? formatMoney(amounts) : '—',
             amounts < 0 ? formatMoney(-amounts) : '—',
-            r['balance_after_cents'] == null
-                ? 'Не задан'
-                : formatMoney(r['balance_after_cents']),
+            _balance(r, 'balance_after_cents'),
             _status(r),
           ];
     return Padding(

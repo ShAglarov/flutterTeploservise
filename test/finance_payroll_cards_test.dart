@@ -454,10 +454,14 @@ void main() {
             'date': '2024-03-11',
             'checked': 2,
             'checked_ids': [7, 8],
-            'waiting': 1,
-            'waiting_ids': [7],
-            'automatic': 1,
-            'automatic_ids': [8],
+            'waiting': 2,
+            'waiting_ids': [7, 8],
+            'waiting_act': 1,
+            'waiting_act_ids': [8],
+            'waiting_calculation': 1,
+            'waiting_calculation_ids': [7],
+            'automatic': 0,
+            'automatic_ids': [],
             'closed': 0,
             'closed_ids': [],
           },
@@ -469,7 +473,11 @@ void main() {
         'POST $_base/payroll/run',
         'GET $_cards',
       ]);
-      await _tap(tester, 'Ожидают 1');
+      await _tap(tester, 'Ждут акта 1');
+      expect(find.text('Сотрудников найдено 1'), findsOneWidget);
+      expect(find.text('Елена Петрова · № 53'), findsOneWidget);
+      expect(find.text('Елена Иванова · № 42'), findsNothing);
+      await _tap(tester, 'Требуют расчёта 1');
       expect(find.text('Сотрудников найдено 1'), findsOneWidget);
       expect(find.text('Елена Иванова · № 42'), findsOneWidget);
       expect(find.text('Елена Петрова · № 53'), findsNothing);
