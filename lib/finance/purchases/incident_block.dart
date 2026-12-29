@@ -1,0 +1,518 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../providers/connectivity_provider.dart';
+import '../../services/permission_service.dart';
+import '../../services/tenant_service.dart';
+import '../finance_api.dart';
+import 'screens.dart';
+
+typedef _Order = Map<String, dynamic>;
+
+bool _hasAccess(PermissionSnapshot rights) => const [
+  'purchase.read',
+  'purchase.create',
+  'purchase.approve',
+  'purchase.buy',
+].any(rights.hasPermission);
+
+Future<List<_Order>> _orders(FinanceApi api, int incidentId) async {
+  final list = await api.get('/purchases', query: {'incident_id': incidentId});
+  return (list as List).map((e) => _Order.from(e as Map)).toList();
+}
+
+bool _unavailable(Object? e) =>
+    e is DioException && const [403, 404].contains(e.response?.statusCode);
+
+/// Private data is deliberately not part of IncidentResponse, its print sheet
+/// or the sync repository. A role or session change drops the entire subtree.
+class IncidentPurchaseBlock extends ConsumerWidget {
+  const IncidentPurchaseBlock({
+    super.key,
+    required this.incidentId,
+    required this.closed,
+    required this.refreshToken,
+    this.onComplete,
+  });
+
+  final int incidentId;
+  final bool closed;
+  final int refreshToken;
+  final VoidCallback? onComplete;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final rights = ref.watch(permissionStateProvider);
+    if (!_hasAccess(rights) ||
+        !ref.watch(currentOrganizationFunctionProvider).hasUk) {
+      return const SizedBox.shrink();
+    }
+    if (incidentId <= 0 || ref.watch(isOfflineProvider)) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Text(
+          incidentId <= 0
+              ? 'Закупки доступны после синхронизации инцидента.'
+              : 'Для проверки закупок подключитесь к сети.',
+        ),
+      );
+    }
+    final api = ref.watch(financeApiProvider);
+    return _OrdersCard(
+      key: ValueKey((api, incidentId, rights, refreshToken, closed)),
+      api: api,
+      incidentId: incidentId,
+      closed: closed,
+      canCreate: rights.hasPermission('purchase.create') && !closed,
+      onComplete: onComplete,
+    );
+  }
+}
+
+class _OrdersCard extends StatefulWidget {
+  const _OrdersCard({
+    super.key,
+    required this.api,
+    required this.incidentId,
+    required this.closed,
+    required this.canCreate,
+    this.onComplete,
+  });
+  final FinanceApi api;
+  final int incidentId;
+  final bool closed;
+  final bool canCreate;
+  final VoidCallback? onComplete;
+
+  @override
+  State<_OrdersCard> createState() => _OrdersCardState();
+}
+
+class _OrdersCardState extends State<_OrdersCard> {
+  late Future<List<_Order>> _rows = _orders(widget.api, widget.incidentId);
+
+  void _reload() =>
+      setState(() => _rows = _orders(widget.api, widget.incidentId));
+
+  Future<void> _open({int? purchaseId, bool create = false}) async {
+    final incidentId = widget.incidentId;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => PurchasesScreen(
+          incidentId: incidentId,
+          purchaseId: purchaseId,
+          create: create,
+        ),
+      ),
+    );
+    if (mounted) _reload();
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<_Order>>(
+    future: _rows,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done ||
+          _unavailable(snapshot.error)) {
+        return const SizedBox.shrink();
+      }
+      final rows = snapshot.data ?? const <_Order>[];
+      if (rows.isEmpty && !widget.canCreate && !snapshot.hasError) {
+        return const SizedBox.shrink();
+      }
+      final hasPurchase = rows.any((p) => p['status'] == 'purchased');
+      return Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.shopping_bag_outlined),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.closed
+                            ? 'Закупки в архиве инцидента'
+                            : 'Закупки',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: _reload,
+                      icon: const Icon(Icons.refresh),
+                      tooltip: 'Обновить закупки',
+                    ),
+                  ],
+                ),
+                if (snapshot.hasError)
+                  Text(financeError(snapshot.error!))
+                else ...[
+                  if (rows.isEmpty)
+                    const Text('Для ремонта требуется оборудование?'),
+                  for (final p in rows)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text('№ ${p['id']} · ${p['title']}'),
+                      subtitle: Text(_description(p)),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => _open(purchaseId: p['id'] as int),
+                    ),
+                  if (widget.canCreate)
+                    TextButton.icon(
+                      onPressed: () => _open(create: true),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Добавить закупку'),
+                    ),
+                  if (hasPurchase &&
+                      !widget.closed &&
+                      widget.onComplete != null) ...[
+                    const Divider(),
+                    const Text(
+                      'Завершайте инцидент после монтажа и проверки результата.',
+                    ),
+                    OutlinedButton(
+                      onPressed: widget.onComplete,
+                      child: const Text('Завершить инцидент'),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  String _description(_Order p) {
+    final actual = p['actual_cents'] as int? ?? 0;
+    final limit = p['limit_cents'] as int?;
+    final date = (p['actual'] as Map?)?['occurred_on'] ?? p['occurred_on'];
+    final day = DateTime.tryParse('$date');
+    return [
+      [
+        p['status_label'],
+        if (actual > 0) formatMoney(actual),
+        if (day != null)
+          '${day.day.toString().padLeft(2, '0')}.${day.month.toString().padLeft(2, '0')}.${day.year}',
+      ].join(' · '),
+      if (p['status'] == 'approved') ...[
+        if (limit != null) 'Разрешено до ${formatMoney(limit)}',
+        p['has_act'] == true ? 'Акт приложен' : 'Нужен акт',
+      ],
+      if (p['buyer_name'] != null) p['buyer_name'],
+      if (p['account_name'] != null) p['account_name'],
+      if (p['control_id'] != null) 'На отдельном контроле',
+      if (p['blocked'] != p['status_label'] &&
+          p['status'] != 'purchased' &&
+          p['blocked'] != null)
+        p['blocked'],
+    ].where((s) => s.toString().trim().isNotEmpty).join('\n');
+  }
+}
+
+/// Prevent a visible archive from disappearing into the standard delete queue.
+/// Offline and for users without purchase access the server remains authoritative.
+Future<bool> canDeleteIncidentWithPurchases(
+  BuildContext context,
+  WidgetRef ref,
+  int incidentId,
+) async {
+  if (incidentId <= 0 ||
+      !_hasAccess(ref.read(permissionStateProvider)) ||
+      !ref.read(currentOrganizationFunctionProvider).hasUk ||
+      ref.read(isOfflineProvider)) {
+    return true;
+  }
+  final api = ref.read(financeApiProvider);
+  final List<_Order> rows;
+  try {
+    rows = await _orders(api, incidentId);
+  } catch (_) {
+    return context.mounted && identical(api, ref.read(financeApiProvider));
+  }
+  if (!context.mounted || !identical(api, ref.read(financeApiProvider))) {
+    return false;
+  }
+  if (rows.isEmpty) return true;
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(
+      content: Text(
+        'Сохраните инцидент в архиве. С ним связаны документы закупок.',
+      ),
+    ),
+  );
+  return false;
+}
+
+/// Manual completion only. No accounting command is ever queued with the
+/// offline status update. The server independently flags unresolved work.
+Future<bool> reviewIncidentPurchases(
+  BuildContext context,
+  WidgetRef ref,
+  int incidentId,
+) async {
+  final rights = ref.read(permissionStateProvider);
+  if (incidentId <= 0 ||
+      !_hasAccess(rights) ||
+      !ref.read(currentOrganizationFunctionProvider).hasUk ||
+      ref.read(isOfflineProvider)) {
+    return true;
+  }
+  final api = ref.read(financeApiProvider);
+  bool current() =>
+      context.mounted &&
+      identical(api, ref.read(financeApiProvider)) &&
+      identical(rights, ref.read(permissionStateProvider));
+
+  final List<_Order> rows;
+  try {
+    rows = await _orders(api, incidentId);
+  } catch (e) {
+    if (!context.mounted || !current()) return false;
+    if (_unavailable(e)) return true;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Не удалось проверить закупки'),
+        content: const Text(
+          'При завершении незаконченные поручения останутся на контроле бухгалтерии.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Продолжить работы'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Завершить без проверки'),
+          ),
+        ],
+      ),
+    );
+    return proceed == true && current();
+  }
+  if (!context.mounted || !current()) return false;
+  if (rows.isEmpty) return true;
+  final proceed = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => _Completion(
+      api: api,
+      incidentId: incidentId,
+      rows: rows,
+      rights: rights,
+    ),
+  );
+  return proceed == true && current();
+}
+
+class _Completion extends ConsumerStatefulWidget {
+  const _Completion({
+    required this.api,
+    required this.incidentId,
+    required this.rows,
+    required this.rights,
+  });
+  final FinanceApi api;
+  final int incidentId;
+  final List<_Order> rows;
+  final PermissionSnapshot rights;
+
+  @override
+  ConsumerState<_Completion> createState() => _CompletionState();
+}
+
+class _CompletionState extends ConsumerState<_Completion> {
+  late List<_Order> _rows = widget.rows;
+  final _summary = TextEditingController();
+  String? _error;
+  bool _sending = false;
+  int? _selected;
+  String? _action;
+  final _reason = TextEditingController();
+
+  @override
+  void dispose() {
+    _summary.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  bool _pending(_Order p) => p['unresolved'] == true && p['control_id'] == null;
+
+  static const _actions = {
+    'control': 'Передать на контроль',
+    'cancel': 'Отменить заявку',
+    'revoke': 'Отозвать поручение',
+  };
+
+  Future<void> _save([_Order? order]) async {
+    if (_sending ||
+        !identical(ref.read(financeApiProvider), widget.api) ||
+        !identical(ref.read(permissionStateProvider), widget.rights)) {
+      return;
+    }
+    if (order == null && _summary.text.trim().isEmpty) {
+      setState(() => _error = 'Укажите итог работ');
+      return;
+    }
+    if (order != null && _reason.text.trim().isEmpty) {
+      setState(() => _error = 'Укажите причину решения');
+      return;
+    }
+    setState(() {
+      _error = null;
+      _sending = true;
+    });
+    try {
+      if (order == null) {
+        await widget.api.post(
+          '/purchases/incidents/${widget.incidentId}/completion',
+          {
+            'summary': _summary.text.trim(),
+            'versions': {for (final p in _rows) '${p['id']}': p['version']},
+          },
+        );
+        if (mounted) Navigator.pop(context, true);
+      } else {
+        await widget.api.post('/purchases/${order['id']}/$_action', {
+          'version': order['version'],
+          'reason': _reason.text.trim(),
+        });
+        if (!mounted) return;
+        final rows = await _orders(widget.api, widget.incidentId);
+        if (!mounted) return;
+        setState(() {
+          _rows = rows;
+          _selected = null;
+          _reason.clear();
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = financeError(error));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!identical(widget.api, ref.watch(financeApiProvider)) ||
+        !identical(widget.rights, ref.watch(permissionStateProvider)) ||
+        !ref.watch(currentOrganizationFunctionProvider).hasUk) {
+      final route = ModalRoute.of(context);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && route?.isActive == true) {
+          Navigator.of(context).removeRoute(route!);
+        }
+      });
+      return const SizedBox.shrink();
+    }
+
+    return PopScope(
+      canPop: !_sending,
+      child: AlertDialog(
+        scrollable: true,
+        title: Text('Завершение инцидента № ${widget.incidentId}'),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final p in _rows) ...[
+                Text('Закупка № ${p['id']} · ${p['title']}'),
+                Text(
+                  p['control_id'] != null
+                      ? 'На отдельном контроле'
+                      : p['status_label'],
+                ),
+                if (_pending(p)) _decision(p),
+                const Divider(),
+              ],
+              TextField(
+                controller: _summary,
+                minLines: 2,
+                maxLines: 6,
+                maxLength: 1000,
+                enabled: !_sending,
+                decoration: const InputDecoration(
+                  labelText: 'Итог работ',
+                  helperText:
+                      'Сохранится в истории закупок. В ответ жильцу не попадёт.',
+                  helperMaxLines: 3,
+                ),
+              ),
+              if (_error != null)
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              if (_sending) const LinearProgressIndicator(),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _sending ? null : () => Navigator.pop(context, false),
+            child: const Text('Продолжить работы'),
+          ),
+          FilledButton(
+            onPressed: _sending || _rows.any(_pending) ? null : () => _save(),
+            child: const Text('Завершить инцидент'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _decision(_Order p) {
+    final choices = _actions.keys.where(
+      (key) => (p['actions'] as List).contains(key),
+    );
+    if (choices.isEmpty) {
+      return const Text(
+        'Для передачи на контроль обратитесь к ответственному.',
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          children: [
+            for (final key in choices)
+              TextButton(
+                onPressed: _sending
+                    ? null
+                    : () => setState(() {
+                        _selected = p['id'];
+                        _action = key;
+                        _reason.clear();
+                        _error = null;
+                      }),
+                child: Text(_actions[key]!),
+              ),
+          ],
+        ),
+        if (_selected == p['id']) ...[
+          TextField(
+            controller: _reason,
+            enabled: !_sending,
+            maxLength: 500,
+            decoration: const InputDecoration(labelText: 'Причина решения'),
+          ),
+          OutlinedButton(
+            onPressed: _sending ? null : () => _save(p),
+            child: Text('Подтвердить «${_actions[_action]}»'),
+          ),
+        ],
+      ],
+    );
+  }
+}

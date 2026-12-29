@@ -1,0 +1,468 @@
+part of 'screens.dart';
+
+class _Detail extends StatefulWidget {
+  const _Detail(
+    this.session,
+    this.id, {
+    super.key,
+    this.back,
+    this.inline = false,
+    this.onChanged,
+  });
+  final _Session session;
+  final int id;
+  final Widget? back;
+  final bool inline;
+  final Future<void> Function()? onChanged;
+
+  @override
+  State<_Detail> createState() => _DetailState();
+}
+
+class _DetailState extends State<_Detail> {
+  _Session get session => widget.session;
+  int _serial = 0;
+  _Json? _data;
+  Object? _error;
+  bool _busy = false;
+  final _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh({bool markRead = false}) async {
+    final serial = ++_serial;
+    final path = '/purchases/${widget.id}';
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = markRead
+          ? await session.api.post('$path/seen', {'version': _data!['version']})
+          : await session.api.get(path);
+      if (!mounted || serial != _serial) return;
+      setState(() {
+        _data = result;
+        _busy = false;
+      });
+      if (markRead) widget.onChanged?.call();
+    } catch (error) {
+      if (!mounted || serial != _serial) return;
+      setState(() {
+        _data = null;
+        _error = error;
+        _busy = false;
+      });
+    }
+  }
+
+  Future<void> _afterDocuments() async {
+    await _refresh();
+    if (mounted) widget.onChanged?.call();
+  }
+
+  Future<void> _apply(Widget page) async {
+    final result = await _open<_Json>(context, page);
+    if (!mounted) return;
+    if (result == null || result['id'] != widget.id) {
+      await _refresh();
+    } else {
+      _serial++;
+      setState(() {
+        _data = result;
+        _busy = false;
+        _error = null;
+      });
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    }
+    if (mounted) widget.onChanged?.call();
+  }
+
+  Future<void> _openExternal(String route, int id) async {
+    await Navigator.of(
+      context,
+      rootNavigator: true,
+    ).pushNamed(route, arguments: id);
+    if (mounted) await _afterDocuments();
+  }
+
+  Future<void> _related(int id) async {
+    await _open<void>(context, _Detail(session, id));
+    if (mounted) await _afterDocuments();
+  }
+
+  Future<void> _extra(_Json p) async {
+    final result = await _open<_Json>(
+      context,
+      _Editor(session, p['incident_id'], relatedId: widget.id),
+    );
+    if (mounted && result != null) await _related(result['id']);
+  }
+
+  Future<void> _match(_Json p, int index) async {
+    final item = await _open<_Json>(context, _Catalog(session));
+    if (!mounted || item == null) return;
+    await _apply(_Operation(session, p, 'match', index: index, product: item));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = _data;
+    return Scaffold(
+      appBar: AppBar(
+        leading: widget.back,
+        automaticallyImplyLeading: !widget.inline,
+        title: Text('Закупка № ${widget.id}'),
+        actions: [
+          IconButton(
+            onPressed: _busy ? null : _refresh,
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Обновить закупку',
+          ),
+        ],
+      ),
+      body: p == null
+          ? _Loading(_error, _refresh)
+          : SafeArea(
+              child: RefreshIndicator(
+                onRefresh: _afterDocuments,
+                child: AbsorbPointer(
+                  absorbing: _busy,
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(12),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 760),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (_busy) const LinearProgressIndicator(),
+                            ..._sections(p),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+    );
+  }
+
+  List<Widget> _decision(_Json decision) => [
+    Text('${decision['actor_name']} · редакция № ${decision['revision']}'),
+    Text(
+      'Разрешено до ${formatMoney(decision['limit_cents'])} · срок ${_day(decision['deadline'])}',
+    ),
+    Text('Исполнитель · ${decision['buyer_name']}'),
+    Text('${_methods[decision['method']]} · ${decision['account_name']}'),
+    if ((decision['conditions'] ?? '') != '') Text(decision['conditions']),
+  ];
+
+  List<Widget> _sections(_Json p) {
+    final actions = (p['actions'] as List).cast<String>();
+    final decision = p['decision'] as _Json? ?? {};
+    final actual = p['actual'] as _Json? ?? {};
+    final statement = p['statement'] as _Json? ?? {};
+    final recipient = p['recipient_name'] ?? statement['recipient_name'];
+    final history = _rows(p['history']);
+    final items = _rows(p['items']);
+    final bought = (p['actual_cents'] ?? 0) > 0;
+    final amount = p['actual_cents'] as int? ?? 0;
+    final refund = p['refunded_cents'] as int? ?? 0;
+    final savings = (p['total_cents'] as int) - amount;
+    final canBuy =
+        !bought &&
+        actions.contains('buy') &&
+        p['has_act'] == true &&
+        p['blocked'] == null;
+    final text = p['preview'] ?? statement['text'];
+    final latest = history
+        .where((event) => (event['reason'] ?? '') != '')
+        .firstOrNull;
+    final readIncident = session.rights.hasPermission('incident.read');
+    void perform(String code) => _apply(_Operation(session, p, code));
+    Widget action(String code, {bool primary = false}) {
+      final label = code == 'settle' && p['status'] == 'reimbursement'
+          ? 'Подтвердить возмещение'
+          : _actionLabels[code]!;
+      if (primary) {
+        return FilledButton(onPressed: () => perform(code), child: Text(label));
+      }
+      return OutlinedButton(onPressed: () => perform(code), child: Text(label));
+    }
+
+    return [
+      _Section(p['title'], [
+        Text(
+          '${p['status_label']} · ${formatMoney(bought ? amount : p['total_cents'])}',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        Text('${p['address']} · ${p['object_name']}'),
+        if (p['manual_object'] == true)
+          const Text('Объект указан вручную. Уточните по реестру.'),
+        Text(
+          '${p['author_name']} · к ${_day(p['needed_on'])}${p['urgent'] == true ? ' · Срочно' : ''}',
+        ),
+        if (p['status'] == 'submitted' && recipient != null)
+          Text(
+            'Согласующий · $recipient${p['director_id'] == null ? '' : ' · № ${p['director_id']}'}',
+          ),
+        if ((p['consequences'] ?? '') != '') Text(p['consequences']),
+        if (p['unread'] == true)
+          OutlinedButton.icon(
+            onPressed: () => _refresh(markRead: true),
+            icon: const Icon(Icons.mark_email_read_outlined),
+            label: const Text('Отметить уведомление прочитанным'),
+          ),
+        if (p['exception'] == true)
+          _Hint(
+            'Отдельный контроль${p['control_id'] == null ? '' : ' · сотрудник № ${p['control_id']}'}',
+          ),
+        if (p['correction'] != null)
+          _Hint('Запрос исправления · ${p['correction']}', warning: true),
+        if (latest != null) _Hint('${latest['action']} · ${latest['reason']}'),
+        if (readIncident)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.build_outlined),
+            onPressed: () =>
+                _openExternal('/finance/incident', p['incident_id']),
+            label: Text(
+              bought
+                  ? 'Проверить работы и завершить инцидент № ${p['incident_id']}'
+                  : 'Инцидент № ${p['incident_id']}',
+            ),
+          )
+        else
+          Text('Инцидент № ${p['incident_id']}'),
+        if (p['related_id'] case final int id?)
+          TextButton(
+            onPressed: () => _related(id),
+            child: Text('Основная закупка № $id'),
+          ),
+        if (p['joined_id'] case final int id?)
+          TextButton(
+            onPressed: () => _related(id),
+            child: Text('Продолжение в закупке № $id'),
+          ),
+      ], icon: Icons.shopping_bag_outlined),
+      if (decision.isNotEmpty)
+        _Section(
+          'Решение · ${_day(decision['date'])}',
+          [
+            ..._decision(decision),
+            if (decision['reserved'] == true &&
+                p['status'] == 'approved' &&
+                decision['issue'] == null)
+              Text('Резерв ${formatMoney(decision['limit_cents'])}'),
+            for (final field in const {
+              'issue': 'Выдано',
+              'change': 'Возвращено в кассу',
+            }.entries)
+              if (decision[field.key] case final _Json receipt)
+                Text(
+                  '${field.value} ${formatMoney(receipt['amount_cents'])} · ${_day(receipt['occurred_on'])} · ${receipt['reference']}',
+                ),
+            if ((p['advance_cents'] ?? 0) > 0)
+              Text('У сотрудника ${formatMoney(p['advance_cents'])}'),
+            for (final code in ['issue', 'change', 'settle'])
+              if (actions.contains(code)) action(code),
+          ],
+          icon: Icons.assignment_turned_in_outlined,
+        ),
+      _Section('Подтверждение', [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Куплено'),
+          subtitle: Text(
+            bought
+                ? '${formatMoney(amount)} · ${_day(actual['occurred_on'])} ${actual['time'] ?? ''}'
+                : p['blocked'] ??
+                      'Проверьте фактический состав и способ оплаты',
+          ),
+          value: bought,
+          onChanged: canBuy ? (_) => perform('buy') : null,
+        ),
+        if (p['has_act'] == true) const Text('Подписанный акт проверен'),
+        if (bought) ...[
+          Text('${actual['supplier']} · ${actual['reference']}'),
+          for (final line in _rows(actual['items']))
+            Text('${_lineName(line)} · ${_lineText(line)}'),
+          if (savings > 0) Text('Экономия ${formatMoney(savings)}'),
+          if (savings < 0) Text('Сверх сметы ${formatMoney(-savings)}'),
+          if (actual['settlement'] case final _Json settlement)
+            Text(
+              'Оплата · ${_day(settlement['occurred_on'])} · ${settlement['reference']}',
+            ),
+          if (actions.contains('read_entry'))
+            FilledButton.tonal(
+              onPressed: () => _openExternal('/finance/entry', p['entry_id']),
+              child: Text('Открыть расход № ${p['entry_id']}'),
+            ),
+          if ((p['pending_refund_cents'] ?? 0) > 0)
+            _Hint('Ожидаем возврат ${formatMoney(p['pending_refund_cents'])}'),
+          if (refund > 0) ...[
+            Text(
+              'Возвращено ${formatMoney(refund)} · чистый расход ${formatMoney(amount - refund)}',
+            ),
+            for (final row in _rows(actual['refunds']))
+              Text(
+                '${_day(row['occurred_on'])} · ${formatMoney(row['amount_cents'])} · ${row['reference']} · ${row['reason']}',
+              ),
+          ],
+          for (final code in [
+            'report',
+            'resolve',
+            'refund_request',
+            'refund',
+            'exchange',
+          ])
+            if (actions.contains(code)) action(code),
+          if (p['status'] == 'purchased' &&
+              session.can('purchase.create') &&
+              readIncident)
+            OutlinedButton(
+              onPressed: () => _extra(p),
+              child: const Text('Создать заявку на доплату'),
+            ),
+        ],
+        if (actions.contains('revise')) action('revise'),
+      ], icon: Icons.receipt_long_outlined),
+      _Section('Смета · ${formatMoney(p['total_cents'])}', [
+        Text(
+          '${p['supplier']}${p['offer_until'] == null ? '' : ' · предложение до ${_day(p['offer_until'])}'}',
+        ),
+        Text('Направление · ${_directions[p['direction']]}'),
+        for (final row in _rows(p['allocations']))
+          Text(
+            'Дом № ${row['house_id']} · ${row['percent']}% · ${formatMoney(row['amount_cents'])}',
+          ),
+        for (final (index, line) in items.indexed) ...[
+          const Divider(),
+          Text(_lineName(line), style: Theme.of(context).textTheme.titleSmall),
+          Text(_lineText(line)),
+          if (line['kind'] == 'item' &&
+              line['catalog_id'] == null &&
+              p['matches']?['$index'] == null)
+            if (actions.contains('match'))
+              TextButton(
+                onPressed: () => _match(p, index),
+                child: const Text('Связать с каталогом'),
+              )
+            else
+              const Text('Временная позиция'),
+        ],
+        if (actions.contains('edit'))
+          OutlinedButton.icon(
+            onPressed: () =>
+                _apply(_Editor(session, p['incident_id'], purchase: p)),
+            icon: const Icon(Icons.edit_outlined),
+            label: const Text('Исправить смету и обоснование'),
+          ),
+      ], icon: Icons.calculate_outlined),
+      _Section(
+        p['preview'] != null ? 'Предпросмотр заявления' : 'Заявление',
+        [
+          if (p['setup_error'] != null) _Hint(p['setup_error'], warning: true),
+          if (text != null) SelectableText(text) else Text(p['reason'] ?? ''),
+          if (p['preview'] != null && recipient != null)
+            Text('Получатель · $recipient'),
+          if (statement['recipient_name'] != null && p['preview'] == null)
+            Text('Адресат при отправке · ${statement['recipient_name']}'),
+          if ((p['duplicate_reason'] ?? '') != '')
+            Text('Повторная потребность · ${p['duplicate_reason']}'),
+          for (final similar in _rows(p['similar'])) ...[
+            _Hint('Похожая заявка · ${similar['title']}'),
+            if (similar['id'] != null) ...[
+              TextButton(
+                onPressed: () => _related(similar['id']),
+                child: Text('Открыть № ${similar['id']}'),
+              ),
+              if (actions.contains('join'))
+                OutlinedButton(
+                  onPressed: () =>
+                      _apply(_Operation(session, p, 'join', other: similar)),
+                  child: const Text('Присоединиться к заявке'),
+                ),
+            ],
+          ],
+        ],
+        icon: Icons.description_outlined,
+      ),
+      if (session.can('purchase.documents'))
+        PurchaseDocuments(purchase: p, onChanged: _afterDocuments)
+      else if (p['status'] == 'approved' && p['has_act'] != true ||
+          actions.contains('edit') ||
+          actions.contains('approve'))
+        const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: _Hint(
+            'Для просмотра и загрузки файлов нужно право доступа к закрытым документам закупок.',
+          ),
+        ),
+      if (actions.any(
+        const [
+          'submit',
+          'approve',
+          'return',
+          'reject',
+          'revoke',
+          'cancel',
+          'delegate',
+          'control',
+        ].contains,
+      ))
+        _Section('Действия', [
+          if (actions.contains('submit') &&
+              p['setup_error'] == null &&
+              p['preview'] != null)
+            action('submit', primary: true),
+          if (actions.contains('approve')) action('approve', primary: true),
+          if (actions.contains('approve')) const Divider(),
+          for (final code in [
+            'return',
+            'reject',
+            'revoke',
+            'cancel',
+            'delegate',
+            'control',
+          ])
+            if (actions.contains(code)) action(code),
+        ]),
+      if (history.isNotEmpty)
+        _Section('История и редакции', [
+          for (final event in history) ...[
+            Text(
+              '${event['action']} · ${event['actor_name']} · ${_day(event['created_at'])}',
+            ),
+            if ((event['reason'] ?? '') != '') Text(event['reason']),
+            if (event['decision'] case final _Json snapshot)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text('Решение · редакция № ${event['revision']}'),
+                children: _decision(snapshot),
+              ),
+            if (event['statement']?['text'] != null)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text('Заявление · редакция № ${event['revision']}'),
+                children: [SelectableText(event['statement']['text'])],
+              ),
+            const Divider(),
+          ],
+        ], icon: Icons.history),
+    ];
+  }
+}

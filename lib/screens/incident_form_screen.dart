@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' show DeepCollectionEquality;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/heating_network_models.dart';
+import '../finance/purchases/incident_block.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../providers/boiler_digital_twin_provider.dart';
@@ -74,6 +75,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   int _localBoilerCount = 1;
   LiveConflictController? _conflictCtrl;
   bool _applyingRemotePatch = false;
+  bool _reviewingPurchases = false;
   Map<String, Object?>? _savedDraft;
   static const _equality = DeepCollectionEquality();
 
@@ -417,6 +419,19 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
       controller.updateBoilerHouse(null);
       controller.updateStopHotWater(false);
       controller.updateStopHeating(false);
+    }
+    final incident = widget.initialIncident;
+    final status = ref.read(provider).status;
+    if (incident != null && !incident.isClosedInApp &&
+        (status == IncidentStatus.resolved || status == IncidentStatus.closed)) {
+      if (_reviewingPurchases) return;
+      _reviewingPurchases = true;
+      try {
+        if (!await reviewIncidentPurchases(context, ref, incident.id) || !mounted) return;
+        if (conflict?.canSave == false || ref.read(provider).status != status) return;
+      } finally {
+        _reviewingPurchases = false;
+      }
     }
     final success = await controller.save(
       ifUnmodifiedSince: conflict?.baseVersion,
