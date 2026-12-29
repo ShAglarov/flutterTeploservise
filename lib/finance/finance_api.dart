@@ -288,6 +288,12 @@ class FinanceApi {
 /// Server-only read for confirmations. Written without an additional
 /// method on the interface so injected APIs keep the same contract.
 extension FinanceFresh on FinanceApi {
+  /// Open the queue and live status even on a navigation-only landing page.
+  void startFinanceSync() {
+    final local = financeSyncFor(this);
+    if (local is _LocalFinance && !local.denied) local._start();
+  }
+
   Future<dynamic> getFresh(String path, {Map<String, dynamic>? query}) async {
     final local = financeSyncFor(this);
     if (local is! _LocalFinance) return get(path, query: query);

@@ -168,6 +168,7 @@ class _SessionBoundaryState extends ConsumerState<_SessionBoundary> {
       return const _Denied();
     }
     final api = ref.watch(financeApiProvider);
+    api.startFinanceSync();
     final sync = financeSyncFor(api);
     final child = KeyedSubtree(
       key: ObjectKey(api),
