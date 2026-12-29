@@ -58,6 +58,7 @@ class _EntryPageState extends _ReadState<_EntryPage> {
         ? <String, dynamic>{}
         : row['details'] as _Data? ?? {};
     final linked = _rows(row['linked']);
+    final allocations = _rows(details['allocations']);
     final registered = DateTime.parse(row['created_at']);
     final operation = switch ((details['action'], row['kind'])) {
       ('reverse', _) => 'Сторно',
@@ -145,14 +146,18 @@ class _EntryPageState extends _ReadState<_EntryPage> {
           'Остатки учитывают все движения счёта независимо от фильтров.',
         ),
         _Field('Статья', _category(row)),
-        if (_rows(details['allocations']).isEmpty)
+        if (!allocations.any((item) => item['direction'] != null))
           _Field('Направление', _directions[row['direction']] ?? 'Не указано'),
-        for (final item in _rows(details['allocations']))
+        for (final item in allocations)
           _Field(
-            _directions[item['direction']] ??
-                (item['house_id'] != null
-                    ? 'Дом № ${item['house_id']}'
-                    : 'Без дома'),
+            [
+              if (item.containsKey('house_id'))
+                item['house_id'] == null
+                    ? 'Без дома'
+                    : 'Дом № ${item['house_id']}',
+              if (item['direction'] != null)
+                _directions[item['direction']] ?? 'Направление не указано',
+            ].join(' · '),
             formatMoney(item['amount_cents']),
           ),
         if (row['can_refund'] == true && can('finance.correct'))
