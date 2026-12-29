@@ -143,6 +143,7 @@ class _Field extends StatelessWidget {
     this.initial,
     this.optional = false,
     this.max = 160,
+    super.key,
   });
   final String label;
   final ValueChanged<String> onChanged;
@@ -262,6 +263,8 @@ class _RowCard extends StatelessWidget {
               ),
             ],
           ),
+          if (row['share_cents'] is int && row['share_cents'] != amount)
+            _Fact('Доля на этом счёте', formatMoney(row['share_cents'])),
           Text(
             _present(details['payer'])
                 ? details['payer']

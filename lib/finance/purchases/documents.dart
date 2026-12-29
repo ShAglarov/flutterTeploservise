@@ -23,10 +23,14 @@ const _labels = {
   'act': 'Подписанный акт',
   'receipt': 'Документ об оплате',
   'acceptance': 'Приёмка поставки',
+  'repair': 'Акт выполненных работ',
   'clarification': 'Уточняющий документ',
 };
 
 String _date(String day) => day.split('-').reversed.join('.');
+
+String _actTitle(_Json order) =>
+    order['decision']?['act_template']?['title'] as String? ?? 'Акт на закупку';
 
 /// Lives inside the authenticated PurchasesScreen navigator. No local or public URLs.
 class PurchaseDocuments extends ConsumerStatefulWidget {
@@ -98,7 +102,7 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
     final doc = await _api.post('$_root/form', {'version': _order['version']});
     if (!mounted) return;
     await _open(
-      'Акт на закупку',
+      'Форма для подписания · ${_actTitle(_order)}',
       'act-${doc['id']}.pdf',
       'application/pdf',
       '$_root/${doc['id']}/pages/1',
@@ -149,7 +153,11 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
   Widget _document(_Json doc) {
     final pages = (doc['pages'] as List).cast<_Json>();
     final int id = doc['id'];
-    final name = _labels[doc['kind']] ?? 'Документ';
+    final name =
+        doc['act_title'] as String? ?? _labels[doc['kind']] ?? 'Документ';
+    final status = doc['status'] == 'form' || doc['kind'] == 'act_form'
+        ? 'Форма для подписания'
+        : 'Копия';
     final verify =
         doc['kind'] == 'act' &&
         doc['current'] == true &&
@@ -164,9 +172,10 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
       initiallyExpanded: verify,
       title: Text('$name № ${doc['number']}'),
       subtitle: Text(
-        '${_date(doc['dated_on'])} · Смета ${doc['revision']} · Версия ${doc['version']}\n'
+        '$status · ${_date(doc['dated_on'])} · Смета ${doc['revision']} · Версия ${doc['version']}\n'
         '${doc['actor_name']}'
         "${doc['in_statement'] == true ? ' · Приложено к заявлению' : ''}"
+        "${doc['in_decision'] == true ? ' · При согласовании' : ''}"
         "${doc['verifier_name'] == null ? '' : '\nПроверил(а) ${doc['verifier_name']}'}"
         "${doc['reason'] == '' ? '' : '\nПричина замены — ${doc['reason']}'}",
       ),
@@ -183,10 +192,10 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
             trailing: page['rotation'] == 0
                 ? null
                 : IconButton(
-                    tooltip: 'Открыть оригинал без поворота',
+                    tooltip: 'Открыть исходный снимок без поворота',
                     icon: const Icon(Icons.rotate_left),
                     onPressed: () => _open(
-                      name,
+                      '$status · $name',
                       page['name'],
                       page['mime'],
                       '$_root/$id/pages/${i + 1}',
@@ -195,7 +204,7 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
                     ),
                   ),
             onTap: () => _open(
-              name,
+              '$status · $name',
               page['name'],
               page['mime'],
               '$_root/$id/pages/${i + 1}',
@@ -248,7 +257,8 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const Text(
-              'Эти файлы видны только сотрудникам с доступом. В ответ жильцу они не входят.',
+              'Эти файлы видны только сотрудникам с доступом. В ответ жильцу они не входят. '
+              'Загруженные документы хранятся как копии. Электронная подпись не проверяется.',
             ),
             if (_busy) const LinearProgressIndicator(),
             if (_error != null) ...[
@@ -282,8 +292,8 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
                 label: const Text('Составить акт для печати'),
               ),
             if (_kinds.contains('act') && _order['has_act'] != true)
-              const Text(
-                'Для покупки загрузите подписанный акт и проверьте все листы.',
+              Text(
+                'Для покупки загрузите подписанный документ «${_actTitle(_order)}» и проверьте все листы.',
               ),
             if (_kinds.isNotEmpty)
               FilledButton.tonalIcon(
@@ -592,7 +602,10 @@ class _UploadState extends State<_Upload> {
                   decoration: const InputDecoration(labelText: 'Вид документа'),
                   items: [
                     for (final k in widget.kinds)
-                      DropdownMenuItem(value: k, child: Text(_labels[k]!)),
+                      DropdownMenuItem(
+                        value: k,
+                        child: Text(_labels[k] ?? 'Документ'),
+                      ),
                   ],
                   onChanged: _busy
                       ? null
@@ -605,6 +618,14 @@ class _UploadState extends State<_Upload> {
                           });
                         },
                 ),
+                if (_kind == 'act')
+                  Text(
+                    'Приложите копию подписанного документа «${_actTitle(widget.order)}». Пустая форма не подойдёт.',
+                  ),
+                if (_kind == 'repair')
+                  const Text(
+                    'Приложите подтверждение выполненного ремонта. Загрузка не изменит сумму покупки и статус инцидента.',
+                  ),
                 TextField(
                   controller: _number,
                   enabled: !_busy,

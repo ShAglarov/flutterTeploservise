@@ -89,7 +89,7 @@ void main() {
   test(
     'Все индивидуальные полномочия включены в общий каталог ровно один раз',
     () {
-      expect(PermissionKey.financeKeys, hasLength(17));
+      expect(PermissionKey.financeKeys, hasLength(18));
       for (final key in PermissionKey.financeKeys) {
         expect(
           PermissionKey.allKeys.where((item) => item == key),
@@ -112,7 +112,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сохранить'));
     await tester.pumpAndSettle();
+    expect(server.requests.where((r) => r.method == 'PUT'), isEmpty);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'Приказ №42',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Применить права'));
+    await tester.pumpAndSettle();
     expect(server.requests.singleWhere((r) => r.method == 'PUT').data, {
+      'reason': 'Приказ №42',
       'permissions': {'payroll.pay': true},
     });
   });

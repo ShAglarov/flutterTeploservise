@@ -20,6 +20,8 @@ class _Operations extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = report.totals;
+    final movements = report.rows.whereType<_Movement>();
+    final showBalances = movements.any((r) => r.after != null);
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
@@ -29,27 +31,34 @@ class _Operations extends StatelessWidget {
               _Amount('Поступления', t.income),
               _Amount('Расходы', t.expense),
               _Amount('Изменение с переводами', t.change, signed: true),
-              if (t.count > 0)
+              if (report.privacyNote case final note?) Text(note),
+              if (showBalances)
                 const Text(
                   'Остатки до и после операции учитывают все движения на счёте в порядке регистрации, включая скрытые фильтрами.',
-                )
-              else
+                ),
+              if (t.count == 0)
                 const Text('Операций за выбранный период не найдено.'),
             ],
           ),
         ),
-        if (wide && t.count != 0)
+        if (wide && movements.isNotEmpty)
           PinnedHeaderSliver(
             child: Material(
               color: Theme.of(context).scaffoldBackgroundColor,
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 28, vertical: 8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 28,
+                  vertical: 8,
+                ),
                 child: Row(
                   children: [
-                    Expanded(child: Text('Дата и основание')),
-                    Expanded(child: Text('Счёт и сверка')),
+                    const Expanded(child: Text('Дата и основание')),
+                    const Expanded(child: Text('Счёт и сверка')),
                     Expanded(
-                      child: Text('Сумма и остаток', textAlign: TextAlign.end),
+                      child: Text(
+                        showBalances ? 'Сумма и остаток' : 'Сумма',
+                        textAlign: TextAlign.end,
+                      ),
                     ),
                   ],
                 ),
@@ -60,8 +69,21 @@ class _Operations extends StatelessWidget {
           itemCount: report.rows.length,
           itemBuilder: (context, index) {
             final row = report.rows[index];
+            if (row is! _Movement) {
+              return _Panel(
+                children: [
+                  _Amount(
+                    'Оплата труда',
+                    row.amount,
+                    signed: true,
+                    strong: true,
+                  ),
+                ],
+              );
+            }
             final payroll = row.source == 'payroll';
             final open = _openDocument(context, row, rights);
+            if (payroll && open == null) return const SizedBox.shrink();
             final expanded = wide && selected == row.id;
             final title = Text(
               payroll ? row.category : '№ ${row.id} · ${row.category}',
@@ -73,10 +95,6 @@ class _Operations extends StatelessWidget {
               textAlign: TextAlign.end,
               style: Theme.of(context).textTheme.titleMedium,
             );
-            final after = Text(
-              'После ${formatMoney(row.after)}',
-              textAlign: TextAlign.end,
-            );
             final label = Text('${row.date} · ${row.kind} · ${row.channel}');
             return Card(
               color: expanded
@@ -84,7 +102,9 @@ class _Operations extends StatelessWidget {
                   : null,
               margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: InkWell(
-                onTap: wide ? () => select(expanded ? null : row.id) : open,
+                onTap: wide && !payroll
+                    ? () => select(expanded ? null : row.id)
+                    : open,
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: wide
@@ -100,7 +120,14 @@ class _Operations extends StatelessWidget {
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [amount, after],
+                                children: [
+                                  amount,
+                                  if (row.after case final after?)
+                                    Text(
+                                      'После ${formatMoney(after)}',
+                                      textAlign: TextAlign.end,
+                                    ),
+                                ],
                               ),
                             ),
                           ],
@@ -135,30 +162,33 @@ class _Operations extends StatelessWidget {
 
 VoidCallback? _openDocument(
   BuildContext context,
-  _Entry row,
+  _Movement row,
   PermissionSnapshot rights,
 ) {
   if (row.source == 'payroll') {
-    return rights.hasPermission('payroll.read')
-        ? () => Navigator.of(context).pushNamed('/finance/payroll')
-        : null;
+    if (!_canReadPayroll(rights)) return null;
+    return () => Navigator.of(
+      context,
+    ).pushNamed('/finance/payout-entry', arguments: row.id);
   }
   return () =>
       Navigator.of(context).pushNamed('/finance/entry', arguments: row.id);
 }
 
-List<Widget> _entryBalances(_Entry row) => [
+List<Widget> _entryBalances(_Movement row) => [
   if (row.isShare) ...[
     const Text('В выборке учтена доля операции'),
     _Amount('Полная сумма', row.fullAmount, signed: true),
   ],
-  _Amount('До операции', row.before),
-  _Amount('После операции', row.after),
+  if (row.after case final after?) ...[
+    _Amount('До операции', after - row.fullAmount),
+    _Amount('После операции', after),
+  ],
 ];
 
 List<Widget> _details(
   BuildContext context,
-  _Entry row,
+  _Movement row,
   PermissionSnapshot rights,
 ) => [
   if (row.description.isNotEmpty) Text(row.description),
@@ -186,7 +216,7 @@ class _EntryPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final current = row;
-    if (current == null) {
+    if (current is! _Movement || current.source == 'payroll') {
       return const Align(
         alignment: Alignment.topCenter,
         child: _Panel(
@@ -195,15 +225,12 @@ class _EntryPane extends StatelessWidget {
         ),
       );
     }
-    final payroll = current.source == 'payroll';
     final open = _openDocument(context, current, rights);
     return SingleChildScrollView(
       key: ValueKey(current.id),
       primary: false,
       child: _Panel(
-        title: payroll
-            ? current.category
-            : '№ ${current.id} · ${current.category}',
+        title: '№ ${current.id} · ${current.category}',
         children: [
           Text('${current.date} · ${current.status}'),
           Text('${current.account} · ${current.channel}'),
@@ -220,9 +247,7 @@ class _EntryPane extends StatelessWidget {
             const SizedBox(height: 12),
             FilledButton.tonal(
               onPressed: open,
-              child: Text(
-                payroll ? 'Расчёты с сотрудниками' : 'Открыть операцию',
-              ),
+              child: const Text('Открыть операцию'),
             ),
           ],
         ],

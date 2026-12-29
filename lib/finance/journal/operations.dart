@@ -1,5 +1,12 @@
 part of 'screens.dart';
 
+/// Held by one set of finance tabs. Keep view settings only, never cached balances.
+class JournalPosition {
+  Map<String, dynamic> filters = {};
+  int page = 0;
+  double pixels = 0;
+}
+
 const _payrollCategory = 'Оплата труда';
 
 bool _canViewPayouts(bool Function(String) can) =>
@@ -31,7 +38,9 @@ class JournalScreen extends ConsumerStatefulWidget {
     this.accountId,
     this.entryId,
     this.filters = const {},
+    this.position,
   });
+  final JournalPosition? position;
   final int? accountId;
   final int? entryId;
   final Map<String, dynamic> filters;
@@ -61,12 +70,13 @@ class _JournalScreenState extends ConsumerState<JournalScreen> {
     return _Operations({
       ...widget.filters,
       if (widget.accountId != null) 'account_id': widget.accountId,
-    });
+    }, widget.position);
   }
 }
 
 class _Operations extends ConsumerStatefulWidget {
-  const _Operations(this.initial);
+  const _Operations(this.initial, this.position);
+  final JournalPosition? position;
   final _Data initial;
   @override
   ConsumerState<_Operations> createState() => _OperationsState();
@@ -74,11 +84,19 @@ class _Operations extends ConsumerStatefulWidget {
 
 class _OperationsState extends _ReadState<_Operations> {
   static const _limit = 50;
-  late _Data query = {...widget.initial}..remove('snapshot');
-  int offset = 0;
+  late _Data query = {...?widget.position?.filters, ...widget.initial}
+    ..remove('snapshot');
+  late int offset = widget.position?.page ?? 0;
   int? _pageSnapshot;
   int? selected;
-  final _scroll = ScrollController(keepScrollOffset: false);
+  late final _scroll = ScrollController(
+    keepScrollOffset: false,
+    initialScrollOffset: widget.position?.pixels ?? 0,
+  )..addListener(_rememberScroll);
+
+  void _rememberScroll() {
+    if (_scroll.hasClients) widget.position?.pixels = _scroll.offset;
+  }
 
   @override
   Future<_Data> fetch() async {
@@ -104,6 +122,8 @@ class _OperationsState extends _ReadState<_Operations> {
       if (mounted && error.response?.statusCode == 409) {
         _pageSnapshot = null;
         offset = 0;
+        widget.position?.page = 0;
+        widget.position?.pixels = 0;
       }
       rethrow;
     }
@@ -120,6 +140,9 @@ class _OperationsState extends _ReadState<_Operations> {
     _pageSnapshot = identical(query, values) ? (data?['snapshot']) : null;
     offset = position;
     query = values;
+    widget.position?.filters = {...values};
+    widget.position?.page = position;
+    widget.position?.pixels = 0;
     selected = null;
     refresh(reset: true);
   }
@@ -322,17 +345,31 @@ class _OperationsState extends _ReadState<_Operations> {
                 }
               }
 
-              return desktop
-                  ? Material(
-                      color: selected == row['id']
-                          ? Theme.of(context).colorScheme.secondaryContainer
-                          : null,
-                      child: InkWell(
-                        onTap: select,
-                        child: _Columns(row: row),
-                      ),
-                    )
-                  : _CompactEntry(row, select);
+              final amount = _amount(row);
+              return Semantics(
+                button: true,
+                excludeSemantics: true,
+                onTap: select,
+                label: [
+                  amount < 0 ? 'Выбытие' : 'Поступление',
+                  formatMoney(amount.abs()),
+                  _category(row),
+                  row['account_name'],
+                  _stamp(row),
+                  _status(row),
+                ].join(', '),
+                child: desktop
+                    ? Material(
+                        color: selected == row['id']
+                            ? Theme.of(context).colorScheme.secondaryContainer
+                            : null,
+                        child: InkWell(
+                          onTap: select,
+                          child: _Columns(row: row),
+                        ),
+                      )
+                    : _CompactEntry(row, select),
+              );
             },
           ),
           SliverToBoxAdapter(
@@ -414,7 +451,20 @@ class _Totals extends StatelessWidget {
 
 String _category(_Data row) =>
     row['source'] == 'payroll' ? _payrollCategory : row['category'];
-String _source(_Data row) => _sources[row['source']] ?? 'Прочее';
+String _source(_Data row) {
+  if (row['source'] == 'transfer' &&
+      row['kind'] == 'transfer' &&
+      row['reversal_of_id'] == null &&
+      row['delta_cents'] > 0) {
+    final origin = row['details']?['transfer_from_kind'];
+    if (origin == 'bank' && row['account_kind'] == 'cash') {
+      return 'С расчётного счёта';
+    }
+    if (origin == 'cash' && row['account_kind'] == 'bank') return 'Из кассы';
+  }
+  return _sources[row['source']] ?? 'Прочее';
+}
+
 String _status(_Data row) => _statuses[row['status']] ?? 'Состояние не указано';
 String _stamp(_Data value) =>
     "${_day(value['occurred_on'])} · ${value['occurred_time'] ?? 'Время не указано'}";

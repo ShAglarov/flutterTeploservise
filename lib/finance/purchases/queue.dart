@@ -85,6 +85,7 @@ class _QueueState extends State<_Queue> {
     final matches = switch (_filter) {
       'unread' => p['unread'] == true,
       'open' => p['unresolved'] == true,
+      'mine' => p['on_my_control'] == true,
       'exception' =>
         p['exception'] == true ||
             p['correction'] != null ||
@@ -99,6 +100,7 @@ class _QueueState extends State<_Queue> {
           p['title'],
           p['author_name'],
           p['buyer_name'],
+          p['control_name'],
           p['address'],
           p['object_name'],
           p['supplier'],
@@ -153,6 +155,9 @@ class _QueueState extends State<_Queue> {
               for (final entry in {
                 'all': 'Все',
                 'unread': 'Уведомления · $count',
+                if (_filter == 'mine' ||
+                    (_list?.any((p) => p['on_my_control'] == true) ?? false))
+                  'mine': 'На моём контроле',
                 'submitted': 'На согласовании',
                 'approved': 'Поручено',
                 'returned': 'На доработке',
@@ -202,6 +207,10 @@ class _QueueState extends State<_Queue> {
                               Text(
                                 '${p['author_name']} · к ${_day(p['needed_on'])}',
                               ),
+                              if (p['control_name'] != null)
+                                Text(
+                                  'На контроле · ${p['control_name']} · № ${p['control_id']}',
+                                ),
                               Text(
                                 [
                                   if (p['unread'] == true) '● Новое',

@@ -331,6 +331,26 @@ void main() {
     expect(find.textContaining('Нет доступа'), findsOneWidget);
   });
 
+  testWidgets('Журнал и карточка указывают банк как источник своего перевода', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..entry = {
+        ..._entry,
+        'source': 'transfer',
+        'kind': 'transfer',
+        'account_kind': 'cash',
+        'category': 'Перевод между счетами',
+        'delta_cents': 100000,
+        'details': {'transfer_from_kind': 'bank'},
+      };
+    await _show(tester, const JournalScreen(), api);
+    expect(find.textContaining('С расчётного счёта'), findsOneWidget);
+    await _tap(tester, find.text('Перевод между счетами'));
+    expect(find.text('С расчётного счёта'), findsOneWidget);
+    expect(find.textContaining('Свой перевод'), findsWidgets);
+  });
+
   final privateEntry = {
     ..._entry,
     'source': 'payroll',
@@ -482,6 +502,29 @@ void main() {
     expect(find.text('Скрыто'), findsNWidgets(2));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Позиция журнала хранит только отбор, данные после возврата читаются заново',
+    (tester) async {
+      final api = _Api();
+      final position = JournalPosition();
+      await _show(tester, JournalScreen(position: position), api);
+      await _tap(tester, find.text('Фильтры и поиск'));
+      await tester.enterText(find.byKey(const ValueKey('q')), 'Лифт');
+      await _tap(tester, find.text('Применить'));
+      final count = api.pages.length;
+      expect(position.filters['q'], 'Лифт');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _show(tester, JournalScreen(position: position), api);
+      expect(api.pages.length, greaterThan(count));
+      expect(api.pages.last['q'], 'Лифт');
+      expect(find.text('«Лифт»'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(RegExp('Выбытие.*Лифт.*Офис')),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets(
     'Из обзора доступна только статья оплаты труда за фактический период',

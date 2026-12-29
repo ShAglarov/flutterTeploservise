@@ -165,8 +165,7 @@ class _DirectoryState extends State<_Directory> {
           row['id'],
           row['user_id'],
           row['number'],
-          row['workplace'],
-          row['department'],
+          if (_scope.report) row['workplace'],
         ].whereType<Object>().any(
           (v) => v.toString().toLowerCase().contains(query),
         );
@@ -213,7 +212,12 @@ class _DirectoryState extends State<_Directory> {
             subtitle: Text(
               [
                 if (row['position'] != null) row['position'],
-                if (row['department'] != null) row['department'],
+                if (_scope.report)
+                  ...contracts
+                      .map((c) => c['workplace'])
+                      .whereType<String>()
+                      .where((s) => s.isNotEmpty)
+                      .toSet(),
                 if (contracts.isEmpty)
                   'Без настроенных условий'
                 else
@@ -308,11 +312,16 @@ class _DirectoryState extends State<_Directory> {
               Wrap(
                 spacing: 6,
                 children: [
-                  for (final item in const {
+                  for (final item in {
                     'checked': 'Проверено',
                     'automatic': 'Автоматически',
-                    'waiting': 'Ожидают',
-                    'closed': 'Закрыто',
+                    if (run['waiting_act'] != null &&
+                        run['waiting_calculation'] != null) ...{
+                      'waiting_act': 'Ждут акта',
+                      'waiting_calculation': 'Требуют расчёта',
+                    } else
+                      'waiting': 'Ожидают',
+                    'closed': 'Проверить закрытый период',
                   }.entries)
                     FilterChip(
                       label: Text('${item.value} ${run[item.key]}'),
@@ -333,7 +342,7 @@ class _DirectoryState extends State<_Directory> {
         TextField(
           controller: _search,
           decoration: const InputDecoration(
-            labelText: 'Имя, номер, должность или договор',
+            labelText: 'Имя, №, должность, договор или место работы',
             prefixIcon: Icon(Icons.search),
           ),
           onChanged: (_) => setState(() {}),

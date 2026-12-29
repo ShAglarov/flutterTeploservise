@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show DioMediaType, FormData, MultipartFile;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +18,7 @@ import 'payment_sources.dart';
 
 part 'shifts.dart';
 part 'payments.dart';
+part 'bank_proof.dart';
 
 typedef _Row = Map<String, dynamic>;
 List<_Row> _rows(dynamic value) => (value as List? ?? []).cast<_Row>();
