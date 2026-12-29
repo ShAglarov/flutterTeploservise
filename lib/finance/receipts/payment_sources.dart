@@ -21,6 +21,33 @@ final cashierFinanceEnabledProvider = Provider.autoDispose<bool>((ref) {
       ref.watch(permissionStateProvider).hasPermission('finance.cashier');
 });
 
+const cashierStartNotice =
+    'Для всей организации начнётся учёт платежей в финансовом журнале. '
+    'После этого принимать оплату смогут только кассиры с доступом к документам и приёму денег. '
+    'Сначала сверьте очереди всех устройств.';
+
+const cashierPauseNotice =
+    'Учёт приостановлен. Не принимайте и не выдавайте деньги повторно. '
+    'После возобновления обновите данные и проверьте очередь отправки, чеки и остаток кассы.';
+
+// Сохраняем только известную паузу в текущем сеансе. Потеря связи сама по себе
+// не снимает паузу и не мешает автономной работе остальных кассиров.
+class _CashierPaused extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(cashierSessionProvider);
+    return false;
+  }
+
+  void updateFrom(Map data) {
+    if (data['enabled'] is bool) state = data['enabled'] == false;
+  }
+}
+
+final cashierPausedProvider = NotifierProvider<_CashierPaused, bool>(
+  _CashierPaused.new,
+);
+
 final canInspectReceiptProvider = Provider.autoDispose<bool>((ref) {
   final permissions = ref.watch(permissionStateProvider);
   return ref.watch(currentOrganizationFunctionProvider).hasUk &&
@@ -67,12 +94,14 @@ class PaymentSources {
     this.banks = const {},
     this.transfers = const [],
     this.today,
+    this.firstPayment = false,
   });
 
   final Map<int, String> shifts;
   final Map<int, String> banks;
   final List<PaymentAllocation> transfers;
   final String? today;
+  final bool firstPayment;
 
   factory PaymentSources.fromJson(Map data) {
     Map<int, String> names(String key) => {
@@ -93,6 +122,7 @@ class PaymentSources {
           ),
       ],
       today: data['today'] as String?,
+      firstPayment: data['cashier_started'] == false,
     );
   }
 }
@@ -102,7 +132,10 @@ final paymentSourcesProvider = FutureProvider.autoDispose<PaymentSources>((
 ) async {
   final api = ref.watch(financeApiProvider);
   if (ref.watch(isOfflineProvider)) return const PaymentSources();
-  return PaymentSources.fromJson(await api.get('/receipts/sources') as Map);
+  final data = await api.get('/receipts/sources') as Map;
+  final sources = PaymentSources.fromJson(data);
+  if (ref.mounted) ref.read(cashierPausedProvider.notifier).updateFrom(data);
+  return sources;
 }, retry: (count, error) => null);
 
 /// Применяем то же ограничение, что и /pay-auto. Аванс по одной услуге
@@ -150,6 +183,25 @@ class PaymentSourcePicker extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final result = ref.watch(paymentSourcesProvider);
     final offline = ref.watch(isOfflineProvider);
+    if (ref.watch(cashierPausedProvider)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            cashierPauseNotice,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+          if (!offline)
+            TextButton.icon(
+              onPressed: busy || result.isLoading
+                  ? null
+                  : () => ref.invalidate(paymentSourcesProvider),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Проверить возобновление'),
+            ),
+        ],
+      );
+    }
     final data = result.asData?.value;
     final options =
         (bank ? data?.banks : data?.shifts) ?? const <int, String>{};
@@ -166,6 +218,10 @@ class PaymentSourcePicker extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (data?.firstPayment == true)
+            const Text(
+              'Это первый приём через новый модуль. $cashierStartNotice',
+            ),
           if (choices.isNotEmpty && !stale)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),

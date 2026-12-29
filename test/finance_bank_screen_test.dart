@@ -68,6 +68,7 @@ class _Fixture {
     double width = 390,
     double height = 1280,
     ThemeData? theme,
+    int? candidateId,
   }) async {
     tester.view.physicalSize = Size(width, height);
     tester.view.devicePixelRatio = 1;
@@ -153,7 +154,10 @@ class _Fixture {
           financeApiProvider.overrideWithValue(api),
           permissionStateProvider.overrideWith(() => permissions),
         ],
-        child: MaterialApp(theme: theme, home: const BankScreen()),
+        child: MaterialApp(
+          theme: theme,
+          home: BankScreen(candidateId: candidateId),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -176,6 +180,16 @@ Future<void> _type(WidgetTester tester, String label, String value) async {
 }
 
 void main() {
+  testWidgets(
+    'Переход по задаче банка загружает конкретную операцию без проведения',
+    (tester) async {
+      final f = _Fixture();
+      await f.start(tester, candidateId: 7);
+      expect(find.text('Операция № 7'), findsOneWidget);
+      expect(f.requests.map((r) => r.path), contains('/finance/bank/7'));
+      expect(f.writes, isEmpty);
+    },
+  );
   testWidgets('Нет прав — нет обращения к банку', (tester) async {
     final bank = _Fixture()..grant.clear();
     await bank.start(tester);

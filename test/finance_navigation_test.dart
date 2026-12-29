@@ -99,9 +99,13 @@ void main() {
       expect(tabs(['account.read']), isEmpty);
       expect(tabs(['finance.read'], uk: false), isEmpty);
       expect(tabs(['finance.post']), isEmpty);
-      expect(tabs(['purchase.create']), [MoneyPage.purchases]);
-      expect(tabs(['payroll.read']), [MoneyPage.payroll]);
-      expect(tabs(['finance.cashier']), [MoneyPage.payroll, MoneyPage.tools]);
+      expect(tabs(['purchase.create']), [MoneyPage.purchases, MoneyPage.tasks]);
+      expect(tabs(['payroll.read']), [MoneyPage.payroll, MoneyPage.tasks]);
+      expect(tabs(['finance.cashier']), [
+        MoneyPage.shifts,
+        MoneyPage.payroll,
+        MoneyPage.tasks,
+      ]);
       expect(tabs(['finance.read']), [
         MoneyPage.overview,
         MoneyPage.journal,

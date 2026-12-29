@@ -15,6 +15,7 @@ import 'payroll/screens.dart';
 import 'payroll/payments.dart';
 import 'purchases/screens.dart';
 import 'receipts/screens.dart';
+import 'tasks/screens.dart';
 import 'reports/screens.dart' as finance;
 
 Route<dynamic>? financeRoute(RouteSettings settings) {
@@ -38,6 +39,7 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     '/finance/periods' => MoneyPage.periods,
     '/finance/overview' => MoneyPage.overview,
     '/finance/purchaseSettings' => MoneyPage.purchaseSettings,
+    '/finance/tasks' => MoneyPage.tasks,
     '/finance/settings' => MoneyPage.settings,
     '/finance/readiness' => MoneyPage.readiness,
     _ => null,
@@ -77,6 +79,8 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
         if (page == null || !page.allowed(access)) return const _Denied();
         return switch (path) {
           '/finance/entry' => JournalScreen(entryId: id),
+          '/finance/bank' => BankScreen(candidateId: id),
+          '/finance/shifts' => CashShiftsScreen(shiftId: id),
           '/finance/journal' => JournalScreen(accountId: id),
           '/finance/employee' => PayrollScreen(userId: id),
           '/finance/payout-entry' => PayrollPaymentsScreen(entryId: id),
@@ -96,6 +100,7 @@ Widget _screen(MoneyPage page, PermissionSnapshot rights) => switch (page) {
   MoneyPage.journal => const JournalScreen(),
   MoneyPage.purchases => const PurchasesScreen(),
   MoneyPage.payroll => const PayrollScreen(),
+  MoneyPage.tasks => const FinanceTasksScreen(),
   MoneyPage.tools => _Tools(rights),
   MoneyPage.accounts => const AccountsScreen(),
   MoneyPage.periods => const PeriodsScreen(),
@@ -179,6 +184,18 @@ class _TabsState extends State<_Tabs> {
     final index = pages.indexOf(selected ?? pages.first);
     final current = index < 0 ? 0 : index;
     final content = _screen(pages[current], widget.access);
+    String label(MoneyPage p) {
+      if (p == MoneyPage.shifts) return 'Смены';
+      if (p == MoneyPage.payroll &&
+          ![
+            PermissionKey.payrollManage,
+            PermissionKey.payrollRead,
+            PermissionKey.payrollPay,
+          ].any(widget.access.hasPermission))
+        return 'Выплаты';
+      return p.label;
+    }
+
     if (pages.length == 1) return content;
     void change(int i) {
       if (i == current) return;
@@ -220,7 +237,7 @@ class _TabsState extends State<_Tabs> {
                   for (final p in pages)
                     NavigationRailDestination(
                       icon: Icon(p.icon),
-                      label: Text(p.label),
+                      label: Text(label(p)),
                     ),
                 ],
               ),
@@ -241,7 +258,7 @@ class _TabsState extends State<_Tabs> {
                 for (final p in pages)
                   NavigationDestination(
                     icon: Icon(p.icon),
-                    label: p.label,
+                    label: label(p),
                     tooltip: p.label,
                   ),
               ],

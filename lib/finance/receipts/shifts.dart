@@ -2,6 +2,15 @@ part of 'screens.dart';
 
 const _shiftPath = '/receipts/shifts';
 
+Future<_Row> _loadShift(WidgetRef ref, FinanceApi api, String path) async {
+  final context = ref.context;
+  final data = await api.get(path) as _Row;
+  if (context.mounted && identical(ref.read(financeApiProvider), api)) {
+    ref.read(cashierPausedProvider.notifier).updateFrom(data);
+  }
+  return data;
+}
+
 String _difference(int delta) => switch (delta) {
   0 => 'Суммы совпадают',
   < 0 => 'Недостача ${formatMoney(-delta)}',
@@ -88,8 +97,10 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
     final api = widget.api;
     return _Page(
       title: 'Кассовые смены',
-      load: () => api.get(_shiftPath),
+      load: () => _loadShift(ref, api, _shiftPath),
       content: (data, reload) {
+        final paused = data['enabled'] == false;
+        final starting = data['cashier_started'] == false;
         final accounts = _rows(data['accounts']);
         final all = _rows(data['shifts']);
         final active = all.where((s) => s['status'] == 'open');
@@ -132,6 +143,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (paused) const _Warning(cashierPauseNotice),
                   Wrap(
                     spacing: 8,
                     runSpacing: 4,
@@ -149,8 +161,10 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                     ],
                   ),
                   if (pending != 0) _localQueue(context, api, pending, reload),
-                  if (cashier && !own) ...[
+                  if (cashier && !own && !paused) ...[
                     _heading(context, 'Новая смена'),
+                    if (starting)
+                      const Text('Первая смена. $cashierStartNotice'),
                     if (accounts.isEmpty)
                       const Text(
                         'Нет назначенных касс. Обратитесь к бухгалтеру.',
@@ -176,7 +190,8 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                         'Открыть смену',
                         enabled: point != null,
                         summary:
-                            'Касса «${point?['name']}». Приём наличных будет связан с этой точкой.',
+                            'Касса «${point?['name']}». Приём наличных будет связан с этой точкой.'
+                            '${starting ? '\n\n$cashierStartNotice' : ''}',
                         check: reload,
                         submit: () async {
                           final id = point!['id'] as int;
@@ -239,7 +254,7 @@ class _ShiftDetail extends ConsumerWidget {
   const _ShiftDetail(this.api, this.id, this.directory);
   final FinanceApi api;
   final int id;
-  final _Row directory;
+  final _Row? directory;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -247,9 +262,14 @@ class _ShiftDetail extends ConsumerWidget {
     final mayRead = permissions.hasPermission('finance.read');
     return _Page(
       title: 'Смена № $id',
-      load: () => api.get('$_shiftPath/$id'),
+      load: () async {
+        final shift = await _loadShift(ref, api, '$_shiftPath/$id');
+        final contacts = directory ?? await api.get(_shiftPath) as _Row;
+        return (shift, contacts);
+      },
       content: (data, reload) {
-        final shift = data as _Row;
+        final (shift, directory) = data as (_Row, _Row);
+        final paused = shift['enabled'] == false;
         final cashiers = _rows(
           directory['accounts'],
         ).where((a) => a['id'] == shift['account_id']).firstOrNull?['cashiers'];
@@ -268,6 +288,7 @@ class _ShiftDetail extends ConsumerWidget {
               style: Theme.of(context).textTheme.headlineSmall,
             ),
             Text('${shift['cashier_name']} · ${_status(shift)}'),
+            if (paused) const _Warning(cashierPauseNotice),
             Text('Начало ${_stamp(shift['opened_at'])}'),
             if (shift['closed_at'] != null)
               Text('Конец ${_stamp(shift['closed_at'])}'),
@@ -340,6 +361,7 @@ class _ShiftDetail extends ConsumerWidget {
               label: const Text('Оплаты смены'),
             ),
             if (shift['status'] == 'open' &&
+                !paused &&
                 mayRead &&
                 permissions.hasPermission('finance.post'))
               OutlinedButton.icon(
@@ -354,7 +376,7 @@ class _ShiftDetail extends ConsumerWidget {
                 label: const Text('Сдать выручку через «Свой перевод»'),
               ),
             for (final action in _Action.values)
-              if (shift['can_${action.name}'] == true)
+              if (!paused && shift['can_${action.name}'] == true)
                 FilledButton(
                   onPressed: () => openPage(
                     _ShiftForm(

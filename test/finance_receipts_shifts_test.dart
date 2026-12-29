@@ -202,6 +202,19 @@ Future<void> _tap(WidgetTester tester, String label) async {
 
 void main() {
   testWidgets(
+    'Карточка смены по ссылке проверяет смену и список доступных касс',
+    (tester) async {
+      final api = _Api();
+      await _show(tester, api, home: const CashShiftsScreen(shiftId: 13));
+      expect(find.text('Смена № 13'), findsOneWidget);
+      expect(
+        api.reads,
+        containsAll(['/receipts/shifts/13', '/receipts/shifts']),
+      );
+      expect(api.writes, isEmpty);
+    },
+  );
+  testWidgets(
     'Только подтверждённая точка, смена открывается после подтверждения',
     (tester) async {
       final api = _Api(shift: null);

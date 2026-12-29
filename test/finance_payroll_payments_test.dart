@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
 import 'package:teploservice_flutter/finance/finance_home.dart';
+import 'package:teploservice_flutter/finance/destinations.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/finance/payroll/payments.dart';
@@ -227,7 +228,7 @@ void main() {
           ],
           child: const MaterialApp(
             onGenerateRoute: financeRoute,
-            home: FinanceHome(),
+            home: FinanceHome(initial: MoneyPage.payroll),
           ),
         ),
       );
@@ -239,7 +240,7 @@ void main() {
       await _tap(tester, 'Подтвердить операцию');
       expect(api.calls, hasLength(1));
       expect(find.text('Не передавайте деньги повторно'), findsOneWidget);
-      await _tap(tester, 'Ещё');
+      await _tap(tester, 'Задачи');
       expect(find.text('Не передавайте деньги повторно'), findsOneWidget);
       tester.view.physicalSize = const Size(1050, 1280);
       await tester.pumpAndSettle();
