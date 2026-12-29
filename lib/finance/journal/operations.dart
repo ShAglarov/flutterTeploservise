@@ -7,6 +7,31 @@ class JournalPosition {
   double pixels = 0;
 }
 
+const _payrollCategory = 'Оплата труда';
+
+bool _canViewPayouts(bool Function(String) can) =>
+    const ['payroll.read', 'payroll.manage', 'payroll.pay'].any(can);
+
+String _balance(_Data row, String key) {
+  if (row['balance_private'] == true) return 'Скрыто';
+  return row[key] == null ? 'Остаток не задан' : formatMoney(row[key]);
+}
+
+Widget _periodNotice(_Data response) {
+  final start = response['from_date'];
+  final end = response['to_date'];
+  final interval = [
+    start == null ? 'с начала учёта' : 'с ${_day(start)}',
+    if (end != null) 'по ${_day(end)}',
+  ].join(' ');
+  return Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Text(
+      'Для конфиденциальности оплата труда и итоги объединены за полные месяцы. Текущий месяц учитывается по сегодняшний день. Период $interval.',
+    ),
+  );
+}
+
 class JournalScreen extends ConsumerStatefulWidget {
   const JournalScreen({
     super.key,
@@ -26,6 +51,9 @@ class JournalScreen extends ConsumerStatefulWidget {
 
 class _JournalScreenState extends ConsumerState<JournalScreen> {
   late final FinanceApi owner = ref.read(financeApiProvider);
+  late final bool payoutsAllowed = _canViewPayouts(
+    ref.read(permissionStateProvider).hasPermission,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -33,7 +61,10 @@ class _JournalScreenState extends ConsumerState<JournalScreen> {
     if (!rights.hasPermission('finance.read')) {
       return const _Unavailable('Нет доступа к финансовому журналу.');
     }
-    if (owner != ref.watch(financeApiProvider)) return const _Unavailable();
+    if (owner != ref.watch(financeApiProvider) ||
+        payoutsAllowed != _canViewPayouts(rights.hasPermission)) {
+      return const _Unavailable();
+    }
     final entry = widget.entryId;
     if (entry != null) return _EntryPage(entry, key: ValueKey(entry));
     return _Operations({
@@ -142,6 +173,12 @@ class _OperationsState extends _ReadState<_Operations> {
   @override
   Widget build(BuildContext context) {
     final rights = ref.watch(permissionStateProvider);
+    // В старой выборке итог и число строк могли включать отдельные выплаты.
+    // Если права уже изменились, такую выборку не показываем даже при сбое сети.
+    if (!_canViewPayouts(rights.hasPermission) &&
+        _rows(data?['items']).any((item) => item['source'] == 'payroll')) {
+      return const _Unavailable();
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('Журнал операций'),
@@ -199,6 +236,9 @@ class _OperationsState extends _ReadState<_Operations> {
   Widget operations(_Data page, bool desktop, bool split) {
     final items = _rows(page['items']);
     final total = page['total'] as int;
+    final excluded = page['payroll_excluded'] == true;
+    final summaryOnly = !excluded && page['totals']['payroll_cents'] is int;
+    final adjusted = page['period_adjusted'] == true;
     final accounts = _rows(page['accounts']);
     return RefreshIndicator(
       onRefresh: refresh,
@@ -225,7 +265,9 @@ class _OperationsState extends _ReadState<_Operations> {
                         label: const Text('Фильтры и поиск'),
                       ),
                       Text(
-                        'Найдено · $total',
+                        summaryOnly
+                            ? 'Доступно строк · $total'
+                            : 'Найдено · $total',
                         style: Theme.of(context).textTheme.titleSmall,
                       ),
                       if (query.isNotEmpty)
@@ -242,7 +284,12 @@ class _OperationsState extends _ReadState<_Operations> {
                       if (query['from_date'] != null ||
                           query['to_date'] != null)
                         InputChip(
-                          label: Text(_periodLabel(query, page['today'])),
+                          label: Text(
+                            _periodLabel(
+                              adjusted ? page : query,
+                              page['today'],
+                            ),
+                          ),
                           onDeleted: () => remove('from_date'),
                         ),
                       for (final item in query.entries.where(
@@ -257,7 +304,13 @@ class _OperationsState extends _ReadState<_Operations> {
                         ),
                     ],
                   ),
-                  if (desktop)
+                  if (adjusted) _periodNotice(page),
+                  if (excluded) const Text('Отбор и итоги без оплаты труда'),
+                  if (summaryOnly)
+                    const Text(
+                      'Оплата труда включена в общий итог. Отдельные выплаты скрыты.',
+                    ),
+                  if (desktop && items.isNotEmpty)
                     const Text(
                       'Остаток после регистрации учитывает все движения счёта, включая скрытые фильтрами.',
                     ),
@@ -265,14 +318,14 @@ class _OperationsState extends _ReadState<_Operations> {
               ),
             ),
           ),
-          if (desktop)
+          if (desktop && items.isNotEmpty)
             PinnedHeaderSliver(
               child: Material(
                 color: Theme.of(context).colorScheme.surfaceContainer,
                 child: const _Columns(),
               ),
             ),
-          if (items.isEmpty)
+          if (items.isEmpty && !summaryOnly)
             const SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.all(24),
@@ -348,7 +401,7 @@ class _OperationsState extends _ReadState<_Operations> {
                         ),
                       ],
                     ),
-                  _Totals(page['totals'], total),
+                  _Totals(page['totals'], total, summaryOnly),
                 ],
               ),
             ),
@@ -360,11 +413,20 @@ class _OperationsState extends _ReadState<_Operations> {
 }
 
 class _Totals extends StatelessWidget {
-  const _Totals(this.values, this.count);
+  const _Totals(this.values, this.count, this.summaryOnly);
   final _Data values;
   final int count;
+  final bool summaryOnly;
   @override
-  Widget build(BuildContext context) => _Section('Вся выборка · $count', [
+  Widget build(
+    BuildContext context,
+  ) => _Section(summaryOnly ? 'Общий итог' : 'Вся выборка · $count', [
+    if (summaryOnly)
+      _Field(
+        _payrollCategory,
+        formatMoney(values['payroll_cents']),
+        emphasize: true,
+      ),
     _Field('Вход с переводами', formatMoney(values['in_cents'])),
     _Field('Выход с переводами', formatMoney(values['out_cents'])),
     if (values['transfer_in_cents'] case final int amount)
@@ -388,7 +450,7 @@ class _Totals extends StatelessWidget {
 }
 
 String _category(_Data row) =>
-    row['source'] == 'payroll' ? 'Выплаты сотрудникам' : row['category'];
+    row['source'] == 'payroll' ? _payrollCategory : row['category'];
 String _source(_Data row) {
   if (row['source'] == 'transfer' &&
       row['kind'] == 'transfer' &&
@@ -446,9 +508,7 @@ class _Columns extends StatelessWidget {
             r['account_name'],
             amounts > 0 ? formatMoney(amounts) : '—',
             amounts < 0 ? formatMoney(-amounts) : '—',
-            r['balance_after_cents'] == null
-                ? 'Не задан'
-                : formatMoney(r['balance_after_cents']),
+            _balance(r, 'balance_after_cents'),
             _status(r),
           ];
     return Padding(
