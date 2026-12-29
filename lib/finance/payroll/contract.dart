@@ -9,10 +9,12 @@ class _NewContract extends StatefulWidget {
   State<_NewContract> createState() => _NewContractState();
 }
 
-class _NewContractState extends State<_NewContract> {
-  late Future<List<dynamic>> _load = _options();
-
-  Future<List<dynamic>> _options() {
+class _NewContractState extends State<_NewContract>
+    with
+        FinanceLiveState<_NewContract>,
+        _PayrollRead<_NewContract, List<dynamic>> {
+  @override
+  Future<List<dynamic>> _load() {
     final api = widget.data.scope.api;
     return Future.wait([
       api.get('/payroll/accountants'),
@@ -21,123 +23,148 @@ class _NewContractState extends State<_NewContract> {
     ]);
   }
 
+  Future<bool> _fresh(List<dynamic> previous, int id) async {
+    final data = widget.data;
+    final api = data.scope.api;
+    final results = await Future.wait([
+      _load(),
+      api.get('/payroll/cards', query: {'user_id': id}),
+    ]);
+    final current = results[0] as List<dynamic>;
+    final cards = _rows(results[1]['contracts']);
+    Map<int, String> accountants(List<dynamic> options) => {
+      for (final row in _rows(options[0]['eligible'])) row['id']: _person(row),
+    };
+    Map<int, Object> accounts(List<dynamic> options) => {
+      for (final row in _rows(options[1]))
+        if (row['active'] == true &&
+            const {'cash', 'bank'}.contains(row['kind']))
+          row['id']: (row['name'], row['kind']),
+    };
+    Map<int, Object> contracts(List<_Row> rows) => {
+      for (final row in rows)
+        row['id']: (row['number'], row['starts_on'], row['ends_on']),
+    };
+    return current[2]['organization_id'] == previous[2]['organization_id'] &&
+        mapEquals(accountants(current), accountants(previous)) &&
+        mapEquals(accounts(current), accounts(previous)) &&
+        mapEquals(contracts(cards), contracts(data.contractsFor(id)));
+  }
+
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<dynamic>>(
-    future: _load,
-    builder: (context, snapshot) {
-      final result = snapshot.data;
-      if (result == null) {
-        return Scaffold(
-          appBar: AppBar(title: const Text('Новый договор')),
-          body: snapshot.hasError
-              ? _Retry(
-                  snapshot.error!,
-                  () => setState(() {
-                    _load = _options();
-                  }),
-                )
-              : const Center(child: CircularProgressIndicator()),
-        );
+  Widget build(BuildContext context) {
+    final api = widget.data.scope.api;
+    final result = _result;
+    watchFinance(api, () async {
+      if (_result == null || _rows(_result![0]['eligible']).isEmpty) {
+        await _refresh();
       }
-      final eligible = {
-        for (final row in _rows(result[0]['eligible']))
-          row['id'] as int: _person(row),
-      };
-      if (eligible.isEmpty) {
-        return Scaffold(
-          appBar: AppBar(title: const Text('Новый договор')),
-          body: const Center(
-            child: Text(
-              'Нет действующих бухгалтеров с правом ведения расчётов',
-            ),
+    });
+    if (result == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Новый договор')),
+        body: _readState(api),
+      );
+    }
+    final eligible = {
+      for (final row in _rows(result[0]['eligible']))
+        row['id'] as int: _person(row),
+    };
+    if (eligible.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Новый договор')),
+        body: ListView(
+          children: [
+            FinanceSyncBar(api: api),
+            const Text('Нет действующих бухгалтеров с правом ведения расчётов'),
+          ],
+        ),
+      );
+    }
+    final person = widget.person;
+    final data = widget.data;
+    final month = '${data.today.substring(0, 7)}-01';
+    final userId = person['user_id'] ?? person['id'];
+    return _Editor(
+      api: data.scope.api,
+      onlineOnly: true,
+      checkFresh: () => _fresh(result, userId),
+      title: 'Новый договор',
+      action: 'Проверить расчёт',
+      today: data.today,
+      initial: {
+        ..._termDefaults(null),
+        'kind': 'staff',
+        'direction': 'uk',
+        if (eligible.length == 1) 'accountant_id': eligible.keys.single,
+        'account_id': 0,
+        'starts_on': month,
+        'tracking_from': month,
+      },
+      fields: (e) {
+        final staff = e.value('kind') == 'staff';
+        return [
+          Text(_person(person), style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            'Организация № ${result[2]['organization_id']} · ${result[2]['timezone']}',
           ),
-        );
-      }
-      final person = widget.person;
-      final data = widget.data;
-      final month = '${data.today.substring(0, 7)}-01';
-      final userId = person['user_id'] ?? person['id'];
-      return _Editor(
-        title: 'Новый договор',
-        action: 'Проверить расчёт',
-        today: data.today,
-        initial: {
-          ..._termDefaults(null),
-          'kind': 'staff',
-          'direction': 'uk',
-          if (eligible.length == 1) 'accountant_id': eligible.keys.single,
-          'account_id': 0,
-          'starts_on': month,
-          'tracking_from': month,
-        },
-        fields: (e) {
-          final staff = e.value('kind') == 'staff';
-          return [
-            Text(
-              _person(person),
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            Text(
-              'Организация № ${result[2]['organization_id']} · ${result[2]['timezone']}',
-            ),
-            e.choice('kind', 'Вид договора', {'staff': 'Штат', 'gph': 'ГПХ'}),
-            e.input('number', 'Номер договора'),
-            e.date('starts_on', 'Начало договора'),
-            e.date('ends_on', 'Окончание договора', optional: true),
-            e.date('tracking_from', 'Начало учёта'),
-            const Text(
-              'Входящий долг по месяцам можно внести после сохранения договора.',
-            ),
-            e.choice('direction', 'Направление', _directions),
-            e.input('workplace', 'Место работы или подразделение'),
-            if (!staff) e.input('subject', 'Предмет договора'),
-            e.choice<int>('accountant_id', 'Ответственный бухгалтер', eligible),
-            e.choice<int>('account_id', 'Предпочтительный источник', {
-              0: 'Выбрать при выплате',
-              for (final row in _rows(result[1]))
-                if (row['active'] == true &&
-                    const {'cash', 'bank'}.contains(row['kind']))
-                  row['id']: row['name'],
-            }),
-            ..._termFields(e, staff, creating: true),
-          ];
-        },
-        submit: (e) async {
-          final staff = e.value('kind') == 'staff';
-          if (!eligible.containsKey(e.values['accountant_id'])) {
-            throw const _InputError('Выберите ответственного бухгалтера');
-          }
-          if (e.value('ends_on').isNotEmpty &&
-              e.value('ends_on').compareTo(e.value('starts_on')) < 0) {
-            throw const _InputError('Окончание договора раньше начала');
-          }
-          final body = <String, dynamic>{
-            'user_id': userId,
-            'kind': e.value('kind'),
-            'number': e.value('number'),
-            'direction': e.value('direction'),
-            'workplace': e.value('workplace'),
-            if (!staff) 'subject': e.value('subject'),
-            'starts_on': e.value('starts_on'),
-            'ends_on': e.values['ends_on'],
-            'tracking_from': e.value('tracking_from'),
-            'accountant_id': e.number('accountant_id'),
-            if (e.number('account_id') != 0)
-              'account_id': e.number('account_id'),
-            'allow_advance':
-                !staff &&
-                e.value('mode') == 'act' &&
-                e.values['fixed'] == true &&
-                e.values['allow_advance'] == true,
-            'terms': _terms(e, staff),
-          };
-          final api = data.scope.api;
-          final _Row preview = await api.post(
-            '/payroll/contracts/preview',
-            body,
-          );
-          if (!e.mounted) return false;
-          final accepted = await _ask(e.context, 'Проверка условий', [
+          e.choice('kind', 'Вид договора', {'staff': 'Штат', 'gph': 'ГПХ'}),
+          e.input('number', 'Номер договора'),
+          e.date('starts_on', 'Начало договора'),
+          e.date('ends_on', 'Окончание договора', optional: true),
+          e.date('tracking_from', 'Начало учёта'),
+          const Text(
+            'Входящий долг по месяцам можно внести после сохранения договора.',
+          ),
+          e.choice('direction', 'Направление', _directions),
+          e.input('workplace', 'Место работы или подразделение'),
+          if (!staff) e.input('subject', 'Предмет договора'),
+          e.choice<int>('accountant_id', 'Ответственный бухгалтер', eligible),
+          e.choice<int>('account_id', 'Предпочтительный источник', {
+            0: 'Выбрать при выплате',
+            for (final row in _rows(result[1]))
+              if (row['active'] == true &&
+                  const {'cash', 'bank'}.contains(row['kind']))
+                row['id']: row['name'],
+          }),
+          ..._termFields(e, staff, creating: true),
+        ];
+      },
+      submit: (e) async {
+        final staff = e.value('kind') == 'staff';
+        if (!eligible.containsKey(e.values['accountant_id'])) {
+          throw const _InputError('Выберите ответственного бухгалтера');
+        }
+        if (e.value('ends_on').isNotEmpty &&
+            e.value('ends_on').compareTo(e.value('starts_on')) < 0) {
+          throw const _InputError('Окончание договора раньше начала');
+        }
+        final body = <String, dynamic>{
+          'user_id': userId,
+          'kind': e.value('kind'),
+          'number': e.value('number'),
+          'direction': e.value('direction'),
+          'workplace': e.value('workplace'),
+          if (!staff) 'subject': e.value('subject'),
+          'starts_on': e.value('starts_on'),
+          'ends_on': e.values['ends_on'],
+          'tracking_from': e.value('tracking_from'),
+          'accountant_id': e.number('accountant_id'),
+          if (e.number('account_id') != 0) 'account_id': e.number('account_id'),
+          'allow_advance':
+              !staff &&
+              e.value('mode') == 'act' &&
+              e.values['fixed'] == true &&
+              e.values['allow_advance'] == true,
+          'terms': _terms(e, staff),
+        };
+        final api = data.scope.api;
+        final _Row preview = await api.post('/payroll/contracts/preview', body);
+        if (!e.mounted) return false;
+        final accepted = await _ask(
+          e.context,
+          'Проверка условий',
+          [
             Text('${preview['name']} · № $userId'),
             Text(_contractLabel(body)),
             Text(
@@ -161,14 +188,16 @@ class _NewContractState extends State<_NewContract> {
                 'Начисление ${_day(p['accrued_on'])} · срок ${_day(p['due_on'])}\n'
                 '${p['reason']}',
               ),
-          ], 'Подтвердить условия');
-          if (!e.mounted || !accepted) return false;
-          await api.post('/payroll/contracts', body);
-          return true;
-        },
-      );
-    },
-  );
+          ],
+          'Подтвердить условия',
+          onlineApi: api,
+        );
+        if (!e.mounted || !accepted || !await e.ensureFresh()) return false;
+        await api.post('/payroll/contracts', body);
+        return true;
+      },
+    );
+  }
 }
 
 _Row _termDefaults(_Row? version) => {
@@ -326,7 +355,17 @@ Widget _changeForm(
   final tracking = DateTime.parse(c['tracking_from']);
   final previous = _rows(c['terms']).lastOrNull;
   final staff = c['kind'] == 'staff';
+  final onlineOnly =
+      command == _Change.opening || command == _Change.adjustments;
   return _Editor(
+    api: data.scope.api,
+    onlineOnly: onlineOnly,
+    checkFresh: () => _currentContract(
+      data,
+      c,
+      accrual: accrual,
+      settlement: command == _Change.end,
+    ),
     title: command.title,
     action: 'Проверить и сохранить',
     today: data.today,
@@ -359,6 +398,12 @@ Widget _changeForm(
         e.date('ends_on', 'Последний день'),
         e.input('reason', 'Причина'),
       ],
+      if (command == _Change.end &&
+          draft?['review_version'] != null &&
+          draft?['review_version'] != c['version'])
+        const Text(
+          'Версия договора изменилась. Сверьте обновлённые суммы перед завершением.',
+        ),
       if (command == _Change.end)
         _Settlement(
           data,
@@ -366,6 +411,7 @@ Widget _changeForm(
           closing: true,
           onVisit: (page) {
             draft!.addAll({
+              'review_version': c['version'],
               'ends_on': e.value('ends_on'),
               'reason': e.value('reason'),
             });
@@ -419,22 +465,28 @@ Widget _changeForm(
           'basis': e.value('basis'),
         },
       };
-      final ok = await _ask(e.context, command.title, [
-        Text('${_person(c)} · ${_contractLabel(c)}'),
-        Text(switch (command) {
-          _Change.terms =>
-            'С ${_day(body['effective_on'])} · ${formatMoney(body['gross_cents'])} за месяц',
-          _Change.end =>
-            'Последний день ${_day(body['ends_on'])} · ${body['reason']}. Долг по договору ${formatMoney(c['debt_cents'])}. Выплаты и приёмку можно завершить позднее.',
-          _Change.exceptions =>
-            '${_day(body['starts_on'])} – ${_day(body['ends_on'])} · ${body['reason']}',
-          _Change.adjustments =>
-            'Изменение ${formatMoney(delta)} · ${body['basis']}',
-          _Change.opening =>
-            '${_month(body['month'])} · ${formatMoney(body['net_cents'])} · ${body['basis']}',
-        }),
-      ], 'Сохранить');
-      if (!ok || !e.mounted) return false;
+      final ok = await _ask(
+        e.context,
+        command.title,
+        [
+          Text('${_person(c)} · ${_contractLabel(c)}'),
+          Text(switch (command) {
+            _Change.terms =>
+              'С ${_day(body['effective_on'])} · ${formatMoney(body['gross_cents'])} за месяц',
+            _Change.end =>
+              'Последний день ${_day(body['ends_on'])} · ${body['reason']}. Долг по договору ${formatMoney(c['debt_cents'])}. Выплаты и приёмку можно завершить позднее.',
+            _Change.exceptions =>
+              '${_day(body['starts_on'])} – ${_day(body['ends_on'])} · ${body['reason']}',
+            _Change.adjustments =>
+              'Изменение ${formatMoney(delta)} · ${body['basis']}',
+            _Change.opening =>
+              '${_month(body['month'])} · ${formatMoney(body['net_cents'])} · ${body['basis']}',
+          }),
+        ],
+        'Сохранить',
+        onlineApi: onlineOnly ? data.scope.api : null,
+      );
+      if (!ok || !e.mounted || !await e.ensureFresh()) return false;
       await data.scope.api.post(
         '/payroll/contracts/${c['id']}/${command.name}',
         body,

@@ -22,7 +22,8 @@ String? _receiptScope(OfflineIdentity identity, int? org) {
 }
 
 class _Receipts {
-  const _Receipts(this.scope, this.lock);
+  const _Receipts(this.scope, this.lock, this.api);
+  final FinanceApi api;
   final String scope;
   final _StorageLock lock;
 
@@ -67,6 +68,7 @@ class _Receipts {
     final items = await _read();
     final pending = items[request.payment];
     if (pending != null) return pending;
+    if (!_online(api)) throw const FormatException();
     items[request.payment] = request;
     await _write(items);
     if ((await _read())[request.payment] != request) {
@@ -79,7 +81,7 @@ class _Receipts {
     try {
       await lock(() async {
         final items = await _read();
-        if (items[request.payment] != request) return;
+        if (!_online(api) || items[request.payment] != request) return;
         items.remove(request.payment);
         await _write(items);
       });

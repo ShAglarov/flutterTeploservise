@@ -104,10 +104,12 @@ class _ReviewPage extends StatefulWidget {
   State<_ReviewPage> createState() => _ReviewPageState();
 }
 
-class _ReviewPageState extends State<_ReviewPage> {
-  late Future<_Data> _request = _load();
+class _ReviewPageState extends State<_ReviewPage>
+    with FinanceLiveState<_ReviewPage>, _PayrollRead<_ReviewPage, _Data> {
+  bool _covered = false;
   final _draft = <String, dynamic>{};
 
+  @override
   Future<_Data> _load() async {
     final scope = widget.data.scope;
     final result = await scope.api.get(
@@ -117,85 +119,89 @@ class _ReviewPageState extends State<_ReviewPage> {
     return _Data(scope, result);
   }
 
-  void _refresh() {
-    setState(() {
-      _request = _load();
-    });
-  }
-
   Future<void> _visit(Widget page) async {
-    await _open<void>(context, page);
-    if (mounted) _refresh();
+    _covered = true;
+    try {
+      await _open<void>(context, page);
+    } finally {
+      _covered = false;
+      if (mounted) await _refresh(clear: widget.periodId == null);
+    }
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<_Data>(
-    future: _request,
-    builder: (context, snapshot) {
-      final ready = snapshot.connectionState == ConnectionState.done;
-      final data = ready ? snapshot.data : null;
-      final card = data?.cards
-          .where((row) => row['id'] == widget.card['id'])
-          .firstOrNull;
-      if (data == null ||
-          card == null ||
-          !data.scope.report ||
-          _rows(card['terms']).isEmpty ||
-          widget.periodId == null && !data.scope.manage) {
-        return Scaffold(
-          appBar: AppBar(),
-          body: !ready
-              ? const Center(child: CircularProgressIndicator())
-              : snapshot.hasError
-              ? _Retry(snapshot.error!, _refresh)
-              : const Center(child: Text('Договор недоступен')),
-        );
+  Widget build(BuildContext context) {
+    final api = widget.data.scope.api;
+    watchFinance(api, () async {
+      // A visible editor checks its baseline without replacing the draft.
+      // A child route or file picker performs its own trailing read.
+      if (!_covered &&
+          ModalRoute.of(context)?.isCurrent != false &&
+          (widget.periodId != null || _result == null)) {
+        await _refresh();
       }
-      if (widget.periodId == null) {
-        if (card['ends_on'] != null &&
-            data.today.compareTo(card['ends_on']) >= 0) {
-          return Scaffold(
-            appBar: AppBar(title: const Text('Окончательный расчёт')),
-            body: const Center(
-              child: Text('Дата завершения уже наступила. Проверьте карточку.'),
-            ),
-          );
-        }
-        return _changeForm(
-          data,
-          card,
-          _Change.end,
-          draft: _draft,
-          onVisit: _visit,
-        );
-      }
-      final period = _rows(card['periods'])
-          .where((p) => p['id'] == widget.periodId && p['part'] == 'act')
-          .firstOrNull;
+    });
+    final data = _result;
+    final card = data?.cards
+        .where((row) => row['id'] == widget.card['id'])
+        .firstOrNull;
+    if (data == null ||
+        card == null ||
+        !data.scope.report ||
+        _rows(card['terms']).isEmpty ||
+        widget.periodId == null && !data.scope.manage) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Приёмка ГПХ')),
-        body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(14),
-            children: [
-              _Panel([
-                Text('${_person(card)} · ${_contractLabel(card)}'),
-                if (period != null)
-                  _period(
-                    data,
-                    card,
-                    period,
-                    _rows(card['accruals']),
-                    onVisit: _visit,
-                    onRefresh: _refresh,
-                  )
-                else
-                  const Text('Период услуг недоступен'),
-              ]),
-            ],
-          ),
-        ),
+        appBar: AppBar(),
+        body: data == null
+            ? _readState(api)
+            : const Center(child: Text('Договор недоступен')),
       );
-    },
-  );
+    }
+    if (widget.periodId == null) {
+      if (card['ends_on'] != null &&
+          data.today.compareTo(card['ends_on']) >= 0) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('Окончательный расчёт')),
+          body: const Center(
+            child: Text('Дата завершения уже наступила. Проверьте карточку.'),
+          ),
+        );
+      }
+      return _changeForm(
+        data,
+        card,
+        _Change.end,
+        draft: _draft,
+        onVisit: _visit,
+      );
+    }
+    final period = _rows(card['periods'])
+        .where((p) => p['id'] == widget.periodId && p['part'] == 'act')
+        .firstOrNull;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Приёмка ГПХ')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(14),
+          children: [
+            FinanceSyncBar(api: api),
+            _Panel([
+              Text('${_person(card)} · ${_contractLabel(card)}'),
+              if (period != null)
+                _period(
+                  data,
+                  card,
+                  period,
+                  _rows(card['accruals']),
+                  onVisit: _visit,
+                  onRefresh: _refresh,
+                )
+              else
+                const Text('Период услуг недоступен'),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
 }

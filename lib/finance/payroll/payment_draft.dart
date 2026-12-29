@@ -78,6 +78,8 @@ class _DraftState extends State<_Draft> {
   bool _denied = false;
   String? _retryConflict;
   String? _totals;
+  String? _stamp;
+  bool _changed = false;
 
   Future<bool> _load() async {
     final results = await Future.wait([
@@ -89,10 +91,34 @@ class _DraftState extends State<_Draft> {
     ]);
     if (!mounted) return false;
     final cards = results.first as _Json;
-    _accounts = _rows(
+    final accounts = _rows(
       results.last,
     ).where((row) => row['kind'] != 'transit').toList();
     final contracts = _rows(cards['contracts']);
+    // Ignore unrelated run statistics and timestamps from the cards response.
+    final stamp = jsonEncode([
+      cards['today'],
+      accounts,
+      for (final c in contracts)
+        if (widget.contractId == null || c['id'] == widget.contractId)
+          [
+            c['id'],
+            c['version'],
+            c['number'],
+            c['name'],
+            c['allow_advance'],
+            c['available_cents'],
+            c['reserved_cents'],
+            c['debt_cents'],
+            c['account_id'],
+            c['accruals'],
+          ],
+    ]);
+    if (_stamp == stamp) return true;
+    final refreshing = _stamp != null;
+    _stamp = stamp;
+    final edited = {for (final line in _lines) line.contract['id']: line};
+    _accounts = accounts;
     if (widget.userId != null && contracts.isNotEmpty) {
       String sum(String field) =>
           formatMoney(contracts.fold<int>(0, (n, c) => n + (c[field] as int)));
@@ -103,6 +129,23 @@ class _DraftState extends State<_Draft> {
         .where((c) => widget.contractId == null || c['id'] == widget.contractId)
         .map((c) => _Line(c, cards['today']))
         .toList();
+    if (refreshing) {
+      _changed = true;
+      for (final line in _lines) {
+        final old = edited[line.contract['id']];
+        if (old == null) continue;
+        line.selected = old.selected;
+        line.advance = old.advance;
+        line.partial = old.partial;
+        line.amount = old.amount;
+        line.month = old.month;
+      }
+      _source = _accounts.where((a) => a['id'] == _source?['id']).firstOrNull;
+      if (!_rows(_source?['cashiers'] ?? []).any((c) => c['id'] == _cashier)) {
+        _cashier = null;
+      }
+      return true;
+    }
     if (_lines.length == 1) {
       final line = _lines.single;
       final retry = widget.retry;
@@ -139,7 +182,7 @@ class _DraftState extends State<_Draft> {
   }
 
   Future<void> _review(List<_Line> lines) async {
-    if (_busy) return;
+    if (_busy || !_online(widget.api)) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
@@ -157,8 +200,13 @@ class _DraftState extends State<_Draft> {
         await widget.api.post('$_paymentsPath/preview', request),
       );
       if (!mounted) return;
+      if (!_online(widget.api)) {
+        setState(() => _error = _networkRequired);
+        return;
+      }
       final token = rows.first['preview_token'] as String;
       setState(() {
+        _changed = false;
         _preview = rows;
         _confirmed = {...request, 'preview_token': token};
       });
@@ -183,7 +231,12 @@ class _DraftState extends State<_Draft> {
     final balance = rows.first['balance_cents'] as int?;
     return _List(
       key: const ValueKey('preview'),
+      api: widget.api,
       children: [
+        if (_changed)
+          const Text(
+            'Данные ведомости изменились. Вернитесь к составу и проверьте распределение заново.',
+          ),
         Text(
           'Проверьте распределение',
           style: Theme.of(context).textTheme.titleLarge,
@@ -214,7 +267,9 @@ class _DraftState extends State<_Draft> {
           'Подготовка закрепит суммы за ведомостью. Каждую фактическую выдачу нужно подтвердить отдельно.',
         ),
         FilledButton(
-          onPressed: () => widget.submit(_paymentsPath, _confirmed!),
+          onPressed: _online(widget.api) && !_changed
+              ? () => widget.submit(_paymentsPath, _confirmed!)
+              : null,
           child: const Text('Подготовить ведомость'),
         ),
         OutlinedButton(
@@ -227,22 +282,34 @@ class _DraftState extends State<_Draft> {
 
   @override
   Widget build(BuildContext context) => _Load<bool>(
+    api: widget.api,
+    paused: _busy,
     load: _load,
     child: (_) {
       if (_denied) return const Center(child: Text('Доступ к выплатам закрыт'));
-      if (_retryConflict != null) return Center(child: Text(_retryConflict!));
+      if (_retryConflict != null) {
+        return _List(api: widget.api, children: [Text(_retryConflict!)]);
+      }
       if (_preview != null) return _confirmation(_preview!);
       if (_lines.isEmpty) {
-        return const Center(child: Text('Нет доступных договоров'));
+        return _List(
+          api: widget.api,
+          children: const [Text('Нет доступных договоров')],
+        );
       }
       if (_accounts.isEmpty) {
-        return const Center(
-          child: Text('Нет кассы или счёта с подтверждённым остатком'),
+        return _List(
+          api: widget.api,
+          children: const [
+            Text('Нет кассы или счёта с подтверждённым остатком'),
+          ],
         );
       }
       final selected = _lines.where((line) => line.selected).toList();
-      final months = _lines.expand((line) => line.periods.keys).toSet().toList()
-        ..sort();
+      final months = {
+        if (_period.isNotEmpty) _period,
+        ..._lines.expand((line) => line.periods.keys),
+      }.toList()..sort();
       final visible = _lines
           .where(
             (line) => _person(line.contract).toLowerCase().contains(_query),
@@ -252,13 +319,16 @@ class _DraftState extends State<_Draft> {
           _period.isNotEmpty || selected.any((line) => line.advance);
       final cash = _source?['kind'] == 'cash';
       final canReview =
+          _online(widget.api) &&
           _source != null &&
           (!cash || _cashier != null) &&
           _basis.trim().isNotEmpty &&
           (!needsReason || _reason.trim().isNotEmpty) &&
           selected.isNotEmpty &&
           selected.length <= 500 &&
-          selected.every((line) => line.valid(_period));
+          selected.every(
+            (line) => (!line.advance || line.canAdvance) && line.valid(_period),
+          );
       final total = selected.fold<int>(0, (v, line) => v + line.cents(_period));
       return AbsorbPointer(
         absorbing: _busy,
@@ -267,7 +337,12 @@ class _DraftState extends State<_Draft> {
             Expanded(
               child: _List(
                 key: const ValueKey('draft'),
+                api: widget.api,
                 children: [
+                  if (_changed)
+                    const Text(
+                      'Данные ведомости изменились. Ввод сохранён. Проверьте состав и доступные остатки.',
+                    ),
                   if (_totals != null) Text(_totals!),
                   if (widget.retry != null)
                     Text(
@@ -420,7 +495,7 @@ class _DraftState extends State<_Draft> {
                 Text(
                   '${_date(entry.key)} · доступно ${formatMoney(entry.value)}',
                 ),
-              if (line.canAdvance)
+              if (line.canAdvance || line.advance)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Согласованная предоплата ГПХ'),
