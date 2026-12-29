@@ -1,0 +1,207 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/finance/destinations.dart';
+import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_home.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+
+class _Api extends FinanceApi {
+  _Api() : super(Dio());
+  final paths = <String>[];
+  Map<String, dynamic>? paidQuery;
+  final settings = <String, dynamic>{
+    'enabled': true,
+    'permissions': ['finance.manage'],
+    'today': '2026-06-02',
+    'timezone': 'Europe/Moscow',
+  };
+  @override
+  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    paths.add(path);
+    if (path == '/payroll/payments') {
+      paidQuery = query;
+      return <Map<String, dynamic>>[];
+    }
+    if (path == '/readiness') {
+      return {
+        'date_from': '2026-11-01',
+        'date_to': '2026-11-30',
+        'timezone': 'Europe/Moscow',
+        'ready': false,
+        'checks': [
+          {
+            'title': 'Сверка с банком',
+            'status': 'warning',
+            'detail': 'Не подтверждено',
+          },
+        ],
+        'accounts': [],
+      };
+    }
+    if (path != '/context') throw StateError(path);
+    return settings;
+  }
+
+  @override
+  Future<dynamic> put(String path, [Object? data]) async {
+    expect(path, '/settings');
+    paths.add(path);
+    settings.addAll(data! as Map<String, dynamic>);
+    return settings;
+  }
+}
+
+PermissionSnapshot _allow(List<String> codes) => PermissionSnapshot(
+  isLoaded: true,
+  isAdmin: true,
+  permissions: {for (final k in codes) k: true},
+);
+
+Future<ProviderContainer> _show(
+  WidgetTester tester,
+  _Api api, {
+  OrganizationFunction mode = OrganizationFunction.both,
+  List<String> grants = const ['finance.manage', 'finance.read'],
+}) async {
+  final scope = ProviderContainer(
+    overrides: [
+      tenantSessionProvider.overrideWithValue(3),
+      currentOrganizationProvider.overrideWithBuild((_, _) => 1),
+      currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
+      permissionStateProvider.overrideWithBuild((_, _) => _allow(grants)),
+      financeApiProvider.overrideWithValue(api),
+    ],
+  );
+  addTearDown(scope.dispose);
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: scope,
+      child: const MaterialApp(
+        onGenerateRoute: financeRoute,
+        home: FinanceHome(initial: MoneyPage.tools),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return scope;
+}
+
+void main() {
+  test(
+    'Отдельные полномочия УК, без автоматического доступа администратора',
+    () {
+      List<MoneyPage> tabs(List<String> keys, {bool uk = true}) =>
+          MoneyPage.tabs(_allow(keys), hasUk: uk);
+      expect(tabs(['account.read']), isEmpty);
+      expect(tabs(['finance.read'], uk: false), isEmpty);
+      expect(tabs(['finance.post']), isEmpty);
+      expect(tabs(['purchase.create']), [MoneyPage.purchases]);
+      expect(tabs(['payroll.read']), [MoneyPage.payroll]);
+      expect(tabs(['finance.cashier']), [MoneyPage.payroll, MoneyPage.tools]);
+      expect(tabs(['finance.read']), [
+        MoneyPage.overview,
+        MoneyPage.journal,
+        MoneyPage.tools,
+      ]);
+      expect(
+        tabs(['finance.read', 'purchase.read', 'payroll.read']),
+        hasLength(5),
+      );
+      expect(financeRoute(const RouteSettings(name: '/other')), isNull);
+    },
+  );
+  testWidgets('Настройка директора не требует доступа к чужим заявлениям', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _show(tester, api, grants: ['finance.manage']);
+    await tester.tap(find.text('Настройки закупок'));
+    await tester.pumpAndSettle();
+    expect(find.text('Директор и замещение'), findsOneWidget);
+    expect(find.text('Каталог товаров'), findsOneWidget);
+    expect(api.paths, ['/context']);
+  });
+  testWidgets(
+    'Ссылка на выдачу передаёт номер проводки отдельно от номера выплаты',
+    (tester) async {
+      final api = _Api();
+      await _show(tester, api, grants: ['finance.read', 'payroll.manage']);
+      Navigator.of(
+        tester.element(find.byType(NavigationBar)),
+      ).pushNamed('/finance/payout-entry', arguments: 34);
+      await tester.pumpAndSettle();
+      expect(api.paidQuery, {'entry_id': 34});
+    },
+  );
+  testWidgets(
+    'Финансовый журнал без кадровых полномочий не открывает выплату',
+    (tester) async {
+      final api = _Api();
+      await _show(tester, api, grants: ['finance.read']);
+      Navigator.of(
+        tester.element(find.byType(NavigationBar)),
+      ).pushNamed('/finance/payout-entry', arguments: 34);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+      expect(api.paths, isEmpty);
+    },
+  );
+  testWidgets('РСО не делает финансовых запросов даже по прямой ссылке', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _show(tester, api, mode: OrganizationFunction.rso);
+    expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+    Navigator.of(
+      tester.element(find.byType(Scaffold)),
+    ).pushNamed('/finance/settings');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+    expect(api.paths, isEmpty);
+  });
+  testWidgets(
+    'Пауза требует подтверждения, смена УК закрывает старую карточку',
+    (tester) async {
+      final api = _Api();
+      final scope = await _show(tester, api, mode: OrganizationFunction.uk);
+      expect(find.byType(NavigationBar), findsOneWidget);
+      await tester.ensureVisible(find.text('Настройки учёта'));
+      await tester.tap(find.text('Настройки учёта'));
+      await tester.pumpAndSettle();
+      expect(api.paths, ['/context']);
+      await tester.tap(find.text('Проведение операций'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Сохранить настройки'));
+      await tester.tap(find.text('Сохранить настройки'));
+      await tester.pumpAndSettle();
+      expect(api.paths, ['/context']);
+      await tester.tap(find.text('Применить'));
+      await tester.pumpAndSettle();
+      expect(api.paths, ['/context', '/settings', '/context']);
+      expect(api.settings['enabled'], isFalse);
+      scope.read(currentOrganizationProvider.notifier).set(2);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+      expect(find.text('Europe/Moscow'), findsNothing);
+    },
+  );
+  testWidgets('Планшет открывает контроль периода из боковой навигации', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1240, 780);
+    addTearDown(tester.view.reset);
+    final api = _Api();
+    await _show(tester, api);
+    expect(find.byType(NavigationRail), findsOneWidget);
+    await tester.tap(find.text('Проверка учёта'));
+    await tester.pumpAndSettle();
+    expect(api.paths, ['/readiness']);
+    expect(find.text('Не подтверждено'), findsOneWidget);
+    expect(find.text('Есть вопросы к учёту'), findsOneWidget);
+  });
+}

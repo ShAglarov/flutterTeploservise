@@ -162,6 +162,7 @@ class _Session {
   final PermissionSnapshot rights;
 
   bool can(String key) =>
-      rights.hasPermission(key) && (info['permissions'] as List).contains(key);
+      rights.hasPermission(key) &&
+      (info['permissions'] as List?)?.contains(key) == true;
   String get today => info['today'];
 }

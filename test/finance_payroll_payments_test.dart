@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_home.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/finance/payroll/payments.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
@@ -192,6 +195,67 @@ Future<void> _enter(WidgetTester tester, String label, String value) async {
 }
 
 void main() {
+  testWidgets(
+    'Смена вкладки и поворот не сбрасывают ключ выдачи при потере ответа',
+    (tester) async {
+      tester.view.physicalSize = const Size(780, 1500);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final api = _Api()..failAfterPosting = true;
+      api.payment.addAll({
+        'actions': ['paid', 'absent'],
+        'kind': 'cash',
+        'allocations': [],
+        'number': null,
+        'debt_cents': null,
+        'balance_cents': null,
+        'basis': '',
+        'contract_id': null,
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            tenantSessionProvider.overrideWithValue(1),
+            currentOrganizationProvider.overrideWithBuild((_, _) => 1),
+            currentOrganizationFunctionProvider.overrideWithBuild(
+              (_, _) => OrganizationFunction.uk,
+            ),
+            permissionStateProvider.overrideWith(
+              () => _Rights({'finance.cashier': true}),
+            ),
+            financeApiProvider.overrideWithValue(api),
+          ],
+          child: const MaterialApp(
+            onGenerateRoute: financeRoute,
+            home: FinanceHome(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Мира Мирова · сотрудник № 5');
+      await _tap(tester, 'Подтвердить выдачу');
+      await _enter(tester, 'Реквизиты кассового документа', 'РКО-701');
+      await _tap(tester, 'Получатель получил деньги в кассе');
+      await _tap(tester, 'Подтвердить операцию');
+      expect(api.calls, hasLength(1));
+      expect(find.text('Не передавайте деньги повторно'), findsOneWidget);
+      await _tap(tester, 'Ещё');
+      expect(find.text('Не передавайте деньги повторно'), findsOneWidget);
+      tester.view.physicalSize = const Size(1050, 1280);
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.text('Не передавайте деньги повторно'), findsOneWidget);
+      await _tap(tester, 'Проверить результат');
+      expect(
+        api.reads.any(
+          (r) => r.$2?['request_key'] == api.calls.single.$2['request_key'],
+        ),
+        isTrue,
+      );
+      expect(api.calls, hasLength(1));
+    },
+  );
+
   testWidgets('Переход из журнала запрашивает операцию и раскрывает выплату', (
     tester,
   ) async {

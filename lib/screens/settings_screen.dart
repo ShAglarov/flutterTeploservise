@@ -12,6 +12,8 @@ import '../models/organization_models.dart';
 import '../models/location_models.dart';
 import '../models/user_role.dart';
 import '../models/permission_key.dart';
+import '../finance/finance_home.dart';
+import '../finance/destinations.dart';
 import '../providers/app_update_provider.dart';
 import '../providers/auth_providers.dart';
 import '../providers/map_providers.dart';
@@ -984,6 +986,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: 'Учёт и контроль',
             footer: 'Отслеживание оплат, должников и полная история правок.',
             entries: [
+              if (MoneyPage.tabs(perms, hasUk: orgFunction.hasUk).isNotEmpty)
+                SettingsEntry(
+                  id: 'uk_finance',
+                  title: 'Доходы и расходы',
+                  subtitle: 'Кассы, банк, закупки и расчёты с сотрудниками',
+                  icon: Icons.account_balance_wallet_outlined,
+                  iconColor: Colors.teal,
+                  keywords: const [
+                    'касса', 'банк', 'журнал', 'движение денег', 'зарплата',
+                    'ГПХ', 'выплаты', 'закупки', 'сверка', 'ведомости',
+                  ],
+                  page: const FinanceHome(),
+                ),
               SettingsEntry(
                 id: 'payment_documents',
                 title: 'Платёжные документы',
@@ -4015,11 +4030,28 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
   // ═══════════════════════════════════════════════════
 
   Future<void> _showCreateUserDialog(BuildContext context) async {
-    final createdUsername = await showCreateUserSheet(context);
+    int? createdUserId;
+    final session = TenantService.sessionGeneration;
+    final createdUsername = await showCreateUserSheet(
+      context, onRegistered: (id) => createdUserId = id,
+    );
+    if (!mounted || session != TenantService.sessionGeneration) return;
     if (createdUsername != null && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Пользователь $createdUsername создан'),
+          action: createdUserId != null &&
+                  ref.read(currentOrganizationFunctionProvider).hasUk &&
+                  ref.read(permissionStateProvider).hasPermission(PermissionKey.payrollManage)
+              ? SnackBarAction(
+                  label: 'Настроить оплату',
+                  onPressed: () {
+                    if (context.mounted && session == TenantService.sessionGeneration) {
+                      Navigator.pushNamed(context, '/finance/employee', arguments: createdUserId);
+                    }
+                  },
+                )
+              : null,
           backgroundColor: AppTheme.green(context),
         ),
       );
@@ -4320,6 +4352,18 @@ class UserProfileScreen extends ConsumerWidget {
                 ),
 
                 const SizedBox(height: 24),
+
+                if (ref.watch(currentOrganizationFunctionProvider).hasUk &&
+                    (perms.hasPermission(PermissionKey.payrollManage) ||
+                     perms.hasPermission(PermissionKey.payrollRead)))
+                  ListTile(
+                    leading: const Icon(Icons.payments_outlined),
+                    title: const Text('Условия оплаты'),
+                    subtitle: const Text('Штат, ГПХ, начисления и выплаты'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.pushNamed(context, '/finance/employee',
+                        arguments: currentUser.id),
+                  ),
 
                 // Действия над пользователем — каждое по своему праву.
                 LayoutBuilder(
