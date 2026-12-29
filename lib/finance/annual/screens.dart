@@ -1,13 +1,19 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 
+part 'conflicts.dart';
+part 'drafts.dart';
 part 'editor.dart';
 part 'data.dart';
 
@@ -38,7 +44,17 @@ class AnnualReportScreen extends ConsumerWidget {
         body: const Center(child: Text('Нет доступа к годовой отчётности.')),
       );
     }
-    return _Archive(key: ValueKey(session), session: session);
+    final sync = financeSyncFor(session.api);
+    if (sync == null) return _Archive(key: ValueKey(session), session: session);
+    return ListenableBuilder(
+      listenable: sync,
+      builder: (_, _) => sync.denied
+          ? Scaffold(
+              appBar: AppBar(title: const Text('Годовая отчётность')),
+              body: ListView(children: [FinanceSyncBar(api: session.api)]),
+            )
+          : _Archive(key: ValueKey(session), session: session),
+    );
   }
 }
 
@@ -50,7 +66,18 @@ class _Scoped extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (_session(ref) == session) return child;
+    final current = _session(ref);
+    final sync = financeSyncFor(session.api);
+    if (current == session && sync != null) {
+      return ListenableBuilder(
+        listenable: sync,
+        builder: (_, _) => sync.denied ? _close(context) : child,
+      );
+    }
+    return current == session ? child : _close(context);
+  }
+
+  Widget _close(BuildContext context) {
     final route = ModalRoute.of(context);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (route != null && route.isActive) route.navigator?.removeRoute(route);
@@ -110,16 +137,314 @@ class _Archive extends ConsumerStatefulWidget {
 }
 
 class _ArchiveState extends ConsumerState<_Archive>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, FinanceLiveState<_Archive> {
   _Session get session => widget.session;
-  bool get _active => mounted && session == _session(ref, watch: false);
+  bool get _active =>
+      mounted &&
+      session == _session(ref, watch: false) &&
+      _sync?.denied != true;
   _Report? _report;
   TabController? _tabs;
   bool _busy = false;
   String? _error;
   bool _stale = false;
   int _revision = 0;
-  bool get _editable => session.manage && !_stale;
+  bool get _editable => session.manage && !_draftBlocked && _recovery == null;
+  bool get _serverReady => _editable && !_offline && !_stale;
+
+  FinanceSync? get _sync => financeSyncFor(session.api);
+  bool get _offline => financeIsOffline(session.api);
+  _DraftSlot? _slot;
+  _Json? _recovery;
+  String? _draftError;
+  bool _draftBlocked = false;
+  bool _localSaved = false;
+  int _change = 0;
+  bool _refreshQueued = false;
+  bool _refreshing = false;
+  bool _visible = true;
+
+  Future<bool> _persist({bool explicit = false}) async {
+    final report = _report;
+    final slot = _slot;
+    if (slot == null || report == null || !_editable || !_active) return false;
+    final change = ++_change;
+    _localSaved = false;
+    try {
+      await slot.write(report);
+      if (!_active || _slot != slot || _report != report || change != _change) {
+        return false;
+      }
+      setState(() {
+        _draftError = null;
+        _localSaved = true;
+        if (explicit) _error = null;
+      });
+      return true;
+    } catch (_) {
+      if (_active && _slot == slot && _report == report && change == _change) {
+        setState(
+          () => _draftError =
+              'Не удалось сохранить черновик на устройстве. Проверьте доступ и повторите сохранение, не закрывая форму.',
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<void> _open(_Report report, {bool missingVersion = false}) async {
+    final sync = _sync;
+    final slot = !session.manage || sync == null
+        ? null
+        : _DraftSlot(sync, report);
+    _Json? recovery;
+    String? error;
+    if (slot != null) {
+      try {
+        recovery = await slot.read();
+        if (recovery != null) report.restored(recovery);
+      } catch (_) {
+        recovery = null;
+        error =
+            'Не удалось прочитать черновик на устройстве. Повторите загрузку перед редактированием.';
+      }
+    }
+    if (!_active) return;
+    _slot = slot;
+    _recovery = recovery;
+    _draftError = error;
+    _draftBlocked = error != null || missingVersion;
+    if (missingVersion) {
+      _error =
+          'Последняя версия недоступна на устройстве. Подключитесь к сети для загрузки.';
+    }
+    _localSaved = false;
+    _show(report);
+  }
+
+  Future<bool> _clearLocal() async {
+    final slot = _slot;
+    if (slot == null) return true;
+    _change++;
+    try {
+      await slot.remove();
+      if (!_active || slot != _slot) return false;
+      setState(() {
+        _recovery = null;
+        _draftError = null;
+        _localSaved = false;
+      });
+      return true;
+    } catch (_) {
+      if (_active && slot == _slot) {
+        setState(() {
+          _draftError =
+              'Не удалось удалить локальный черновик. Обновите данные и проверьте его версию.';
+          _draftBlocked = true;
+        });
+      }
+      return false;
+    }
+  }
+
+  void _restore() {
+    final draft = _recovery;
+    final current = _report;
+    if (!_active || _busy || draft == null || current == null) return;
+    final restored = current.restored(draft);
+    _recovery = null;
+    _localSaved = true;
+    _draftBlocked = false;
+    _error = null;
+    _show(restored, preserve: true);
+    _stale = restored.latest != current.latest;
+  }
+
+  Future<void> _removeDraft() async {
+    if (_busy ||
+        !_active ||
+        !await _confirm(
+          'Удалить локальную копию?',
+          'Только незавершённый ввод на этом устройстве будет удалён. Версии на сервере сохранятся.',
+          'Удалить черновик',
+        )) {
+      return;
+    }
+    if (_active) {
+      await _run(() async {
+        await _clearLocal();
+      });
+    }
+  }
+
+  Future<void> _resolve() async {
+    final local = _report;
+    if (!_active || _busy || local == null || _offline || !_stale) return;
+    await _run(() async {
+      final remote = await _fetch(local.year);
+      if (!_active || remote == null || local != _report || _offline) return;
+      if (remote.latest == local.latest) {
+        setState(() {
+          _stale = false;
+          local.template['history'] = remote.history;
+        });
+        return;
+      }
+      final server = remote.raw();
+      if (!mounted) return;
+      final merged = await showDialog<_Json>(
+        context: context,
+        builder: (_) => _Scoped(
+          session,
+          _ConflictDialog(
+            base: local.base,
+            local: local.raw(),
+            remote: server,
+            report: remote,
+          ),
+        ),
+      );
+      if (!_active || _report != local || merged == null) return;
+      if (identical(merged, server)) {
+        // Несовместимые формы. Открываем серверный комплект только для чтения,
+        // оставляя доступным исходный локальный черновик.
+        if (!await _persist() || !_active) return;
+        _recovery = local.draft();
+        _show(remote, preserve: true);
+        return;
+      }
+      remote.applyRaw(merged);
+      remote.changed();
+      _show(remote, preserve: true);
+      await _persist();
+    });
+  }
+
+  // Во время POST и поверх диалогов не меняем базу редактора. После их
+  // завершения обрабатываем один отложенный сигнал, в том числе при отмене.
+  Future<void> _live() async {
+    if (!_active) return;
+    _refreshQueued = true;
+    if (_refreshing || _busy || !_visible) return;
+    _refreshing = true;
+    try {
+      while (_active && _refreshQueued && !_busy && _visible) {
+        _refreshQueued = false;
+        final current = _report;
+        if (current == null || _draftBlocked && !current.dirty) {
+          if (!_offline) await _load(current?.year);
+          break;
+        }
+        try {
+          final template = await _template(current.year);
+          if (!_active) return;
+          if (_busy || !_visible || current != _report) {
+            _refreshQueued = true;
+            continue;
+          }
+          if (_offline) continue;
+          final changed = template['latest_id'] != current.latest;
+          if (!changed || current.dirty) {
+            if (current.latest == null &&
+                !current.dirty &&
+                _recovery == null &&
+                !mapEquals(
+                  current.template['defaults'] as Map,
+                  template['defaults'] as Map,
+                )) {
+              _show(_Report(template), preserve: true);
+            } else {
+              setState(() {
+                current.template['history'] = template['history'];
+                current.template['today'] = template['today'];
+                if (changed) _stale = true;
+              });
+            }
+            continue;
+          }
+          final fresh = await _fromTemplate(template);
+          if (!_active || fresh == null || _offline) continue;
+          if (_busy || !_visible || current != _report) {
+            _refreshQueued = true;
+            continue;
+          }
+          if (current.dirty) {
+            setState(() {
+              current.template['history'] = fresh.history;
+              _stale = true;
+            });
+          } else {
+            _show(fresh, preserve: true);
+          }
+        } catch (error) {
+          if (!_active) return;
+          if (error is DioException &&
+              const {401, 403}.contains(error.response?.statusCode)) {
+            _failed(error);
+          } else if (!_offline && current == _report) {
+            setState(
+              () => _error =
+                  'Не удалось обновить версии. Введённые данные сохранены в форме.',
+            );
+          }
+        }
+      }
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  void _catchUp() {
+    if (_refreshQueued && _active && !_busy && _visible && !_refreshing) {
+      unawaited(_live());
+    }
+  }
+
+  Future<_Json> _template(int? year) async {
+    final template =
+        await session.api.get('/annual', query: {'year': ?year}) as _Json;
+    if ((_report != null &&
+            template['organization_id'] != _report!.organizationId) ||
+        (year != null && template['year'] != year)) {
+      throw const FormatException();
+    }
+    return template;
+  }
+
+  Future<_Report?> _fetch(int? year) async {
+    final template = await _template(year);
+    return _active ? _fromTemplate(template) : null;
+  }
+
+  Future<_Report?> _fromTemplate(_Json template) async {
+    final api = session.api;
+    _Json? saved;
+    final latest = template['latest_id'] as int?;
+    if (latest != null) {
+      saved = await api.get('/annual/versions/$latest') as _Json;
+      if (!_active) return null;
+      if (saved['id'] != latest) throw const FormatException();
+      final source = saved['report'] as _Json;
+      if (source['year'] != template['year'] ||
+          source['organization_id'] != template['organization_id']) {
+        throw const FormatException();
+      }
+      final params = {
+        for (final key in ['year', 'mode', 'capital', 'cashflow'])
+          key: source[key],
+      };
+      if (params.keys.any((key) => params[key] != template[key])) {
+        final selected = await api.get('/annual', query: params) as _Json;
+        if (!_active) return null;
+        if (selected['latest_id'] != latest) {
+          setState(() => _error = 'Вышла новая версия. Обновите данные.');
+          return null;
+        }
+        template = selected;
+      }
+    }
+    return _Report(template, saved: saved);
+  }
 
   @override
   void initState() {
@@ -144,27 +469,35 @@ class _ArchiveState extends ConsumerState<_Archive>
       await task();
     } catch (error) {
       if (!_active) return;
-      final status = error is DioException ? error.response?.statusCode : null;
-      setState(() {
-        if (status == 403 || status == 401) {
-          _report = null;
-          _tabs?.dispose();
-          _tabs = null;
-        }
-        if (status == 409) _stale = true;
-        _error = switch (status) {
-          409 =>
-            'Версия изменилась. Сверьте правки и обновите данные перед сохранением.',
-          422 when pdf =>
-            'Шрифт PDF не поддерживает некоторые символы. Проверьте текст или выгрузите XLSX.',
-          null when error is FormatException =>
-            'Не удалось прочитать комплект. Обновите данные.',
-          _ => financeError(error),
-        };
-      });
+      _failed(error, pdf: pdf);
     } finally {
       if (mounted) setState(() => _busy = false);
+      _catchUp();
     }
+  }
+
+  void _failed(Object error, {bool pdf = false}) {
+    final status = error is DioException ? error.response?.statusCode : null;
+    setState(() {
+      if (status == 403 || status == 401) {
+        _report = null;
+        _slot = null;
+        _recovery = null;
+        _draftError = null;
+        _tabs?.dispose();
+        _tabs = null;
+      }
+      if (status == 409) _stale = true;
+      _error = switch (status) {
+        409 =>
+          'Версия изменилась. Сверьте правки и обновите данные перед сохранением.',
+        422 when pdf =>
+          'Шрифт PDF не поддерживает некоторые символы. Проверьте текст или выгрузите XLSX.',
+        null when error is FormatException =>
+          'Не удалось прочитать комплект. Обновите данные.',
+        _ => financeError(error),
+      };
+    });
   }
 
   Future<bool> _confirm(String title, String body, String action) async {
@@ -191,27 +524,46 @@ class _ArchiveState extends ConsumerState<_Archive>
     return _active && answer == true;
   }
 
-  Future<bool> _discard() async =>
-      _report?.dirty != true ||
-      await _confirm(
-        'Сбросить правки?',
-        'Несохранённые данные будут потеряны. Можно вернуться и сохранить черновик.',
-        'Сбросить правки',
+  Future<bool> _discard() async {
+    if (_report?.dirty != true) return true;
+    if (_slot != null) {
+      if (_localSaved || await _persist()) return true;
+      if (!_active) return false;
+      return _confirm(
+        'Черновик не сохранён',
+        'Не удалось сохранить последние правки на устройстве. При выходе они будут потеряны. Можно вернуться в форму и повторить сохранение.',
+        'Выйти без сохранения',
       );
+    }
+    return _confirm(
+      'Сбросить правки?',
+      'Несохранённые данные будут потеряны. Можно вернуться и сохранить черновик.',
+      'Сбросить правки',
+    );
+  }
 
-  void _show(_Report report, {bool history = false}) {
+  void _show(_Report report, {bool history = false, bool preserve = false}) {
     final count = report.sections.length + 4;
-    _tabs?.dispose();
-    _tabs =
-        TabController(
-          length: count,
-          vsync: this,
-          initialIndex: history ? count - 1 : 0,
-        )..addListener(() {
+    final old = _tabs;
+    if (!preserve || old == null || old.length != count) {
+      int index = history ? count - 1 : 0;
+      if (preserve && old != null) {
+        final tail = old.length - old.index;
+        if (tail <= 3) {
+          index = count - tail;
+        } else if (old.index > 0) {
+          final key = _report!.sections[old.index - 1]['key'];
+          index = 1 + report.sections.indexWhere((s) => s['key'] == key);
+        }
+      }
+      old?.dispose();
+      _tabs = TabController(length: count, vsync: this, initialIndex: index)
+        ..addListener(() {
           if (mounted) setState(() {});
         });
+    }
     setState(() {
-      _revision++;
+      if (!preserve) _revision++;
       _report = report;
       _stale = false;
     });
@@ -220,39 +572,25 @@ class _ArchiveState extends ConsumerState<_Archive>
   Future<void> _load([int? year]) async {
     if (_busy || !_active || !await _discard() || !_active) return;
     await _run(() async {
-      final api = session.api;
-      var template = await api.get('/annual', query: {'year': ?year}) as _Json;
+      final template = await _template(year);
       if (!_active) return;
-      if ((_report != null &&
-              template['organization_id'] != _report!.organizationId) ||
-          (year != null && year != template['year'])) {
-        throw const FormatException();
-      }
-      _Json? saved;
-      final latest = template['latest_id'] as int?;
-      if (latest != null) {
-        saved = await api.get('/annual/versions/$latest') as _Json;
-        if (!_active) return;
-        if (saved['id'] != latest) throw const FormatException();
-        final source = saved['report'] as _Json;
-        if (source['year'] != template['year'] ||
-            source['organization_id'] != template['organization_id']) {
-          throw const FormatException();
+      _Report? report;
+      try {
+        report = await _fromTemplate(template);
+      } catch (error) {
+        if (!_active ||
+            !_offline ||
+            error is DioException &&
+                const {401, 403}.contains(error.response?.statusCode)) {
+          rethrow;
         }
-        final params = {
-          for (final key in ['year', 'mode', 'capital', 'cashflow'])
-            key: source[key],
-        };
-        if (params.keys.any((key) => params[key] != template[key])) {
-          template = await api.get('/annual', query: params) as _Json;
-          if (!_active) return;
-          if (template['latest_id'] != latest) {
-            setState(() => _error = 'Вышла новая версия. Обновите данные.');
-            return;
-          }
-        }
+        // Кэш списка и кэш последней версии могут обновиться не одновременно.
+        // Можно восстановить независимый черновик, но нельзя редактировать
+        // незагруженную серверную версию как пустую.
+        await _open(_Report(template), missingVersion: true);
+        return;
       }
-      _show(_Report(template, saved: saved));
+      if (_active && report != null) await _open(report);
     });
   }
 
@@ -271,7 +609,7 @@ class _ArchiveState extends ConsumerState<_Archive>
         )) {
       return;
     }
-    if (!_active) return;
+    if (!_active || report != _report) return;
     await _run(() async {
       final template =
           await session.api.get(
@@ -301,7 +639,10 @@ class _ArchiveState extends ConsumerState<_Archive>
         });
         return;
       }
-      _show(_Report(template)..takeShared(report));
+      final next = _Report(template)..takeShared(report);
+      next.base = report.base;
+      _show(next);
+      await _persist();
     });
   }
 
@@ -314,11 +655,12 @@ class _ArchiveState extends ConsumerState<_Archive>
         key == 'first_start' ||
         (report.text['complete']?.isNotEmpty ?? false);
     report.changed(key);
+    unawaited(_persist());
     if (rebuild) setState(() => _error = null);
   }
 
   Future<void> _submit({String? status}) async {
-    if (_busy || !_editable || !_active) return;
+    if (_busy || !_serverReady || !_active) return;
     final report = _report!;
     if (status == 'prepared' && report.issues?.isEmpty != true) return;
     final _Json payload;
@@ -332,14 +674,22 @@ class _ArchiveState extends ConsumerState<_Archive>
       if (status == null) {
         final result =
             await session.api.post('/annual/check', payload) as _Json;
-        if (!_active) return;
+        if (!_active || _offline) return;
         setState(() => report.check(result));
         _tabs!.animateTo(_tabs!.length - 2);
         return;
       }
       final saved =
           await session.api.post('/annual/versions', payload) as _Json;
-      if (!_active) return;
+      if (!_active || _offline) return;
+      if (saved['id'] is! int ||
+          saved['version'] is! int ||
+          saved['report'] is! _Json ||
+          saved['report']['status'] != status ||
+          saved['report']['organization_id'] != report.organizationId ||
+          saved['report']['year'] != report.year) {
+        throw const FormatException();
+      }
       final entry = {
         'id': saved['id'],
         'year': report.year,
@@ -360,16 +710,20 @@ class _ArchiveState extends ConsumerState<_Archive>
         }, saved: saved),
         history: true,
       );
+      await _clearLocal();
     });
   }
 
   Future<void> _export(_Json entry, String ext) async {
-    if (!session.export || !_active) return;
+    if (!session.export || !_active || _offline) return;
     await _run(() async {
       final bytes = await session.api.bytes(
         '/annual/versions/${entry['id']}/export/$ext',
       );
-      if (!_active || !mounted || ModalRoute.isCurrentOf(context) != true) {
+      if (!_active ||
+          _offline ||
+          !mounted ||
+          ModalRoute.isCurrentOf(context) != true) {
         return;
       }
       final state = entry['status'] == 'draft' ? '_черновик' : '';
@@ -467,8 +821,10 @@ class _ArchiveState extends ConsumerState<_Archive>
     final incoming = await Navigator.of(context)
         .push<Map<String, List<String>>>(
           MaterialPageRoute(
-            builder: (_) =>
-                _Scoped(session, _Paste(section: section, report: report)),
+            builder: (_) => _Scoped(
+              session,
+              _Paste(api: session.api, section: section, report: report),
+            ),
           ),
         );
     if (!_active || incoming == null || report != _report) return;
@@ -482,10 +838,17 @@ class _ArchiveState extends ConsumerState<_Archive>
       _error = null;
       _revision++;
     });
+    unawaited(_persist());
   }
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(session.api, _live);
+    final visible = ModalRoute.isCurrentOf(context) != false;
+    if (!_visible && visible) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _catchUp());
+    }
+    _visible = visible;
     final report = _report;
     final tabs = _tabs;
     return PopScope(
@@ -564,16 +927,63 @@ class _ArchiveState extends ConsumerState<_Archive>
               constraints: const BoxConstraints(maxWidth: 1120),
               child: Column(
                 children: [
-                  if (_busy) const LinearProgressIndicator(),
-                  if (_error != null)
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: MediaQuery.sizeOf(context).height * .2,
-                      ),
-                      child: SingleChildScrollView(
-                        child: _Notice(_error!, error: true),
+                  if (_busy && _visible) const LinearProgressIndicator(),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .24,
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          FinanceSyncBar(api: session.api),
+                          if (_error != null) _Notice(_error!, error: true),
+                          if (_draftError != null)
+                            _Notice(_draftError!, error: true),
+                          if (_recovery != null && report != null)
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              children: [
+                                Text(
+                                  'На устройстве есть черновик за ${report.year} год.',
+                                ),
+                                FilledButton.tonal(
+                                  onPressed: _busy ? null : _restore,
+                                  child: const Text('Восстановить черновик'),
+                                ),
+                                TextButton(
+                                  onPressed: _busy ? null : _removeDraft,
+                                  child: const Text('Удалить черновик'),
+                                ),
+                              ],
+                            ),
+                          if (_stale && report != null)
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              children: [
+                                const Text(
+                                  'На сервере новая версия. Ввод в форме сохранён.',
+                                ),
+                                if (_editable)
+                                  OutlinedButton(
+                                    onPressed: _busy || _offline
+                                        ? null
+                                        : _resolve,
+                                    child: const Text('Сверить версии'),
+                                  ),
+                              ],
+                            ),
+                          if (_editable && _localSaved && report?.dirty == true)
+                            const Text(
+                              'Правки сохранены на устройстве. На сервер не отправлены.',
+                            ),
+                        ],
                       ),
                     ),
+                  ),
                   if (report != null && tabs != null)
                     Expanded(
                       child: ExcludeFocus(
@@ -596,6 +1006,7 @@ class _ArchiveState extends ConsumerState<_Archive>
             report != null &&
                 tabs != null &&
                 _editable &&
+                (_serverReady || _slot != null) &&
                 tabs.index != tabs.length - 1
             ? SafeArea(
                 child: Padding(
@@ -604,16 +1015,26 @@ class _ArchiveState extends ConsumerState<_Archive>
                     alignment: WrapAlignment.center,
                     spacing: 10,
                     children: [
-                      OutlinedButton(
-                        onPressed: _busy
-                            ? null
-                            : () => _submit(status: 'draft'),
-                        child: const Text('Сохранить черновик'),
-                      ),
-                      FilledButton(
-                        onPressed: _busy ? null : _submit,
-                        child: const Text('Проверить'),
-                      ),
+                      if (_slot != null &&
+                          (!_serverReady || _draftError != null))
+                        OutlinedButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _persist(explicit: true),
+                          child: const Text('Сохранить на устройстве'),
+                        ),
+                      if (_serverReady)
+                        OutlinedButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _submit(status: 'draft'),
+                          child: const Text('Сохранить черновик'),
+                        ),
+                      if (_serverReady)
+                        FilledButton(
+                          onPressed: _busy ? null : _submit,
+                          child: const Text('Проверить'),
+                        ),
                     ],
                   ),
                 ),
@@ -655,7 +1076,7 @@ class _ArchiveState extends ConsumerState<_Archive>
               children: [
                 Text(
                   report.dirty
-                      ? 'Есть несохранённые изменения'
+                      ? 'Есть изменения вне серверной версии'
                       : latest == null
                       ? 'Новый комплект'
                       : _versionLabel(latest),
@@ -738,6 +1159,7 @@ class _ArchiveState extends ConsumerState<_Archive>
                 'Подтвердите заполнение в конце работы. Любые правки сбросят эту отметку.',
               ),
             _Field(
+              key: ValueKey((report, field['key'])),
               field: field,
               report: report,
               editable: _editable,
@@ -801,7 +1223,7 @@ class _ArchiveState extends ConsumerState<_Archive>
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text('• $issue'),
             ),
-          if (_editable && issues.isEmpty) ...[
+          if (_serverReady && issues.isEmpty) ...[
             const SizedBox(height: 18),
             const Text(_exportHelp),
             const SizedBox(height: 8),
@@ -878,7 +1300,7 @@ class _ArchiveState extends ConsumerState<_Archive>
                     ),
                     if (entry['issue_count'] != 0)
                       Text('Замечаний — ${entry['issue_count']}'),
-                    if (session.export)
+                    if (session.export && !_offline)
                       Wrap(
                         spacing: 12,
                         children: [

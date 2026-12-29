@@ -59,10 +59,12 @@ class _Report {
         refs[key] = source?['refs'][key] as String? ?? '';
       }
     }
+    base = raw();
     issues = (saved?['issues'] as List?)?.cast<String>();
   }
 
   final _Json template;
+  late _Json base;
   final text = <String, String>{};
   final amounts = <String, List<String>>{};
   final codes = <String, String>{};
