@@ -88,6 +88,7 @@ class _Employee extends StatelessWidget {
     final terms = _rows(c['terms']);
     final periods = _rows(c['periods']);
     final forecast = _rows(c['forecast']);
+    final grossPending = c['expected_gross_cents'] as int? ?? 0;
     final accruals = _rows(c['accruals']);
     final ended =
         c['ends_on'] != null && data.today.compareTo(c['ends_on']) > 0;
@@ -119,7 +120,9 @@ class _Employee extends StatelessWidget {
         'Подготовлено': c['reserved_cents'],
         'Доступно': c['available_cents'],
         if (scope.report) ...{
-          'Ожидается': c['expected_cents'],
+          if (grossPending > 0) 'Ждёт расчёта до удержаний': grossPending,
+          if (c['expected_cents'] > grossPending)
+            'Ждёт подтверждения к выплате': c['expected_cents'] - grossPending,
           if (c['advance_cents'] > 0) 'Предоплата к зачёту': c['advance_cents'],
           'Выплачено': c['paid_cents'],
           'Просрочено': c['overdue_cents'],
@@ -299,7 +302,10 @@ class _Employee extends StatelessWidget {
           Text(p['reason']),
         if (pending) ...[
           if (p['gross_only'] == true) const Text('Прогноз до удержаний'),
-          Text('Ожидается ${formatMoney(p['remaining_cents'])}'),
+          if (p['amount_unknown'] == true)
+            const Text('Нужен месячный расчёт с учётом первой части')
+          else
+            Text('Ожидается ${formatMoney(p['remaining_cents'])}'),
           Text(
             'Дата основания ${_day(p['accrued_on'])} · срок оплаты ${_day(p['due_on'])}',
           ),

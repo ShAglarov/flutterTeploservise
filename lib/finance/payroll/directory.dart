@@ -276,6 +276,12 @@ class _DirectoryState extends State<_Directory> {
                   icon: const Icon(Icons.assessment_outlined),
                   label: const Text('Сверка за период'),
                 ),
+              if (_scope.manage)
+                OutlinedButton.icon(
+                  onPressed: () => _visit(_Reassign(data)),
+                  icon: const Icon(Icons.manage_accounts_outlined),
+                  label: const Text('Передача договоров'),
+                ),
             ],
           ),
         ], highlight: true),
@@ -372,4 +378,127 @@ class _DirectoryState extends State<_Directory> {
       ],
     );
   }
+}
+
+class _Reassign extends StatefulWidget {
+  const _Reassign(this.data);
+  final _Data data;
+
+  @override
+  State<_Reassign> createState() => _ReassignState();
+}
+
+class _ReassignState extends State<_Reassign> {
+  late Future<dynamic> _request = _load();
+
+  Future<dynamic> _load() => widget.data.scope.api.get('/payroll/accountants');
+
+  void _refresh() {
+    setState(() {
+      _request = _load();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<dynamic>(
+    future: _request,
+    builder: (context, snapshot) {
+      final ready = snapshot.connectionState == ConnectionState.done;
+      final _Row? result = ready ? snapshot.data : null;
+      final sources = _rows(result?['sources']);
+      final eligible = _rows(result?['eligible']);
+      if (result == null || sources.isEmpty) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('Передача договоров')),
+          body: !ready
+              ? const Center(child: CircularProgressIndicator())
+              : snapshot.hasError
+              ? _Retry(snapshot.error!, _refresh)
+              : const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'Договоров для передачи нет. Здесь можно передать свои договоры или назначить преемника выбывшего бухгалтера.',
+                    ),
+                  ),
+                ),
+        );
+      }
+      return _Editor(
+        title: 'Передача договоров',
+        action: 'Проверить передачу',
+        today: widget.data.today,
+        initial: {if (sources.length == 1) 'from_id': sources.single['id']},
+        fields: (e) {
+          final from = e.values['from_id'];
+          final source = sources.where((s) => s['id'] == from).firstOrNull;
+          final successors = {
+            for (final row in eligible)
+              if (row['id'] != from) row['id'] as int: _person(row),
+          };
+          return [
+            const Text(
+              'Вы можете передать свои договоры или назначить преемника выбывшего бухгалтера. История расчётов сохранится.',
+            ),
+            e.choice<int>('from_id', 'Чьи договоры передать', {
+              for (final row in sources) row['id']: _person(row),
+            }),
+            if (source != null) ...[
+              Text(
+                '${source['disabled'] == true ? 'Выбывший бухгалтер' : 'Ваши договоры'} · всего ${source['count']}',
+              ),
+              if (successors.isEmpty)
+                const Text(
+                  'Нет других действующих бухгалтеров с правом ведения расчётов.',
+                )
+              else
+                e.choice<int>('to_$from', 'Преемник', successors),
+            ],
+            e.input(
+              'reason',
+              'Основание передачи',
+              hint: 'Укажите причину или реквизиты распоряжения',
+            ),
+            TextButton.icon(
+              onPressed: _refresh,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Обновить список бухгалтеров'),
+            ),
+          ];
+        },
+        submit: (e) async {
+          final from = e.values['from_id'];
+          final to = e.values['to_$from'];
+          final source = sources.where((s) => s['id'] == from).firstOrNull;
+          final target = eligible.where((s) => s['id'] == to).firstOrNull;
+          if (source == null || target == null || from == to) {
+            throw const _InputError('Выберите бухгалтера и преемника');
+          }
+          final accepted = await _ask(e.context, 'Передать все договоры?', [
+            Text('От кого · ${_person(source)}'),
+            Text('Кому · ${_person(target)}'),
+            Text(
+              'Будут переданы все договоры, включая завершённые. Всего ${source['count']}.',
+            ),
+            const Text(
+              'Прежний бухгалтер потеряет доступ к этим карточкам. Основание и участники передачи сохранятся в журнале.',
+            ),
+            Text(e.value('reason')),
+          ], 'Передать все договоры');
+          if (!e.mounted || !accepted) return false;
+          final response = await widget.data.scope.api
+              .post('/payroll/reassign', {
+                'from_id': from,
+                'to_id': to,
+                'token': source['token'],
+                'reason': e.value('reason'),
+              });
+          if (e.mounted) {
+            _message(e.context, 'Передано договоров · ${response['count']}');
+          }
+          return true;
+        },
+      );
+    },
+  );
 }

@@ -128,7 +128,25 @@ Future<({FakeAdapter adapter, _Rights rights})> _show(
     }),
   );
   adapter.on('GET', '$_base/accounts', (_) => const FakeReply(200, []));
-  adapter.on('GET', '$_base/staff', (_) => const FakeReply(200, [_person]));
+  adapter.on(
+    'GET',
+    '$_base/payroll/accountants',
+    (_) => const FakeReply(200, {
+      'eligible': [
+        {'id': 77, 'name': 'Анна Орлова', 'position': 'Бухгалтер'},
+      ],
+      'sources': [
+        {
+          'id': 19,
+          'name': 'Нина Орлова',
+          'position': 'Бухгалтер',
+          'disabled': true,
+          'count': 126,
+          'token': 'revision-4',
+        },
+      ],
+    }),
+  );
   adapter.on(
     'GET',
     '$_base/context',
@@ -268,6 +286,12 @@ void main() {
     expect(json['terms']['gross_cents'], 8500001);
     expect(json['terms']['net_cents'], isNull);
     expect(json['user_id'], 42);
+    expect(json['accountant_id'], 77);
+    expect(server.calls, isNot(contains('GET $_base/staff')));
+    expect(
+      find.text('Ответственный бухгалтер · Анна Орлова · № 77'),
+      findsOneWidget,
+    );
     await _tap(tester, 'Подтвердить условия');
     expect(server.calls.where((v) => v == 'POST $path'), hasLength(1));
     expect(server.requests[server.requests.length - 2].data, json);
@@ -473,4 +497,121 @@ void main() {
     expect(find.text('Проверить и сохранить'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'a manager with no cards can transfer all contracts using the displayed snapshot',
+    (tester) async {
+      final session = await _show(tester, userId: null, empty: true);
+      const path = '$_base/payroll/reassign';
+      session.adapter.on(
+        'POST',
+        path,
+        (_) => const FakeReply(200, {'count': 126}),
+      );
+      await _tap(tester, 'Передача договоров');
+      expect(find.text('Выбывший бухгалтер · всего 126'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('to_19')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Анна Орлова · № 77').last);
+      await tester.pumpAndSettle();
+      await _enter(tester, 'reason', 'Распоряжение № 7');
+      await _tap(tester, 'Проверить передачу');
+      expect(find.text('От кого · Нина Орлова · № 19'), findsOneWidget);
+      expect(find.text('Кому · Анна Орлова · № 77'), findsOneWidget);
+      expect(
+        find.textContaining('все договоры, включая завершённые'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Назад');
+      expect(session.adapter.calls, isNot(contains('POST $path')));
+      await _tap(tester, 'Проверить передачу');
+      await _tap(tester, 'Передать все договоры');
+      expect(session.adapter.calls, [
+        'GET $_cards',
+        'GET $_base/payroll/accountants',
+        'POST $path',
+        'GET $_cards',
+      ]);
+      expect(session.adapter.requests[2].data, {
+        'from_id': 19,
+        'to_id': 77,
+        'token': 'revision-4',
+        'reason': 'Распоряжение № 7',
+      });
+      expect(find.text('Передано договоров · 126'), findsOneWidget);
+    },
+  );
+
+  testWidgets('revoking access removes accountant transfer form and reason', (
+    tester,
+  ) async {
+    final old = await _show(tester, userId: null, empty: true);
+    await _tap(tester, 'Передача договоров');
+    await _enter(tester, 'reason', 'Распоряжение № 8');
+    old.rights.revoke();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Орлова', skipOffstage: false), findsNothing);
+    expect(find.text('Распоряжение № 8', skipOffstage: false), findsNothing);
+    expect(old.adapter.calls, [
+      'GET $_cards',
+      'GET $_base/payroll/accountants',
+    ]);
+  });
+
+  testWidgets(
+    'a current accountant cannot transfer to themselves and has to review stale data again',
+    (tester) async {
+      final session = await _show(tester, userId: null);
+      final server = session.adapter;
+      const directory = '$_base/payroll/accountants';
+      const path = '$_base/payroll/reassign';
+      server.on(
+        'GET',
+        directory,
+        (_) => const FakeReply(200, {
+          'eligible': [
+            {'id': 8, 'name': 'Елена Иванова'},
+            {'id': 9, 'name': 'Елена Иванова'},
+          ],
+          'sources': [
+            {
+              'id': 8,
+              'name': 'Елена Иванова',
+              'disabled': false,
+              'count': 1,
+              'token': 'v1',
+            },
+          ],
+        }),
+      );
+      server.on(
+        'POST',
+        path,
+        (_) => const FakeReply(409, {'detail': 'Список договоров изменился'}),
+      );
+      await _tap(tester, 'Передача договоров');
+      expect(find.text('Ваши договоры · всего 1'), findsOneWidget);
+      final successor = tester.widget<DropdownButtonFormField<int>>(
+        find.byKey(const ValueKey('to_8')),
+      );
+      expect(successor.initialValue, isNull);
+      await tester.tap(find.byKey(const ValueKey('to_8')));
+      await tester.pumpAndSettle();
+      expect(find.text('Елена Иванова · № 8'), findsOneWidget);
+      await tester.tap(find.text('Елена Иванова · № 9').last);
+      await tester.pumpAndSettle();
+      await _enter(tester, 'reason', 'Новое назначение');
+      await _tap(tester, 'Проверить передачу');
+      await _tap(tester, 'Передать все договоры');
+      expect(find.text('Список договоров изменился'), findsOneWidget);
+      server.on(
+        'GET',
+        directory,
+        (_) => const FakeReply(200, {'sources': [], 'eligible': []}),
+      );
+      await _tap(tester, 'Обновить список бухгалтеров');
+      expect(find.textContaining('Договоров для передачи нет'), findsOneWidget);
+      expect(server.calls.where((v) => v == 'POST $path'), hasLength(1));
+    },
+  );
 }

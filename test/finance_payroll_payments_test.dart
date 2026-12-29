@@ -140,6 +140,7 @@ Future<void> _open(
   bool draft = false,
   bool narrow = false,
   bool register = false,
+  int? entryId,
   _Rights? rights,
 }) async {
   tester.view.physicalSize = narrow
@@ -167,7 +168,8 @@ Future<void> _open(
         ),
         home: PayrollPaymentsScreen(
           contractId: draft ? 7 : null,
-          paymentId: draft || register ? null : 20,
+          entryId: entryId,
+          paymentId: draft || register || entryId != null ? null : 20,
         ),
       ),
     ),
@@ -190,6 +192,24 @@ Future<void> _enter(WidgetTester tester, String label, String value) async {
 }
 
 void main() {
+  testWidgets('Переход из журнала запрашивает операцию и раскрывает выплату', (
+    tester,
+  ) async {
+    final api = _Api();
+    api.payment.addAll({
+      'status': 'paid',
+      'paid_cents': 2000000,
+      'actions': ['refund'],
+      'entry_id': 45,
+    });
+    await _open(tester, api, entryId: 45);
+    expect(api.reads.single.$1, '/payroll/payments');
+    expect(api.reads.single.$2, {'entry_id': 45});
+    expect(find.text('Операция № 45'), findsOneWidget);
+    expect(find.text('Оформить возврат'), findsOneWidget);
+    expect(find.text('Новая ведомость'), findsNothing);
+    expect(api.calls, isEmpty);
+  });
   testWidgets(
     'Итоги кассы и банка учитывают только успешные выдачи выбранных ведомостей',
     (tester) async {
