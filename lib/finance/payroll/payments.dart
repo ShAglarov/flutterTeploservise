@@ -1,14 +1,21 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../database/offline_identity.dart';
 import '../../services/permission_service.dart';
+import '../../services/secure_storage_service.dart';
+import '../../services/tenant_service.dart';
 import '../finance_api.dart';
 
 part 'payment_draft.dart';
 part 'payment_action.dart';
 part 'payment_review.dart';
+part 'payment_recovery.dart';
 
 typedef _Json = Map<String, dynamic>;
 typedef _Rows = List<_Json>;
@@ -52,6 +59,10 @@ class PayrollPaymentsScreen extends ConsumerWidget {
     final api = ref.watch(financeApiProvider);
     final has = ref.watch(permissionStateProvider).hasPermission;
     final prepare = has('payroll.manage') || has('payroll.pay');
+    final organization = ref.watch(currentOrganizationProvider);
+    final scope = readOnly || !(has('payroll.pay') || has('finance.cashier'))
+        ? null
+        : _receiptScope(ref.watch(offlineIdentityProvider), organization);
     if (!prepare && !has('payroll.read') && !has('finance.cashier')) {
       return Scaffold(
         appBar: AppBar(),
@@ -66,12 +77,17 @@ class PayrollPaymentsScreen extends ConsumerWidget {
         paymentId,
         entryId,
         readOnly,
+        scope,
         prepare,
         has('payroll.pay'),
         has('finance.cashier'),
       )),
       api: api,
       scope: this,
+      receipts: scope == null
+          ? null
+          : _Receipts(scope, ref.watch(payrollStorageLockProvider)),
+      organization: organization,
       canPrepare: prepare && !readOnly,
       journal: has('finance.read'),
       reconcile: has('finance.reconcile'),
@@ -84,12 +100,16 @@ class _Desk extends StatefulWidget {
     super.key,
     required this.api,
     required this.scope,
+    required this.receipts,
+    required this.organization,
     required this.canPrepare,
     required this.journal,
     required this.reconcile,
   });
   final FinanceApi api;
   final PayrollPaymentsScreen scope;
+  final _Receipts? receipts;
+  final int? organization;
   final bool canPrepare, journal, reconcile;
 
   @override
@@ -110,9 +130,8 @@ class _DeskState extends State<_Desk> {
   int _revision = 0;
   bool _denied = false;
 
-  // При неопределённом результате сохраняем один ключ и ровно то тело,
-  // которое видел пользователь. Проверка не повторяет денежную операцию.
-  ({String path, _Json body})? _pending;
+  // Восстановленная проверка не содержит ни пути отправки, ни тела платежа.
+  ({String? path, _Json body, _Receipt? receipt})? _pending;
   String? _unknown;
   bool _notFound = false;
   bool _reported = false;
@@ -138,16 +157,64 @@ class _DeskState extends State<_Desk> {
     _draft = true;
   });
 
-  void _submit(String path, _Json body) {
+  void _restore(_Receipt receipt) {
+    _pending = (
+      path: null,
+      body: {
+        'request_key': receipt.key,
+        'version': receipt.version,
+        'action': 'paid',
+      },
+      receipt: receipt,
+    );
+    _unknown = '';
+    _send(check: true);
+  }
+
+  void _submit(String path, _Json body) async {
     if (_pending != null) return;
     FocusScope.of(context).unfocus();
-    _pending = (path: path, body: {'request_key': const Uuid().v4(), ...body});
+    final data = {'request_key': const Uuid().v4(), ...body};
+    final _Receipt? receipt = body['action'] == 'paid'
+        ? (
+            payment: _selected!['id'] as int,
+            version: data['version'] as int,
+            key: data['request_key'] as String,
+          )
+        : null;
+    setState(() => _pending = (path: path, body: data, receipt: receipt));
+    if (receipt != null) {
+      try {
+        final storage = widget.receipts;
+        if (storage == null) throw const FormatException();
+        final prior = await storage.reserve(receipt);
+        if (!mounted) {
+          if (prior == null) await storage.clear(receipt);
+          return;
+        }
+        if (prior != null) {
+          _restore(prior);
+          return;
+        }
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _pending = null;
+          _error =
+              'Не удалось защитить номер запроса на устройстве. Выплата не отправлена. Проверьте сеанс и защищённое хранилище.';
+        });
+        return;
+      }
+    }
     _send();
   }
 
   Future<void> _send({bool check = false, bool report = false}) async {
     if (_pending == null || ((check || report) && _unknown == null)) return;
     final command = _pending!;
+    final storage = widget.receipts;
+    if (!check && !report && command.path == null) return;
+    final receipt = command.receipt;
     if (report && (!_notFound || command.body['action'] != 'paid')) return;
     setState(() {
       _unknown = _error = null;
@@ -156,11 +223,16 @@ class _DeskState extends State<_Desk> {
     try {
       if (report) {
         final response =
-            await widget.api.post('$_paymentsPath/${_selected!['id']}/review', {
+            await widget.api.post('$_paymentsPath/${receipt!.payment}/review', {
                   'request_key': command.body['request_key'],
                   'version': command.body['version'],
                 })
                 as _Json;
+        if (response['payment_id'] != receipt.payment ||
+            !const {'recorded', 'open', 'closed'}.contains(response['state'])) {
+          throw const FormatException();
+        }
+        await storage!.clear(receipt);
         if (!mounted) return;
         setState(() {
           _checkedAt = _timestamp(DateTime.parse(response['checked_at']));
@@ -181,15 +253,15 @@ class _DeskState extends State<_Desk> {
               _paymentsPath,
               query: {'request_key': command.body['request_key']},
             )
-          : await widget.api.post(command.path, command.body);
+          : await widget.api.post(command.path!, command.body);
       if (!mounted) return;
       final rows = result is List ? _rows(result) : [result as _Json];
-      if (check &&
-          command.body['action'] == 'paid' &&
-          rows.isNotEmpty &&
+      if (receipt != null &&
+          (!check || rows.isNotEmpty) &&
           (rows.length != 1 ||
-              rows.single['id'] != _selected!['id'] ||
-              rows.single['entry_id'] == null)) {
+              rows.single['id'] != receipt.payment ||
+              rows.single['entry_id'] == null ||
+              !const {'paid', 'returned'}.contains(rows.single['status']))) {
         throw const FormatException();
       }
       if (check && rows.isEmpty) {
@@ -200,11 +272,20 @@ class _DeskState extends State<_Desk> {
           _notFound = true;
         });
       } else {
+        if (receipt != null) await storage!.clear(receipt);
+        if (!mounted) return;
         _history(rows);
       }
     } catch (error) {
       if (!mounted) return;
       final status = error is DioException ? error.response?.statusCode : null;
+      if (!check &&
+          !report &&
+          receipt != null &&
+          const [400, 401, 403, 404, 409, 422, 429].contains(status)) {
+        await storage!.clear(receipt);
+        if (!mounted) return;
+      }
       setState(() {
         if (status == 401 || status == 403) {
           _denied = true;
@@ -234,7 +315,8 @@ class _DeskState extends State<_Desk> {
           style: Theme.of(context).textTheme.titleLarge,
         ),
         Text(_unknown!),
-        if (_selected != null) Text('Выплата № ${_selected!['id']}'),
+        if ((_pending?.receipt?.payment ?? _selected?['id']) case final int id)
+          Text('Выплата № $id'),
         SelectableText('Код запроса ${_pending!.body['request_key']}'),
         Text('Последняя проверка · $_checkedAt по времени устройства'),
         if (!_reported)
@@ -331,6 +413,7 @@ class _DeskState extends State<_Desk> {
                               desk: widget,
                               focus: _focus,
                               onDraft: _compose,
+                              onRecovery: _restore,
                               onAction: (row, action) => setState(() {
                                 _selected = row;
                                 _action = action;
@@ -447,11 +530,13 @@ class _History extends StatefulWidget {
     required this.desk,
     required this.focus,
     required this.onDraft,
+    required this.onRecovery,
     required this.onAction,
   });
   final _Desk desk;
   final Set<int> focus;
   final void Function([_Json?]) onDraft;
+  final void Function(_Receipt receipt) onRecovery;
   final void Function(_Json row, String action) onAction;
 
   @override
@@ -459,12 +544,21 @@ class _History extends StatefulWidget {
 }
 
 class _HistoryState extends State<_History> {
+  Map<int, _Receipt> _receipts = {};
+  bool _storageUnavailable = false;
   String _search = '';
   bool _openOnly = false;
   final _sheets = <int>{};
 
   Future<_Rows> _load() async {
     final scope = widget.desk.scope;
+    try {
+      _receipts = await widget.desk.receipts?.load() ?? {};
+      _storageUnavailable = false;
+    } catch (_) {
+      _storageUnavailable = true;
+    }
+    if (!mounted) return [];
     return _rows(
       await widget.desk.api.get(
         _paymentsPath,
@@ -519,6 +613,10 @@ class _HistoryState extends State<_History> {
       final focused = visible.where((row) => widget.focus.contains(row['id']));
       return _List(
         children: [
+          if (_storageUnavailable)
+            const Text(
+              'Не удалось проверить сохранённые номера выдач. Проверьте защищённое хранилище и обновите список.',
+            ),
           if (widget.desk.canPrepare && !single && !journal)
             FilledButton.icon(
               onPressed: widget.onDraft,
@@ -613,10 +711,16 @@ class _HistoryState extends State<_History> {
   );
 
   Widget _tile(_Json row, bool expand) {
-    final actions = widget.desk.scope.readOnly
+    final receipt = _receipts[row['id']];
+    final actions =
+        widget.desk.scope.readOnly ||
+            receipt != null ||
+            (_storageUnavailable &&
+                const {'prepared', 'transit'}.contains(row['status']))
         ? const <String>[]
         : (row['actions'] as List).cast<String>();
     final retry =
+        receipt == null &&
         widget.desk.canPrepare &&
         widget.desk.scope.entryId == null &&
         row['contract_id'] != null &&
@@ -624,7 +728,7 @@ class _HistoryState extends State<_History> {
     return Card(
       key: ValueKey(row['id']),
       child: ExpansionTile(
-        initiallyExpanded: expand,
+        initiallyExpanded: expand || receipt != null,
         title: Text(_person(row)),
         subtitle: Text(
           '№ ${row['id']} · ${_status(row)} · ${_money(row, 'amount_cents')}\n'
@@ -633,6 +737,16 @@ class _HistoryState extends State<_History> {
         expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         children: [
+          if (receipt != null) ...[
+            const Text(
+              'Сохранён номер прежнего запроса. Не передавайте деньги повторно.',
+            ),
+            SelectableText('Код запроса ${receipt.key}'),
+            FilledButton(
+              onPressed: () => widget.onRecovery(receipt),
+              child: const Text('Проверить выдачу по номеру'),
+            ),
+          ],
           if (row['review'] == 'review')
             const Text(
               'Выдача на сверке у бухгалтера. Не передавайте деньги повторно.',
