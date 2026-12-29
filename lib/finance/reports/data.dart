@@ -112,9 +112,14 @@ class _Entry {
       incident = json['source'] == 'payroll' ? null : json['incident_id'],
       direction = json['direction_label'],
       amount = json['delta_cents'],
+      fullAmount = json['full_delta_cents'] ?? json['delta_cents'],
       after = json['balance_after_cents'];
 
-  final int id, amount, after;
+  final int id, amount, fullAmount, after;
+
+  bool get isShare => fullAmount != amount;
+  int get before => after - fullAmount;
+
   final int? incident;
   final String source, date, registered, kind, account, channel, method;
   final String status, category, description, house, direction;

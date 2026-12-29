@@ -82,7 +82,7 @@ class _Reconciliation extends StatelessWidget {
                   check.undatedAmount,
                 ),
               const Text(
-                'Суммы без учёта знака. Эти строки сами по себе не меняют остатки.',
+                'Показаны несверенные остатки без учёта знака. Они не входят в обороты.',
               ),
               if (rights.hasPermission('finance.reconcile'))
                 TextButton(
