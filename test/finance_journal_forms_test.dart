@@ -13,24 +13,51 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 
 class _Permissions extends PermissionStateNotifier {
   final bool readOnly;
-  _Permissions(this.readOnly);
+  final bool cashierOnly;
+  _Permissions(this.readOnly, {this.cashierOnly = false});
+
+  void keepCashierOnly() => state = const PermissionSnapshot(
+    isLoaded: true,
+    version: 2,
+    permissions: {'finance.cashier': true},
+  );
+
   @override
   PermissionSnapshot build() => PermissionSnapshot(
     isLoaded: true,
     version: 1,
-    permissions: {
-      'finance.read': true,
-      'finance.post': !readOnly,
-      'finance.reconcile': !readOnly,
-      'finance.manage': !readOnly,
-      'finance.close': !readOnly,
-      'finance.correct': !readOnly,
-    },
+    permissions: cashierOnly
+        ? {'finance.cashier': true}
+        : {
+            'finance.read': true,
+            'finance.post': !readOnly,
+            'finance.reconcile': !readOnly,
+            'finance.manage': !readOnly,
+            'finance.close': !readOnly,
+            'finance.correct': !readOnly,
+          },
   );
 }
 
 class _Api extends FinanceApi {
-  _Api({this.details = const {}, this.both}) : super(Dio());
+  _Api({
+    this.details = const {},
+    this.both,
+    this.newCash = false,
+    this.mayConfirm = false,
+  }) : super(Dio());
+
+  final bool newCash;
+  bool mayConfirm;
+  int version = 3;
+  Map<String, dynamic> bankDetails = {};
+  static const openingCount = {
+    'actor_id': 17,
+    'opening_cents': 4000000,
+    'opening_date': '2026-04-14',
+    'opening_document': 'Сверка',
+    'created_at': '2026-04-15T11:23:00',
+  };
 
   final bool? both;
   Map<String, dynamic> details;
@@ -97,8 +124,28 @@ class _Api extends FinanceApi {
         'houses': [],
       },
       '/journal/accounts' => [
-        {...account, 'details': details},
-        bank,
+        {
+          ...account,
+          'details': details,
+          'version': version,
+          if (newCash) ...{
+            'opening_date': null,
+            'balance_cents': 0,
+            'opening_cents': 0,
+            'restricted_cents': 0,
+            'available_cents': 0,
+            'can_confirm_count': mayConfirm,
+          },
+        },
+        {...bank, 'details': bankDetails, 'version': version},
+      ],
+      '/journal/counts' => [
+        {
+          'id': 42,
+          'name': 'Касса участка',
+          'version': version,
+          'details': {'opening_count': details['opening_count']},
+        },
       ],
       '/journal/entries/7' => {
         'id': 7,
@@ -140,15 +187,29 @@ class _Api extends FinanceApi {
     if (data is FormData) {
       uploadedFile = data;
       uploadedPath = path;
-      details = {
+      final proof = {
         'opening_proof': {
           'type': 'png',
           'sha256': sha256.convert(imageBytes).toString(),
         },
       };
-      return {...account, 'details': details};
+      version++;
+      if (path == '/journal/accounts/8/proof') {
+        bankDetails = proof;
+        return {...bank, 'version': version, 'details': proof};
+      }
+      details = proof;
+      return {...account, 'version': version, 'details': proof};
     }
     writes.add((path, data as Map<String, dynamic>));
+    if (path == '/journal/accounts/42/count') {
+      mayConfirm = false;
+      version++;
+      details = {
+        'opening_count': {...openingCount, ...data},
+      };
+      return {'id': 42, 'version': version};
+    }
     if (bankConflict) {
       final request = RequestOptions(path: path, method: 'POST');
       throw DioException(
@@ -183,18 +244,22 @@ Future<_Api> _open(
   WidgetTester t,
   Widget page, {
   bool readOnly = false,
+  bool cashierOnly = false,
+  _Api? injected,
   bool? both,
   Map<String, dynamic> details = const {},
   Future<PlatformFile?> Function()? picker,
 }) async {
-  final api = _Api(both: both, details: details);
+  final api = injected ?? _Api(both: both, details: details);
   await t.pumpWidget(
     ProviderScope(
       overrides: [
         financeApiProvider.overrideWithValue(api),
         if (picker != null)
           openingProofPickerProvider.overrideWithValue(picker),
-        permissionStateProvider.overrideWith(() => _Permissions(readOnly)),
+        permissionStateProvider.overrideWith(
+          () => _Permissions(readOnly, cashierOnly: cashierOnly),
+        ),
       ],
       child: MaterialApp(
         home: Builder(
@@ -300,19 +365,44 @@ void main() {
     expect(find.text('Начать'), findsOneWidget);
   });
 
-  testWidgets('Остаток не задан и подтверждённый ноль различаются', (t) async {
-    final api = await _open(t, const AccountsScreen());
-    await _tap(t, 'Банк');
-    await _tap(t, 'Задать остаток');
-    await _fill(t, {'opening': '0', 'opening_document': 'Выписка № 5'});
-    await _tap(t, 'Проверить');
-    await _tap(t, 'Подтвердить');
-    expect(api.writes.single.$1, '/journal/accounts/8/opening');
-    final body = api.writes.single.$2;
-    expect(body['version'], 3);
-    expect(body['opening_cents'], 0);
-    expect(body['opening_date'], _Api.today);
-  });
+  testWidgets(
+    'Выписка до старта, нулевой остаток подтверждается новой версией',
+    (t) async {
+      final api = await _open(
+        t,
+        const AccountsScreen(),
+        picker: () async => PlatformFile(
+          name: 'Выписка.png',
+          size: _Api.imageBytes.length,
+          bytes: _Api.imageBytes,
+        ),
+      );
+      await _tap(t, 'Банк');
+      expect(find.text('Подтвердить остаток'), findsNothing);
+      await _tap(t, 'Прикрепить выписку');
+      await _tap(t, 'Выбрать файл');
+      await _tap(t, 'Проверить');
+      expect(
+        find.text('Начальный остаток ещё не подтверждён.'),
+        findsOneWidget,
+      );
+      await _tap(t, 'Прикрепить копию');
+      expect(api.uploadedPath, '/journal/accounts/8/proof');
+      if (find.text('Подтвердить остаток').evaluate().isEmpty) {
+        await _tap(t, 'Банк');
+      }
+      expect(find.text('Открыть копию основания'), findsOneWidget);
+      await _tap(t, 'Подтвердить остаток');
+      await _fill(t, {'opening': '0', 'opening_document': 'Выписка № 5'});
+      await _tap(t, 'Проверить');
+      await _tap(t, 'Подтвердить');
+      expect(api.writes.single.$1, '/journal/accounts/8/opening');
+      final body = api.writes.single.$2;
+      expect(body['version'], 4);
+      expect(body['opening_cents'], 0);
+      expect(body['opening_date'], _Api.today);
+    },
+  );
 
   testWidgets(
     'Настройки меняют назначения, остаток недоступен для перезаписи',
@@ -425,30 +515,130 @@ void main() {
     expect(data['occurred_time'], '16:00');
   });
 
-  testWidgets('Новая касса с ограничениями и документом о начале учёта', (
-    t,
-  ) async {
+  testWidgets('Новая касса без старта направляет на пересчёт', (t) async {
     final api = await _open(t, const AccountsScreen());
     await _tap(t, 'Добавить кассу или счёт');
-    await _tap(t, 'Подтвердить начальный остаток');
-    await _fill(t, {
-      'name': 'Офис',
-      'opening': '40 000',
-      'restricted': '6000',
-      'opening_document': 'Сверка',
-    });
-    await _tap(t, 'Проверить');
-    expect(find.text('Укажите основание ограничения'), findsOneWidget);
-    await _fill(t, {'restriction_reason': 'Средства получателя'});
+    await _fill(t, {'name': 'Офис'});
+    expect(find.byKey(const ValueKey('opening')), findsNothing);
+    expect(find.textContaining('Пересчитайте наличные'), findsOneWidget);
     await _tap(t, 'Проверить');
     await _tap(t, 'Подтвердить');
     expect(api.writes.single.$1, '/journal/accounts');
     final data = api.writes.single.$2;
-    expect(data['opening_cents'], 4000000);
-    expect(data['restricted_cents'], 600000);
-    expect(data['details']['restriction_reason'], 'Средства получателя');
+    expect(data['kind'], 'cash');
+    expect(data.containsKey('opening_cents'), isFalse);
     expect(data.containsKey('balance_cents'), isFalse);
   });
+
+  testWidgets(
+    'Кассир видит только назначенные кассы. Повторный пересчёт использует новую версию',
+    (t) async {
+      final api = await _open(t, const AccountsScreen(), cashierOnly: true);
+      expect(api.gets, ['/journal/counts']);
+      expect(find.text('Банк'), findsNothing);
+      expect(find.byTooltip('Периоды'), findsNothing);
+      expect(find.text('Добавить кассу или счёт'), findsNothing);
+      await _tap(t, 'Касса участка');
+      expect(find.text('Настройки'), findsNothing);
+      expect(find.text('Операции'), findsNothing);
+      await _tap(t, 'Пересчитать наличные');
+      await _fill(t, {
+        'opening': '40 000,01',
+        'opening_document': 'Пересчёт 1',
+      });
+      expect(find.byKey(const ValueKey('restricted')), findsNothing);
+      await _tap(t, 'Проверить');
+      await _tap(t, 'Сохранить пересчёт');
+      expect(api.writes.single.$1, '/journal/accounts/42/count');
+      final body = api.writes.single.$2;
+      expect(body['opening_cents'], 4000001);
+      expect(body['version'], 3);
+      expect(
+        body.keys,
+        unorderedEquals([
+          'request_id',
+          'version',
+          'opening_date',
+          'opening_cents',
+          'opening_document',
+        ]),
+      );
+      if (find.text('Пересчитать повторно').evaluate().isEmpty) {
+        await _tap(t, 'Касса участка');
+      }
+      expect(find.text('Подтвердить остаток'), findsNothing);
+      await _tap(t, 'Пересчитать повторно');
+      await _fill(t, {'opening': '0', 'opening_document': 'Пересчёт 2'});
+      await _tap(t, 'Проверить');
+      await _tap(t, 'Сохранить пересчёт');
+      expect(api.writes.last.$2['version'], 4);
+      expect(api.writes.last.$2['opening_cents'], 0);
+      expect(api.gets.toSet(), {'/journal/counts', '/context'});
+    },
+  );
+
+  testWidgets(
+    'Автор пересчёта с правом настройки не может подтвердить свою сумму',
+    (t) async {
+      final api = await _open(
+        t,
+        const AccountsScreen(),
+        injected: _Api(newCash: true),
+      );
+      await _tap(t, 'Касса участка');
+      expect(find.text('Подтвердить остаток'), findsNothing);
+      await _tap(t, 'Пересчитать наличные');
+      await _fill(t, {'opening': '40 000', 'opening_document': 'Пересчёт'});
+      await _tap(t, 'Проверить');
+      await _tap(t, 'Сохранить пересчёт');
+      expect(api.writes.single.$1, '/journal/accounts/42/count');
+      if (find.text('Пересчитать повторно').evaluate().isEmpty) {
+        await _tap(t, 'Касса участка');
+      }
+      expect(
+        find.textContaining('Ждём подтверждения другим сотрудником'),
+        findsOneWidget,
+      );
+      expect(find.text('Подтвердить остаток'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Другой сотрудник подтверждает только дату и сумму последнего пересчёта',
+    (t) async {
+      final api = await _open(
+        t,
+        const AccountsScreen(),
+        injected: _Api(
+          newCash: true,
+          mayConfirm: true,
+          details: const {'opening_count': _Api.openingCount},
+        ),
+      );
+      await _tap(t, 'Касса участка');
+      await _tap(t, 'Подтвердить остаток');
+      expect(find.byKey(const ValueKey('opening')), findsNothing);
+      expect(find.byType(CalendarDatePicker), findsNothing);
+      expect(
+        find.text('Пересчёт на 14.04.2026 · ${formatMoney(4000000)}'),
+        findsOneWidget,
+      );
+      await _fill(t, {'restricted': '6000', 'opening_document': 'Акт сверки'});
+      await _tap(t, 'Проверить');
+      expect(find.text('Укажите основание ограничения'), findsOneWidget);
+      await _fill(t, {'restriction_reason': 'Средства получателя'});
+      await _tap(t, 'Проверить');
+      await _tap(t, 'Подтвердить');
+      expect(api.writes.single.$1, '/journal/accounts/42/opening');
+      final data = api.writes.single.$2;
+      expect(data['opening_date'], '2026-04-14');
+      expect(data['opening_document'], 'Акт сверки');
+      expect(data['opening_cents'], 4000000);
+      expect(data['restricted_cents'], 600000);
+      expect(data['restriction_reason'], 'Средства получателя');
+      expect(data.containsKey('balance_cents'), isFalse);
+    },
+  );
 
   testWidgets('Повторное открытие требует основания, сохраняет номер версии', (
     t,
@@ -465,6 +655,25 @@ void main() {
     expect(api.writes.single.$2['reason'], 'Поздняя оплата, решение № 9');
     expect(api.gets.where((path) => path == '/journal/periods').length, 2);
   });
+
+  testWidgets(
+    'Смена прав на кассира скрывает справочник даже в прежнем сеансе',
+    (t) async {
+      await _open(t, const AccountsScreen());
+      expect(find.text('Банк'), findsOneWidget);
+      final provider = ProviderScope.containerOf(
+        t.element(find.byType(AccountsScreen)),
+        listen: false,
+      );
+      final access =
+          provider.read(permissionStateProvider.notifier) as _Permissions;
+      access.keepCashierOnly();
+      await t.pumpAndSettle();
+      expect(find.text('Банк'), findsNothing);
+      expect(find.text('Касса участка'), findsNothing);
+      expect(find.textContaining('Сеанс или права изменились'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'При смене сеанса заполненная форма скрывается с суммой и именами',
