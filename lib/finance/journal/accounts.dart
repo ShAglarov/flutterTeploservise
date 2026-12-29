@@ -1,0 +1,900 @@
+part of 'forms.dart';
+
+const _kinds = {
+  'cash': 'Касса',
+  'bank': 'Расчётный счёт',
+  'special': 'Специальные средства',
+  'advance': 'Под отчётом',
+};
+
+const _details = {
+  'location': 'Место хранения',
+  'bank_name': 'Банк',
+  'bank_account': 'Номер счёта',
+  'purpose': 'Назначение',
+  'recipient': 'Получатель',
+  'due_date': 'Срок возврата',
+  'restriction_reason': 'Основание ограничения',
+};
+
+String _stamp(String iso) => '${_day(iso)} · ${iso.substring(11, 16)} UTC';
+
+String _staffMember(Map<int, String> staff, int id) =>
+    staff[id] ?? 'Сотрудник № $id';
+
+String _assignees(Map<int, String> staff, List ids) => ids.isEmpty
+    ? 'не назначены'
+    : ids.cast<int>().map((id) => _staffMember(staff, id)).join(', ');
+
+List<String> _summary(_Row account, Map<int, String> staff) {
+  final details = account['details'] as Map? ?? {};
+  final opened = account['opening_date'] != null;
+  final transit = account['kind'] == 'transit';
+  return [
+    if (opened) ...[
+      'На начало учёта · ${_day(account['opening_date'])} · ${formatMoney(account['opening_cents'])}',
+      if (details['opening_document'] != null)
+        'Основание · ${details['opening_document']}',
+      if (details['opening_actor_id'] != null)
+        'Подтвердил · ${_staffMember(staff, details['opening_actor_id'])}',
+      if (!transit) ...[
+        'Свободно · ${formatMoney(account['available_cents'])}',
+        'Ограничено · ${formatMoney(account['restricted_cents'])}',
+        'Резервы · ${formatMoney(account['balance_cents'] - account['available_cents'] - account['restricted_cents'])}',
+      ],
+    ] else ...[
+      'Остаток не задан',
+      'Движения · ${formatMoney(account['balance_cents'])}',
+    ],
+    if (!transit)
+      'Ответственные · ${_assignees(staff, account['assignee_ids'])}',
+    if (account['reconciled_on'] != null)
+      'Сверено по ${_day(account['reconciled_on'])}',
+    for (final item in _details.entries)
+      if ((details[item.key] ?? '').isNotEmpty)
+        '${item.value} · ${item.key == 'due_date' ? _day(details[item.key]) : details[item.key]}',
+  ];
+}
+
+abstract class _DirectoryState<T extends ConsumerStatefulWidget>
+    extends ConsumerState<T> {
+  late final FinanceApi _api = ref.read(financeApiProvider);
+  late Future<List<dynamic>> _load;
+  Map<int, String> staff = {};
+
+  String get title;
+  String get path;
+  String get empty;
+  bool permitted(PermissionSnapshot access) =>
+      access.hasPermission('finance.read') ||
+      access.hasPermission('finance.manage') ||
+      access.hasPermission('finance.close');
+
+  Widget? action(PermissionSnapshot access) => null;
+  Widget row(_Row data, _Records all, PermissionSnapshot access);
+
+  Future<List<dynamic>> _fetch() =>
+      Future.wait([_api.get(path), _api.get('/staff')]);
+
+  @override
+  void initState() {
+    super.initState();
+    if (permitted(ref.read(permissionStateProvider))) {
+      _load = _fetch();
+    } else {
+      _load = Future.value([[], []]);
+    }
+  }
+
+  void _refresh() => setState(() {
+    _load = _fetch();
+  });
+
+  Future<void> open<R>(Widget screen) async {
+    await Navigator.of(
+      context,
+    ).push<R>(MaterialPageRoute<R>(builder: (_) => screen));
+    if (mounted && identical(_api, ref.read(financeApiProvider))) _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final access = ref.watch(permissionStateProvider);
+    if (!identical(_api, ref.watch(financeApiProvider)) || !permitted(access)) {
+      return _sessionChanged;
+    }
+    final mainAction = action(access);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(title),
+        actions: [
+          if (widget is AccountsScreen)
+            IconButton(
+              tooltip: 'Периоды',
+              onPressed: () => open<void>(const PeriodsScreen()),
+              icon: const Icon(Icons.date_range_outlined),
+            ),
+          IconButton(
+            onPressed: _refresh,
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Обновить',
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: _bounded(
+          FutureBuilder<List<dynamic>>(
+            future: _load,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (snapshot.hasError) return _failure(snapshot.error!, _refresh);
+              final rows = _rows(snapshot.data!.first);
+              staff = _names(_rows(snapshot.data!.last));
+              return ListView.builder(
+                padding: const EdgeInsets.all(12),
+                itemCount: rows.length + 1,
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ?mainAction,
+                        if (rows.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(empty),
+                          ),
+                      ],
+                    );
+                  }
+                  return row(rows[index - 1], rows, access);
+                },
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AccountsScreen extends ConsumerStatefulWidget {
+  const AccountsScreen({super.key});
+
+  @override
+  ConsumerState<AccountsScreen> createState() => _AccountsState();
+}
+
+class _AccountsState extends _DirectoryState<AccountsScreen> {
+  @override
+  String get title => 'Кассы и счета';
+  @override
+  String get path => '/journal/accounts';
+  @override
+  String get empty => 'Счетов пока нет';
+
+  @override
+  Widget? action(PermissionSnapshot access) =>
+      access.hasPermission('finance.manage')
+      ? FilledButton.icon(
+          onPressed: () => open<int>(const _AccountEdit('create')),
+          icon: const Icon(Icons.add),
+          label: const Text('Добавить кассу или счёт'),
+        )
+      : null;
+
+  @override
+  Widget row(_Row data, _Records all, PermissionSnapshot access) {
+    final kind = data['kind'];
+    final active = data['active'] as bool;
+    final opened = data['opening_date'] != null;
+    final details = data['details'] as Map? ?? {};
+    final proof = details['opening_proof'] as Map?;
+    final bank = (details['bank_account'] as String? ?? '').replaceAll(' ', '');
+    final suffix = bank.length >= 4
+        ? ' · •••• ${bank.substring(bank.length - 4)}'
+        : '';
+    final label = _kinds[kind] ?? 'В пути';
+    Widget edit(String action, String label) => OutlinedButton(
+      onPressed: () => open<int>(_AccountEdit(action, account: data)),
+      child: Text(label),
+    );
+    return Card(
+      child: ExpansionTile(
+        key: PageStorageKey('account-${data['id']}'),
+        title: Text("${data['name']}$suffix"),
+        subtitle: Text(
+          '$label${active ? '' : ' · В архиве'}\n'
+          '${opened ? formatMoney(data['balance_cents']) : 'Остаток не задан'}',
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final line in _summary(data, staff))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(line),
+            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              if (access.hasPermission('finance.read'))
+                FilledButton.tonal(
+                  onPressed: () =>
+                      open<void>(JournalScreen(accountId: data['id'])),
+                  child: const Text('Операции'),
+                ),
+              if (access.hasPermission('finance.manage') &&
+                  kind != 'transit' &&
+                  details['system'] != true) ...[
+                if (opened && proof != null)
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        open<void>(_ProofView(_api, data['id'], proof)),
+                    icon: const Icon(Icons.description_outlined),
+                    label: const Text('Открыть копию основания'),
+                  )
+                else if (active && opened)
+                  OutlinedButton.icon(
+                    onPressed: () => open<int>(_ProofUpload(data)),
+                    icon: const Icon(Icons.attach_file),
+                    label: const Text('Прикрепить копию основания'),
+                  ),
+                if (active && !opened) edit('opening', 'Задать остаток'),
+                if (active) edit('update', 'Настройки'),
+                OutlinedButton(
+                  onPressed: () => open<void>(_History(data['id'])),
+                  child: const Text('История изменений'),
+                ),
+                if (active)
+                  edit('archive', 'В архив')
+                else
+                  edit('restore', 'Восстановить'),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _History extends ConsumerStatefulWidget {
+  final int id;
+  const _History(this.id);
+
+  @override
+  ConsumerState<_History> createState() => _HistoryState();
+}
+
+class _HistoryState extends _DirectoryState<_History> {
+  @override
+  bool permitted(PermissionSnapshot access) =>
+      access.hasPermission('finance.manage');
+  @override
+  String get title => 'История изменений';
+  @override
+  String get path => '/journal/accounts/${widget.id}/history';
+  @override
+  String get empty => 'Нет записей о настройках';
+
+  @override
+  Widget row(_Row data, _Records all, PermissionSnapshot access) {
+    final details = data['details'] as _Row;
+    final action = switch (data['action']) {
+      'account.proof' => 'Прикреплена копия основания',
+      'account.opening' => 'Подтверждён остаток',
+      'account.create' => 'Счёт создан',
+      _ => 'Изменены настройки',
+    };
+    return Card(
+      child: ExpansionTile(
+        title: Text(action),
+        subtitle: Text(
+          '${_stamp(data['created_at'])} · ${_staffMember(staff, data['actor_id'])}',
+        ),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        childrenPadding: const EdgeInsets.all(16),
+        children: [
+          Text('Основание · ${details['reason']}'),
+          for (final key in ['before', 'after'])
+            if (details[key] != null) ...[
+              const Divider(),
+              Text(
+                '${key == 'before' ? 'Было' : 'Стало'} · ${details[key]['name']}'
+                '${details[key]['active'] == true ? '' : ' · В архиве'}',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              for (final line in _summary(details[key], staff)) Text(line),
+            ],
+        ],
+      ),
+    );
+  }
+}
+
+class _AccountEdit extends ConsumerStatefulWidget {
+  final String action;
+  final _Row? account;
+  const _AccountEdit(this.action, {this.account});
+
+  @override
+  ConsumerState<_AccountEdit> createState() => _AccountEditState();
+}
+
+class _AccountEditState extends _EditState<_AccountEdit> {
+  _Row? get _account => widget.account;
+  bool get _create => widget.action == 'create';
+  bool get _setup => _create || widget.action == 'update';
+  bool get _activate =>
+      widget.action == 'archive' || widget.action == 'restore';
+  bool _opening = false;
+  String _kind = 'cash';
+  final _assigneeIds = <int>{};
+  Map<int, String> _staff = {};
+
+  @override
+  bool permitted(PermissionSnapshot access) =>
+      access.hasPermission('finance.manage');
+  @override
+  String get title => switch (widget.action) {
+    'opening' => 'Начальный остаток',
+    'archive' => 'Перенести в архив',
+    'restore' => 'Восстановить счёт',
+    'update' => 'Настройки счёта',
+    _ => 'Новая касса или счёт',
+  };
+
+  @override
+  Future<void> load() async {
+    final result = await Future.wait([
+      api.get('/context'),
+      if (_setup) api.get('/staff'),
+    ]);
+    if (!mounted) return;
+    today = DateTime.parse(result.first['today']);
+    if (_setup) _staff = _names(_rows(result.last));
+    _kind = _account?['kind'] ?? 'cash';
+    _opening = widget.action == 'opening';
+    _assigneeIds.addAll((_account?['assignee_ids'] as List? ?? []).cast<int>());
+    final details = _account?['details'] as Map? ?? {};
+    fields.addAll({
+      'name': _account?['name'] ?? '',
+      'opening_date': _iso(today),
+      'restricted': _rubles(_account?['restricted_cents'] ?? 0),
+      for (final key in _details.keys) key: details[key] ?? '',
+    });
+  }
+
+  bool get _restriction =>
+      _opening ||
+      (widget.action == 'update' && _account?['opening_date'] != null);
+
+  List<String> get _detailKeys => [
+    if (_kind == 'cash') 'location',
+    if (_kind == 'bank') ...['bank_name', 'bank_account'],
+    'purpose',
+    if (_kind == 'advance' || _kind == 'special') 'recipient',
+    if (_kind == 'advance') 'due_date',
+    if (_restriction) 'restriction_reason',
+  ];
+
+  @override
+  List<Widget> inputs() => [
+    if (!_create)
+      Text(
+        '${_account!['name']} · ${_kinds[_kind]}',
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+    if (_activate)
+      Text(
+        widget.action == 'archive'
+            ? 'Остаток должен быть нулевым. Все операции сохранятся в журнале.'
+            : 'Счёт снова будет доступен для операций.',
+      ),
+    if (_setup) ...[
+      if (_create)
+        choice<String>(
+          'Вид счёта',
+          _kind,
+          _kinds,
+          (v) => setState(() => _kind = v!),
+        ),
+      field('name', 'Название', limit: 150),
+      for (final k in _detailKeys)
+        if (k == 'due_date') ...[
+          dateField('due_date', _details[k]!, future: true, optional: true),
+          if (value(k).isNotEmpty)
+            TextButton(
+              onPressed: () => setState(() => fields[k] = ''),
+              child: const Text('Убрать срок'),
+            ),
+        ] else if (k != 'restriction_reason')
+          field(
+            k,
+            _details[k]!,
+            optional: true,
+            limit: switch (k) {
+              'bank_account' => 64,
+              'bank_name' => 200,
+              'purpose' => 500,
+              _ => 300,
+            },
+          ),
+      ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: Text(_kind == 'cash' ? 'Назначить кассиров' : 'Ответственные'),
+        subtitle: Text(_assignees(_staff, _assigneeIds.toList())),
+        children: [
+          if (_staff.isEmpty) const Text('Нет действующих сотрудников'),
+          for (final id in {..._staff.keys, ..._assigneeIds})
+            CheckboxListTile(
+              value: _assigneeIds.contains(id),
+              title: Text(_staffMember(_staff, id)),
+              subtitle: _staff.containsKey(id)
+                  ? null
+                  : const Text('Недоступен. Снимите назначение.'),
+              onChanged: (v) => setState(
+                () =>
+                    v == true ? _assigneeIds.add(id) : _assigneeIds.remove(id),
+              ),
+            ),
+        ],
+      ),
+    ],
+    if (_create)
+      SwitchListTile.adaptive(
+        contentPadding: EdgeInsets.zero,
+        value: _opening,
+        title: const Text('Подтвердить начальный остаток'),
+        subtitle: const Text(
+          'До подтверждения операции недоступны. Подтверждённый ноль вводится явно.',
+        ),
+        onChanged: (v) => setState(() => _opening = v),
+      ),
+    if (_opening) ...[
+      dateField('opening_date', 'Начало учёта'),
+      money('opening', 'На начало учёта, ₽', allowZero: true),
+      field('opening_document', 'Документ о начале учёта', limit: 1000),
+      const Text(
+        'Стартовую сумму нельзя изменить после подтверждения. Не включайте сюда повторно учтённые поступления.',
+      ),
+    ],
+    if (_restriction) ...[
+      money('restricted', 'Ограничено, ₽', allowZero: true),
+      field(
+        'restriction_reason',
+        'Основание ограничения',
+        optional: true,
+        limit: 1000,
+        hint:
+            'Укажите при ненулевом ограничении. Отдельные резервы сюда не включайте.',
+      ),
+    ],
+    if (!_create && !_opening)
+      field('reason', 'Причина изменения', limit: 1000),
+  ];
+
+  @override
+  _Intent prepare() {
+    final restricted = _restriction ? cents('restricted') : 0;
+    if (restricted > 0 && value('restriction_reason').isEmpty) {
+      throw const FormatException('Укажите основание ограничения');
+    }
+    if (_opening &&
+        restricted >
+            cents('opening') + (_account?['balance_cents'] as int? ?? 0)) {
+      throw const FormatException('Ограничение превышает остаток');
+    }
+    final path = _create
+        ? '/journal/accounts'
+        : '/journal/accounts/${_account!['id']}';
+    return _Intent(
+      _opening && !_create ? '$path/opening' : path,
+      {
+        if (!_create) 'version': _account!['version'],
+        if (_activate) 'active': widget.action == 'restore',
+        if (_setup) ...{
+          if (_create) 'kind': _kind,
+          'name': value('name'),
+          'assignee_ids': _assigneeIds.toList(),
+          'details': {for (final k in _detailKeys) k: value(k)},
+        },
+        if (_restriction) 'restricted_cents': restricted,
+        if (_opening) ...{
+          'opening_date': value('opening_date'),
+          'opening_cents': cents('opening'),
+          'opening_document': value('opening_document'),
+          if (!_create) 'restriction_reason': value('restriction_reason'),
+        },
+        if (!_create && !_opening) 'reason': value('reason'),
+      },
+      [
+        '${_kinds[_kind]} · ${value('name')}',
+        if (_setup) ...[
+          'Ответственные · ${_assignees(_staff, _assigneeIds.toList())}',
+          for (final key in _detailKeys)
+            if (value(key).isNotEmpty && key != 'restriction_reason')
+              '${_details[key]} · ${value(key)}',
+        ],
+        if (_create && !_opening) 'Остаток не задан',
+        if (_opening) ...[
+          'На начало учёта ${_day(value('opening_date'))} · ${formatMoney(cents('opening'))}',
+          value('opening_document'),
+        ],
+        if (_restriction) 'Ограничено · ${formatMoney(restricted)}',
+        if (restricted > 0) value('restriction_reason'),
+        if (!_create && !_opening) value('reason'),
+      ],
+      patch: !_create && !_opening,
+    );
+  }
+}
+
+class PeriodsScreen extends ConsumerStatefulWidget {
+  const PeriodsScreen({super.key});
+  @override
+  ConsumerState<PeriodsScreen> createState() => _PeriodsState();
+}
+
+class _PeriodsState extends _DirectoryState<PeriodsScreen> {
+  @override
+  String get title => 'Периоды';
+  @override
+  String get path => '/journal/periods';
+  @override
+  String get empty => 'Закрытых периодов пока нет';
+  @override
+  Widget? action(PermissionSnapshot access) =>
+      access.hasPermission('finance.close')
+      ? FilledButton.icon(
+          icon: const Icon(Icons.lock_outline),
+          label: const Text('Закрыть период'),
+          onPressed: () => open<int>(const _PeriodEdit()),
+        )
+      : null;
+  @override
+  Widget row(_Row data, _Records all, PermissionSnapshot access) {
+    final active = data['active'] as bool;
+    final details = data['details'];
+    final latest = all.where((d) => d['active'] == true).firstOrNull;
+    return Card(
+      child: ExpansionTile(
+        title: Text('${_day(details['from'])} — ${_day(data['through'])}'),
+        subtitle: Text(
+          '${active ? 'Закрыт' : 'Открыт повторно'} · Итог № ${data['id']}\n'
+          '${formatMoney(details['total_cents'])}',
+        ),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        childrenPadding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            'Закрыл · ${_staffMember(staff, data['actor_id'])} · ${_stamp(data['created_at'])}',
+          ),
+          Text('Основание · ${details['reason']}'),
+          if (!active && details['reopened_by'] != null) ...[
+            Text(
+              'Открыл · ${_staffMember(staff, details['reopened_by'])} · ${_stamp(details['reopened_at'])}',
+            ),
+            Text('Причина · ${details['reopen_reason']}'),
+          ],
+          const Divider(),
+          const Text('Обороты включают собственные переводы.'),
+          for (final account in _rows(details['accounts'])) ...[
+            const Divider(),
+            Text(
+              account['name'],
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            Text('На начало · ${formatMoney(account['opening_cents'])}'),
+            Text('Поступило · ${formatMoney(account['in_cents'])}'),
+            Text('Выбыло · ${formatMoney(account['out_cents'])}'),
+            Text('На конец · ${formatMoney(account['balance_cents'])}'),
+            if (access.hasPermission('finance.read'))
+              TextButton(
+                onPressed: () => open<void>(
+                  JournalScreen(
+                    accountId: account['id'],
+                    filters: {
+                      'from_date': details['from'],
+                      'to_date': data['through'],
+                    },
+                  ),
+                ),
+                child: const Text('Посмотреть операции'),
+              ),
+          ],
+          if (latest?['id'] == data['id'] &&
+              access.hasPermission('finance.close') &&
+              access.hasPermission('finance.correct'))
+            OutlinedButton(
+              onPressed: () => open<int>(_PeriodEdit(data)),
+              child: const Text('Открыть повторно'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PeriodEdit extends ConsumerStatefulWidget {
+  final _Row? period;
+  const _PeriodEdit([this.period]);
+  @override
+  ConsumerState<_PeriodEdit> createState() => _PeriodEditState();
+}
+
+class _PeriodEditState extends _EditState<_PeriodEdit> {
+  bool get _reopen => widget.period != null;
+  @override
+  String get title => _reopen ? 'Открыть период повторно' : 'Закрыть период';
+  @override
+  bool permitted(PermissionSnapshot access) =>
+      access.hasPermission('finance.close') &&
+      (!_reopen || access.hasPermission('finance.correct'));
+
+  @override
+  Future<void> load() async {
+    final response = await api.get('/context');
+    if (!mounted) return;
+    today = DateTime.parse(response['today']);
+    fields['through'] = widget.period?['through'] ?? _iso(today);
+  }
+
+  @override
+  List<Widget> inputs() => [
+    if (_reopen)
+      Text(
+        "Период по ${_day(value('through'))}. Текущий итог № ${widget.period!['id']} сохранится в истории.",
+      )
+    else ...[
+      dateField('through', 'Закрыть по дату включительно'),
+      const Text(
+        'Итоги по счетам будут пересчитаны по журналу. Добавить операции задним числом в закрытый период будет нельзя.',
+      ),
+    ],
+    field(
+      'reason',
+      _reopen ? 'Причина и согласование' : 'Основание и открытые вопросы',
+      limit: 1000,
+    ),
+  ];
+
+  @override
+  _Intent prepare() => _Intent(
+    _reopen
+        ? '/journal/periods/${widget.period!['id']}/reopen'
+        : '/journal/periods/close',
+    {'reason': value('reason'), if (!_reopen) 'through': value('through')},
+    ['$title · по ${_day(value('through'))} включительно', value('reason')],
+  );
+}
+
+const _maxProofLength = 5 * 1024 * 1024;
+const _proofTypes = ['pdf', 'png', 'jpg', 'jpeg'];
+
+final openingProofPickerProvider = Provider<Future<PlatformFile?> Function()>(
+  (ref) => () async {
+    final selection = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: _proofTypes,
+      withReadStream: true,
+    );
+    return selection?.files.singleOrNull;
+  },
+);
+
+Future<Uint8List> _proofBytes(PlatformFile file) async {
+  const sizeError = FormatException('Размер файла должен быть не более 5 МБ');
+  if (file.size > _maxProofLength) throw sizeError;
+  final stream =
+      file.readStream ??
+      (file.bytes != null
+          ? Stream<List<int>>.value(file.bytes!)
+          : file.xFile.openRead());
+  final buffer = BytesBuilder(copy: false);
+  await for (final chunk in stream) {
+    if (chunk.length + buffer.length > _maxProofLength) throw sizeError;
+    buffer.add(chunk);
+  }
+  if (buffer.isEmpty) throw const FormatException('Пустой файл');
+  return buffer.takeBytes();
+}
+
+class _ProofUpload extends ConsumerStatefulWidget {
+  final _Row account;
+  const _ProofUpload(this.account);
+
+  @override
+  ConsumerState<_ProofUpload> createState() => _ProofUploadState();
+}
+
+class _ProofUploadState extends _EditState<_ProofUpload> {
+  MultipartFile? _file;
+  String? _name;
+  @override
+  String get title => 'Основание начального остатка';
+  @override
+  String get confirmLabel => 'Прикрепить копию';
+  @override
+  bool permitted(PermissionSnapshot access) =>
+      access.hasPermission('finance.manage');
+  @override
+  Future<void> load() async {}
+
+  bool get _inSession =>
+      mounted &&
+      identical(api, ref.read(financeApiProvider)) &&
+      permitted(ref.read(permissionStateProvider));
+
+  Future<void> _select() async {
+    if (_busy || !_inSession) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final picked = await ref.read(openingProofPickerProvider)();
+      if (!_inSession || picked == null) return;
+      final ext = picked.extension?.toLowerCase();
+      if (!_proofTypes.contains(ext)) {
+        throw const FormatException('Выберите PDF, PNG или JPEG');
+      }
+      final bytes = await _proofBytes(picked);
+      if (!_inSession) return;
+      final type = ext == 'jpeg' ? 'jpg' : ext;
+      _file = MultipartFile.fromBytes(
+        bytes,
+        filename: 'opening.$type',
+        contentType: DioMediaType.parse(switch (type) {
+          'pdf' => 'application/pdf',
+          'png' => 'image/png',
+          _ => 'image/jpeg',
+        }),
+      );
+      _name = picked.name;
+    } catch (error) {
+      if (_inSession) {
+        _file = null;
+        _name = null;
+        _error = error is FormatException
+            ? error.message
+            : 'Не удалось прочитать файл';
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  List<Widget> inputs() => [
+    Text(widget.account['name'], style: Theme.of(context).textTheme.titleLarge),
+    const Text(
+      'Выберите одну копию. Поддерживаются PDF, PNG и JPEG до 5 МБ. После подтверждения её нельзя заменить.',
+    ),
+    if (_name != null) Text(_name!),
+    OutlinedButton.icon(
+      onPressed: _busy ? null : _select,
+      icon: const Icon(Icons.attach_file),
+      label: Text(_file == null ? 'Выбрать файл' : 'Выбрать другой файл'),
+    ),
+  ];
+
+  @override
+  _Intent prepare() {
+    if (_file == null) throw const FormatException('Сначала выберите файл');
+    final account = widget.account;
+    return _Intent(
+      '/journal/accounts/${account['id']}/proof',
+      {'version': account['version']},
+      [
+        account['name'],
+        'На начало учёта · ${_day(account['opening_date'])} · ${formatMoney(account['opening_cents'])}',
+        _name!,
+        'Заменить копию после подтверждения нельзя.',
+      ],
+      attachment: _file,
+    );
+  }
+}
+
+/// Просмотр привязан к исходному сеансу. При переходе между организациями
+/// Flutter удаляет из дерева и содержимое, и виджеты с растровыми страницами.
+class _ProofView extends ConsumerWidget {
+  final FinanceApi owner;
+  final int id;
+  final Map proof;
+  const _ProofView(this.owner, this.id, this.proof);
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!identical(owner, ref.watch(financeApiProvider)) ||
+        !ref.watch(permissionStateProvider).hasPermission('finance.manage')) {
+      return _sessionChanged;
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('Копия основания')),
+      body: SafeArea(child: _ProofBody(owner, id, proof)),
+    );
+  }
+}
+
+class _ProofBody extends StatefulWidget {
+  final FinanceApi api;
+  final int id;
+  final Map proof;
+  const _ProofBody(this.api, this.id, this.proof);
+
+  @override
+  State<_ProofBody> createState() => _ProofBodyState();
+}
+
+class _ProofBodyState extends State<_ProofBody> {
+  late Future<Uint8List> _file = _fetch();
+  MemoryImage? _image;
+
+  Future<Uint8List> _fetch() async {
+    final bytes = await widget.api.bytes(
+      '/journal/accounts/${widget.id}/proof',
+    );
+    if (!mounted ||
+        bytes.isEmpty ||
+        bytes.length > _maxProofLength ||
+        sha256.convert(bytes).toString() != widget.proof['sha256']) {
+      throw const FormatException();
+    }
+    return bytes;
+  }
+
+  @override
+  void dispose() {
+    _image?.evict();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
+    future: _file,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (snapshot.hasError) {
+        return _failure(
+          snapshot.error!,
+          () => setState(() {
+            _file = _fetch();
+          }),
+        );
+      }
+      final bytes = snapshot.data!;
+      const failed = Center(child: Text('Не удалось показать копию документа'));
+      if (widget.proof['type'] == 'pdf') {
+        return PdfPreview(
+          build: (_) async => bytes,
+          useActions: false,
+          allowPrinting: false,
+          allowSharing: false,
+          canChangeOrientation: false,
+          canChangePageFormat: false,
+          canDebug: false,
+          onError: (_, _) => failed,
+        );
+      }
+      _image ??= MemoryImage(bytes);
+      return Center(
+        child: InteractiveViewer(
+          maxScale: 6,
+          child: Image(
+            image: _image!,
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => failed,
+          ),
+        ),
+      );
+    },
+  );
+}
