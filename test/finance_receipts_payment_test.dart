@@ -227,6 +227,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(cashier.loads, 2);
     expect(find.textContaining('Нет открытой смены'), findsOneWidget);
+    expect(find.text('Карточка оплаты'), findsOneWidget);
     await _tap(tester, _find('finance_payment_101'));
     expect(find.text('Платёж 101'), findsOneWidget);
   });
@@ -237,6 +238,7 @@ void main() {
     final cashier = _Cashier();
     await cashier.open(tester, mode: CashierPaySubMode.byService);
     await _tap(tester, find.text('Банк'));
+    expect(find.textContaining('«Чек» → «Карточка оплаты»'), findsOneWidget);
     await _pay(tester, '650');
     expect(cashier.writes, isEmpty);
     expect(find.textContaining('Выберите счёт получателя'), findsOneWidget);
