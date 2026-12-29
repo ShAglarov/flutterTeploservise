@@ -79,6 +79,7 @@ class _Api extends FinanceApi {
 
   late _Json order;
   bool loseAnswer = false;
+  bool managerOnly = false;
   final reads = <String>[];
   final writes = <(String, _Json)>[];
 
@@ -88,15 +89,24 @@ class _Api extends FinanceApi {
     switch (path) {
       case '/context':
         return <String, dynamic>{
-          'permissions': _rights.keys.toList(),
+          'permissions': managerOnly
+              ? ['finance.manage']
+              : _rights.keys.toList(),
           'today': _day,
         };
+      case '/purchases/settings':
+        return <String, dynamic>{'director_id': 42, 'reserve': true};
+      case '/purchases/catalog':
+        return [
+          <String, dynamic>{'name': 'Трос', 'unit': 'м'},
+        ];
       case '/purchases/staff':
         return [
           <String, dynamic>{
             'id': 42,
             'name': 'Мастер',
             'can_buy': true,
+            'can_approve': true,
             'position': 'Ремонтник',
           },
         ];
@@ -217,6 +227,44 @@ Future<void> _buy(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('Настройка по одному finance.manage не читает ни одной заявки', (
+    tester,
+  ) async {
+    final api = _Api()..managerOnly = true;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          financeApiProvider.overrideWithValue(api),
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(
+              permissions: {'finance.manage': true},
+              isLoaded: true,
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: PurchaseSettingsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(api.reads, ['/context']);
+    await _tap(tester, find.text('Директор и замещение'));
+    expect(find.text('Заместитель'), findsOneWidget);
+    await _tap(tester, find.text('Резервировать деньги при согласовании'));
+    await _tap(tester, find.text('Сохранить'));
+    expect(api.writes.single.$1, '/purchases/settings');
+    expect(api.writes.single.$2['reserve'], isFalse);
+    await _tap(tester, find.text('Каталог товаров'));
+    expect(find.text('Трос'), findsOneWidget);
+    expect(find.byTooltip('Новый товар'), findsOneWidget);
+    expect(api.reads, [
+      '/context',
+      '/purchases/settings',
+      '/purchases/staff',
+      '/purchases/catalog',
+    ]);
+    expect(find.text('Добавить закупку'), findsNothing);
+  });
+
   testWidgets(
     'Без проверенного акта переключатель заблокирован, есть пояснение',
     (tester) async {
