@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
+import '../finance/purchases/incident_block.dart';
 import '../models/incident_models.dart';
 import '../utils/incident_alarm_groups.dart';
 import '../widgets/incident_alarm_summary.dart';
@@ -1619,6 +1620,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
     if (!_changingStatus.add(id)) return;
     try {
+      if (!await reviewIncidentPurchases(context, ref, id) || !mounted) return;
       final outcome = await setIncidentClosed(ref, incident, closed: true);
       if (!mounted) return;
       if (outcome == WriteOutcome.sent) {
@@ -1716,6 +1718,10 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       return;
     }
     final session = TenantService.sessionGeneration;
+    if (!await canDeleteIncidentWithPurchases(context, ref, id) || !mounted ||
+        session != TenantService.sessionGeneration) {
+      return;
+    }
     final confirm = await showIosConfirmDialog(
       context,
       title: 'Удаление инцидента',
