@@ -302,7 +302,7 @@ class _OperationState extends State<_Operation>
         'Для проверки результата нужна связь с сервером.',
       );
     }
-    final current = await api.get(path) as _Json;
+    final current = await api.getFresh(path) as _Json;
     if (financeIsOffline(api)) {
       throw const _Validation('Доступна только сохранённая копия закупки.');
     }

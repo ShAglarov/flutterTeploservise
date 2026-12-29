@@ -58,7 +58,7 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen>
               'outcome': _outcome,
               'checked_documents': true,
             })
-          : await _api.get(_path);
+          : await _api.getFresh(_path);
       if (!mounted) return;
       setState(() {
         if (resolve && !_online(_api)) {

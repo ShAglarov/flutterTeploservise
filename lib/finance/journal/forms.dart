@@ -101,6 +101,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   _Intent? _pending;
   String? _error;
   bool _busy = false;
+  bool _stored = false;
   bool _unknown = false;
   bool _notFound = false;
   bool _bankConflict = false;
@@ -375,6 +376,14 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
       Navigator.of(context).pop(result(response as _Row));
     } catch (error) {
       if (!sessionActive) return;
+      if (error is FinanceOfflineException && !checkOnly) {
+        setState(() {
+          _busy = false;
+          _error = error.message;
+          if (error.saved) _stored = true;
+        });
+        return;
+      }
       final status = error is DioException ? error.response?.statusCode : null;
       final data = error is DioException ? error.response?.data : null;
       final detail = data is Map ? data['detail'] : null;
@@ -472,7 +481,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
         ? _busy || _refreshing
         : _blocked(pending, checkOnly: _unknown);
     return PopScope<int>(
-      canPop: !_busy && (pending == null || _unknown),
+      canPop: !_busy && (pending == null || _unknown || _stored),
       onPopInvokedWithResult: (popped, _) {
         if (!popped && !_busy && !_unknown) _edit();
       },
@@ -512,7 +521,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                           ),
                         ),
                       ...reviewLines(pending).map((line) => Text(line)),
-                      if (!_unknown && offline)
+                      if (!_unknown && !_stored && offline)
                         Text(
                           queueable
                               ? 'Без сети доступен только черновик. Для проведения потребуется проверка на сервере.'
@@ -570,7 +579,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                                   color: Theme.of(context).colorScheme.error,
                                 ),
                               ),
-                            if (pending != null && !_unknown)
+                            if (pending != null && !_unknown && !_stored)
                               OutlinedButton(
                                 onPressed: _busy ? null : _edit,
                                 child: const Text('Изменить'),
@@ -582,7 +591,12 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                                     : () => _submit(),
                                 child: const Text('Повторить запрос'),
                               ),
-                            if (!_bankConflict)
+                            if (_stored)
+                              FilledButton(
+                                onPressed: () => Navigator.of(context).pop(),
+                                child: const Text('Готово'),
+                              )
+                            else if (!_bankConflict)
                               FilledButton(
                                 onPressed: blocked
                                     ? null
