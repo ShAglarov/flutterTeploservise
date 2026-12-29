@@ -1,0 +1,151 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/screens/permission_editor_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
+
+import 'offline/fake_adapter.dart';
+
+void main() {
+  const endpoint = '/api/v1/permissions/42';
+  const purchase = ValueKey(PermissionKey.purchaseApprove);
+  const payroll = ValueKey(PermissionKey.payrollPay);
+  late FakeAdapter server;
+
+  setUp(() {
+    server = FakeAdapter()
+      ..on(
+        'GET',
+        '/api/v1/permissions/registry',
+        (_) => FakeReply(200, {
+          'items': [
+            for (final key in const [
+              PermissionKey.financeRead,
+              PermissionKey.purchaseApprove,
+              PermissionKey.payrollPay,
+              PermissionKey.accountRead,
+            ])
+              {
+                'category': key.split('.').first,
+                'key': key,
+                'description': 'Подсказка',
+              },
+          ],
+        }),
+      )
+      ..on(
+        'GET',
+        endpoint,
+        (_) => const FakeReply(200, {
+          'role': 'ADMIN',
+          'is_admin': true,
+          'permissions': {'purchase.approve': true, 'account.read': false},
+        }),
+      )
+      ..on('PUT', endpoint, (request) => FakeReply(200, request.data))
+      ..on(
+        'GET',
+        '/api/v1/permissions/presets',
+        (_) => const FakeReply(200, [
+          {
+            'role_key': 'ADMIN',
+            'display_name': 'Администратор',
+            'permissions': {'purchase.approve': false, 'account.read': true},
+          },
+        ]),
+      );
+  });
+
+  Future<void> open(WidgetTester tester, OrganizationFunction mode) async {
+    tester.view.physicalSize = const Size(375, 1120);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(fakeDio(server)),
+          currentUserIdProvider.overrideWithValue(1),
+          isOfflineProvider.overrideWithValue(false),
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
+        ],
+        child: MaterialApp(
+          home: const Scaffold(),
+          initialRoute: '/permissions',
+          routes: {
+            '/permissions': (_) =>
+                const PermissionEditorScreen(userId: 42, userName: 'Анна'),
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  test(
+    'Все индивидуальные полномочия включены в общий каталог ровно один раз',
+    () {
+      expect(PermissionKey.financeKeys, hasLength(17));
+      for (final key in PermissionKey.financeKeys) {
+        expect(
+          PermissionKey.allKeys.where((item) => item == key),
+          hasLength(1),
+        );
+      }
+    },
+  );
+
+  testWidgets('УК назначает только явно выбранное право из старой матрицы', (
+    tester,
+  ) async {
+    await open(tester, OrganizationFunction.uk);
+    expect(find.text('ДОХОДЫ И РАСХОДЫ'), findsOneWidget);
+    expect(find.text('ЗАКУПКИ ПО ИНЦИДЕНТАМ'), findsOneWidget);
+    expect(find.text('ЗАРПЛАТА И ГПХ'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(find.byKey(purchase)).value, isTrue);
+    expect(tester.widget<SwitchListTile>(find.byKey(payroll)).value, isFalse);
+    await tester.tap(find.byKey(payroll));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(server.requests.singleWhere((r) => r.method == 'PUT').data, {
+      'permissions': {'payroll.pay': true},
+    });
+  });
+
+  testWidgets('Сброс и применение пресета УК + РСО сохраняют право директора', (
+    tester,
+  ) async {
+    await open(tester, OrganizationFunction.both);
+    await tester.tap(find.text('Сбросить'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Сохранённые права на финансы'), findsOneWidget);
+    expect(find.text('Будет запрещено'), findsNothing);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Пресеты ролей'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Администратор'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(find.byKey(purchase)).value, isTrue);
+    expect(tester.widget<SwitchListTile>(find.byKey(payroll)).value, isFalse);
+    expect(find.text('Сохранить'), findsOneWidget);
+  });
+
+  testWidgets('Только РСО видит прежние права без финансовых тумблеров', (
+    tester,
+  ) async {
+    await open(tester, OrganizationFunction.rso);
+    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey(PermissionKey.accountRead)),
+      findsOneWidget,
+    );
+    expect(find.byKey(purchase), findsNothing);
+    expect(find.byKey(payroll), findsNothing);
+  });
+}

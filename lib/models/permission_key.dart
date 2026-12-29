@@ -127,6 +127,32 @@ class PermissionKey {
   static const equipmentWrite = 'equipment.write';
   static const equipmentDelete = 'equipment.delete';
 
+  // ─── Финансовые полномочия УК выдаются отдельно от ролей ───
+  static const financeRead = 'finance.read';
+  static const financeManage = 'finance.manage';
+  static const financePost = 'finance.post';
+  static const financeCorrect = 'finance.correct';
+  static const financeExport = 'finance.export';
+  static const financeClose = 'finance.close';
+  static const financeReconcile = 'finance.reconcile';
+  static const financeCashier = 'finance.cashier';
+  static const purchaseRead = 'purchase.read';
+  static const purchaseCreate = 'purchase.create';
+  static const purchaseApprove = 'purchase.approve';
+  static const purchaseBuy = 'purchase.buy';
+  static const purchaseDocuments = 'purchase.documents';
+  static const payrollRead = 'payroll.read';
+  static const payrollManage = 'payroll.manage';
+  static const payrollPay = 'payroll.pay';
+  static const payrollExport = 'payroll.export';
+
+  static const financeKeys = <String>{
+    financeRead, financeManage, financePost, financeCorrect, financeExport,
+    financeClose, financeReconcile, financeCashier,
+    purchaseRead, purchaseCreate, purchaseApprove, purchaseBuy, purchaseDocuments,
+    payrollRead, payrollManage, payrollPay, payrollExport,
+  };
+
   // ─── Пользователи ───
   static const userRead = 'user.read';
   static const userCreate = 'user.create';
@@ -164,6 +190,7 @@ class PermissionKey {
     meterRead, meterWrite, meterReadings, meterGisExchange, meterSettings,
     heatingNetworkRead, heatingNetworkWrite,
     equipmentRead, equipmentWrite, equipmentDelete,
+    ...financeKeys,
     managementCompanyRead, managementCompanyCreate, managementCompanyUpdate,
     managementCompanyDelete, managementCompanyImport, managementCompanyExport,
     pulseSearchRead, pulseSearchContacts, pulseSearchDocuments,
