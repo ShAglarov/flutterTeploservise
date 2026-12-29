@@ -436,6 +436,12 @@ class TokenRefreshCoordinator {
 /// Refresh expired credentials without implicitly repeating that operation.
 const skipAuthReplayExtraKey = 'skip_auth_replay';
 
+/// The original 401 is returned unchanged. These markers distinguish a
+/// recovered session without replay and a temporarily unreachable refresh
+/// endpoint from a definitive rejection of the session.
+const authRefreshNoReplayExtraKey = 'auth_refresh_no_replay';
+const authRefreshOfflineExtraKey = 'auth_refresh_offline';
+
 class AuthInterceptor extends Interceptor {
   final SecureStorageService _storageService;
   final RealtimeEventBus _eventBus;
@@ -538,6 +544,8 @@ class AuthInterceptor extends Interceptor {
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
+    options.extra.remove(authRefreshNoReplayExtraKey);
+    options.extra.remove(authRefreshOfflineExtraKey);
     // Preserve the original stamp when RetryInterceptor replays a request.
     options.extra[_generationKey] ??= _refreshCoordinator.generation;
     if (!_sameSession(options) ||
@@ -653,7 +661,10 @@ class AuthInterceptor extends Interceptor {
               currentAccess,
               leeway: const Duration(seconds: 5),
             )) {
-          if (options.extra[skipAuthReplayExtraKey] == true) return handler.next(err);
+          if (options.extra[skipAuthReplayExtraKey] == true) {
+            options.extra[authRefreshNoReplayExtraKey] = true;
+            return handler.next(err);
+          }
           try {
             final response = await _retryWithToken(
               err.requestOptions,
@@ -696,7 +707,10 @@ class AuthInterceptor extends Interceptor {
       );
       if (!_sameSession(options)) return handler.next(_cancelled(options));
       if (refreshResult == TokenRefreshResult.success) {
-        if (options.extra[skipAuthReplayExtraKey] == true) return handler.next(err);
+        if (options.extra[skipAuthReplayExtraKey] == true) {
+          options.extra[authRefreshNoReplayExtraKey] = true;
+          return handler.next(err);
+        }
         try {
           final newToken = await _storageService.getAccessToken();
           if (!_sameSession(options)) return handler.next(_cancelled(options));
@@ -725,6 +739,7 @@ class AuthInterceptor extends Interceptor {
         // КРИТИЧНО: пропадание сети / таймаут / 5xx при refresh НЕ разлогинивает!
         // Токены остаются, сессия продолжает работать в офлайн-режиме.
         logDebug('⚠️ [AuthInterceptor] Refresh unreachable — keeping session');
+        options.extra[authRefreshOfflineExtraKey] = true;
         return handler.next(err);
       } else {
         // Подтверждённый 401 от сервера на refresh — сессия действительно отозвана.

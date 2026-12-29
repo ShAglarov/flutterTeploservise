@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/receipts/payment_reversal.dart';
 import 'package:teploservice_flutter/models/cashier_detail_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
@@ -14,6 +15,27 @@ import 'package:teploservice_flutter/screens/cashier_detail/cashier_operation_pa
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+
+class FakeSync extends FinanceSync {
+  @override
+  bool offline = false;
+  @override
+  bool denied = false;
+  @override
+  DateTime? get snapshotTime => null;
+  @override
+  int get pending => 0;
+  @override
+  Future<Map<String, dynamic>?> readDraft(String key) async => null;
+  @override
+  Future<void> saveDraft(String key, Map<String, dynamic> value) async {}
+  @override
+  Future<void> deleteDraft(String key) async {}
+  @override
+  void openQueue(BuildContext context) {}
+  @override
+  void reconnect() {}
+}
 
 class _Permissions extends PermissionStateNotifier {
   @override
@@ -46,6 +68,13 @@ final _details = CashierDocumentDetails.fromJson({
 
 class _Cashier {
   final dio = Dio();
+  final sync = FakeSync();
+  int version = 4;
+  int operationLoads = 0;
+  int balance = 350000;
+  String bank = 'Зачисления УК';
+  int shift = 12;
+  int allocationVersion = 9;
   final writes = <RequestOptions>[];
   final db = AppDatabase.forTesting(NativeDatabase.memory());
   late final repo = OfflineOutboxRepository(db);
@@ -73,6 +102,7 @@ class _Cashier {
     WidgetTester tester, {
     CashierPaySubMode mode = CashierPaySubMode.smart,
   }) async {
+    addTearDown(sync.dispose);
     addTearDown(dio.close);
     addTearDown(db.close);
     dio.interceptors.add(
@@ -84,31 +114,32 @@ class _Cashier {
             result = {
               'today': '2000-01-01',
               'shifts': [
-                if (active) {'id': 12, 'account_id': 7, 'name': 'Касса №1'},
+                if (active) {'id': shift, 'account_id': 7, 'name': 'Касса №1'},
               ],
               if (allocation)
                 'transfers': [
                   {
                     'id': 44,
-                    'version': 9,
+                    'version': allocationVersion,
                     'account_number': 'Л-30',
                     'payment_date': '2026-02-15',
                     'amount_cents': 65000,
                   },
                 ],
               'banks': [
-                {'id': 28, 'name': 'Зачисления УК'},
+                {'id': 28, 'name': bank},
               ],
             };
           } else if (request.path == '/finance/receipts/operation/15') {
+            operationLoads++;
             result = {
               'payment_id': 101,
               'method': 'cashier',
               'status': status,
               'entry_id': 51,
-              'version': 4,
+              'version': version,
               'amount_cents': 65000,
-              'balance_cents': 350000,
+              'balance_cents': balance,
             };
           } else if (request.path.endsWith('/preview-operation')) {
             result = {'doc_id': 42, 'operation': request.data['operation']};
@@ -137,6 +168,7 @@ class _Cashier {
       ),
     );
     final api = FinanceApi(dio);
+    bindFinanceSync(api, sync);
     addTearDown(api.close);
     await tester.pumpWidget(
       ProviderScope(
@@ -212,6 +244,150 @@ Future<void> _pay(WidgetTester tester, String amount) async {
 }
 
 void main() {
+  testWidgets('Смена обновляется только по событию, без повторного приёма', (
+    tester,
+  ) async {
+    final cashier = _Cashier();
+    await cashier.open(tester);
+    await tester.enterText(_find('cashier_smart_amount_field'), '185,45');
+    await tester.pump(const Duration(milliseconds: 330));
+    cashier.sync.changed();
+    await tester.pumpAndSettle();
+    expect(cashier.loads, 2);
+    expect(_find('cashier_confirm_sources'), findsNothing);
+    cashier.shift = 20;
+    cashier.sync.changed();
+    await tester.pumpAndSettle();
+    expect(cashier.loads, 3);
+    expect(find.text('Касса №1 · №20'), findsOneWidget);
+    expect(find.text('185,45'), findsOneWidget);
+    expect(
+      tester.widget<FilledButton>(_find('cashier_sheet_submit_btn')).onPressed,
+      isNull,
+    );
+    expect(cashier.writes, isEmpty);
+    await _tap(tester, _find('cashier_confirm_sources'));
+    await _tap(tester, _find('cashier_sheet_submit_btn'));
+    expect(cashier.writes.single.data['shift_id'], 20);
+    expect(cashier.writes.single.data['total_amount'], 185.45);
+  });
+
+  testWidgets('Новый счёт в банке. Проверка не блокирует следующую панель', (
+    tester,
+  ) async {
+    final cashier = _Cashier();
+    await cashier.open(tester);
+    await _tap(tester, find.text('Банк'));
+    await _tap(tester, find.byType(DropdownButtonFormField<int>));
+    await _tap(tester, find.text('Зачисления УК · №28').last);
+    cashier.bank = 'Получатель УК';
+    cashier.sync.changed();
+    await tester.pumpAndSettle();
+    expect(find.text('Получатель УК · №28'), findsOneWidget);
+    expect(_find('cashier_confirm_sources'), findsOneWidget);
+    await _tap(tester, _find('cashier_mode_undoRedo'));
+    await _tap(tester, _find('cashier_mode_pay'));
+    expect(_find('cashier_confirm_sources'), findsNothing);
+    expect(
+      tester.widget<FilledButton>(_find('cashier_sheet_submit_btn')).onPressed,
+      isNotNull,
+    );
+    expect(cashier.writes, isEmpty);
+  });
+
+  testWidgets('Новая версия чека для переноса не стирает ручные суммы', (
+    tester,
+  ) async {
+    final cashier = _Cashier()..allocation = true;
+    await cashier.open(tester, mode: CashierPaySubMode.manual);
+    await _tap(tester, find.text('Новая оплата'));
+    await _tap(tester, find.textContaining('№44 · ЛС Л-30').last);
+    await tester.enterText(find.byType(TextField).first, '150');
+    await tester.enterText(find.byType(TextField).at(1), '500');
+    await tester.pump(const Duration(milliseconds: 330));
+    cashier.allocationVersion++;
+    cashier.sync.changed();
+    await tester.pumpAndSettle();
+    expect(find.text('150'), findsOneWidget);
+    expect(find.text('500'), findsOneWidget);
+    expect(find.textContaining('Перенос недоступен'), findsOneWidget);
+    expect(
+      tester.widget<FilledButton>(_find('cashier_sheet_submit_btn')).onPressed,
+      isNull,
+    );
+    expect(cashier.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Возврат сохраняет получателя и причину при сверке остатка и версии',
+    (tester) async {
+      final cashier = _Cashier();
+      await cashier.open(tester);
+      await _tap(tester, _find('cashier_mode_undoRedo'));
+      await _tapWhileBusy(tester, _find('cashier_undo_btn'));
+      await _tapWhileBusy(tester, find.text('Возврат жильцу'));
+      await tester.enterText(
+        _find('cashier_refund_recipient'),
+        'Получатель возврата 123',
+      );
+      await tester.enterText(
+        _find('cashier_reversal_basis'),
+        'Ошибка счёта 123',
+      );
+      Future<void> change() async {
+        cashier.sync.changed();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+      }
+
+      bool enabled() =>
+          tester
+              .widget<FilledButton>(_find('cashier_reversal_confirm'))
+              .onPressed !=
+          null;
+      await change();
+      expect(enabled(), isTrue);
+      cashier.balance = 400000;
+      await change();
+      expect(enabled(), isFalse);
+      expect(find.textContaining('Остаток кассы изменился'), findsOneWidget);
+      await _tapWhileBusy(tester, _find('cashier_confirm_new_balance'));
+      expect(enabled(), isTrue);
+      cashier.version++;
+      await change();
+      expect(cashier.operationLoads, 4);
+      expect(find.text('Получатель возврата 123'), findsOneWidget);
+      expect(find.text('Ошибка счёта 123'), findsOneWidget);
+      expect(find.textContaining('Оплата изменилась'), findsOneWidget);
+      expect(enabled(), isFalse);
+      expect(cashier.writes, isEmpty);
+      await _tapWhileBusy(tester, find.text('Назад'));
+    },
+  );
+
+  testWidgets(
+    'Событие синхронизации не отправляет автономную оплату повторно',
+    (tester) async {
+      final cashier = _Cashier()..allowOffline = true;
+      await cashier.open(tester);
+      await cashier.disconnect(tester);
+      await _pay(tester, '650');
+      cashier.sync.offline = true;
+      cashier.sync.changed();
+      await tester.pumpAndSettle();
+      expect(cashier.loads, 1);
+      expect(cashier.writes, isEmpty);
+      final queued = await tester.runAsync(
+        () => cashier.repo.getDuePending(
+          organizationId: 7,
+          userId: 3,
+          ignoreSchedule: true,
+        ),
+      );
+      expect(queued, hasLength(1));
+    },
+  );
+
   testWidgets('Переходы к чеку и сменам. После закрытия касса обновляется', (
     tester,
   ) async {

@@ -32,6 +32,9 @@ class _ActionState extends State<_Action> {
   int? _transit;
   String _document = '', _candidate = '', _amount = '';
   bool _confirm = false;
+  bool _changed = false;
+  String? _stamp;
+  _Rows? _initial;
   bool get _transfer => widget.action == 'transit';
   bool get _refund => widget.action == 'refund';
 
@@ -56,13 +59,26 @@ class _ActionState extends State<_Action> {
         data.first['organization_id'] != widget.desk.organization) {
       return [];
     }
+    final rows = _rows(data[1]);
+    if (rows.isEmpty) return [];
+    final stamp = jsonEncode([
+      data.first['today'],
+      rows,
+      if (_transfer) data.last,
+    ]);
+    if (_initial != null) {
+      _changed = stamp != _stamp;
+      return _initial!;
+    }
+    _stamp = stamp;
+    _initial = _rows(jsonDecode(jsonEncode(rows)));
     _today = _day = data.first['today'];
     if (_transfer) {
       _accounts = _rows(
         data.last,
       ).where((a) => a['kind'] == 'transit').toList();
     }
-    return _rows(data[1]);
+    return _initial!;
   }
 
   Future<void> _pickDay() async {
@@ -81,6 +97,7 @@ class _ActionState extends State<_Action> {
   }
 
   void _save(_Json row) {
+    if (_changed || !_online(widget.desk.api)) return;
     widget.submit(
       _transfer
           ? '/payroll/sheets/${row['sheet_id']}/transit'
@@ -105,15 +122,19 @@ class _ActionState extends State<_Action> {
 
   @override
   Widget build(BuildContext context) => _Load<_Rows>(
+    api: widget.desk.api,
     load: _load,
     child: (rows) {
       if (rows.length != 1 ||
           rows.single['version'] != widget.original['version'] ||
           !(rows.single['actions'] as List).contains(widget.action)) {
-        return const Center(
-          child: Text(
-            'Состояние выплаты изменилось. Вернитесь к списку и проверьте результат.',
-          ),
+        return _List(
+          api: widget.desk.api,
+          children: const [
+            Text(
+              'Состояние выплаты изменилось. Вернитесь к списку и проверьте результат.',
+            ),
+          ],
         );
       }
       final row = rows.single;
@@ -129,6 +150,8 @@ class _ActionState extends State<_Action> {
           _candidate.isNotEmpty &&
           (int.tryParse(_candidate) ?? 0) <= 0;
       final valid =
+          _online(widget.desk.api) &&
+          !_changed &&
           _document.trim().isNotEmpty &&
           !tooLong &&
           !invalidCandidate &&
@@ -160,7 +183,12 @@ class _ActionState extends State<_Action> {
         _ => 'Деньги не переданы. Сумма будет доступна для новой подготовки.',
       };
       return _List(
+        api: widget.desk.api,
         children: [
+          if (_changed)
+            const Text(
+              'Данные выплаты изменились. Ввод сохранён. Проверьте актуальную выплату в ведомости перед подтверждением.',
+            ),
           Text(
             recording
                 ? 'Оформить запись по документу'

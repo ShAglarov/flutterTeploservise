@@ -99,7 +99,15 @@ class _OperationsState extends _ReadState<_Operations> {
   }
 
   @override
+  Future<void> refreshLive() {
+    // При восстановлении связи нужна новая выборка на той же странице.
+    _pageSnapshot = null;
+    return refresh();
+  }
+
+  @override
   Future<_Data> fetch() async {
+    final request = _request;
     try {
       final result =
           await ref
@@ -114,12 +122,12 @@ class _OperationsState extends _ReadState<_Operations> {
                     },
                   )
               as _Data;
-      if (mounted) _pageSnapshot = null;
+      if (mounted && request == _request) _pageSnapshot = null;
       return result;
     } on DioException catch (error) {
       // После изменения состава журнала явное обновление начинает новую
       // выборку. При обрыве связи повторяем ту же страницу прежнего снимка.
-      if (mounted && error.response?.statusCode == 409) {
+      if (mounted && request == _request && error.response?.statusCode == 409) {
         _pageSnapshot = null;
         offset = 0;
         widget.position?.page = 0;
@@ -171,7 +179,7 @@ class _OperationsState extends _ReadState<_Operations> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget buildScreen(BuildContext context) {
     final rights = ref.watch(permissionStateProvider);
     // В старой выборке итог и число строк могли включать отдельные выплаты.
     // Если права уже изменились, такую выборку не показываем даже при сбое сети.
@@ -252,6 +260,7 @@ class _OperationsState extends _ReadState<_Operations> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  FinanceSyncBar(api: api),
                   if (loading) const LinearProgressIndicator(),
                   if (error != null) _Failure(error!, refresh),
                   Wrap(

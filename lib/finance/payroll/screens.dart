@@ -1,13 +1,16 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
 import '../../services/permission_service.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 import 'payments.dart';
 
 part 'directory.dart';
@@ -124,7 +127,23 @@ class _WorkspaceState extends State<_Workspace> {
   final _navigator = GlobalKey<NavigatorState>();
 
   @override
-  Widget build(BuildContext context) => NavigatorPopHandler<Object?>(
+  Widget build(BuildContext context) {
+    final sync = financeSyncFor(widget.api);
+    if (sync == null) return _pages();
+    return ListenableBuilder(
+      listenable: sync,
+      child: _pages(),
+      builder: (context, pages) => sync.denied
+          ? Scaffold(
+              body: SafeArea(
+                child: ListView(children: [FinanceSyncBar(api: widget.api)]),
+              ),
+            )
+          : pages!,
+    );
+  }
+
+  Widget _pages() => NavigatorPopHandler<Object?>(
     onPopWithResult: (result) => _navigator.currentState?.maybePop(result),
     child: ScaffoldMessenger(
       child: Navigator(
@@ -138,6 +157,61 @@ class _WorkspaceState extends State<_Workspace> {
         ),
       ),
     ),
+  );
+}
+
+/// Keep the current list mounted while reading the next snapshot. A signal
+/// during a request schedules a trailing GET, never a replay of a command.
+mixin _PayrollRead<T extends StatefulWidget, V extends Object> on State<T> {
+  V? _result;
+  Object? _loadError;
+  bool _loading = false;
+  bool _again = false;
+
+  Future<V> _load();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh({bool clear = false}) async {
+    if (!mounted) return;
+    if (clear) setState(() => _result = null);
+    if (_loading) {
+      _again = true;
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    do {
+      _again = false;
+      try {
+        final next = await _load();
+        if (!mounted) return;
+        if (!_again) _result = next;
+      } catch (error) {
+        if (!mounted) return;
+        if (!_again) {
+          _result = null;
+          _loadError = error;
+        }
+      }
+    } while (_again);
+    setState(() => _loading = false);
+  }
+
+  Widget _readState(FinanceApi api) => ListView(
+    children: [
+      FinanceSyncBar(api: api),
+      if (_loadError != null)
+        _Retry(_loadError!, _refresh)
+      else
+        const Center(child: CircularProgressIndicator()),
+    ],
   );
 }
 

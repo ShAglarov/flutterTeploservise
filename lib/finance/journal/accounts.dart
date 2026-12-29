@@ -76,18 +76,78 @@ List<String> _summary(_Row account, Map<int, String> staff) {
   ];
 }
 
+/// A push may arrive during the initial request, a retry, or a route return.
+/// Keep a single reader and repeat once for changes seen during that read.
+mixin _LiveRead<T extends StatefulWidget, R> on State<T> {
+  R? _data;
+  Object? _loadError;
+  Object? _reader;
+  bool _again = false;
+
+  bool get _canRead;
+  Future<R> _fetch();
+
+  Future<void> _refresh() async {
+    if (!_canRead) return;
+    if (_reader != null) {
+      _again = true;
+      return;
+    }
+    final reader = _reader = Object();
+    try {
+      do {
+        _again = false;
+        try {
+          final next = await _fetch();
+          if (_reader != reader || !_canRead) return;
+          setState(() {
+            _data = next;
+            _loadError = null;
+          });
+        } catch (error) {
+          if (_reader != reader || !_canRead) return;
+          final status = error is DioException
+              ? error.response?.statusCode
+              : null;
+          setState(() {
+            // A transient failure can leave the last snapshot on screen. Never
+            // keep old data when the server withdraws access to the resource.
+            if (status == 401 || status == 403 || status == 404) _data = null;
+            _loadError = error;
+          });
+        }
+      } while (_again && _canRead);
+    } finally {
+      if (_reader == reader) _reader = null;
+    }
+  }
+}
+
+Widget _protectedRead(FinanceApi api, Widget child) {
+  final sync = financeSyncFor(api);
+  if (sync == null) return child;
+  return ListenableBuilder(
+    listenable: sync,
+    child: child,
+    builder: (context, content) =>
+        sync.denied ? ListView(children: [FinanceSyncBar(api: api)]) : content!,
+  );
+}
+
 abstract class _DirectoryState<T extends ConsumerStatefulWidget>
-    extends ConsumerState<T> {
+    extends ConsumerState<T>
+    with FinanceLiveState<T>, _LiveRead<T, List<dynamic>> {
   late final FinanceApi _api = ref.read(financeApiProvider);
-  late Future<List<dynamic>> _load;
   // A directory may remain accessible with fewer rights, but its old rows
   // (other cashiers' drawers, individual balances) must no longer be visible.
   late final initialAccess = _scope(ref.read(permissionStateProvider));
-  (bool, bool, bool, bool, bool) _scope(PermissionSnapshot access) => (
+  late final _version = ref.read(permissionStateProvider).version;
+  (bool, bool, bool, bool, bool, bool) _scope(PermissionSnapshot access) => (
     access.hasPermission('finance.read'),
     access.hasPermission('finance.manage'),
     access.hasPermission('finance.cashier'),
     access.hasPermission('finance.close'),
+    access.hasPermission('finance.reopen'),
     const [
       'payroll.read',
       'payroll.manage',
@@ -96,6 +156,9 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
   );
   Map<int, String> staff = {};
   String? _notice;
+  bool _inChild = false;
+  late final _sync = financeSyncFor(_api);
+  bool _denied = false;
 
   String get title;
   String get path;
@@ -109,30 +172,64 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
   Widget? action(PermissionSnapshot access) => null;
   Widget row(_Row data, _Records all, PermissionSnapshot access);
 
+  @override
+  bool get _canRead {
+    if (!mounted || !identical(_api, ref.read(financeApiProvider))) {
+      return false;
+    }
+    final access = ref.read(permissionStateProvider);
+    return !_inChild &&
+        permitted(access) &&
+        access.version == _version &&
+        initialAccess == _scope(access) &&
+        financeSyncFor(_api)?.denied != true;
+  }
+
+  @override
   Future<List<dynamic>> _fetch() =>
       Future.wait([_api.get(path), _api.get('/staff')]);
 
   @override
   void initState() {
     super.initState();
-    if (permitted(ref.read(permissionStateProvider))) {
-      _load = _fetch();
-    } else {
-      _load = Future.value([[], []]);
-    }
+    _denied = _sync?.denied ?? false;
+    _sync?.addListener(_accessChanged);
+    if (!_denied) _refresh();
   }
 
-  void _refresh({String? notice}) => setState(() {
-    _notice = notice;
-    _load = _fetch();
-  });
+  void _accessChanged() {
+    if (!mounted || _denied == _sync?.denied) return;
+    setState(() {
+      _denied = _sync!.denied;
+      // Ignore even a late response that arrives after access is restored.
+      _reader = null;
+      _data = null;
+      _loadError = null;
+      _notice = null;
+      staff = {};
+    });
+    if (!_denied) _refresh();
+  }
+
+  @override
+  void dispose() {
+    _sync?.removeListener(_accessChanged);
+    super.dispose();
+  }
 
   Future<void> open<R>(Widget screen, {String? success}) async {
-    final result = await Navigator.of(
-      context,
-    ).push<R>(MaterialPageRoute<R>(builder: (_) => screen));
-    if (!mounted || !identical(_api, ref.read(financeApiProvider))) return;
-    _refresh(notice: result == null ? null : success);
+    if (!_canRead) return;
+    _inChild = true;
+    try {
+      final result = await Navigator.of(
+        context,
+      ).push<R>(MaterialPageRoute<R>(builder: (_) => screen));
+      if (!mounted) return;
+      _notice = result == null ? null : success;
+    } finally {
+      _inChild = false;
+    }
+    await _refresh();
   }
 
   bool get showPeriods => false;
@@ -142,10 +239,19 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
     final access = ref.watch(permissionStateProvider);
     if (!identical(_api, ref.watch(financeApiProvider)) ||
         !permitted(access) ||
+        access.version != _version ||
         initialAccess != _scope(access)) {
       return _sessionChanged;
     }
-    final mainAction = action(access);
+    watchFinance(_api, _refresh);
+    final data = _data;
+    final rows = data == null ? <_Row>[] : _rows(data.first);
+    final mainAction = data == null ? null : action(access);
+    staff = data == null ? {} : _names(_rows(data.last));
+    // Preserve each expanded tile when a new period or history row is prepended.
+    final indices = <Key, int>{
+      for (var i = 0; i < rows.length; i++) ValueKey<int>(rows[i]['id']): i + 1,
+    };
     return Scaffold(
       appBar: AppBar(
         title: Text(title),
@@ -165,45 +271,47 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
       ),
       body: SafeArea(
         child: _bounded(
-          FutureBuilder<List<dynamic>>(
-            future: _load,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (snapshot.hasError) return _failure(snapshot.error!, _refresh);
-              final rows = _rows(snapshot.data!.first);
-              staff = _names(_rows(snapshot.data!.last));
-              return ListView.builder(
-                padding: const EdgeInsets.all(12),
-                itemCount: rows.length + 1,
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        ?mainAction,
-                        if (_notice != null)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            child: Semantics(
-                              liveRegion: true,
-                              child: Text(_notice!),
+          _denied
+              ? ListView(children: [FinanceSyncBar(api: _api)])
+              : ListView.builder(
+                  key: PageStorageKey(path),
+                  padding: const EdgeInsets.all(12),
+                  itemCount: rows.length + 1,
+                  findChildIndexCallback: (key) => indices[key],
+                  itemBuilder: (context, index) {
+                    if (index == 0) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          FinanceSyncBar(api: _api),
+                          ?mainAction,
+                          if (_notice != null)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Semantics(
+                                liveRegion: true,
+                                child: Text(_notice!),
+                              ),
                             ),
-                          ),
-                        if (rows.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Text(empty),
-                          ),
-                      ],
+                          if (_loadError != null)
+                            _failure(_loadError!, _refresh)
+                          else if (data == null)
+                            const Center(child: CircularProgressIndicator())
+                          else if (rows.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(empty),
+                            ),
+                        ],
+                      );
+                    }
+                    final item = rows[index - 1];
+                    return KeyedSubtree(
+                      key: ValueKey<int>(item['id']),
+                      child: row(item, rows, access),
                     );
-                  }
-                  return row(rows[index - 1], rows, access);
-                },
-              );
-            },
-          ),
+                  },
+                ),
         ),
       ),
     );
@@ -363,8 +471,9 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
               if (manager && editable) ...[
                 if (proof != null)
                   OutlinedButton.icon(
-                    onPressed: () =>
-                        open<void>(_ProofView(_api, data['id'], proof)),
+                    onPressed: () => open<void>(
+                      _ProofView(_api, data['id'], proof, access.version),
+                    ),
                     icon: const Icon(Icons.description_outlined),
                     label: const Text('Открыть копию основания'),
                   )
@@ -431,6 +540,7 @@ class _HistoryState extends _DirectoryState<_History> {
     };
     return Card(
       child: ExpansionTile(
+        key: PageStorageKey('history-${widget.id}-${data['id']}'),
         title: Text(action),
         subtitle: Text(
           '${_stamp(data['created_at'])} · ${_staffMember(staff, data['actor_id'])}',
@@ -504,7 +614,7 @@ class _AccountEditState extends _EditState<_AccountEdit> {
       api.get('/context'),
       if (_setup) api.get('/staff'),
     ]);
-    if (!mounted) return;
+    if (!sessionActive) return;
     today = DateTime.parse(result.first['today']);
     if (_setup) _staff = _names(_rows(result.last));
     _kind = _account?['kind'] ?? 'cash';
@@ -521,6 +631,40 @@ class _AccountEditState extends _EditState<_AccountEdit> {
       'restricted': _rubles(_account?['restricted_cents'] ?? 0),
       for (final key in _details.keys) key: details[key] ?? '',
     });
+  }
+
+  @override
+  String? reviewIssue;
+
+  @override
+  Future<void> refreshLive() async {
+    if (!sessionActive) return;
+    final account = _account;
+    if (account != null) {
+      // Кассиру можно проверять только собственные назначения. Версию,
+      // с которой начали пересчёт или подтверждение, не подменяем.
+      final manage = ref
+          .read(permissionStateProvider)
+          .hasPermission('finance.manage');
+      final rows = _rows(
+        await api.get(manage ? '/journal/accounts' : '/journal/counts'),
+      );
+      if (!sessionActive) return;
+      final latest = rows
+          .where((row) => row['id'] == account['id'])
+          .firstOrNull;
+      if (latest == null) {
+        _revoked = true;
+        return;
+      }
+      if (latest['version'] != account['version']) {
+        reviewIssue =
+            'Счёт уже изменился. Откройте его заново и проверьте данные перед подтверждением.';
+      }
+    }
+    if (!_setup) return;
+    final staff = _names(_rows(await api.get('/staff')));
+    if (sessionActive) _staff = staff;
   }
 
   bool get _restriction =>
@@ -555,6 +699,7 @@ class _AccountEditState extends _EditState<_AccountEdit> {
 
   @override
   List<Widget> inputs() => [
+    if (reviewIssue != null) Text(reviewIssue!),
     if (!_create)
       Text(
         '${_account!['name']} · ${_kinds[_kind]}',
@@ -771,6 +916,7 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
     final latest = all.where((d) => d['active'] == true).firstOrNull;
     return Card(
       child: ExpansionTile(
+        key: PageStorageKey('period-${data['id']}'),
         title: Text('${_day(details['from'])} — ${_day(data['through'])}'),
         subtitle: Text(
           '${active ? 'Закрыт' : 'Открыт повторно'} · Итог № ${data['id']}\n'
@@ -851,7 +997,7 @@ class _PeriodEditState extends _EditState<_PeriodEdit> {
   @override
   Future<void> load() async {
     final response = await api.get('/context');
-    if (!mounted) return;
+    if (!sessionActive) return;
     today = DateTime.parse(response['today']);
     fields['through'] = widget.period?['through'] ?? _iso(today);
   }
@@ -937,26 +1083,21 @@ class _ProofUploadState extends _EditState<_ProofUpload> {
   @override
   Future<void> load() async {}
 
-  bool get _inSession =>
-      mounted &&
-      identical(api, ref.read(financeApiProvider)) &&
-      permitted(ref.read(permissionStateProvider));
-
   Future<void> _select() async {
-    if (_busy || !_inSession) return;
+    if (_busy || !sessionActive) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       final picked = await ref.read(openingProofPickerProvider)();
-      if (!_inSession || picked == null) return;
+      if (!sessionActive || picked == null) return;
       final ext = picked.extension?.toLowerCase();
       if (!_proofTypes.contains(ext)) {
         throw const FormatException('Выберите PDF, PNG или JPEG');
       }
       final bytes = await _proofBytes(picked);
-      if (!_inSession) return;
+      if (!sessionActive) return;
       final type = ext == 'jpeg' ? 'jpg' : ext;
       _file = MultipartFile.fromBytes(
         bytes,
@@ -969,7 +1110,7 @@ class _ProofUploadState extends _EditState<_ProofUpload> {
       );
       _name = picked.name;
     } catch (error) {
-      if (_inSession) {
+      if (sessionActive) {
         _file = null;
         _name = null;
         _error = error is FormatException
@@ -1022,17 +1163,22 @@ class _ProofView extends ConsumerWidget {
   final FinanceApi owner;
   final int id;
   final Map proof;
-  const _ProofView(this.owner, this.id, this.proof);
+  final int version;
+  const _ProofView(this.owner, this.id, this.proof, this.version);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final access = ref.watch(permissionStateProvider);
     if (!identical(owner, ref.watch(financeApiProvider)) ||
-        !ref.watch(permissionStateProvider).hasPermission('finance.manage')) {
+        version != access.version ||
+        !access.hasPermission('finance.manage')) {
       return _sessionChanged;
     }
     return Scaffold(
       appBar: AppBar(title: const Text('Копия основания')),
-      body: SafeArea(child: _ProofBody(owner, id, proof)),
+      body: SafeArea(
+        child: _protectedRead(owner, _ProofBody(owner, id, proof)),
+      ),
     );
   }
 }
@@ -1047,10 +1193,23 @@ class _ProofBody extends StatefulWidget {
   State<_ProofBody> createState() => _ProofBodyState();
 }
 
-class _ProofBodyState extends State<_ProofBody> {
-  late Future<Uint8List> _file = _fetch();
+class _ProofBodyState extends State<_ProofBody>
+    with FinanceLiveState<_ProofBody>, _LiveRead<_ProofBody, Uint8List> {
   MemoryImage? _image;
 
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  // The copy is immutable and every download is audited. Retry failures on
+  // reconnect, but keep the loaded document and its current zoom in place.
+  @override
+  bool get _canRead =>
+      mounted && _data == null && financeSyncFor(widget.api)?.denied != true;
+
+  @override
   Future<Uint8List> _fetch() async {
     final bytes = await widget.api.bytes(
       '/journal/accounts/${widget.id}/proof',
@@ -1071,45 +1230,48 @@ class _ProofBodyState extends State<_ProofBody> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
-    future: _file,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return const Center(child: CircularProgressIndicator());
-      }
-      if (snapshot.hasError) {
-        return _failure(
-          snapshot.error!,
-          () => setState(() {
-            _file = _fetch();
-          }),
-        );
-      }
-      final bytes = snapshot.data!;
-      const failed = Center(child: Text('Не удалось показать копию документа'));
-      if (widget.proof['type'] == 'pdf') {
-        return PdfPreview(
-          build: (_) async => bytes,
-          useActions: false,
-          allowPrinting: false,
-          allowSharing: false,
-          canChangeOrientation: false,
-          canChangePageFormat: false,
-          canDebug: false,
-          onError: (_, _) => failed,
-        );
-      }
-      _image ??= MemoryImage(bytes);
-      return Center(
-        child: InteractiveViewer(
-          maxScale: 6,
-          child: Image(
-            image: _image!,
-            fit: BoxFit.contain,
-            errorBuilder: (_, _, _) => failed,
+  Widget build(BuildContext context) {
+    watchFinance(widget.api, _refresh);
+    final bytes = _data;
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(child: FinanceSyncBar(api: widget.api)),
+        if (_loadError != null)
+          SliverToBoxAdapter(child: _failure(_loadError!, _refresh))
+        else
+          SliverFillRemaining(
+            child: bytes == null
+                ? const Center(child: CircularProgressIndicator())
+                : _preview(bytes),
           ),
-        ),
+      ],
+    );
+  }
+
+  Widget _preview(Uint8List bytes) {
+    const failed = Center(child: Text('Не удалось показать копию документа'));
+    if (widget.proof['type'] == 'pdf') {
+      return PdfPreview(
+        build: (_) async => bytes,
+        useActions: false,
+        allowPrinting: false,
+        allowSharing: false,
+        canChangeOrientation: false,
+        canChangePageFormat: false,
+        canDebug: false,
+        onError: (_, _) => failed,
       );
-    },
-  );
+    }
+    _image ??= MemoryImage(bytes);
+    return Center(
+      child: InteractiveViewer(
+        maxScale: 6,
+        child: Image(
+          image: _image!,
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => failed,
+        ),
+      ),
+    );
+  }
 }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/reports/screens.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
@@ -155,6 +156,7 @@ class _Api extends FinanceApi {
   _Api() : super(Dio());
   final queries = <_Json>[];
   int? failure;
+  int snapshot = 781;
   Completer<_Json>? pending;
 
   @override
@@ -170,8 +172,58 @@ class _Api extends FinanceApi {
       );
     }
     if (pending != null) return pending!.future;
-    return _purchases(query);
+    return {..._purchases(query), 'snapshot': snapshot};
   }
+}
+
+class _FakeSync extends FinanceSync {
+  static const key = 'ui/reports/purchases';
+  final drafts = <String, _Json>{};
+  String? failure;
+
+  @override
+  bool offline = false;
+  @override
+  DateTime? get snapshotTime => offline ? DateTime(2026, 3, 10, 11) : null;
+  @override
+  int get pending => 0;
+  @override
+  bool denied = false;
+  @override
+  Future<_Json?> readDraft(String name) async {
+    if (name == key && failure == 'read') throw StateError('read');
+    return drafts[name];
+  }
+
+  @override
+  Future<void> saveDraft(String name, _Json value) async {
+    if (name == key && failure == 'save') throw StateError('save');
+    drafts[name] = {...value};
+  }
+
+  @override
+  Future<void> deleteDraft(String name) async {
+    if (name == key && failure == 'delete') throw StateError('delete');
+    drafts.remove(name);
+  }
+
+  @override
+  void openQueue(BuildContext context) {}
+  @override
+  void reconnect() => changed();
+
+  void revoke() {
+    denied = true;
+    notifyListeners();
+    changed();
+  }
+}
+
+_FakeSync _bind(_Api api) {
+  final sync = _FakeSync();
+  bindFinanceSync(api, sync);
+  addTearDown(sync.dispose);
+  return sync;
 }
 
 Future<void> _mount(
@@ -377,6 +429,8 @@ void main() {
     'Общие фильтры действуют на полную сумму, поиск и статусы настроены отдельно',
     (tester) async {
       final api = _Api();
+      final sync = _bind(api);
+      sync.drafts[_FakeSync.key] = {'incident_id': 999, 'house_id': 888};
       await _mount(tester, api, width: 360);
       await _tap(tester, 'Поиск и фильтры');
       for (final (label, option) in [
@@ -430,6 +484,7 @@ void main() {
       await tester.tap(remove);
       await tester.pumpAndSettle();
       expect(api.queries.last, {...expected}..remove('house_id'));
+      expect(sync.drafts[_FakeSync.key], isNull);
       expect(find.textContaining('вся закупка'), findsNothing);
       await _tap(tester, 'Сбросить фильтры');
       expect(api.queries.last, _dates);
@@ -437,4 +492,137 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets(
+    'Синхронизация переносит все просмотренные страницы на новую версию без прокрутки',
+    (tester) async {
+      final api = _Api();
+      final sync = _bind(api);
+      await _mount(tester, api);
+      await _open(tester);
+      await _tap(tester, 'Показать ещё · 1 из 3');
+      await _show(tester, 'Покупка не проведена.');
+      final scroll = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(CustomScrollView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      final position = scroll.position.pixels;
+      expect(position, greaterThan(0));
+      api.snapshot = 891;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.queries.skip(2), [
+        _dates,
+        {..._dates, 'offset': 1, 'snapshot': 891},
+      ]);
+      expect(find.text('№ 50 · Замок'), findsOneWidget);
+      expect(scroll.position.pixels, closeTo(position, 1));
+    },
+  );
+
+  testWidgets(
+    'Сохранённая выборка без сети, новый снимок бережёт введённый текст и не раскрывает данные после отзыва прав',
+    (tester) async {
+      final api = _Api();
+      final sync = _bind(api)..offline = true;
+      sync.drafts[_FakeSync.key] = {
+        'q': 'Сохранённый поиск',
+        'status': 'approved',
+        'offset': 99,
+        'account_id': 204,
+        'from_date': '2020-03-01',
+      };
+      await _mount(tester, api);
+      await _open(tester);
+      expect(find.byType(FinanceSyncBar), findsOneWidget);
+      expect(find.textContaining('Без сети'), findsOneWidget);
+      final saved = {..._dates, 'q': 'Сохранённый поиск', 'status': 'approved'};
+      expect(api.queries.single, saved);
+      await _tap(tester, 'Фильтры закупок');
+      final field = find.byKey(const ValueKey('purchase-search'));
+      await tester.enterText(field, 'Новый поиск');
+      api.snapshot = 800;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.queries.last, saved);
+      expect(find.text('Новый поиск'), findsOneWidget);
+      expect(find.textContaining('Данные закупок обновились'), findsOneWidget);
+      expect(sync.drafts[_FakeSync.key]!['q'], 'Сохранённый поиск');
+      await _tap(tester, 'Применить');
+      expect(sync.drafts[_FakeSync.key], {
+        'q': 'Новый поиск',
+        'status': 'approved',
+      });
+      await _tap(tester, 'Сбросить фильтры');
+      expect(sync.drafts[_FakeSync.key], isNull);
+      final count = api.queries.length;
+      sync.revoke();
+      await tester.pumpAndSettle();
+      expect(api.queries.length, count);
+      expect(find.textContaining('Блок управления лифтом'), findsNothing);
+      expect(find.textContaining('Доступные заявки'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Сигналы во время запроса и календаря объединяются и отрабатывают по одному разу',
+    (tester) async {
+      final api = _Api();
+      final sync = _bind(api);
+      await _mount(tester, api);
+      await _open(tester);
+      final loading = api.pending = Completer<_Json>();
+      await tester.tap(find.byTooltip('Обновить закупки'));
+      await tester.pump();
+      sync.changed();
+      sync.changed();
+      await tester.pump();
+      expect(api.queries, hasLength(2));
+      api.pending = null;
+      loading.complete(_purchases(_dates));
+      await tester.pumpAndSettle();
+      expect(api.queries, hasLength(3));
+      await _tap(tester, '10.03.2026 – 15.03.2026');
+      sync.changed();
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(api.queries, hasLength(3));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(api.queries, hasLength(4));
+      expect(find.text('Смета и факт'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Ошибки восстановления, сохранения и сброса фильтров видны', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _bind(api)..failure = 'read';
+    await _mount(tester, api);
+    await _open(tester);
+    expect(
+      find.textContaining('Не удалось прочитать сохранённые фильтры'),
+      findsOneWidget,
+    );
+    sync.failure = 'save';
+    await _tap(tester, 'Фильтры закупок');
+    await tester.enterText(
+      find.byKey(const ValueKey('purchase-search')),
+      'Механика',
+    );
+    await _tap(tester, 'Применить');
+    expect(find.textContaining('Не удалось сохранить фильтры'), findsOneWidget);
+    expect(api.queries.last, {..._dates, 'q': 'Механика'});
+    sync.failure = 'delete';
+    await _tap(tester, 'Сбросить фильтры');
+    expect(
+      find.textContaining('Не удалось удалить сохранённые фильтры'),
+      findsOneWidget,
+    );
+    expect(api.queries.last, _dates);
+  });
 }

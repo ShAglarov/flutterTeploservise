@@ -152,14 +152,17 @@ class _Controls extends StatelessWidget {
 }
 
 class _FilterForm extends StatefulWidget {
-  const _FilterForm(this.report);
+  const _FilterForm(this.report, {required this.api});
   final _Report report;
+  final FinanceApi api;
 
   @override
   State<_FilterForm> createState() => _FilterFormState();
 }
 
-class _FilterFormState extends State<_FilterForm> {
+class _FilterFormState extends State<_FilterForm>
+    with FinanceLiveState<_FilterForm> {
+  bool _changed = false;
   final _form = GlobalKey<FormState>();
   late final _Json _query = {...widget.report.query};
 
@@ -224,6 +227,9 @@ class _FilterFormState extends State<_FilterForm> {
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(widget.api, () {
+      if (!_changed) setState(() => _changed = true);
+    });
     final report = widget.report;
     final int? low = _query['min_cents'];
     final int? high = _query['max_cents'];
@@ -264,9 +270,22 @@ class _FilterFormState extends State<_FilterForm> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: 12,
                   children: [
-                    Text(
-                      report.period,
-                      style: Theme.of(context).textTheme.titleMedium,
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        FinanceSyncBar(api: widget.api),
+                        Text(
+                          report.period,
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        if (_changed)
+                          Semantics(
+                            liveRegion: true,
+                            child: const Text(
+                              'Данные отчёта изменились. Проверьте выбранные фильтры перед применением.',
+                            ),
+                          ),
+                      ],
                     ),
                     if (report.privacyNote != null)
                       SwitchListTile.adaptive(

@@ -5,11 +5,13 @@ class _Employee extends StatelessWidget {
     super.key,
     required this.data,
     required this.userId,
+    required this.standalone,
     required this.onVisit,
     required this.onRefresh,
   });
   final _Data data;
   final int userId;
+  final bool standalone;
   final void Function(Widget) onVisit;
   final VoidCallback onRefresh;
 
@@ -22,7 +24,12 @@ class _Employee extends StatelessWidget {
     if (person == null ||
         data.scope.report &&
             cards.any((card) => _rows(card['terms']).isEmpty)) {
-      return const Center(child: Text('Карточка недоступна'));
+      return ListView(
+        children: [
+          if (standalone) FinanceSyncBar(api: data.scope.api),
+          const Center(child: Text('Карточка недоступна')),
+        ],
+      );
     }
     final scope = data.scope;
     // Остатки по закупкам относятся к человеку и повторяются в его договорах.
@@ -35,6 +42,7 @@ class _Employee extends StatelessWidget {
       key: PageStorageKey('employee-$userId'),
       padding: const EdgeInsets.all(14),
       children: [
+        if (standalone) FinanceSyncBar(api: scope.api),
         _Panel([
           Text(_person(person), style: Theme.of(context).textTheme.titleLarge),
           if (person['position'] != null) Text(person['position']),
