@@ -53,7 +53,18 @@ class _PageState extends ConsumerState<_Page> {
       (_report?['versions'] as List? ?? []).cast<_Row>();
   bool get _old =>
       _versions.isNotEmpty && _versions.first['version'] != _version;
-  bool get _edit => !_old && _allowed('finance.manage');
+  List<int> get _archiveYears {
+    for (final house in _houses) {
+      if (house['id'] == _house && house['archived'] == true) {
+        return (house['years'] as List).cast<int>();
+      }
+    }
+    return const [];
+  }
+
+  bool get _archived =>
+      _report?['archived'] == true || _archiveYears.isNotEmpty;
+  bool get _edit => !_old && !_archived && _allowed('finance.manage');
 
   bool _allowed([String? key]) {
     if (!mounted || !identical(ref.read(financeApiProvider), widget.api)) {
@@ -88,6 +99,10 @@ class _PageState extends ConsumerState<_Page> {
         _house = _houses.length == 1 ? _houses.first['id'] : null;
       }
       if (_house == null) return;
+      final years = _archiveYears;
+      if (years.isNotEmpty && !years.contains(_year)) {
+        _year = years.first;
+      }
       final data =
           await widget.api.get(
                 _path,
@@ -407,7 +422,11 @@ class _PageState extends ConsumerState<_Page> {
     final warnings = _checks['warnings'] as List;
     final records = _report!['work_records'] as List;
     return [
-      if (_old)
+      if (_archived)
+        const Text(
+          'Дом в архиве. Сохранённые версии доступны только для просмотра и выгрузки.',
+        )
+      else if (_old)
         const Text('Открыта архивная версия. Изменить можно только последнюю.'),
       if (_dirty)
         const Text(
@@ -428,7 +447,7 @@ class _PageState extends ConsumerState<_Page> {
       const Text(
         'Без подписи и отправки в ГИС ЖКХ. Неполные сведения отмечаются в PDF. Если сумма равна нулю, введите 0.',
       ),
-      if (records.isNotEmpty && !_old) _records(records),
+      if (records.isNotEmpty && !_old && !_archived) _records(records),
       _section('Дом и управляющая организация', [
         const Text(
           'Проверьте реквизиты и адрес по документам за выбранный год.',
@@ -581,7 +600,12 @@ class _PageState extends ConsumerState<_Page> {
                   _selector(
                     'Дом',
                     _house,
-                    {for (final h in _houses) h['id']: h['name']},
+                    {
+                      for (final h in _houses)
+                        h['id']: h['archived'] == true
+                            ? 'Архив · ${h['name']}'
+                            : h['name'],
+                    },
                     (id) {
                       _house = id;
                       _load();
@@ -590,7 +614,9 @@ class _PageState extends ConsumerState<_Page> {
                   _selector(
                     'Отчётный год',
                     _year,
-                    {for (int y = _lastYear; y >= 2025; y--) y: '$y'},
+                    _archiveYears.isEmpty
+                        ? {for (int y = _lastYear; y >= 2025; y--) y: '$y'}
+                        : {for (final y in _archiveYears) y: '$y'},
                     (year) {
                       _year = year;
                       _load();
@@ -600,6 +626,7 @@ class _PageState extends ConsumerState<_Page> {
                 if (_year == _lastYear && _house != null)
                   const Text('Год ещё не завершён. Данные предварительные.'),
                 if (_house != null &&
+                    !_archived &&
                     _houses.any(
                       (h) => h['id'] == _house && h['verified_kind'] != true,
                     ))
