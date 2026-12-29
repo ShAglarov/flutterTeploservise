@@ -325,6 +325,11 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         ),
         actions: [
           IconButton(
+            tooltip: 'Годовые отчёты',
+            onPressed: _busy ? null : () => Navigator.pushNamed(context, '/finance/year'),
+            icon: const Icon(Icons.calendar_month_outlined),
+          ),
+          IconButton(
             tooltip: 'Обновить отчёт',
             onPressed: _busy ? null : _refresh,
             icon: const Icon(Icons.refresh_rounded),

@@ -110,6 +110,51 @@ Future<ProviderContainer> _show(
 
 void main() {
   testWidgets(
+    'Вход в годовые формы доступен только в своей УК и зависит от прав',
+    (tester) async {
+      tester.view.physicalSize = const Size(350, 940);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final api = _Api();
+      final scope = await _show(tester, api, grants: ['finance.read']);
+      await tester.tap(find.text('Годовые отчёты'));
+      await tester.pumpAndSettle();
+      expect(find.text('Бухгалтерская отчётность'), findsOneWidget);
+      expect(find.text('Финансово-хозяйственная деятельность'), findsOneWidget);
+      expect(find.text('Отчёт об управлении домом'), findsOneWidget);
+      await tester.ensureVisible(find.textContaining('Для сохранения файла'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Для изменения отчётных данных'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      expect(api.paths, isEmpty);
+      scope.read(currentOrganizationProvider.notifier).set(2);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+      expect(find.text('Бухгалтерская отчётность'), findsNothing);
+    },
+  );
+  testWidgets(
+    'Прямая ссылка на годовые отчёты не даёт кассиру полномочия бухгалтера',
+    (tester) async {
+      final api = _Api();
+      await _show(
+        tester,
+        api,
+        grants: ['finance.cashier'],
+        home: const Scaffold(),
+      );
+      Navigator.of(
+        tester.element(find.byType(Scaffold)),
+      ).pushNamed('/finance/year');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Раздел недоступен'), findsOneWidget);
+      expect(api.paths, isEmpty);
+    },
+  );
+  testWidgets(
     'Кассир переходит к пересчёту без доступа к справочнику и чужим кассам',
     (tester) async {
       final api = _Api();
