@@ -4,9 +4,11 @@ class _Reconciliation extends StatelessWidget {
   const _Reconciliation(
     this.report, {
     required this.rights,
+    required this.api,
     required this.drill,
   });
   final _Report report;
+  final FinanceApi api;
   final PermissionSnapshot rights;
   final _Drill drill;
 
@@ -51,6 +53,7 @@ class _Reconciliation extends StatelessWidget {
           child: _Panel(
             title: 'Сверка остатков',
             children: [
+              if (report.privacyNote case final note?) Text(note),
               if (check.filtered)
                 const Text(
                   'Здесь учтены все движения по выбранным счетам за период. Фильтры по операциям не применяются.',
@@ -125,13 +128,23 @@ class _Reconciliation extends StatelessWidget {
           child: Wrap(
             alignment: WrapAlignment.center,
             children: [
-              if (rights.hasPermission('purchase.read'))
+              if (_PurchaseReport.canRead(rights))
                 TextButton(
-                  onPressed: () =>
-                      Navigator.of(context).pushNamed('/finance/purchases'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => _Scoped(
+                        api,
+                        _PurchaseReport(
+                          api: api,
+                          query: report.query,
+                          report: report,
+                        ),
+                      ),
+                    ),
+                  ),
                   child: const Text('Смета и факт закупок'),
                 ),
-              if (rights.hasPermission('payroll.read'))
+              if (_canReadPayroll(rights))
                 TextButton(
                   onPressed: () =>
                       Navigator.of(context).pushNamed('/finance/payroll'),
