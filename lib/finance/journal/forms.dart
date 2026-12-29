@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
@@ -10,6 +11,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
 import 'screens.dart' show JournalScreen;
 
 part 'accounts.dart';
@@ -89,7 +91,8 @@ class _Intent {
 /// Все подтверждения проходят через один экран. По неясному ответу разрешено
 /// только проверить прежний номер или повторить ровно тот же запрос.
 abstract class _EditState<T extends ConsumerStatefulWidget>
-    extends ConsumerState<T> {
+    extends ConsumerState<T>
+    with FinanceLiveState<T> {
   final _form = GlobalKey<FormState>();
   final fields = <String, String>{};
   late final FinanceApi api = ref.read(financeApiProvider);
@@ -101,6 +104,70 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   bool _unknown = false;
   bool _notFound = false;
   bool _bankConflict = false;
+  bool _changed = false;
+  bool _refreshing = false;
+  bool _revoked = false;
+  String? _refreshError;
+  Completer<void>? _submission;
+  late final _version = ref.read(permissionStateProvider).version;
+
+  bool get sessionActive =>
+      mounted &&
+      !_revoked &&
+      identical(api, ref.read(financeApiProvider)) &&
+      ref.read(permissionStateProvider).version == _version &&
+      permitted(ref.read(permissionStateProvider)) &&
+      financeSyncFor(api)?.denied != true;
+
+  // Правки счетов и периодов сохраняют версию, с которой начал пользователь.
+  // Производные формы обновляют только справочники и состояние операций.
+  Future<void> refreshLive() async {}
+  String? get reviewIssue => null;
+  List<String> reviewLines(_Intent intent) => intent.summary;
+
+  Future<void> _onChanged() async {
+    if (!sessionActive || _refreshing) return;
+    setState(() => _changed = true);
+    if (financeIsOffline(api)) return;
+    final initial = _loaded;
+    try {
+      await initial;
+    } catch (_) {
+      if (sessionActive && identical(initial, _loaded)) {
+        setState(() {
+          _loaded = load();
+        });
+      }
+      return;
+    }
+    final submission = _submission;
+    if (submission != null) await submission.future;
+    // После успешного POST экран уже закрывается, после отказа обновляем его.
+    if (!sessionActive || _busy || financeIsOffline(api)) return;
+    setState(() => _refreshing = true);
+    try {
+      await refreshLive();
+      if (sessionActive) _refreshError = null;
+    } catch (error) {
+      if (!sessionActive) return;
+      final status = error is DioException ? error.response?.statusCode : null;
+      _revoked = status == 401 || status == 403 || status == 404;
+      _refreshError = financeError(error);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  bool get _fromSnapshot =>
+      financeIsOffline(api) || financeSyncFor(api)?.snapshotTime != null;
+
+  bool _blocked(_Intent intent, {required bool checkOnly}) {
+    if (_busy || _refreshing || _bankConflict) return true;
+    if (checkOnly) return _fromSnapshot;
+    if ((_unknown && _fromSnapshot) || reviewIssue != null) return true;
+    return financeIsOffline(api) &&
+        (_unknown || intent.patch || intent.attachment != null);
+  }
 
   String get title;
   bool get _allowed => true;
@@ -114,7 +181,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   @override
   void initState() {
     super.initState();
-    _loaded = load();
+    _loaded = sessionActive ? load() : Future.value();
   }
 
   String value(String key) => fields[key]?.trim() ?? '';
@@ -239,7 +306,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
           initialDate: current.isBefore(firstDate) ? firstDate : current,
           currentDate: today,
         );
-        if (!mounted || selected == null) return;
+        if (!sessionActive || selected == null) return;
         setState(() => fields[key] = _iso(selected));
       },
       icon: const Icon(Icons.calendar_today_outlined),
@@ -250,6 +317,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   }
 
   void _review() {
+    if (!sessionActive || _busy || _refreshing) return;
     FocusScope.of(context).unfocus();
     if (!_form.currentState!.validate()) {
       setState(() => _error = 'Проверьте выделенные поля');
@@ -274,12 +342,14 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   });
 
   Future<void> _submit({bool checkOnly = false}) async {
-    if (_busy ||
-        !identical(api, ref.read(financeApiProvider)) ||
-        !permitted(ref.read(permissionStateProvider))) {
+    final intent = _pending;
+    if (!sessionActive ||
+        intent == null ||
+        _blocked(intent, checkOnly: checkOnly)) {
       return;
     }
-    final intent = _pending!;
+    final offline = financeIsOffline(api);
+    _submission = Completer<void>();
     setState(() {
       _busy = true;
       _error = null;
@@ -291,18 +361,32 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
           : intent.patch
           ? await api.patch(intent.path, intent.data)
           : await api.post(intent.path, intent.payload);
-      if (!mounted || !identical(api, ref.read(financeApiProvider))) return;
+      if (!mounted || !sessionActive) return;
+      // Отложенный черновик и снимок /results не подтверждают проводку.
+      if (offline || financeIsOffline(api) || (checkOnly && _fromSnapshot)) {
+        setState(() {
+          _busy = false;
+          _unknown = true;
+          _error =
+              'Подтверждения сервера нет. Проверьте результат после подключения.';
+        });
+        return;
+      }
       Navigator.of(context).pop(result(response as _Row));
     } catch (error) {
-      if (!mounted) return;
+      if (!sessionActive) return;
       final status = error is DioException ? error.response?.statusCode : null;
       final data = error is DioException ? error.response?.data : null;
       final detail = data is Map ? data['detail'] : null;
       setState(() {
         _busy = false;
         _unknown =
-            checkOnly || status == null || status >= 500 || status == 408;
-        _notFound = checkOnly && status == 404;
+            offline ||
+            checkOnly ||
+            status == null ||
+            status >= 500 ||
+            status == 408;
+        _notFound = checkOnly && status == 404 && !_fromSnapshot;
         _bankConflict =
             status == 409 &&
             detail is Map &&
@@ -311,17 +395,82 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
             ? 'Пока нет подтверждения. Можно проверить снова или повторить тот же запрос.'
             : financeError(error);
       });
+    } finally {
+      _submission?.complete();
+      _submission = null;
     }
   }
+
+  Widget _scrollable(Widget content) => SingleChildScrollView(
+    key: ValueKey(_pending != null),
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FinanceSyncBar(api: api),
+        if (_changed)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Semantics(
+              liveRegion: true,
+              child: const Text(
+                'Данные могли измениться. Проверьте их перед подтверждением. Введённые значения сохранены в форме.',
+              ),
+            ),
+          ),
+        if (_refreshError != null) ...[
+          Text(
+            _refreshError!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+          OutlinedButton(
+            onPressed: _busy || _refreshing ? null : _onChanged,
+            child: const Text('Повторить обновление'),
+          ),
+        ],
+        content,
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final currentApi = ref.watch(financeApiProvider);
     final access = ref.watch(permissionStateProvider);
-    if (!identical(api, currentApi) || !permitted(access)) {
+    if (!identical(api, currentApi) ||
+        !permitted(access) ||
+        access.version != _version ||
+        _revoked) {
       return _sessionChanged;
     }
+    watchFinance(api, _onChanged);
+    final sync = financeSyncFor(api);
+    if (sync == null) return _page(access);
+    return ListenableBuilder(
+      listenable: sync,
+      builder: (context, _) {
+        if (sync.denied) {
+          _revoked = true;
+          return Scaffold(
+            appBar: AppBar(),
+            body: SafeArea(
+              child: SingleChildScrollView(child: FinanceSyncBar(api: api)),
+            ),
+          );
+        }
+        return _revoked ? _sessionChanged : _page(access);
+      },
+    );
+  }
+
+  Widget _page(PermissionSnapshot access) {
     final pending = _pending;
+    final offline = financeIsOffline(api);
+    final queueable =
+        pending != null && !pending.patch && pending.attachment == null;
+    final blocked = pending == null
+        ? _busy || _refreshing
+        : _blocked(pending, checkOnly: _unknown);
     return PopScope<int>(
       canPop: !_busy && (pending == null || _unknown),
       onPopInvokedWithResult: (popped, _) {
@@ -334,14 +483,18 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
             future: _loaded,
             builder: (context, snapshot) {
               if (snapshot.connectionState != ConnectionState.done) {
-                return const Center(child: CircularProgressIndicator());
+                return _scrollable(
+                  const Center(child: CircularProgressIndicator()),
+                );
               }
               if (snapshot.hasError) {
-                return _failure(
-                  snapshot.error!,
-                  () => setState(() {
-                    _loaded = load();
-                  }),
+                return _scrollable(
+                  _failure(
+                    snapshot.error!,
+                    () => setState(() {
+                      _loaded = load();
+                    }),
+                  ),
                 );
               }
               final content = pending == null
@@ -351,7 +504,24 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                         'Проверьте данные',
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
-                      ...pending.summary.map((line) => Text(line)),
+                      if (reviewIssue != null)
+                        Text(
+                          reviewIssue!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ...reviewLines(pending).map((line) => Text(line)),
+                      if (!_unknown && offline)
+                        Text(
+                          queueable
+                              ? 'Без сети доступен только черновик. Для проведения потребуется проверка на сервере.'
+                              : 'Для сохранения изменений подключитесь к серверу.',
+                        ),
+                      if (_unknown && _fromSnapshot)
+                        const Text(
+                          'Результат можно проверить после подключения к серверу.',
+                        ),
                       if (_bankConflict &&
                           access.hasPermission('finance.reconcile'))
                         OutlinedButton(
@@ -370,10 +540,8 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                 Column(
                   children: [
                     Expanded(
-                      child: SingleChildScrollView(
-                        key: ValueKey(pending != null),
-                        padding: const EdgeInsets.all(16),
-                        child: Form(
+                      child: _scrollable(
+                        Form(
                           key: _form,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -388,8 +556,8 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                         ),
                       ),
                     ),
-                    if (_busy) const LinearProgressIndicator(),
-                    if (_allowed)
+                    if (_busy || _refreshing) const LinearProgressIndicator(),
+                    if (_allowed || pending != null)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                         child: Column(
@@ -409,12 +577,14 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                               ),
                             if (_notFound)
                               OutlinedButton(
-                                onPressed: _busy ? null : () => _submit(),
+                                onPressed: _blocked(pending!, checkOnly: false)
+                                    ? null
+                                    : () => _submit(),
                                 child: const Text('Повторить запрос'),
                               ),
                             if (!_bankConflict)
                               FilledButton(
-                                onPressed: _busy
+                                onPressed: blocked
                                     ? null
                                     : pending == null
                                     ? _review
@@ -424,6 +594,8 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                                       ? 'Проверить'
                                       : _unknown
                                       ? 'Проверить результат'
+                                      : offline && queueable
+                                      ? 'Сохранить на проверку'
                                       : confirmLabel,
                                 ),
                               ),
@@ -517,21 +689,26 @@ class _JournalFormState extends _EditState<JournalForm> {
       access.hasPermission(_correct ? 'finance.correct' : 'finance.post');
 
   @override
-  Future<void> load() async {
-    if (!permitted(ref.read(permissionStateProvider))) return;
+  Future<void> load() => _loadMoney(initial: true);
+
+  @override
+  Future<void> refreshLive() => _loadMoney(initial: false);
+
+  Future<void> _loadMoney({required bool initial}) async {
+    if (!sessionActive) return;
     if (_linked) {
       final linked = await Future.wait([
         api.get('/journal/entries/${widget.entry!['id']}'),
-        api.get('/context'),
         api.get('/journal/accounts'),
+        if (initial) api.get('/context'),
       ]);
-      if (!mounted) return;
+      if (!sessionActive) return;
+      if (initial) today = DateTime.parse(linked[2]['today']);
       _entry = linked[0] as _Row;
-      today = DateTime.parse(linked[1]['today']);
-      _accounts = _rows(linked[2]);
+      _accounts = _rows(linked[1]);
     } else {
       final options = await api.get('/journal/options');
-      if (!mounted) return;
+      if (!sessionActive) return;
       today = DateTime.parse(options['today']);
       _both = options['both'] != false;
       _accounts = _rows(options['accounts'])
@@ -546,13 +723,69 @@ class _JournalFormState extends _EditState<JournalForm> {
           .toList();
       _staff = _names(_rows(options['staff']));
       _houses = _names(_rows(options['houses']));
+      if (!initial) return;
       if (_names(_accounts).containsKey(widget.accountId)) {
         _source = widget.accountId;
       } else if (_accounts.length == 1) {
         _source = _accounts.first['id'];
       }
     }
-    fields['occurred_on'] = _iso(today);
+    if (initial) fields['occurred_on'] = _iso(today);
+  }
+
+  @override
+  String? get reviewIssue {
+    final proposal = _pending;
+    if (proposal == null) return null;
+    if (!_allowed) {
+      return 'Действие больше недоступно. Проверьте состояние операции.';
+    }
+    final amount = proposal.data['amount_cents'] as int?;
+    if (_linked) {
+      if (_action == 'refund' &&
+          amount! > (_entry['refundable_cents'] as int)) {
+        return 'Теперь можно вернуть не более ${formatMoney(_entry['refundable_cents'])}.';
+      }
+      return null;
+    }
+    final source = _account(_source);
+    if (source == null ||
+        (_isTransfer &&
+            (_account(_destination) == null ||
+                _account(_destination)?['kind'] == 'advance'))) {
+      return 'Счёт больше недоступен. Измените выбор.';
+    }
+    if (_isTransfer &&
+        (!_staff.containsKey(_sender) || !_staff.containsKey(_recipient))) {
+      return 'Проверьте участников перевода.';
+    }
+    if (_house != null && !_houses.containsKey(_house)) {
+      return 'Проверьте выбор дома.';
+    }
+    if (!_both && (_split || _direction == 'rso')) {
+      return 'Проверьте направление операции.';
+    }
+    final available = source['available_cents'] as int?;
+    if (!_isIncome && available != null && amount! > available) {
+      return 'Теперь доступно ${formatMoney(available)}. Измените сумму.';
+    }
+    return null;
+  }
+
+  @override
+  List<String> reviewLines(_Intent intent) {
+    // Обновляем только расчётный остаток в тексте. Исходный запрос и его
+    // request_id остаются неизменными до явного возврата к редактированию.
+    if (!_changed) return intent.summary;
+    if (reviewIssue != null) {
+      return [
+        if (intent.data['amount_cents'] is int)
+          formatMoney(intent.data['amount_cents']),
+        for (final field in ['document', 'description', 'reason'])
+          if (intent.data[field] is String) intent.data[field],
+      ];
+    }
+    return prepare().summary;
   }
 
   @override
@@ -683,7 +916,7 @@ class _JournalFormState extends _EditState<JournalForm> {
           choice<String>('Статья', _category, {
             for (final item in _isIncome ? _income : _expense) item: item,
           }, (v) => setState(() => _category = v!)),
-          if (_both)
+          if (_both || _split)
             SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               value: _split,
@@ -731,7 +964,7 @@ class _JournalFormState extends _EditState<JournalForm> {
           limit: 500,
         ),
       if (!_isTransfer && !_linked) ...[
-        if (_houses.isNotEmpty)
+        if (_houses.isNotEmpty || _house != null)
           choice<int>(
             'Дом',
             _house,
@@ -763,6 +996,9 @@ class _JournalFormState extends _EditState<JournalForm> {
   @override
   _Intent prepare() {
     if (!_allowed) throw const FormatException('Обновите данные');
+    if (!_both && _split) {
+      throw const FormatException('Отключите распределение между УК и РСО');
+    }
     final date = value('occurred_on');
     final time = value('occurred_time');
     final document = value('document');

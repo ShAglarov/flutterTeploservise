@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/journal/screens.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+
+import 'finance_journal_sync_support.dart';
 
 typedef _Json = Map<String, dynamic>;
 
@@ -76,6 +81,8 @@ class _Api extends FinanceApi {
   _Api() : super(Dio());
   final List<String> paths = [];
   final List<_Json> pages = [];
+  final List<_Json> overviewFilters = [];
+  Completer<void>? holdNextPage;
   int? failure;
   int total = 1;
   _Json entry = _entry;
@@ -99,12 +106,13 @@ class _Api extends FinanceApi {
     }
     switch (path) {
       case '/journal/overview':
+        overviewFilters.add({...?query});
         return {
           'organization_name': 'УК Заря',
           'today': '2026-03-05',
           'timezone': 'Europe/Moscow',
-          'from_date': '2026-03-04',
-          'to_date': '2026-03-04',
+          'from_date': query?['from_date'] ?? '2026-03-04',
+          'to_date': query?['to_date'] ?? '2026-03-04',
           'updated_at': '2026-03-05T09:30:11Z',
           'accounts': [_account],
           'current': {
@@ -126,7 +134,7 @@ class _Api extends FinanceApi {
           ...overview,
         };
       case '/journal/entries':
-        return {
+        final response = <String, dynamic>{
           'items': [entry],
           'accounts': [_account],
           'snapshot': 73,
@@ -144,6 +152,11 @@ class _Api extends FinanceApi {
           },
           ...page,
         };
+        // Зафиксировать ответ до следующего события, как при задержке сети.
+        final release = holdNextPage;
+        holdNextPage = null;
+        if (release != null) await release.future;
+        return response;
       case '/journal/entries/15':
         return entry;
       case '/journal/results/Req-id_1':
@@ -170,7 +183,12 @@ Future<ProviderContainer> _show(
   double width = 430,
   double scale = 1,
   List<RouteSettings>? targets,
+  JournalTestSync? sync,
 }) async {
+  if (sync != null) {
+    bindFinanceSync(api, sync);
+    addTearDown(sync.dispose);
+  }
   tester.view.physicalSize = Size(width, 960);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -209,6 +227,12 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
   await tester.ensureVisible(target);
   await tester.pumpAndSettle();
   await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _changed(WidgetTester tester, JournalTestSync sync) async {
+  sync.changed();
+  await tester.pump();
   await tester.pumpAndSettle();
 }
 
@@ -891,4 +915,321 @@ void main() {
       },
     );
   }
+
+  group('Обновления финансового журнала', () {
+    testWidgets(
+      'Обзор сохраняет выбранный в календаре период и получает новые итоги',
+      (tester) async {
+        final sync = JournalTestSync(pending: 1);
+        final api = _Api();
+        await _show(tester, const OverviewScreen(), api, sync: sync);
+        expect(find.byType(FinanceSyncBar), findsOneWidget);
+        await _tap(tester, find.byIcon(Icons.date_range_outlined));
+        Navigator.of(tester.element(find.byType(DateRangePickerDialog))).pop(
+          DateTimeRange(start: DateTime(2026, 3, 1), end: DateTime(2026, 3, 4)),
+        );
+        await tester.pumpAndSettle();
+        const selected = {'from_date': '2026-03-01', 'to_date': '2026-03-04'};
+        expect(api.overviewFilters.last, selected);
+        final calls = api.overviewFilters.length;
+        api.overview = {
+          'period': {..._period, 'closing_cents': 20555003},
+          'updated_at': '2026-03-05T09:32:24Z',
+        };
+        await _changed(tester, sync);
+        expect(api.overviewFilters, hasLength(calls + 1));
+        expect(api.overviewFilters.last, selected);
+        expect(find.textContaining('09:32:24'), findsOneWidget);
+        expect(find.text(formatMoney(20555003)), findsWidgets);
+        expect(find.text(formatMoney(20350000)), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Вторая страница и выбранная карточка обновляются один раз без старого снимка',
+      (tester) async {
+        final sync = JournalTestSync(pending: 2);
+        final api = _Api()..total = 51;
+        const filters = {
+          'q': 'Акт 99',
+          'from_date': '2026-03-01',
+          'to_date': '2026-03-04',
+        };
+        await _show(
+          tester,
+          const JournalScreen(accountId: 5, filters: filters),
+          api,
+          width: 1440,
+          sync: sync,
+        );
+        await _tap(tester, find.byTooltip('Следующая страница'));
+        expect(api.pages.last['snapshot'], 73);
+        await _tap(tester, find.textContaining('Лифт'));
+        expect(find.text('Операция № 15'), findsOneWidget);
+        expect(find.byType(FinanceSyncBar), findsOneWidget);
+        expect(find.text('На проверке · 2'), findsOneWidget);
+        final listeners = sync.listeners;
+        final calls = api.paths.length;
+        for (final width in [1480.0, 1440.0]) {
+          tester.view.physicalSize = Size(width, 960);
+          await tester.pumpAndSettle();
+        }
+        expect(sync.listeners, listeners);
+        expect(api.paths, hasLength(calls));
+        api.page = {'snapshot': 74};
+        api.entry = {
+          ..._entry,
+          'status': 'matched',
+          'details': {'document': 'Акт 99 после сверки'},
+        };
+        await _changed(tester, sync);
+        expect(
+          api.paths.skip(calls),
+          unorderedEquals(['/journal/entries', '/journal/entries/15']),
+        );
+        expect(api.pages.last, {
+          ...filters,
+          'account_id': 5,
+          'limit': 50,
+          'offset': 50,
+        });
+        expect(find.text('Операция № 15'), findsOneWidget);
+        expect(find.text('Акт 99 после сверки'), findsOneWidget);
+        expect(find.text('Сверено'), findsOneWidget);
+        expect(find.byType(FinanceSyncBar), findsOneWidget);
+        expect(sync.listeners, listeners);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(sync.listeners, 0);
+        final afterDispose = api.paths.length;
+        await _changed(tester, sync);
+        expect(api.paths, hasLength(afterDispose));
+      },
+    );
+
+    testWidgets(
+      'На узком экране одна полоса с очередью и переподключением в списке и карточке',
+      (tester) async {
+        final sync = JournalTestSync(
+          offline: true,
+          pending: 3,
+          snapshotTime: DateTime(2026, 3, 5, 12, 30),
+        );
+        final api = _Api();
+        await _show(
+          tester,
+          const JournalScreen(),
+          api,
+          width: 320,
+          scale: 1.2,
+          sync: sync,
+        );
+        final bar = find.byType(FinanceSyncBar);
+        expect(bar, findsOneWidget);
+        expect(find.textContaining('Без сети'), findsOneWidget);
+        await _tap(tester, find.text('На проверке · 3'));
+        await _tap(
+          tester,
+          find.descendant(of: bar, matching: find.text('Обновить')),
+        );
+        expect(sync.queueOpens, 1);
+        expect(sync.reconnects, 1);
+        sync.update(offline: false, pending: 1);
+        await tester.pumpAndSettle();
+        expect(find.text('На проверке · 1'), findsOneWidget);
+        await _tap(tester, find.text('Лифт'));
+        expect(bar, findsOneWidget);
+        expect(find.text('На проверке · 1'), findsOneWidget);
+        final requests = api.paths
+            .where((p) => p == '/journal/entries/15')
+            .length;
+        api.entry = {..._entry, 'delta_cents': -143322};
+        await _changed(tester, sync);
+        expect(
+          api.paths.where((p) => p == '/journal/entries/15'),
+          hasLength(requests + 1),
+        );
+        expect(find.text(formatMoney(-143322)), findsOneWidget);
+        expect(find.text(formatMoney(-1850000)), findsNothing);
+        final beforeBack = api.pages.length;
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(api.pages, hasLength(beforeBack + 1));
+        // После возврата журнал остаётся прокрученным до выбранной строки.
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, 320));
+        await tester.pumpAndSettle();
+        expect(bar, findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    for (final manual in [true, false]) {
+      testWidgets(
+        'События во время ${manual ? 'ручного' : 'автоматического'} обновления дают ещё одно чтение',
+        (tester) async {
+          final sync = JournalTestSync();
+          final api = _Api();
+          await _show(
+            tester,
+            const JournalScreen(accountId: 5),
+            api,
+            sync: sync,
+          );
+          final started = api.pages.length;
+          final release = Completer<void>();
+          api.holdNextPage = release;
+          api.entry = {..._entry, 'category': 'Промежуточный ответ'};
+          if (manual) {
+            await tester.tap(find.byTooltip('Обновить'));
+          } else {
+            sync.changed();
+          }
+          await tester.pump();
+          expect(api.pages, hasLength(started + 1));
+          api.entry = {..._entry, 'category': 'После зачисления'};
+          sync.changed();
+          sync.changed();
+          await tester.pump();
+          expect(api.pages, hasLength(started + 1));
+          release.complete();
+          await tester.pumpAndSettle();
+          expect(api.pages, hasLength(started + 2));
+          expect(api.pages.last['account_id'], 5);
+          expect(find.text('После зачисления'), findsOneWidget);
+          expect(find.text('Промежуточный ответ'), findsNothing);
+        },
+      );
+    }
+
+    testWidgets(
+      'При переподключении повторяем страницу с прежним отбором и новым снимком',
+      (tester) async {
+        final sync = JournalTestSync();
+        final api = _Api()..total = 51;
+        await _show(tester, const JournalScreen(accountId: 5), api, sync: sync);
+        api.failure = 503;
+        await _tap(tester, find.byTooltip('Следующая страница'));
+        expect(api.pages.last['snapshot'], 73);
+        api.failure = null;
+        api.page = {'snapshot': 74};
+        await _changed(tester, sync);
+        expect(api.pages.last, {'account_id': 5, 'limit': 50, 'offset': 50});
+        expect(find.text('Лифт'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Снимок ответа по номеру не подтверждает проводку без связи с сервером',
+      (tester) async {
+        final sync = JournalTestSync(offline: true);
+        final api = _Api();
+        await _show(
+          tester,
+          const JournalScreen(),
+          api,
+          sync: sync,
+          rights: {'finance.read', 'finance.correct'},
+        );
+        await _tap(tester, find.byTooltip(checkTitle));
+        await tester.enterText(find.byType(TextField), 'Req-id_1');
+        await _tap(tester, find.text('Проверить'));
+        expect(find.textContaining('нужна связь с сервером'), findsOneWidget);
+        expect(api.paths, ['/journal/entries']);
+        sync.snapshotTime = DateTime(2026, 3, 5);
+        sync.update(offline: false);
+        await _tap(tester, find.text('Проверить'));
+        expect(api.paths.last, '/journal/results/Req-id_1');
+        expect(find.text('Операция № 15'), findsNothing);
+        expect(find.text('Req-id_1'), findsOneWidget);
+        sync.snapshotTime = null;
+        await _tap(tester, find.text('Проверить'));
+        expect(find.text('Операция № 15'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Событие сохраняет незавершённый поиск, применяем только новый фильтр',
+      (tester) async {
+        final sync = JournalTestSync();
+        final api = _Api();
+        await _show(tester, const JournalScreen(accountId: 5), api, sync: sync);
+        await _tap(tester, find.text('Фильтры и поиск'));
+        await tester.enterText(find.byKey(const ValueKey('q')), 'Акт 99');
+        sync.update(pending: 1);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Журнал обновится'), findsNothing);
+        await _changed(tester, sync);
+        expect(find.textContaining('Журнал обновится'), findsOneWidget);
+        expect(find.text('Акт 99'), findsOneWidget);
+        expect(api.pages, hasLength(1));
+        await _tap(tester, find.text('Применить'));
+        expect(api.pages, hasLength(2));
+        expect(api.pages.last, containsPair('q', 'Акт 99'));
+        expect(api.pages.last, containsPair('account_id', 5));
+      },
+    );
+
+    testWidgets(
+      'Событие за диалогом проверки не стирает номер и не теряется после закрытия',
+      (tester) async {
+        final sync = JournalTestSync();
+        final api = _Api();
+        await _show(
+          tester,
+          const JournalScreen(),
+          api,
+          sync: sync,
+          rights: {'finance.read', 'finance.correct'},
+        );
+        await _tap(tester, find.byTooltip(checkTitle));
+        await tester.enterText(find.byType(TextField), 'Req-id_1');
+        final calls = api.pages.length;
+        api.entry = {..._entry, 'category': 'Новые данные'};
+        await _changed(tester, sync);
+        expect(find.text('Req-id_1'), findsOneWidget);
+        await _tap(tester, find.text('Закрыть'));
+        expect(api.pages.length, greaterThan(calls));
+        expect(find.text('Новые данные'), findsOneWidget);
+        expect(api.paths.where((p) => p.contains('/results/')), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Отзыв доступа скрывает остатки немедленно. После разрешения действует тот же отбор',
+      (tester) async {
+        final sync = JournalTestSync();
+        final api = _Api();
+        await _show(tester, const JournalScreen(accountId: 5), api, sync: sync);
+        await _tap(tester, find.text('Фильтры и поиск'));
+        await tester.enterText(find.byKey(const ValueKey('q')), 'Акт 99');
+        await _tap(tester, find.text('Применить'));
+        expect(find.text(formatMoney(-1850000)), findsOneWidget);
+        sync.update(denied: true);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Доступ изменился'), findsWidgets);
+        expect(find.text(formatMoney(-1850000)), findsNothing);
+        expect(find.text('Лифт'), findsNothing);
+        api.entry = {..._entry, 'category': 'После проверки прав'};
+        sync.update(denied: false);
+        await _changed(tester, sync);
+        expect(api.pages.last, containsPair('q', 'Акт 99'));
+        expect(api.pages.last, containsPair('account_id', 5));
+        expect(find.text('«Акт 99»'), findsOneWidget);
+        expect(find.text('После проверки прав'), findsOneWidget);
+      },
+    );
+
+    testWidgets('Без службы синхронизации остаётся ручное обновление', (
+      tester,
+    ) async {
+      final api = _Api();
+      await _show(tester, const JournalScreen(), api);
+      expect(find.textContaining('Без сети'), findsNothing);
+      expect(find.textContaining('На проверке'), findsNothing);
+      api.entry = {..._entry, 'category': 'После обновления'};
+      await _tap(tester, find.byTooltip('Обновить'));
+      expect(find.text('После обновления'), findsOneWidget);
+      expect(api.pages, hasLength(2));
+    });
+  });
 }

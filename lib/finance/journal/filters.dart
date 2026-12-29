@@ -68,7 +68,9 @@ class _Filters extends ConsumerStatefulWidget {
   ConsumerState<_Filters> createState() => _FiltersState();
 }
 
-class _FiltersState extends ConsumerState<_Filters> {
+class _FiltersState extends ConsumerState<_Filters>
+    with _JournalAccess<_Filters>, FinanceLiveState<_Filters> {
+  bool _changed = false;
   final form = GlobalKey<FormState>();
   late final _Data selected = {...widget.initial};
   String? filterError;
@@ -247,9 +249,12 @@ class _FiltersState extends ConsumerState<_Filters> {
 
   @override
   Widget build(BuildContext context) {
-    if (ref.watch(financeApiProvider) != widget.api) {
+    if (ref.watch(financeApiProvider) != widget.api || denied) {
       return const _Unavailable();
     }
+    watchFinance(widget.api, () {
+      if (!_changed && !denied) setState(() => _changed = true);
+    });
     return Scaffold(
       appBar: AppBar(
         title: const Text('Фильтры'),
@@ -275,6 +280,16 @@ class _FiltersState extends ConsumerState<_Filters> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         spacing: 14,
                         children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              FinanceSyncBar(api: widget.api),
+                              if (_changed)
+                                const Text(
+                                  'Данные изменились. Журнал обновится при возврате с выбранными фильтрами.',
+                                ),
+                            ],
+                          ),
                           if (!_canViewPayouts(
                             ref.watch(permissionStateProvider).hasPermission,
                           ))
