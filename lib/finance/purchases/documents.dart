@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -7,10 +8,14 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../finance_api.dart';
+import '../finance_sync.dart';
+
+part 'document_drafts.dart';
 
 typedef _Json = Map<String, dynamic>;
 
@@ -47,7 +52,29 @@ class PurchaseDocuments extends ConsumerStatefulWidget {
   ConsumerState<PurchaseDocuments> createState() => _PurchaseDocumentsState();
 }
 
-class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
+class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments>
+    with FinanceLiveState<PurchaseDocuments> {
+  ValueNotifier<_Json?>? _editing;
+
+  @override
+  void didUpdateWidget(PurchaseDocuments oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.purchase['version'] != _order['version']) _opened.clear();
+    final live = _editing;
+    if (live == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(live, _editing)) {
+        live.value =
+            _order['id'] == oldWidget.purchase['id'] &&
+                _order['documents'] != null
+            ? _order
+            : null;
+      }
+    });
+  }
+
+  bool get _online => mounted && _access(ref, _api) && !financeIsOffline(_api);
+
   late final _api = ref.read(financeApiProvider);
   final _opened = <(int, int)>{};
   bool _busy = false;
@@ -66,33 +93,51 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
     Map<String, dynamic>? query,
     (int, int)? mark,
   }) async {
+    if (!_online) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => PrivateDocumentViewerScreen(
-          title: title,
-          filename: filename,
-          mimeType: mime,
-          loadBytes: () async {
-            final bytes = await _api.bytes(path, query: query);
-            if (mounted && mark != null) setState(() => _opened.add(mark));
-            return bytes;
-          },
+        builder: (_) => _FileRoute(
+          _api,
+          PrivateDocumentViewerScreen(
+            title: title,
+            filename: filename,
+            mimeType: mime,
+            loadBytes: () async {
+              if (!_online) throw StateError(_onlineOnly);
+              final bytes = await _api.bytes(path, query: query);
+              if (!_online) throw StateError(_onlineOnly);
+              if (mark != null) setState(() => _opened.add(mark));
+              return bytes;
+            },
+          ),
         ),
       ),
     );
   }
 
   Future<void> _save(Future<void> Function() action) async {
-    if (_busy) return;
+    if (_busy || !_online) return;
+    final version = _order['version'];
     setState(() {
       _error = null;
       _busy = true;
     });
     try {
+      if (financeSyncFor(_api) != null) {
+        final latest = await _api.get('/purchases/${_order['id']}');
+        if (!_online) throw const _FileError(_onlineOnly);
+        if (latest['id'] != _order['id'] ||
+            latest['version'] != version ||
+            version != _order['version'] ||
+            latest['documents'] == null ||
+            !(latest['upload_kinds'] as List).contains('act')) {
+          throw const _FileError(_changed);
+        }
+      }
       await action();
       if (mounted) await widget.onChanged();
     } catch (error) {
-      if (mounted) setState(() => _error = financeError(error));
+      if (mounted) setState(() => _error = _message(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -101,6 +146,11 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
   Future<void> _generate() => _save(() async {
     final doc = await _api.post('$_root/form', {'version': _order['version']});
     if (!mounted) return;
+    if (doc is! Map || doc['id'] is! int) {
+      throw const _FileError(
+        'Сервер не подтвердил создание формы. Проверьте карточку.',
+      );
+    }
     await _open(
       'Форма для подписания · ${_actTitle(_order)}',
       'act-${doc['id']}.pdf',
@@ -132,22 +182,39 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
         ],
       ),
     );
-    if (!mounted || yes != true || version != _order['version']) return;
-    await _save(
-      () => _api.post('$_root/$id/verify', {
+    if (!mounted || yes != true) return;
+    if (!_online || version != _order['version']) {
+      setState(() => _error = !_online ? _onlineOnly : _changed);
+      return;
+    }
+    await _save(() async {
+      final result = await _api.post('$_root/$id/verify', {
         'version': version,
         'matches_order': true,
-      }),
-    );
+      });
+      if (result is! Map || result['id'] is! int) {
+        throw const _FileError(
+          'Сервер не подтвердил проверку акта. Обновите карточку.',
+        );
+      }
+    });
   }
 
   Future<void> _upload() async {
-    final saved = await Navigator.of(context).push(
-      MaterialPageRoute<bool>(
-        builder: (_) => _Upload(_api, _root, _order, _kinds, _docs),
-      ),
-    );
-    if (mounted && saved == true) await widget.onChanged();
+    if (!_access(ref, _api) || _editing != null) return;
+    final live = _editing = ValueNotifier<_Json?>(_order);
+    final page = _Upload(_api, _root, _order, _kinds, _docs, live);
+    try {
+      final saved = await Navigator.of(
+        context,
+      ).push(MaterialPageRoute<bool>(builder: (_) => page));
+      if (mounted && saved == true && _access(ref, _api)) {
+        await widget.onChanged();
+      }
+    } finally {
+      _editing = null;
+      live.dispose();
+    }
   }
 
   Widget _document(_Json doc) {
@@ -189,7 +256,8 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
                   : Icons.image_outlined,
             ),
             title: Text('${i + 1}. ${page['name']}'),
-            trailing: page['rotation'] == 0
+            enabled: _online,
+            trailing: !_online || page['rotation'] == 0
                 ? null
                 : IconButton(
                     tooltip: 'Открыть исходный снимок без поворота',
@@ -215,7 +283,9 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
           if (!openedAll)
             const Text('Откройте каждый файл перед проверкой акта.'),
           FilledButton.tonalIcon(
-            onPressed: openedAll && !_busy ? () => _verify(id) : null,
+            onPressed: openedAll && !_busy && _online
+                ? () => _verify(id)
+                : null,
             icon: const Icon(Icons.fact_check_outlined),
             label: const Text('Проверить акт'),
           ),
@@ -226,13 +296,20 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
 
   @override
   Widget build(BuildContext context) {
-    if (!ref
-            .watch(permissionStateProvider)
-            .hasPermission('purchase.documents') ||
-        !identical(ref.watch(financeApiProvider), _api) ||
-        _order['documents'] == null) {
+    watchFinance(_api, () => setState(() {}));
+    if (!_authorized(ref, _api) || _order['documents'] == null) {
       return const SizedBox.shrink();
     }
+    final sync = financeSyncFor(_api);
+    if (sync == null) return _content(context);
+    return ListenableBuilder(
+      listenable: sync,
+      builder: (_, _) =>
+          sync.denied ? const SizedBox.shrink() : _content(context),
+    );
+  }
+
+  Widget _content(BuildContext context) {
     final history = _docs.where((d) => d['current'] == false);
     final draft = const {'draft', 'returned'}.contains(_order['status']);
     final canPrint = draft
@@ -260,6 +337,7 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
               'Эти файлы видны только сотрудникам с доступом. В ответ жильцу они не входят. '
               'Загруженные документы хранятся как копии. Электронная подпись не проверяется.',
             ),
+            if (!_online) const Text(_onlineOnly),
             if (_busy) const LinearProgressIndicator(),
             if (_error != null) ...[
               Text(
@@ -273,7 +351,7 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
             ],
             if (canPrint)
               OutlinedButton.icon(
-                onPressed: _busy
+                onPressed: _busy || !_online
                     ? null
                     : () => _open(
                         'Заявление',
@@ -287,7 +365,7 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
               ),
             if (_order['can_build_act'] == true)
               OutlinedButton.icon(
-                onPressed: _busy ? null : _generate,
+                onPressed: _busy || !_online ? null : _generate,
                 icon: const Icon(Icons.description_outlined),
                 label: const Text('Составить акт для печати'),
               ),
@@ -312,6 +390,7 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
                 children: [
                   for (final revision in oldRevisions)
                     ListTile(
+                      enabled: _online,
                       leading: const Icon(Icons.print_outlined),
                       title: Text('Печать заявления · редакция № $revision'),
                       onTap: () => _open(
@@ -335,17 +414,17 @@ class _PurchaseDocumentsState extends ConsumerState<PurchaseDocuments> {
   }
 }
 
-class _Page {
-  _Page(this.name, this.bytes, this.pdf);
-  final String name;
-  final Uint8List bytes;
-  final bool pdf;
-  int turns = 0;
-}
+class _Upload extends ConsumerStatefulWidget {
+  const _Upload(
+    this.api,
+    this.root,
+    this.order,
+    this.kinds,
+    this.docs,
+    this.live,
+  );
 
-class _Upload extends StatefulWidget {
-  const _Upload(this.api, this.root, this.order, this.kinds, this.docs);
-
+  final ValueNotifier<_Json?> live;
   final FinanceApi api;
   final String root;
   final _Json order;
@@ -353,10 +432,11 @@ class _Upload extends StatefulWidget {
   final List<_Json> docs;
 
   @override
-  State<_Upload> createState() => _UploadState();
+  ConsumerState<_Upload> createState() => _UploadState();
 }
 
-class _UploadState extends State<_Upload> {
+class _UploadState extends ConsumerState<_Upload>
+    with FinanceLiveState<_Upload> {
   final _pages = <_Page>[];
   late String _kind = widget.kinds.contains('act') ? 'act' : widget.kinds.first;
   late DateTime _dateOfDocument = DateTime.parse(
@@ -365,13 +445,25 @@ class _UploadState extends State<_Upload> {
   late final _number = TextEditingController(
     text: _kind == 'act' ? _formNumber : '',
   );
-  String _reason = '';
+  final _reason = TextEditingController();
   String? _error;
   bool _busy = false;
   bool _stale = false;
+  bool _local = false;
+  bool _incompatible = false;
+  bool _posted = false;
+  String? _notice;
+  late int _version = widget.order['version'];
+  late List<_Json> _docs = widget.docs;
+  FinanceSync? get _sync => financeSyncFor(widget.api);
+  bool get _allowed =>
+      mounted && _access(ref, widget.api) && widget.live.value != null;
+  bool get _online => _allowed && !financeIsOffline(widget.api);
+  String get _draftKey => "ui/purchases/${widget.order['id']}/documents";
+  String get _day => _dateOfDocument.toIso8601String().substring(0, 10);
 
   String get _formNumber =>
-      widget.docs
+      _docs
           .where((d) => d['current'] && d['kind'] == 'act_form')
           .map((d) => d['number'] as String)
           .firstOrNull ??
@@ -379,36 +471,216 @@ class _UploadState extends State<_Upload> {
 
   bool get _replace =>
       _kind != 'clarification' &&
-      widget.docs.any((d) => d['current'] && d['kind'] == _kind);
+      _docs.any((d) => d['current'] && d['kind'] == _kind);
 
   @override
   void dispose() {
+    widget.live.removeListener(_onOrder);
+    _reason.dispose();
     _number.dispose();
     super.dispose();
   }
 
+  String? _token;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.live.addListener(_onOrder);
+    if (_sync != null) _restore();
+  }
+
+  void _onOrder() {
+    if (!mounted) return;
+    final order = widget.live.value;
+    setState(() {
+      if (order == null ||
+          order['version'] != _version ||
+          order['revision'] != widget.order['revision'] ||
+          order['status'] != widget.order['status']) {
+        _stale = true;
+      }
+    });
+  }
+
+  Future<void> _restore() async {
+    if (!_allowed) return;
+    _busy = true;
+    try {
+      final draft = await _sync!.readDraft(_draftKey);
+      if (!_allowed || draft == null) return;
+      _local = true;
+      _token = draft['token'] as String?;
+      if (draft['id'] != widget.order['id'] ||
+          draft['revision'] != widget.order['revision'] ||
+          draft['status'] != widget.order['status'] ||
+          !widget.kinds.contains(draft['kind'])) {
+        throw const _FileError(
+          'Черновик относится к другому этапу или редакции. Удалите его перед новым сохранением.',
+        );
+      }
+      final pages = (draft['pages'] as List)
+          .map((data) => _Page.restore(data))
+          .toList();
+      final day = DateTime.parse(draft['dated_on']);
+      if (pages.isEmpty ||
+          day.isBefore(DateTime(1900)) ||
+          day.isAfter(DateTime.parse(widget.order['document_today']))) {
+        throw const _FileError('Проверьте дату и листы черновика.');
+      }
+      _version = draft['version'];
+      _stale = _stale || _version != widget.live.value!['version'];
+      _kind = draft['kind'];
+      _dateOfDocument = day;
+      _number.text = draft['number'];
+      _reason.text = draft['reason'];
+      _pages.addAll(pages);
+      _notice =
+          'Открыт локальный черновик. Отправьте его вручную после проверки.';
+    } catch (error) {
+      _incompatible = _local;
+      _error = error is _FileError
+          ? error.text
+          : 'Не удалось прочитать локальный черновик. Проверьте доступ к хранилищу.';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _draft({bool remove = false}) async {
+    final sync = _sync;
+    if (sync == null || !_allowed || _busy) return;
+    if (!remove && _incompatible) {
+      setState(() => _error = 'Сначала удалите черновик предыдущей редакции.');
+      return;
+    }
+    if (!remove && _pages.isEmpty) {
+      setState(() => _error = 'Добавьте листы для сохранения черновика.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _notice = _error = null;
+    });
+    try {
+      final current = await sync.readDraft(_draftKey);
+      if (!_allowed) return;
+      if (current?['token'] != _token) {
+        throw const _FileError(
+          'Черновик изменён в другой форме. Откройте его заново.',
+        );
+      }
+      if (remove) {
+        await sync.deleteDraft(_draftKey);
+        _token = null;
+        _local = false;
+        _incompatible = false;
+        _notice = 'Локальная копия удалена. Листы остались в открытой форме.';
+      } else {
+        final token = const Uuid().v4();
+        await sync.saveDraft(_draftKey, {
+          'token': token,
+          'id': widget.order['id'],
+          'revision': widget.order['revision'],
+          'version': _version,
+          'status': widget.order['status'],
+          'kind': _kind,
+          'number': _number.text,
+          'dated_on': _day,
+          'reason': _reason.text,
+          'pages': [for (final page in _pages) page.pack()],
+        });
+        _token = token;
+        _local = true;
+        _notice =
+            'Черновик сохранён на устройстве. Автоматической отправки нет.';
+      }
+    } catch (error) {
+      _error = error is _FileError
+          ? error.text
+          : remove
+          ? 'Не удалось удалить локальный черновик.'
+          : 'Не удалось сохранить черновик на устройстве. Не закрывайте форму.';
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<_Json> _current() async {
+    if (!_online) throw const _FileError(_onlineOnly);
+    if (_sync == null) return widget.order;
+    final order =
+        await widget.api.get('/purchases/${widget.order['id']}') as _Json;
+    if (!_online) throw const _FileError(_onlineOnly);
+    if (order['id'] != widget.order['id'] ||
+        order['revision'] != widget.order['revision'] ||
+        order['status'] != widget.order['status'] ||
+        order['documents'] == null ||
+        !(order['upload_kinds'] as List).contains(_kind)) {
+      _stale = true;
+      throw const _FileError(
+        'Стадия закупки или доступ к документу изменились. Откройте карточку заново.',
+      );
+    }
+    return order;
+  }
+
+  Future<void> _review() async {
+    if (_busy || !_online) return;
+    setState(() => _busy = true);
+    try {
+      final order = await _current();
+      if (!mounted) return;
+      final accept = await showDialog<bool>(
+        context: context,
+        useRootNavigator: false,
+        builder: (context) => AlertDialog(
+          title: Text("Закупка № ${order['id']} · версия ${order['version']}"),
+          scrollable: true,
+          content: Text(
+            "${order['title'] ?? ''} · ${order['status_label'] ?? ''} "
+            "${order['total_cents'] is int ? formatMoney(order['total_cents']) : ''}. "
+            "Документов в карточке — ${(order['documents'] as List).length}. "
+            "Проверьте, что выбранные листы относятся к этой версии.",
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Назад'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Продолжить подготовку'),
+            ),
+          ],
+        ),
+      );
+      if (!_online || accept != true) return;
+      if (widget.live.value!['version'] > order['version']) {
+        throw const _FileError(_changed);
+      }
+      _version = order['version'];
+      _docs = (order['documents'] as List).cast<_Json>();
+      _stale = false;
+      _error = null;
+      _notice = 'Проверьте данные и отправьте документ вручную.';
+    } catch (error) {
+      if (mounted) _error = _message(error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   void _append(String name, Uint8List? bytes) {
-    if (bytes == null || bytes.isEmpty || bytes.length > 15 * 1024 * 1024) {
-      _error =
-          'Не удалось прочитать файл. Выберите непустой документ до 15 МБ.';
-      return;
+    try {
+      _pages.add(_Page.checked(name, bytes));
+    } on _FileError catch (e) {
+      _error = e.text;
     }
-    bool starts(List<int> magic) =>
-        bytes.length >= magic.length &&
-        magic.indexed.every((pair) => bytes[pair.$1] == pair.$2);
-    final pdf = starts([37, 80, 68, 70, 45]);
-    if (!pdf &&
-        !starts([255, 216, 255]) &&
-        !starts([137, 80, 78, 71, 13, 10, 26, 10])) {
-      _error =
-          'Сохраните документ в формате PDF, JPEG или PNG и выберите его снова.';
-      return;
-    }
-    _pages.add(_Page(name, bytes, pdf));
   }
 
   Future<void> _pick([ImageSource? source]) async {
-    if (_busy) return;
+    if (_busy || !_allowed) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -421,9 +693,9 @@ class _UploadState extends State<_Upload> {
           maxHeight: 3072,
           imageQuality: 95,
         );
-        if (!mounted || image == null) return;
+        if (!_allowed || image == null) return;
         final bytes = await image.readAsBytes();
-        if (mounted) _append(image.name, bytes);
+        if (_allowed) _append(image.name, bytes);
       } else {
         final picked = await FilePicker.pickFiles(
           allowMultiple: true,
@@ -431,7 +703,7 @@ class _UploadState extends State<_Upload> {
           allowedExtensions: const ['pdf', 'png', 'jpg', 'jpeg'],
           withData: true,
         );
-        if (!mounted || picked == null) return;
+        if (!_allowed || picked == null) return;
         for (final file in picked.files) {
           _append(file.name, file.bytes);
         }
@@ -448,37 +720,41 @@ class _UploadState extends State<_Upload> {
 
   Future<void> _preview(_Page page) => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => page.pdf
-          ? PrivateDocumentViewerScreen(
-              title: 'Предпросмотр',
-              filename: page.name,
-              mimeType: 'application/pdf',
-              loadBytes: () async => page.bytes,
-            )
-          : Scaffold(
-              appBar: AppBar(title: Text(page.name)),
-              body: Center(
-                child: InteractiveViewer(
-                  maxScale: 8,
-                  child: RotatedBox(
-                    quarterTurns: page.turns,
-                    child: Image.memory(
-                      page.bytes,
-                      errorBuilder: (_, _, _) =>
-                          const Text('Файл повреждён. Замените снимок.'),
+      builder: (_) => _FileRoute(
+        widget.api,
+        page.pdf
+            ? PrivateDocumentViewerScreen(
+                title: 'Предпросмотр',
+                filename: page.name,
+                mimeType: 'application/pdf',
+                loadBytes: () async => page.bytes,
+              )
+            : Scaffold(
+                appBar: AppBar(title: Text(page.name)),
+                body: Center(
+                  child: InteractiveViewer(
+                    maxScale: 8,
+                    child: RotatedBox(
+                      quarterTurns: page.turns,
+                      child: Image.memory(
+                        page.bytes,
+                        errorBuilder: (_, _, _) =>
+                            const Text('Файл повреждён. Замените снимок.'),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
+        local: true,
+      ),
     ),
   );
 
   Future<void> _submit() async {
-    if (_busy) return;
+    if (_busy || !_online || _stale || _posted) return;
     if (_number.text.trim().isEmpty ||
         _pages.isEmpty ||
-        _replace && _reason.trim().isEmpty) {
+        _replace && _reason.text.trim().isEmpty) {
       setState(
         () => _error =
             'Укажите номер, приложите файлы и заполните причину при замене.',
@@ -489,33 +765,62 @@ class _UploadState extends State<_Upload> {
       _busy = true;
       _error = null;
     });
-    // Rebuild every MultipartFile on retry, preserving the selected pages and order.
-    final form = FormData.fromMap({
-      'version': widget.order['version'],
-      'kind': _kind,
-      'number': _number.text.trim(),
-      'dated_on': _dateOfDocument.toIso8601String().substring(0, 10),
-      if (_replace) 'reason': _reason.trim(),
-      'rotations': _pages.map((p) => p.turns * 90).join(','),
-    });
-    for (final page in _pages) {
-      form.files.add(
-        MapEntry(
-          'files',
-          MultipartFile.fromBytes(page.bytes, filename: page.name),
-        ),
-      );
-    }
     try {
-      await widget.api.post(widget.root, form);
+      final order = await _current();
+      if (!_online) return;
+      if (_stale || order['version'] != _version) {
+        _stale = true;
+        throw const _FileError(_changed);
+      }
+      // Never reuse a finalized multipart stream or queue a private document.
+      final form = FormData.fromMap({
+        'version': _version,
+        'kind': _kind,
+        'number': _number.text.trim(),
+        'dated_on': _day,
+        if (_replace) 'reason': _reason.text.trim(),
+        'rotations': _pages.map((p) => p.turns * 90).join(','),
+      });
+      for (final page in _pages) {
+        _Page.checked(page.name, page.bytes, page.turns);
+        form.files.add(
+          MapEntry(
+            'files',
+            MultipartFile.fromBytes(page.bytes, filename: page.name),
+          ),
+        );
+      }
+      final result = await widget.api.post(widget.root, form);
+      if (!mounted) return;
+      if (result is! Map || result['id'] is! int) {
+        throw const _FileError(
+          'Сервер не подтвердил загрузку. Проверьте карточку.',
+        );
+      }
+      _posted = true;
+      final sync = _sync;
+      if (_local &&
+          !_incompatible &&
+          sync != null &&
+          _allowed &&
+          _token != null) {
+        final draft = await sync.readDraft(_draftKey);
+        if (!_allowed) return;
+        if (draft?['token'] == _token) await sync.deleteDraft(_draftKey);
+      }
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _busy = false;
-        _stale = error is DioException && error.response?.statusCode == 409;
-        _error = financeError(error);
+        _stale =
+            _stale ||
+            error is DioException && error.response?.statusCode == 409;
+        _error = _posted
+            ? 'Документ загружен, но удалить локальный черновик не удалось. Не отправляйте его повторно.'
+            : _message(error);
       });
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -583,6 +888,30 @@ class _UploadState extends State<_Upload> {
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(widget.api, () => setState(() {}));
+    final sync = _sync;
+    final allowed = _authorized(ref, widget.api);
+    if (sync == null) return _body(context, allowed);
+    return ListenableBuilder(
+      listenable: sync,
+      builder: (_, _) => _body(context, allowed),
+    );
+  }
+
+  Widget _body(BuildContext context, bool allowed) {
+    if (!allowed || !_allowed) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: ListView(
+          children: [
+            FinanceSyncBar(api: widget.api),
+            const Text(
+              'Доступ к документам изменился. Откройте карточку заново.',
+            ),
+          ],
+        ),
+      );
+    }
     final mobile =
         kIsWeb ||
         defaultTargetPlatform == TargetPlatform.iOS ||
@@ -596,7 +925,14 @@ class _UploadState extends State<_Upload> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                FinanceSyncBar(api: widget.api),
+                if (!_online)
+                  const Text(
+                    'Без сети можно подготовить и сохранить листы. Отправка доступна только вручную при подключении.',
+                  ),
+                if (_stale) const Text(_changed),
                 DropdownButtonFormField<String>(
+                  key: ValueKey('kind-$_kind'),
                   initialValue: _kind,
                   isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Вид документа'),
@@ -614,7 +950,7 @@ class _UploadState extends State<_Upload> {
                           setState(() {
                             _kind = kind;
                             _number.text = kind == 'act' ? _formNumber : '';
-                            _reason = '';
+                            _reason.clear();
                           });
                         },
                 ),
@@ -667,7 +1003,7 @@ class _UploadState extends State<_Upload> {
                       labelText: 'Причина замены',
                       helperText: 'Прежняя версия останется в истории.',
                     ),
-                    onChanged: (value) => _reason = value,
+                    controller: _reason,
                   ),
                 const SizedBox(height: 16),
                 const Text(
@@ -700,7 +1036,21 @@ class _UploadState extends State<_Upload> {
                   ],
                 ),
                 for (final (i, page) in _pages.indexed) _entry(i, page),
-                if (_busy) const LinearProgressIndicator(),
+                if (_sync != null && !_posted) ...[
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _draft(),
+                    icon: const Icon(Icons.save_outlined),
+                    label: const Text('Сохранить черновик на устройстве'),
+                  ),
+                  if (_local)
+                    TextButton(
+                      onPressed: _busy ? null : () => _draft(remove: true),
+                      child: const Text('Удалить локальный черновик'),
+                    ),
+                ],
+                if (_busy && ModalRoute.isCurrentOf(context) != false)
+                  const LinearProgressIndicator(),
+                if (_notice != null) Text(_notice!),
                 if (_error != null)
                   Text(
                     _error!,
@@ -712,12 +1062,18 @@ class _UploadState extends State<_Upload> {
                 FilledButton(
                   onPressed: _busy
                       ? null
-                      : _stale
+                      : _posted
                       ? () => Navigator.of(context).pop(true)
+                      : !_online
+                      ? null
+                      : _stale
+                      ? _review
                       : _submit,
                   child: Text(
-                    _stale
-                        ? 'Обновить карточку'
+                    _posted
+                        ? 'Открыть карточку'
+                        : _stale
+                        ? 'Проверить изменения'
                         : _replace
                         ? 'Сохранить новую версию'
                         : 'Загрузить документ',

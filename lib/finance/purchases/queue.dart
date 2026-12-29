@@ -16,8 +16,9 @@ class _Queue extends StatefulWidget {
   State<_Queue> createState() => _QueueState();
 }
 
-class _QueueState extends State<_Queue> {
+class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
   _Session get session => widget.session;
+  FinanceApi get api => session.api;
   bool get _canCreate =>
       session.can('purchase.create') &&
       session.rights.hasPermission('incident.read');
@@ -28,6 +29,8 @@ class _QueueState extends State<_Queue> {
   String _filter = 'all';
   int? _selected;
   int _refreshId = 0;
+  bool _loading = false;
+  bool _pending = false;
 
   @override
   void initState() {
@@ -40,7 +43,21 @@ class _QueueState extends State<_Queue> {
     }
   }
 
+  Future<void> _onLive() async {
+    if (_loading) {
+      _pending = true;
+      return;
+    }
+    await _load();
+  }
+
   Future<void> _load({bool force = false}) async {
+    if (financeSyncFor(api)?.denied == true) return;
+    if ((widget.incidentId ?? 1) <= 0) {
+      _list = [];
+      return;
+    }
+    _loading = true;
     final generation = ++_generation;
     try {
       final rows = _rows(
@@ -67,8 +84,16 @@ class _QueueState extends State<_Queue> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _error = e;
-        _list = null;
+        if (_mustHide(api, e)) _list = null;
       });
+    } finally {
+      if (mounted && generation == _generation) {
+        _loading = false;
+        if (_pending) {
+          _pending = false;
+          await _load();
+        }
+      }
     }
   }
 
@@ -120,10 +145,15 @@ class _QueueState extends State<_Queue> {
   }
 
   Future<void> _add() async {
-    final id =
-        widget.incidentId ?? await _open<int>(context, const _IncidentPicker());
+    final selected = widget.incidentId == null
+        ? await _open<IncidentResponse>(context, _IncidentPicker(api))
+        : null;
+    final id = widget.incidentId ?? selected?.id;
     if (!mounted || id == null) return;
-    final created = await _open<_Json>(context, _Editor(session, id));
+    final created = await _open<_Json>(
+      context,
+      _Editor(session, id, localUuid: selected?.localUUID),
+    );
     if (!mounted || created == null) return;
     await _load();
     if (mounted) _openDetail(created['id']);
@@ -131,6 +161,7 @@ class _QueueState extends State<_Queue> {
 
   @override
   Widget build(BuildContext context) {
+    watchFinance(api, _onLive);
     final wide = MediaQuery.sizeOf(context).width >= 980;
     final filtered = _list?.where(_include).toList();
     final count = _list?.where((p) => p['unread'] == true).length ?? 0;
@@ -175,18 +206,28 @@ class _QueueState extends State<_Queue> {
         ),
         Expanded(
           child: filtered == null
-              ? _Loading(_error, _load)
+              ? _Loading(_error, _load, api: api)
               : RefreshIndicator(
                   onRefresh: () => _load(force: true),
                   child: ListView.builder(
                     padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
                     physics: const AlwaysScrollableScrollPhysics(),
-                    itemCount: filtered.isEmpty ? 1 : filtered.length,
+                    itemCount: 1 + (filtered.isEmpty ? 1 : filtered.length),
                     itemBuilder: (_, index) {
+                      if (index == 0) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            FinanceSyncBar(api: api),
+                            if (_error != null)
+                              _Hint(financeError(_error!), warning: true),
+                          ],
+                        );
+                      }
                       if (filtered.isEmpty) {
                         return const _Hint('Закупок по этому запросу нет.');
                       }
-                      final p = filtered[index];
+                      final p = filtered[index - 1];
                       final selected = wide && p['id'] == _selected;
                       return Card(
                         color: selected
@@ -294,7 +335,8 @@ class _QueueState extends State<_Queue> {
               : _Detail(
                   session,
                   _selected!,
-                  key: ValueKey((_selected, _refreshId)),
+                  key: ValueKey(_selected),
+                  refreshId: _refreshId,
                   inline: true,
                   onChanged: _load,
                 ),
@@ -305,7 +347,8 @@ class _QueueState extends State<_Queue> {
 }
 
 class _IncidentPicker extends ConsumerStatefulWidget {
-  const _IncidentPicker();
+  const _IncidentPicker(this.api);
+  final FinanceApi api;
   @override
   ConsumerState<_IncidentPicker> createState() => _IncidentPickerState();
 }
@@ -318,8 +361,10 @@ class _IncidentPickerState extends ConsumerState<_IncidentPicker> {
     final list = state.value
         ?.where(
           (i) =>
-              i.id > 0 &&
-              i.localPendingAck != true &&
+              ((i.id > 0 && i.localPendingAck != true) ||
+                  (i.id < 0 &&
+                      financeSyncFor(widget.api) != null &&
+                      (i.localUUID?.isNotEmpty ?? false))) &&
               i.status != IncidentStatus.closed &&
               i.status != IncidentStatus.resolved &&
               '${i.id} ${i.title} ${i.gisAddress}'.toLowerCase().contains(
@@ -347,20 +392,26 @@ class _IncidentPickerState extends ConsumerState<_IncidentPicker> {
                   ? _Loading(
                       state.error,
                       () => ref.invalidate(allIncidentsProvider),
-                    )
-                  : list.isEmpty
-                  ? const Center(
-                      child: Text('Нет синхронизированных открытых инцидентов'),
+                      api: widget.api,
                     )
                   : ListView.builder(
-                      itemCount: list.length,
+                      itemCount: list.isEmpty ? 2 : list.length + 1,
                       itemBuilder: (_, index) {
-                        final incident = list[index];
+                        if (index == 0) return FinanceSyncBar(api: widget.api);
+                        if (list.isEmpty) {
+                          return const Center(
+                            child: Text('Нет открытых инцидентов'),
+                          );
+                        }
+                        final incident = list[index - 1];
                         return ListTile(
                           title: Text(
                             '№ ${incident.id} · ${incident.title ?? incident.gisAddress ?? 'Инцидент'}',
                           ),
-                          onTap: () => Navigator.pop(context, incident.id),
+                          subtitle: incident.id < 0
+                              ? const Text('Черновик до синхронизации')
+                              : null,
+                          onTap: () => Navigator.pop(context, incident),
                         );
                       },
                     ),
@@ -379,7 +430,7 @@ class _Settings extends StatefulWidget {
   State<_Settings> createState() => _SettingsState();
 }
 
-class _SettingsState extends State<_Settings> {
+class _SettingsState extends State<_Settings> with FinanceLiveState<_Settings> {
   FinanceApi get api => widget.session.api;
   late Future<void> _load = _init();
   late Map<int, String> _approvers;
@@ -387,6 +438,9 @@ class _SettingsState extends State<_Settings> {
   String? from, until;
   String limit = '';
   bool reserve = true;
+  late _Json _original;
+  bool _changed = false;
+  String? _notice;
 
   Future<void> _init() async {
     final results = await Future.wait([
@@ -394,6 +448,7 @@ class _SettingsState extends State<_Settings> {
       api.get('/purchases/staff'),
     ]);
     final settings = results[0] as _Json;
+    _original = Map.of(settings);
     _approvers = _staff(_rows(results[1]), right: 'can_approve');
     director = settings['director_id'];
     deputy = settings['deputy_id'];
@@ -405,7 +460,39 @@ class _SettingsState extends State<_Settings> {
     reserve = settings['reserve'];
   }
 
+  Future<void> _onLive() async {
+    if (financeSyncFor(api)?.denied == true) return;
+    try {
+      await _load;
+    } catch (_) {
+      if (mounted && !financeIsOffline(api)) setState(() => _load = _init());
+      return;
+    }
+    if (!mounted) return;
+    try {
+      final result = await Future.wait([
+        api.get('/purchases/settings'),
+        api.get('/purchases/staff'),
+      ]);
+      if (!mounted) return;
+      final eligible = _staff(_rows(result[1]), right: 'can_approve');
+      setState(() {
+        _changed = !mapEquals(_original, result[0] as _Json);
+        _approvers = eligible;
+        _notice = _changed
+            ? 'Правила закупок изменились. Ваш ввод сохранён на экране. Откройте настройки заново перед сохранением.'
+            : director != null && !eligible.containsKey(director) ||
+                  deputy != null && !eligible.containsKey(deputy)
+            ? 'Состав согласующих изменился. Выберите действующего сотрудника.'
+            : null;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _notice = financeError(error));
+    }
+  }
+
   Future<_Json> _save() async {
+    if (_changed) throw const _Validation('Откройте актуальные настройки.');
     if (!_approvers.containsKey(director)) {
       throw const _Validation(
         'Назначьте генерального директора с правом согласования.',
@@ -435,52 +522,66 @@ class _SettingsState extends State<_Settings> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<void>(
-    future: _load,
-    builder: (context, snap) {
-      if (snap.hasError || snap.connectionState != ConnectionState.done) {
-        return Scaffold(
-          appBar: AppBar(),
-          body: _Loading(snap.error, () => setState(() => _load = _init())),
-        );
-      }
-      return _FormPage(
-        'Правила закупок',
-        [
-          _Section('Согласование', [
-            if (_approvers.isEmpty)
-              const _Hint(
-                'Назначьте сотрудникам право согласования закупок.',
-                warning: true,
+  Widget build(BuildContext context) {
+    watchFinance(api, _onLive);
+    return FutureBuilder<void>(
+      future: _load,
+      builder: (context, snap) {
+        if (snap.hasError || snap.connectionState != ConnectionState.done) {
+          return Scaffold(
+            appBar: AppBar(),
+            body: _Loading(
+              snap.error,
+              () => setState(() => _load = _init()),
+              api: api,
+            ),
+          );
+        }
+        return _FormPage(
+          'Правила закупок',
+          [
+            FinanceSyncBar(api: api),
+            _Section('Согласование', [
+              if (_approvers.isEmpty)
+                const _Hint(
+                  'Назначьте сотрудникам право согласования закупок.',
+                  warning: true,
+                ),
+              _Choice<int>(
+                'Генеральный директор',
+                director,
+                _approvers,
+                (v) => setState(() => director = v),
               ),
-            _Choice<int>(
-              'Генеральный директор',
-              director,
-              _approvers,
-              (v) => setState(() => director = v),
-            ),
-            _Choice<int>(
-              'Заместитель',
-              deputy ?? 0,
-              {0: 'Без замещения', ..._approvers},
-              (v) => setState(() => deputy = v == 0 ? null : v),
-            ),
-            if (deputy != null) ...[
-              _Date('Начало', from, (v) => setState(() => from = v)),
-              _Date('Окончание', until, (v) => setState(() => until = v)),
-              _Field('Лимит заместителя', limit, (v) => limit = v, money: true),
-            ],
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Резервировать деньги при согласовании'),
-              value: reserve,
-              onChanged: (v) => setState(() => reserve = v),
-            ),
-          ]),
-        ],
-        'Сохранить',
-        _save,
-      );
-    },
-  );
+              _Choice<int>(
+                'Заместитель',
+                deputy ?? 0,
+                {0: 'Без замещения', ..._approvers},
+                (v) => setState(() => deputy = v == 0 ? null : v),
+              ),
+              if (deputy != null) ...[
+                _Date('Начало', from, (v) => setState(() => from = v)),
+                _Date('Окончание', until, (v) => setState(() => until = v)),
+                _Field(
+                  'Лимит заместителя',
+                  limit,
+                  (v) => limit = v,
+                  money: true,
+                ),
+              ],
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Резервировать деньги при согласовании'),
+                value: reserve,
+                onChanged: (v) => setState(() => reserve = v),
+              ),
+            ]),
+          ],
+          'Сохранить',
+          _changed ? null : _save,
+          info: _notice,
+        );
+      },
+    );
+  }
 }

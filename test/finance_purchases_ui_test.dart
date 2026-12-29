@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/purchases/screens.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 
@@ -30,6 +33,40 @@ _Json _line(String name, int price, {String kind = 'item'}) => {
   'tax_included': true,
   'reason': kind == 'extra' ? 'Перевозка' : '',
 };
+
+class _Sync extends FinanceSync {
+  @override
+  bool offline = false;
+  @override
+  bool denied = false;
+  @override
+  int pending = 0;
+  @override
+  DateTime? get snapshotTime => offline ? DateTime(2026, 7, 14) : null;
+  @override
+  void openQueue(BuildContext context) {}
+  @override
+  void reconnect() => signal(connected: true);
+  @override
+  Future<void> deleteDraft(String key) async {}
+  @override
+  Future<_Json?> readDraft(String key) async => null;
+  @override
+  Future<void> saveDraft(String key, _Json value) async {}
+
+  void signal({bool? connected}) {
+    if (connected != null) offline = !connected;
+    notifyListeners();
+    changed();
+  }
+}
+
+_Sync _live(_Api api) {
+  final sync = _Sync();
+  bindFinanceSync(api, sync);
+  addTearDown(sync.dispose);
+  return sync;
+}
 
 class _Api extends FinanceApi {
   _Api({String method = 'direct', bool hasAct = true}) : super(Dio()) {
@@ -84,9 +121,13 @@ class _Api extends FinanceApi {
   late _Json order;
   final List<_Json> others = [];
   bool loseAnswer = false;
+  bool deferred = false;
   bool managerOnly = false;
   bool legacy = false;
   bool conflict = false;
+  Completer<_Json>? heldOrder;
+  bool reserve = true;
+  int templateVersion = 3;
   bool financeRead = false;
   String? buyError;
   int buyErrorStatus = 409;
@@ -112,10 +153,10 @@ class _Api extends FinanceApi {
           'today': _day,
         };
       case '/purchases/settings':
-        return <String, dynamic>{'director_id': 42, 'reserve': true};
+        return <String, dynamic>{'director_id': 42, 'reserve': reserve};
       case '/purchases/documents/template':
         return <String, dynamic>{
-          'version': 3,
+          'version': templateVersion,
           'title': 'Акт на закупку',
           'basis': '',
           'extra_signer': '',
@@ -160,6 +201,11 @@ class _Api extends FinanceApi {
       case '/purchases':
         return [order, ...others];
       case '/purchases/52':
+        final held = heldOrder;
+        if (held != null) {
+          heldOrder = null;
+          return held.future;
+        }
         return order;
       case '/purchases/52/controllers':
         return [
@@ -199,6 +245,7 @@ class _Api extends FinanceApi {
   Future<dynamic> post(String path, [Object? data]) async {
     final body = data as _Json;
     writes.add((path, body));
+    if (deferred) return <String, dynamic>{'queued': true};
     if (path == '/purchases/52/buy' && buyError != null) {
       final request = RequestOptions(path: path, method: 'POST');
       throw DioException(
@@ -269,6 +316,7 @@ Future<void> _build(
   _Api api, {
   PurchasesScreen screen = const PurchasesScreen(purchaseId: 52),
   double scale = 1,
+  bool settle = true,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -289,7 +337,11 @@ Future<void> _build(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+  }
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
@@ -355,6 +407,157 @@ Future<void> _approve(WidgetTester tester, _Api api, {String? method}) async {
 }
 
 void main() {
+  testWidgets('Live · фильтры, поиск, новые заявления и отсутствие циклов', (
+    tester,
+  ) async {
+    final api = _Api();
+    final sync = _live(api)
+      ..offline = true
+      ..pending = 2;
+    await _build(tester, api, screen: const PurchasesScreen());
+    expect(find.textContaining('Без сети'), findsOneWidget);
+    expect(find.text('На проверке · 2'), findsOneWidget);
+    await _tap(tester, find.text('На согласовании'));
+    await _edit(tester, find.byType(TextField), 'кабель');
+    expect(find.textContaining('Блок управления'), findsNothing);
+    api.others.addAll([
+      {...api.order, 'id': 53, 'title': 'Кабель', 'status': 'submitted'},
+      {...api.order, 'id': 54, 'title': 'Кабель другой', 'status': 'approved'},
+      {...api.order, 'id': 55, 'title': 'Датчик', 'status': 'submitted'},
+    ]);
+    sync.signal(connected: true);
+    await tester.pumpAndSettle();
+    expect(find.text('№ 53 · Кабель'), findsOneWidget);
+    expect(find.textContaining('Кабель другой'), findsNothing);
+    expect(find.textContaining('Датчик'), findsNothing);
+    expect(find.text('кабель'), findsOneWidget);
+    expect(find.textContaining('Без сети'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    expect(api.reads, ['/context', '/purchases', '/purchases']);
+    expect(api.writes, isEmpty);
+  });
+
+  testWidgets(
+    'Live · карточка догоняет сигнал во время загрузки и закрывается при потере доступа',
+    (tester) async {
+      final api = _Api();
+      final sync = _live(api);
+      final held = Completer<_Json>();
+      api.heldOrder = held;
+      await _build(tester, api, settle: false);
+      sync.changed();
+      await tester.pump();
+      final initial = api.order;
+      api.order = {...initial, 'version': 6, 'title': 'Новая редакция'};
+      held.complete(initial);
+      await tester.pumpAndSettle();
+      expect(find.text('Новая редакция'), findsOneWidget);
+      expect(api.reads.where((e) => e == '/purchases/52'), hasLength(2));
+      sync
+        ..denied = true
+        ..changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(find.text('Новая редакция', skipOffstage: false), findsNothing);
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Live · отложенный ответ не подтверждает оплату и не повторяет запись',
+    (tester) async {
+      final api = _Api()..deferred = true;
+      final sync = _live(api);
+      await _build(tester, api);
+      await _buy(tester);
+      await _tap(
+        tester,
+        find.text('Подтвердить расход ${formatMoney(1850000)}'),
+      );
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.text('Чек 17'), findsOneWidget);
+      expect(find.text('Проверить состояние закупки'), findsOneWidget);
+      expect(api.writes, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'Live · смена статуса за формой сохраняет чек, один GET на сигнал',
+    (tester) async {
+      final api = _Api();
+      final sync = _live(api);
+      await _build(tester, api);
+      await _buy(tester);
+      api.reads.clear();
+      sync.signal(connected: false);
+      await tester.pumpAndSettle();
+      expect(find.text('Чек 17'), findsOneWidget);
+      expect(find.textContaining('Закупка изменилась'), findsNothing);
+      final buy = find.widgetWithText(
+        FilledButton,
+        'Подтвердить расход ${formatMoney(1850000)}',
+      );
+      expect(tester.widget<FilledButton>(buy).onPressed, isNull);
+      sync.signal(connected: true);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(buy).onPressed, isNotNull);
+      expect(find.textContaining('Закупка изменилась'), findsNothing);
+      api.order = {
+        ...api.order,
+        'version': 6,
+        'status': 'revoked',
+        'status_label': 'Поручение отозвано',
+        'actions': <String>[],
+      };
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Закупка изменилась'), findsOneWidget);
+      expect(find.text('17500,00'), findsOneWidget);
+      expect(find.text('Чек 17'), findsOneWidget);
+      expect(tester.widget<FilledButton>(buy).onPressed, isNull);
+      expect(api.reads, List.filled(3, '/purchases/52'));
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Поручение отозвано'), findsOneWidget);
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  testWidgets('Live · просмотр новой версии заявления не сбрасывает причину', (
+    tester,
+  ) async {
+    final api = _Api();
+    api.order = {
+      ...api.order,
+      'status': 'draft',
+      'preview': 'Предпросмотр',
+      'preview_hash': 'v1',
+      'actions': ['edit', 'submit'],
+      'similar': [
+        <String, dynamic>{'id': null, 'title': 'Блок'},
+      ],
+    };
+    final sync = _live(api);
+    await _build(tester, api);
+    await _tap(tester, find.text('Отправить на согласование'));
+    await _edit(
+      tester,
+      _field('Зачем нужна ещё одна закупка'),
+      'Для второго подъезда',
+    );
+    api.order = {
+      ...api.order,
+      'preview_hash': 'v2',
+      'preview': 'Уточнённые реквизиты',
+    };
+    sync.changed();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Закупка изменилась'), findsOneWidget);
+    expect(find.text('Для второго подъезда'), findsOneWidget);
+    expect(api.writes, isEmpty);
+  });
+
   testWidgets(
     'Нехватка средств · возврат к чеку и передача без повторной покупки',
     (tester) async {
@@ -599,10 +802,7 @@ void main() {
     },
   );
 
-  testWidgets('Настройка по одному finance.manage не читает ни одной заявки', (
-    tester,
-  ) async {
-    final api = _Api()..managerOnly = true;
+  Future<void> settings(WidgetTester tester, _Api api) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -618,6 +818,65 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'Live · новые настройки и форма акта не затирают текущую правку',
+    (tester) async {
+      final api = _Api()..managerOnly = true;
+      final sync = _live(api);
+      await settings(tester, api);
+      await _tap(tester, find.text('Директор и замещение'));
+      await _tap(tester, find.text('Резервировать деньги при согласовании'));
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isFalse,
+      );
+      expect(find.textContaining('Правила закупок изменились'), findsNothing);
+      api.reserve = false;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Правила закупок изменились'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Сохранить'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('Форма внутреннего акта'));
+      await _edit(tester, find.byType(TextFormField).first, 'Моё поручение');
+      api.templateVersion++;
+      sync.changed();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Появилась новая редакция формы'),
+        findsOneWidget,
+      );
+      expect(find.text('Моё поручение № 418-1'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Сохранить форму'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(api.reads, isNot(contains('/purchases')));
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  testWidgets('Настройка по одному finance.manage не читает ни одной заявки', (
+    tester,
+  ) async {
+    final api = _Api()..managerOnly = true;
+    await settings(tester, api);
     expect(api.reads, ['/context']);
     await _tap(tester, find.text('Директор и замещение'));
     expect(find.text('Заместитель'), findsOneWidget);
