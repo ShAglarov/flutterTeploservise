@@ -323,9 +323,15 @@ class PaymentSourcePicker extends ConsumerWidget {
                       ? null
                       : () async {
                           final api = ref.read(financeApiProvider);
+                          final shiftId =
+                              !bank &&
+                                  current == null &&
+                                  options.containsKey(selected)
+                              ? selected
+                              : null;
                           await Navigator.of(
                             context,
-                          ).pushNamed('/finance/shifts');
+                          ).pushNamed('/finance/shifts', arguments: shiftId);
                           if (!context.mounted ||
                               ref.read(financeApiProvider) != api) {
                             return;
