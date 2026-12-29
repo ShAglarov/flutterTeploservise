@@ -1,0 +1,660 @@
+import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../services/permission_service.dart';
+import '../../utils/web_download.dart';
+import '../finance_api.dart';
+
+typedef _Row = Map<String, dynamic>;
+
+const _base = '/building-year';
+
+class BuildingYearScreen extends ConsumerWidget {
+  const BuildingYearScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final rights = ref.watch(permissionStateProvider);
+    if (!rights.hasPermission('finance.read')) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Годовой отчёт по дому')),
+        body: const Center(child: Text('Нет доступа к финансовым отчётам.')),
+      );
+    }
+    final api = ref.watch(financeApiProvider);
+    return _Page(api, key: ObjectKey(api));
+  }
+}
+
+class _Page extends ConsumerStatefulWidget {
+  const _Page(this.api, {super.key});
+  final FinanceApi api;
+
+  @override
+  ConsumerState<_Page> createState() => _PageState();
+}
+
+class _PageState extends ConsumerState<_Page> {
+  List<_Row> _houses = [];
+  int? _house;
+  int _lastYear = 2025, _year = 2025, _epoch = 0;
+  _Row? _report;
+  String? _error;
+  bool _busy = false, _dirty = false;
+
+  String get _path => '$_base/$_house/$_year';
+  _Row get _form => _report!['form'];
+  _Row get _checks => _report!['checks'];
+  int get _version => _report?['version'] ?? 0;
+  List<_Row> get _versions =>
+      (_report?['versions'] as List? ?? []).cast<_Row>();
+  bool get _old =>
+      _versions.isNotEmpty && _versions.first['version'] != _version;
+  bool get _edit => !_old && _allowed('finance.manage');
+
+  bool _allowed([String? key]) {
+    if (!mounted || !identical(ref.read(financeApiProvider), widget.api)) {
+      return false;
+    }
+    final rights = ref.read(permissionStateProvider);
+    return rights.hasPermission('finance.read') &&
+        (key == null || rights.hasPermission(key));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _load(houses: true);
+  }
+
+  Future<void> _load({bool houses = false, int? version}) async {
+    if (_busy || !_allowed()) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _report = null;
+      _dirty = false;
+    });
+    try {
+      if (houses) {
+        final data = await widget.api.get('$_base/houses') as _Row;
+        if (!_allowed()) return;
+        _houses = (data['houses'] as List).cast<_Row>();
+        _lastYear = data['year'];
+        _year = _lastYear > 2025 ? _lastYear - 1 : 2025;
+        _house = _houses.length == 1 ? _houses.first['id'] : null;
+      }
+      if (_house == null) return;
+      final data =
+          await widget.api.get(
+                _path,
+                query: version == null ? null : {'version': version},
+              )
+              as _Row;
+      if (_allowed()) _apply(data);
+    } catch (e) {
+      if (_allowed()) _error = financeError(e);
+    } finally {
+      if (_allowed()) setState(() => _busy = false);
+    }
+  }
+
+  void _apply(_Row data) {
+    if (data['house_id'] != _house || data['year'] != _year) {
+      throw const FormatException();
+    }
+    _epoch++;
+    _report = data;
+    _dirty = false;
+  }
+
+  Future<bool> _discard() async {
+    if (!_dirty) return true;
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Сбросить изменения?'),
+        content: const Text('Несохранённые данные формы будут потеряны.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Продолжить ввод'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Сбросить'),
+          ),
+        ],
+      ),
+    );
+    return _allowed() && result == true;
+  }
+
+  void _notify(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _save() async {
+    if (_busy || !_edit) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result =
+          await widget.api.put(_path, {'version': _version, 'form': _form})
+              as _Row;
+      if (!_edit) return;
+      _apply(result);
+      _notify(
+        'Версия № $_version сохранена. Проверьте разделы перед выгрузкой.',
+      );
+    } catch (e) {
+      if (!_allowed()) return;
+      _error = financeError(e);
+      if (e is DioException && e.response?.statusCode == 422) {
+        final body = e.response?.data;
+        final details = body is Map ? body['detail'] : null;
+        if (details is List && details.isNotEmpty && details.first is Map) {
+          final loc = details.first['loc'];
+          if (loc is List && loc.isNotEmpty) {
+            _error =
+                'Проверьте поле «${_labels[loc.last] ?? 'данные отчёта'}». '
+                'Суммы вводятся в рублях с точностью до копейки.';
+          }
+        }
+      }
+      _notify(_error!);
+    } finally {
+      if (_allowed()) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _export() async {
+    if (_busy || _dirty || _version == 0 || !_allowed('finance.export')) return;
+    setState(() => _busy = true);
+    var saving = false;
+    try {
+      final bytes = await widget.api.bytes(
+        '$_path/export.pdf',
+        query: {'version': _version},
+      );
+      if (!mounted ||
+          !_allowed('finance.export') ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      saving = true;
+      final name = 'МКД_${_house}_${_year}_v$_version.pdf';
+      if (kIsWeb) {
+        await triggerWebDownload(bytes, name, mimeType: 'application/pdf');
+      } else {
+        final file = await FilePicker.saveFile(
+          dialogTitle: 'Сохранить отчёт',
+          fileName: name,
+          type: FileType.custom,
+          allowedExtensions: ['pdf'],
+          bytes: bytes,
+        );
+        if (file == null) return;
+      }
+      if (_allowed('finance.export')) {
+        _notify(kIsWeb ? 'PDF передан браузеру.' : 'PDF сохранён.');
+      }
+    } catch (e) {
+      if (_allowed()) {
+        _notify(saving ? 'Не удалось сохранить файл.' : financeError(e));
+      }
+    } finally {
+      if (_allowed()) setState(() => _busy = false);
+    }
+  }
+
+  Widget _selector(
+    String label,
+    int? value,
+    Map<int, String> options,
+    void Function(int) select,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: DropdownButtonFormField<int>(
+        key: ValueKey('$label-$value-$_epoch'),
+        initialValue: value,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+        ),
+        items: [
+          for (final e in options.entries)
+            DropdownMenuItem(
+              value: e.key,
+              child: Text(e.value, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: _busy
+            ? null
+            : (next) async {
+                if (next != null && next != value) {
+                  if (await _discard()) {
+                    if (_allowed()) select(next);
+                  } else if (mounted) {
+                    setState(() => _epoch++);
+                  }
+                }
+              },
+      ),
+    );
+  }
+
+  Widget _field(String key, {_Row? row, String? hint}) {
+    final target = row ?? _form;
+    return Padding(
+      key: ValueKey('$key-$_epoch-${identityHashCode(target)}'),
+      padding: const EdgeInsets.only(top: 10),
+      child: TextFormField(
+        initialValue: target[key] ?? '',
+        readOnly: !_edit || _busy,
+        minLines: 1,
+        maxLines: 4,
+        decoration: InputDecoration(
+          label: Text(_labels[key]!, maxLines: 2),
+          helperText: hint,
+          helperMaxLines: 4,
+          border: const OutlineInputBorder(),
+          floatingLabelBehavior: FloatingLabelBehavior.always,
+        ),
+        onChanged: (value) {
+          target[key] = value;
+          if (!_dirty) setState(() => _dirty = true);
+        },
+      ),
+    );
+  }
+
+  Widget _section(String title, List<Widget> children, {bool open = false}) {
+    return Card(
+      child: ExpansionTile(
+        title: Text(title),
+        initiallyExpanded: open,
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+  }
+
+  void _add(String key, {_Row? origin}) {
+    final rows = _form[key] as List;
+    if (rows.length >= 300 || _busy || !_edit) return;
+    final entry = <String, dynamic>{};
+    if (origin != null) {
+      entry['name'] = origin['work_code'];
+      if (key == 'repairs') {
+        entry['cost'] = origin['fact_total_cost'] ?? '';
+      } else if (origin['plan_price'] == origin['fact_price']) {
+        entry['price'] = origin['plan_price'] ?? '';
+      }
+    }
+    setState(() {
+      rows.add(entry);
+      _form['no_$key'] = false;
+      _dirty = true;
+    });
+    if (origin != null) {
+      _notify('Строка добавлена. Проверьте цену, объём и основание.');
+    }
+  }
+
+  List<Widget> _rows(String key) {
+    final rows = _form[key] as List;
+    final repair = key == 'repairs';
+    final fields = repair
+        ? ['name', 'basis', 'cost', 'volume', 'act']
+        : ['name', 'unit', 'price', 'planned', 'done'];
+    return [
+      if (rows.isEmpty)
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Подтверждаю отсутствие работ за год'),
+          value: _form['no_$key'] == true,
+          onChanged: !_edit || _busy
+              ? null
+              : (v) => setState(() {
+                  _form['no_$key'] = v == true;
+                  _dirty = true;
+                }),
+        ),
+      for (int i = 0; i < rows.length; i++) ...[
+        const Divider(),
+        Text(
+          'Работа № ${i + 1}',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        for (final field in fields) _field(field, row: rows[i]),
+        if (!repair && !_dirty)
+          Text(
+            'По перечню ${_rub(_checks['costs'][i]['planned'])} · Выполнено ${_rub(_checks['costs'][i]['done'])}',
+          ),
+        if (_edit)
+          TextButton(
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                    rows.removeAt(i);
+                    _dirty = true;
+                  }),
+            child: const Text('Убрать строку'),
+          ),
+      ],
+      if (_edit)
+        OutlinedButton(
+          onPressed: _busy || rows.length >= 300 ? null : () => _add(key),
+          child: Text(repair ? 'Добавить ремонт' : 'Добавить услугу'),
+        ),
+    ];
+  }
+
+  Widget _records(List<dynamic> records) {
+    String describe(_Row r, String prefix) {
+      final parts = <String>[];
+      for (final k in const ['price', 'volume', 'quantity', 'total_cost']) {
+        final value = r['${prefix}_$k'];
+        if (value != null && value != '') parts.add('${_labels[k]} $value');
+      }
+      return parts.isEmpty ? 'нет сведений' : parts.join(' · ');
+    }
+
+    return _section('Фиксации работ дома · ${records.length}', [
+      const Text(
+        'Справочные данные за выбранный год. Выберите раздел и сверьте единицы. Перенос в форму не изменит исходные записи.',
+      ),
+      for (final row in records) ...[
+        const Divider(),
+        Text('${row['month']} месяц · ${row['work_code']}'),
+        Text('План · ${describe(row, "plan")}'),
+        Text('Факт · ${describe(row, "fact")}'),
+        if (_edit)
+          Wrap(
+            children: [
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => _add('maintenance', origin: row),
+                child: const Text('В содержание'),
+              ),
+              TextButton(
+                onPressed: _busy ? null : () => _add('repairs', origin: row),
+                child: const Text('В ремонт'),
+              ),
+            ],
+          ),
+      ],
+    ]);
+  }
+
+  String _rub(dynamic amount) =>
+      amount == null ? '—' : '${amount.toString().replaceAll('.', ',')} ₽';
+
+  List<Widget> _sections() {
+    final missing = _checks['missing'] as List;
+    final warnings = _checks['warnings'] as List;
+    final records = _report!['work_records'] as List;
+    return [
+      if (_old)
+        const Text('Открыта архивная версия. Изменить можно только последнюю.'),
+      if (_dirty)
+        const Text(
+          'Есть несохранённые изменения. После сохранения пересчитаем суммы и проверим поля.',
+        )
+      else if (missing.isNotEmpty || warnings.isNotEmpty)
+        _section(
+          'Проверка · пустых полей ${missing.length} · замечаний ${warnings.length}',
+          [
+            for (final entry in [...warnings, ...missing]) Text('• $entry'),
+          ],
+        )
+      else
+        const Text(
+          'Обязательные поля заполнены. Сверьте сведения с первичными документами.',
+        ),
+      const SizedBox(height: 8),
+      const Text(
+        'Без подписи и отправки в ГИС ЖКХ. Неполные сведения отмечаются в PDF. Если сумма равна нулю, введите 0.',
+      ),
+      if (records.isNotEmpty && !_old) _records(records),
+      _section('Дом и управляющая организация', [
+        const Text(
+          'Проверьте реквизиты и адрес по документам за выбранный год.',
+        ),
+        for (final k in [
+          'address',
+          'manager',
+          'reception',
+          'ogrn',
+          'inn',
+          'contact',
+          'position',
+          'phone',
+          'email',
+        ])
+          _field(k),
+        _field(
+          'area',
+          hint:
+              'Только жилые и нежилые помещения собственников без общего имущества.',
+        ),
+        _field('published_on', hint: 'ДД.ММ.ГГГГ'),
+      ]),
+      _section('1. Содержание общего имущества', [
+        const Text(
+          'Цена за единицу до четырёх знаков после запятой. Количество до трёх.',
+        ),
+        ..._rows('maintenance'),
+        if (!_dirty)
+          Text(
+            'План ${_rub(_checks['maintenance']['planned'])} · Факт ${_rub(_checks['maintenance']['done'])}',
+          ),
+      ]),
+      _section('2. Текущий ремонт', [
+        _field('repair_opening', hint: 'Перерасход укажите со знаком минус.'),
+        _field('repair_due'),
+        ..._rows('repairs'),
+        if (!_dirty)
+          Text(
+            'Работы ${_rub(_checks['repair'])} · Расчётное сальдо ${_rub(_checks['estimated_repair_closing'])}',
+          ),
+        _field('repair_closing'),
+      ]),
+      _section('3. Управление домом', [_field('management')]),
+      _section('4. Работа с должниками', [
+        _field('claims'),
+        _field('lawsuits'),
+        _field(
+          'recovered',
+          hint:
+              'По делам отчётного года, включая принудительные поступления после его окончания.',
+        ),
+      ]),
+      _section('5. Начисления и поступления', [
+        const Text(
+          'Только содержание, управление, текущий ремонт и дополнительные услуги по решениям собраний.',
+        ),
+        for (final group in ['owners', 'tenants']) ...[
+          const SizedBox(height: 12),
+          Text(
+            group == 'owners' ? 'Собственники' : 'Наниматели',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          for (final k in _totals) _field(k, row: _form[group]),
+        ],
+        if (!_dirty) ...[
+          const Divider(),
+          const Text('Итого за год'),
+          for (final k in _totals)
+            Text('${_labels[k]}   ${_rub(_checks['payments'][k])}'),
+        ],
+      ]),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rights = ref.watch(permissionStateProvider);
+    final frozen = _busy || _dirty || _version == 0;
+    return PopScope(
+      canPop: !_dirty,
+      onPopInvokedWithResult: (popped, _) async {
+        if (popped || _busy) return;
+        if (await _discard() && mounted && context.mounted) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Годовой отчёт по дому'),
+          actions: [
+            IconButton(
+              tooltip: 'Обновить',
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      if (await _discard() && _allowed()) {
+                        _load(houses: _house == null);
+                      }
+                    },
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
+        ),
+        bottomNavigationBar: _report == null
+            ? null
+            : SafeArea(
+                minimum: const EdgeInsets.all(8),
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 10,
+                  children: [
+                    if (_edit)
+                      FilledButton(
+                        onPressed: _busy || (!_dirty && _version != 0)
+                            ? null
+                            : _save,
+                        child: const Text('Сохранить версию'),
+                      ),
+                    if (rights.hasPermission('finance.export'))
+                      OutlinedButton.icon(
+                        onPressed: frozen ? null : _export,
+                        icon: const Icon(Icons.picture_as_pdf_outlined),
+                        label: const Text('Скачать PDF'),
+                      ),
+                  ],
+                ),
+              ),
+        body: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 800),
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                const Text('Отчёт о деятельности по управлению МКД'),
+                const Text('Приказ Минстроя России № 728/пр · Приложение № 2'),
+                const SizedBox(height: 14),
+                if (_busy) const LinearProgressIndicator(),
+                if (_error != null)
+                  Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                if (_houses.isEmpty && !_busy && _error == null)
+                  const Text('В организации нет доступных домов.'),
+                if (_houses.isNotEmpty) ...[
+                  _selector(
+                    'Дом',
+                    _house,
+                    {for (final h in _houses) h['id']: h['name']},
+                    (id) {
+                      _house = id;
+                      _load();
+                    },
+                  ),
+                  _selector(
+                    'Отчётный год',
+                    _year,
+                    {for (int y = _lastYear; y >= 2025; y--) y: '$y'},
+                    (year) {
+                      _year = year;
+                      _load();
+                    },
+                  ),
+                ],
+                if (_year == _lastYear && _house != null)
+                  const Text('Год ещё не завершён. Данные предварительные.'),
+                if (_house != null &&
+                    _houses.any(
+                      (h) => h['id'] == _house && h['verified_kind'] != true,
+                    ))
+                  const Text(
+                    'В карточке нет типа дома. Убедитесь, что выбран многоквартирный дом.',
+                  ),
+                if (_versions.isNotEmpty)
+                  _selector('История версий', _version, {
+                    for (final v in _versions)
+                      v['version']:
+                          '№ ${v['version']} · ${v['created_at'].toString().split('T').first} · сотрудник № ${v['actor_id']}',
+                  }, (v) => _load(version: v)),
+                if (_report != null) ..._sections(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+const _totals = ['opening', 'charged', 'received', 'closing'];
+const _labels = {
+  'manager': 'Полное наименование',
+  'address': 'Адрес дома',
+  'reception': 'Адрес приёма населения',
+  'ogrn': 'ОГРН',
+  'inn': 'ИНН',
+  'contact': 'ФИО уполномоченного лица',
+  'position': 'Должность',
+  'phone': 'Телефон',
+  'email': 'Электронная почта при наличии',
+  'area': 'Площадь помещений, м²',
+  'published_on': 'Дата размещения',
+  'name': 'Наименование работы или услуги',
+  'unit': 'Единица измерения',
+  'planned': 'Количество по перечню',
+  'done': 'Выполнено, единиц',
+  'price': 'Цена за единицу, руб.',
+  'repair_opening': 'Сальдо на 1 января, руб.',
+  'repair_due': 'Плата за ремонт к внесению, руб.',
+  'repair_closing': 'Сальдо на 31 декабря, руб.',
+  'cost': 'Стоимость, руб.',
+  'basis': 'Основание ремонта',
+  'volume': 'Объём с единицами измерения',
+  'act': 'Подписанный акт при наличии, номер или ссылка',
+  'claims': 'Направлено претензий',
+  'lawsuits': 'Иски и заявления на судебный приказ',
+  'recovered': 'Взыскано принудительно, руб.',
+  'management': 'Стоимость управления за год, руб.',
+  'opening': 'Долг на начало года, руб.',
+  'charged': 'Начислено, руб.',
+  'received': 'Поступило, руб.',
+  'closing': 'Долг на 1 января следующего года, руб.',
+  'quantity': 'Количество',
+  'total_cost': 'Итого, руб.',
+};
