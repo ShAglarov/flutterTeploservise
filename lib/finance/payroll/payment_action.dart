@@ -35,6 +35,15 @@ class _ActionState extends State<_Action> {
   bool get _transfer => widget.action == 'transit';
   bool get _refund => widget.action == 'refund';
 
+  bool _individualBank(_Json row) =>
+      row['kind'] == 'bank' &&
+      row['status'] != 'transit' &&
+      row['transit_entry_id'] == null &&
+      (widget.action == 'paid' || _refund);
+
+  bool _canMatch(_Json row) =>
+      widget.desk.reconcile && (_transfer || _individualBank(row));
+
   Future<_Rows> _load() async {
     final api = widget.desk.api;
     final data = await Future.wait([
@@ -75,10 +84,11 @@ class _ActionState extends State<_Action> {
       {
         'document': _document.trim(),
         'occurred_on': _day,
+        if (_canMatch(row) && _candidate.isNotEmpty)
+          'candidate_id': int.parse(_candidate),
         if (_transfer) ...{
           'transit_account_id': _transit,
           'amount_cents': row['sheet_cents'],
-          if (_candidate.isNotEmpty) 'candidate_id': int.parse(_candidate),
         } else ...{
           'version': row['version'],
           'action': widget.action,
@@ -106,12 +116,17 @@ class _ActionState extends State<_Action> {
       final inTransit = row['status'] == 'transit';
       final value = parseMoney(_amount) ?? 0;
       final limit = row['paid_cents'] as int;
+      final individualBank = _individualBank(row);
+      final tooLong = individualBank && _document.trim().runes.length > 120;
+      final invalidCandidate =
+          _canMatch(row) &&
+          _candidate.isNotEmpty &&
+          (int.tryParse(_candidate) ?? 0) <= 0;
       final valid =
           _document.trim().isNotEmpty &&
-          (!_transfer ||
-              (_transit != null &&
-                  (_candidate.isEmpty ||
-                      (int.tryParse(_candidate) ?? 0) > 0))) &&
+          !tooLong &&
+          !invalidCandidate &&
+          (!_transfer || _transit != null) &&
           (!_refund || value > 0 && value <= limit);
       final label = switch (widget.action) {
         'paid' =>
@@ -164,22 +179,27 @@ class _ActionState extends State<_Action> {
                   _transit = id;
                 }),
               ),
-            if (widget.desk.reconcile)
-              _input(
-                '№ строки выписки для сверки (если есть)',
-                _candidate,
-                (v) => setState(() {
-                  _confirm = false;
-                  _candidate = v.trim();
-                }),
-                number: true,
-              ),
           ] else ...[
             Text(_person(row), style: Theme.of(context).textTheme.titleMedium),
             if (widget.action != 'paid')
               Text('Сумма выплаты ${_money(row, 'amount_cents')}'),
             _Breakdown(row: row, project: widget.action == 'paid'),
           ],
+          if (_canMatch(row))
+            _input(
+              '№ строки выписки для сверки (если есть)',
+              _candidate,
+              (v) => setState(() {
+                _confirm = false;
+                _candidate = v.trim();
+              }),
+              number: true,
+            ),
+          if (individualBank && invalidCandidate)
+            Text(
+              'Укажите положительный номер строки выписки.',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
           if (_refund) ...[
             _input(
               'Сумма возврата, ₽',
@@ -203,6 +223,13 @@ class _ActionState extends State<_Action> {
             trailing: const Icon(Icons.calendar_today),
             onTap: _pickDay,
           ),
+          if (individualBank)
+            const Text(
+              'Введите только точный идентификатор банковской операции из выписки '
+              'до 120 символов, без ФИО и назначения платежа. '
+              'Система сверяет счёт, сумму, дату и идентификатор. '
+              'Уже проведённое движение повторно не исполняется.',
+            ),
           _input(
             label,
             _document,
@@ -211,6 +238,11 @@ class _ActionState extends State<_Action> {
               _document = v;
             }),
           ),
+          if (tooLong)
+            Text(
+              'Идентификатор длиннее 120 символов. Проверьте его по выписке.',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             value: _confirm,
