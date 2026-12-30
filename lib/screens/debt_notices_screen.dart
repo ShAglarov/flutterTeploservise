@@ -28,6 +28,7 @@ import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import 'announcements_management_screen.dart';
+import 'debt_notice_accounts.dart';
 import 'debt_recovery_guide_screen.dart';
 import 'whatsapp_broadcast_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show WhatsappBroadcastScreen;
 import '../utils/directory_search.dart';
@@ -239,8 +240,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   String? _filterType;
   String? _filterStatus;
 
-  // ── Кэш аккаунтов (загружается 1 раз) ──
-  List<Map<String, dynamic>>? _cachedAccounts;
+  late NoticeAccounts _directory;
   bool _isPickerOpen = false;
 
   // ── Режим множественного выбора ──
@@ -256,7 +256,6 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   }
 
   int _request = 0;
-  int _accountsRequest = 0;
   bool _refreshing = false;
 
   static const Map<String, String> typeLabels = {
@@ -306,7 +305,9 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   void initState() {
     super.initState();
     _load();
-    _preloadAccounts();
+    ref.listenManual(noticeAccountsProvider(Object()), (_, directory) {
+      _directory = directory;
+    }, fireImmediately: true);
     subscribeRealtime(
       const {
         'debt_notice',
@@ -319,7 +320,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       readsFromServer: true,
       onEvents: (events) {
         if (events.any((e) => e.matchesEntity('account'))) {
-          _preloadAccounts();
+          _directory.refresh(events: events);
         }
         final onlyPatchable = !_refreshing && _notices.length < 500 && events.isNotEmpty &&
             events.every(
@@ -449,18 +450,6 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     );
     if (!mounted || updated == null) return;
     _applyLegalCasePatchToNotices(accId, updated.summary.toJson());
-  }
-
-  /// Предзагрузка аккаунтов в фоне — чтобы пикер открывался мгновенно
-  Future<void> _preloadAccounts() async {
-    final request = ++_accountsRequest;
-    try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.get('/accounts/', queryParameters: {'limit': _accountPickerPageSize});
-      if (resp.statusCode == 200 && mounted && request == _accountsRequest) {
-        _cachedAccounts = (resp.data as List).cast<Map<String, dynamic>>();
-      }
-    } catch (_) {}
   }
 
   Future<void> _load({bool silent = false, bool append = false}) async {
@@ -2336,6 +2325,11 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
 
   Future<void> _edit(Map<String, dynamic>? existing) async {
     final isNew = existing == null;
+    final directory = _directory;
+    if (isNew && !directory.active) {
+      _showSnack('Для выбора ЛС нужны права на чтение и создание.', AppTheme.red(context));
+      return;
+    }
     String noticeType = (existing?['notice_type'] as String?) ?? 'warning';
     final debtCtrl = TextEditingController(text: existing?['debt_amount']?.toString() ?? '');
     final noteCtrl = TextEditingController(text: existing?['note'] ?? '');
@@ -2355,7 +2349,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               if (isNew) ...[
                 InkWell(
                   borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
-                  onTap: () => _pickAccount(ctx, (id, label, debt, period) => ss(() {
+                  onTap: () => _pickAccount(ctx, directory, (id, label, debt, period) => ss(() {
                     accountId = id;
                     accountLabel = label;
                     periodTo = period;
@@ -2401,7 +2395,11 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
             FilledButton(
               onPressed: () {
-                if (isNew && accountId == null) {
+                if (isNew && !directory.active) {
+                  ss(() => debtError = 'Доступ изменился. Откройте уведомления заново.');
+                  return;
+                }
+                if (isNew && (accountId == null || directory.deleted(accountId!))) {
                   ss(() => debtError = 'Выберите лицевой счёт');
                   return;
                 }
@@ -2417,7 +2415,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         ),
       ),
     );
-    if (result != true) return;
+    if (!mounted || result != true || (isNew && !directory.active)) return;
     final debtValue = _parseNoticeAmount(debtCtrl.text)!;
 
     try {
@@ -2459,22 +2457,21 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     }
   }
 
-  Future<void> _pickAccount(BuildContext ctx, void Function(int, String, double, String?) onPick) async {
-    if (_isPickerOpen) return;
+  Future<void> _pickAccount(BuildContext ctx, NoticeAccounts directory,
+      void Function(int, String, double, String?) onPick) async {
+    if (_isPickerOpen || !directory.active) return;
     _isPickerOpen = true;
-
-    await showDialog(context: ctx, builder: (dlg) {
-      return _AccountPickerDialog(
-        cachedAccounts: _cachedAccounts,
-        dio: ref.read(dioProvider),
-        onPick: onPick,
-        onAccountsLoaded: (accounts) {
-          _cachedAccounts = accounts;
-        },
+    try {
+      final result = await showDialog<_NoticeAccountChoice>(
+        context: ctx,
+        builder: (_) => _AccountPickerDialog(directory: directory),
       );
-    });
-
-    _isPickerOpen = false;
+      if (result != null && ctx.mounted && directory.active && !directory.deleted(result.id)) {
+        onPick(result.id, result.label, result.debt, result.period);
+      }
+    } finally {
+      _isPickerOpen = false;
+    }
   }
 
   Future<void> _delete(int id) async {
@@ -2506,217 +2503,275 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
 //  ДИАЛОГ ВЫБОРА ЛС — открывается мгновенно, загрузка внутри
 // ═══════════════════════════════════════════════════════════════════
 
-class _AccountPickerDialog extends StatefulWidget {
-  final List<Map<String, dynamic>>? cachedAccounts;
-  final dynamic dio;
-  final void Function(int, String, double, String?) onPick;
-  final void Function(List<Map<String, dynamic>>) onAccountsLoaded;
+typedef _NoticeAccountChoice = ({int id, String label, double debt, String? period});
 
-  const _AccountPickerDialog({
-    required this.cachedAccounts,
-    required this.dio,
-    required this.onPick,
-    required this.onAccountsLoaded,
-  });
+String _noticeAccountLabel(DirectoryRow row) =>
+    '${row['fio'] ?? ''} (ЛС: ${row['account_number'] ?? ''})';
+
+class _AccountPickerDialog extends StatefulWidget {
+  final NoticeAccounts directory;
+
+  const _AccountPickerDialog({required this.directory});
 
   @override
   State<_AccountPickerDialog> createState() => _AccountPickerDialogState();
 }
 
-const _accountPickerPageSize = 200;
-
 class _AccountPickerDialogState extends State<_AccountPickerDialog> {
-  List<Map<String, dynamic>>? _accounts;
-  List<Map<String, dynamic>> _filtered = [];
-  bool _isLoading = true;
-  String? _error;
+  NoticeAccounts get _directory => widget.directory;
   final _searchCtrl = TextEditingController();
   final _searchFocus = FocusNode();
   Timer? _filterTimer;
+  NoticeAccountsPage? _page;
+  List<DirectoryRow> _filtered = [];
   int _request = 0;
   bool _searching = false;
-  bool _more = false;
   bool _failed = false;
-  void _firstPage(List<DirectoryRow> rows) {
-    _accounts = rows;
-    _filtered = rows;
-    _more = rows.length >= _accountPickerPageSize;
-    _isLoading = false;
-  }
+  int _selection = 0;
+  int? _selected;
+  String? _message;
+
+  static const _gone = 'Лицевой счёт больше недоступен. Выберите другой ЛС.';
+  static const _unconfirmed = 'ЛС ещё не синхронизирован. Дождитесь подтверждения или выберите другой ЛС.';
 
   @override
   void initState() {
     super.initState();
-    if (widget.cachedAccounts != null) {
-      _firstPage(widget.cachedAccounts!);
-      // Фокус на поиске после build
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _searchFocus.requestFocus();
-      });
-    } else {
-      _loadAccounts();
-    }
+    _directory.addListener(_directoryChanged);
+    _resetSearch();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _directory.active) _searchFocus.requestFocus();
+    });
   }
 
   @override
   void dispose() {
+    _directory.removeListener(_directoryChanged);
     _filterTimer?.cancel();
     _searchCtrl.dispose();
     _searchFocus.dispose();
     super.dispose();
   }
 
-  Future<void> _loadAccounts() async {
-    try {
-      final resp = await widget.dio.get('/accounts/', queryParameters: {'limit': _accountPickerPageSize});
-      if (resp.statusCode == 200 && mounted) {
-        final accounts = (resp.data as List).cast<Map<String, dynamic>>();
-        widget.onAccountsLoaded(accounts);
-        setState(() => _firstPage(accounts));
-        // Фокус на поиске
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _searchFocus.requestFocus();
-        });
+  void _directoryChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_message == _unconfirmed && _directory.page != null) _message = null;
+      if (_selected != null && _directory.deleted(_selected!)) {
+        ++_selection;
+        _selected = null;
+        _message = _gone;
       }
-    } catch (e) {
-      if (mounted) setState(() { _error = '$e'; _isLoading = false; });
-    }
+      _resetSearch();
+    });
   }
 
-  void _onSearch(String input) {
-    final accounts = _accounts;
-    if (accounts == null) return;
-    ++_request;
+  // Invalidate immediately on an event, before the next first page arrives.
+  // Never reuse an offset across different searches or directory revisions.
+  void _resetSearch({bool debounce = false}) {
     _filterTimer?.cancel();
-    final query = input.trim();
-    if (query.isEmpty || accounts.length < _accountPickerPageSize) {
-      final result = query.isEmpty ? accounts :
-          AddressSearchQuery(query, identifierMinLength: 1).accounts(accounts);
-      setState(() {
-        _filtered = result;
-        _more = query.isEmpty && accounts.length >= _accountPickerPageSize;
-        _failed = _searching = false;
-      });
-      return;
-    }
-    setState(() {
-      _filtered = [];
+    ++_request;
+    _failed = _searching = false;
+    _page = null;
+    _filtered = [];
+    final first = _directory.page;
+    if (first == null || !_directory.active) return;
+    final query = _searchCtrl.text.trim();
+    if (query.isEmpty || !first.more && !first.stalled) {
+      _page = first;
+      _filtered = query.isEmpty ? first.rows :
+          AddressSearchQuery(query, identifierMinLength: 1).accounts(first.rows);
+    } else {
       _searching = true;
-      _more = _failed = false;
-    });
-    _filterTimer = Timer(const Duration(milliseconds: 300), _nextPage);
+      _filterTimer = Timer(debounce ? const Duration(milliseconds: 300) : Duration.zero, _nextPage);
+    }
   }
 
   Future<void> _nextPage() async {
+    if (!mounted || !_directory.active) return;
     final request = ++_request;
+    final version = _directory.revision;
     final query = _searchCtrl.text.trim();
+    bool current() => mounted && request == _request && _directory.active &&
+        version == _directory.revision && query == _searchCtrl.text.trim();
     setState(() {
       _searching = true;
       _failed = false;
     });
     try {
-      final response = await widget.dio.get('/accounts/', queryParameters: {
-        if (query.isNotEmpty) 'search': query,
-        'skip': _filtered.length, 'limit': _accountPickerPageSize,
-      });
-      if (!mounted || request != _request) return;
-      final rows = (response.data as List).cast<DirectoryRow>();
-      final seen = _filtered.map((row) => row['id']).toSet();
-      final fresh = rows.where((row) => seen.add(row['id'])).toList();
+      final result = await _directory.search(query, previous: _page);
+      if (!current()) return;
       setState(() {
-        _filtered = [..._filtered, ...fresh];
-        _more = rows.length >= _accountPickerPageSize && fresh.isNotEmpty;
+        _page = result;
+        _filtered = result.rows;
       });
     } catch (_) {
-      if (mounted && request == _request) setState(() => _failed = true);
+      if (current()) setState(() => _failed = true);
     } finally {
-      if (mounted && request == _request) setState(() => _searching = false);
+      if (current()) setState(() => _searching = false);
+    }
+  }
+
+  Future<({double debt, String? period})> _documents(int id) async {
+    try {
+      final response = await _directory.scope.dio.get('/payment-documents/', queryParameters: {
+        'account_id': id, 'limit': 1,
+      });
+      final data = response.data;
+      final docs = data is List ? data : data is Map ? data['items'] : null;
+      if (docs is List && docs.isNotEmpty) {
+        final doc = docs.first as DirectoryRow;
+        if (doc['account_id'] != null && doc['account_id'] != id) {
+          throw const FormatException('Документ относится к другому ЛС');
+        }
+        final debt = (doc['total_debt_end'] as num?)?.toDouble() ??
+            _serviceLabels.keys.fold<double>(
+              0, (sum, key) => sum + ((doc['debt_${key}_end'] as num?) ?? 0),
+            );
+        return (debt: debt, period: doc['period_date'] as String?);
+      }
+    } on DioException catch (error) {
+      if (const {401, 403}.contains(error.response?.statusCode)) rethrow;
+      // При недоступности ПД сумму можно ввести вручную.
+    }
+    return (debt: 0.0, period: null);
+  }
+
+  Future<void> _pick(int shownId) async {
+    if (_selected != null || !_directory.active) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
+    final remote = _directory.page?.more == true;
+    final ticket = ++_selection;
+    setState(() {
+      _selected = shownId;
+      _message = null;
+    });
+    bool ownsSelection() => mounted && ticket == _selection && _selected == shownId;
+    bool current() => ownsSelection() && _directory.active && route.isCurrent;
+    void reject(String message) {
+      if (!current()) return;
+      setState(() {
+        _selected = null;
+        _message = message;
+      });
+    }
+
+    try {
+      final id = await _directory.resolve(shownId);
+      if (!current()) return;
+      if (id == null || _directory.deleted(id)) return reject(_gone);
+      if (id <= 0) return reject(_unconfirmed);
+      final docs = await _documents(id);
+      // The document belongs to the ID, while the display name can change
+      // during either request. A later event invalidates even the ID lookup.
+      while (current()) {
+        if (_directory.loading) {
+          await _directory.ready;
+          continue;
+        }
+        final version = _directory.revision;
+        DirectoryRow? latest;
+        try {
+          latest = await _directory.currentRow(id, remote: remote || id != shownId);
+        } catch (_) {
+          if (current() && version != _directory.revision) continue;
+          rethrow;
+        }
+        if (!mounted || !current()) return;
+        if (version != _directory.revision) continue;
+        if (latest == null || _directory.deleted(id)) return reject(_gone);
+        Navigator.pop<_NoticeAccountChoice>(context, (
+          id: id, label: _noticeAccountLabel(latest), debt: docs.debt, period: docs.period,
+        ));
+        return;
+      }
+    } on DioException catch (error) {
+      reject(switch (error.response?.statusCode) {
+        404 => _gone,
+        401 || 403 => 'Доступ к лицевому счёту изменился.',
+        _ => 'Не удалось сверить ЛС. Проверьте соединение и повторите выбор.',
+      });
+    } catch (_) {
+      reject('Не удалось сверить ЛС. Обновите список и повторите выбор.');
+    } finally {
+      // A route above the picker prevents pop, but this attempt is over.
+      // A retry can already be waiting for documents for the very same ID.
+      if (ownsSelection() && route.isActive) setState(() => _selected = null);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final first = _directory.page;
+    final busy = _directory.loading || _searching || _selected != null;
     return AlertDialog(
       title: const Text('Выбор ЛС'),
       content: SizedBox(
         width: 400,
         height: 400,
-        child: _isLoading
-            ? const Center(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('Загрузка списка ЛС...', style: TextStyle(fontSize: 13)),
-                ]),
-              )
-            : _error != null
-                ? Center(child: Text('Ошибка: $_error', style: TextStyle(color: AppTheme.red(context))))
-                : Column(children: [
-                    IosSearchBar(
-                      controller: _searchCtrl,
-                      focusNode: _searchFocus,
-                      hintText: 'Поиск (ФИО, адрес, дом, кв)...',
-                      onChanged: _onSearch,
-                      onClear: () => _onSearch(''),
-                    ),
-                    const SizedBox(height: 4),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Text(
-                        (_accounts?.length ?? 0) >= _accountPickerPageSize
-                            ? 'Загружено ЛС: ${_filtered.length}'
-                            : '${_filtered.length} из ${_accounts?.length ?? 0}',
-                        style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Expanded(child: ListView.builder(
-                      itemCount: _filtered.length + (_more || _searching || _failed ? 1 : 0),
-                      itemBuilder: (_, i) {
-                        if (i == _filtered.length) {
-                          return _searching ? const LinearProgressIndicator() :
-                              TextButton(onPressed: _nextPage,
-                                child: Text(_failed ? 'Повторить поиск' : 'Показать ещё ЛС'));
-                        }
-                        final a = _filtered[i];
-                        return ListTile(
-                          dense: true,
-                          title: Text('${a['fio'] ?? ''} (ЛС: ${a['account_number'] ?? ''})', style: const TextStyle(fontSize: 13)),
-                          subtitle: Text(a['address'] ?? '', style: const TextStyle(fontSize: 11)),
-                          onTap: () async {
-                            if (_isLoading) return;
-                            setState(() => _isLoading = true);
-                            double debt = 0;
-                            String? period;
-                            try {
-                              final pdResp = await widget.dio.get('/payment-documents/', queryParameters: {
-                                'account_id': a['id'],
-                                'limit': 1,
-                              });
-                              if (pdResp.statusCode == 200) {
-                                final docs = pdResp.data is List ? pdResp.data as List : (pdResp.data['items'] ?? []) as List;
-                                if (docs.isNotEmpty) {
-                                  final doc = docs.first as Map<String, dynamic>;
-                                  period = doc['period_date'] as String?;
-                                  debt = (doc['total_debt_end'] as num?)?.toDouble() ??
-                                      _serviceLabels.keys.fold<double>(
-                                        0,
-                                        (sum, key) => sum + ((doc['debt_${key}_end'] as num?) ?? 0),
-                                      );
-                                }
+        child: !_directory.active
+            ? const Center(child: Text('Доступ изменился. Откройте уведомления заново.'))
+            : Column(children: [
+                IosSearchBar(
+                  controller: _searchCtrl,
+                  focusNode: _searchFocus,
+                  hintText: 'Поиск (ФИО, адрес, дом, кв)...',
+                  onChanged: (_) => setState(() {
+                    ++_selection;
+                    _selected = null;
+                    _message = null;
+                    _resetSearch(debounce: true);
+                  }),
+                ),
+                const SizedBox(height: 4),
+                if (_message != null)
+                  Text(_message!, style: TextStyle(color: AppTheme.red(context))),
+                if (first != null)
+                  Text(
+                    first.more ? 'Загружено ЛС: ${_filtered.length}' : '${_filtered.length} из ${first.rows.length}',
+                    style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                  ),
+                const SizedBox(height: 4),
+                if (busy) const LinearProgressIndicator(),
+                Expanded(
+                  child: first == null && !_directory.loading
+                      ? Center(child: TextButton(
+                          onPressed: () => _directory.refresh(),
+                          child: const Text('Не удалось загрузить ЛС. Повторить'),
+                        ))
+                      : ListView.builder(
+                          key: ValueKey((_directory.revision, _searchCtrl.text.trim())),
+                          itemCount: _filtered.length + (_page?.more == true || _page?.stalled == true || _failed ? 1 : 0),
+                          itemBuilder: (_, i) {
+                            if (i == _filtered.length) {
+                              if (_page?.stalled == true) {
+                                return TextButton(
+                                  onPressed: busy ? null : () => _directory.refresh(),
+                                  child: const Text('Страница повторилась. Обновить список'),
+                                );
                               }
-                            } on DioException {
-                              // При недоступности ПД сумму можно ввести вручную.
+                              return TextButton(
+                                onPressed: busy ? null : _nextPage,
+                                child: Text(_failed ? 'Повторить поиск' : 'Показать ещё ЛС'),
+                              );
                             }
-                            if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
-                            widget.onPick(a['id'] as int, '${a['fio'] ?? ''} (ЛС: ${a['account_number'] ?? ''})', debt, period);
-                            Navigator.pop(context);
+                            final row = _filtered[i];
+                            return ListTile(
+                              key: ValueKey(row['id']),
+                              dense: true,
+                              title: Text(_noticeAccountLabel(row), style: const TextStyle(fontSize: 13)),
+                              subtitle: Text(row['address'] ?? '', style: const TextStyle(fontSize: 11)),
+                              onTap: _selected == null ? () => _pick(row['id'] as int) : null,
+                            );
                           },
-                        );
-                      },
-                    )),
-                  ]),
+                        ),
+                ),
+              ]),
       ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Отмена')),
+      ],
     );
   }
 }
