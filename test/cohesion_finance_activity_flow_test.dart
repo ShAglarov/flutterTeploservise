@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/finance/finance_home.dart';
 import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/finance_vault.dart';
 import 'package:teploservice_flutter/finance/finance_widgets.dart';
+import 'package:teploservice_flutter/finance/journal/screens.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
@@ -54,6 +55,8 @@ class _Server implements HttpClientAdapter {
   bool loseReply = false;
   bool closed = true;
   int revision = 0;
+  String reportStamp = _stamp;
+  Completer<void>? reportReply;
   Completer<void>? pdf;
   final unexpected = <String>[];
 
@@ -140,7 +143,7 @@ class _Server implements HttpClientAdapter {
       'organization_name': _company,
       'year': year,
       'today': _today,
-      'generated_at': _stamp,
+      'generated_at': reportStamp,
       'from_date': '$year-01-01',
       'to_date': '$year-12-31',
       'snapshot': '$year-$spent-$closed',
@@ -298,6 +301,8 @@ class _Server implements HttpClientAdapter {
           'totals': {'in_cents': 0, 'out_cents': spent, ..._flow(spent)},
         });
       case 'GET /finance/activity':
+        final reply = reportReply;
+        if (reply != null) await reply.future;
         return _json(report(year));
       case 'GET /finance/activity/versions':
         return _json([
@@ -376,7 +381,7 @@ class _Rights extends PermissionStateNotifier {
   void revoke() => state = const PermissionSnapshot(isLoaded: true);
 }
 
-class _Flow {
+class _Flow extends NavigatorObserver {
   _Flow(this.t);
   final WidgetTester t;
   final server = _Server();
@@ -384,6 +389,20 @@ class _Flow {
   final rights = _Rights();
   late final ProviderContainer container;
   FinanceSync get sync => financeSyncFor(container.read(financeApiProvider))!;
+
+  TransitionRoute<dynamic>? _top;
+  TransitionRoute<dynamic>? _previous;
+
+  @override
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    _top = topRoute is TransitionRoute ? topRoute : null;
+    _previous = previousTopRoute is TransitionRoute ? previousTopRoute : null;
+  }
+
+  // Уходящий экран может показывать индикатор до окончания перехода.
+  bool get transitioning =>
+      _top?.animation?.isAnimating == true ||
+      _previous?.animation?.isAnimating == true;
 
   Future<void> run(Future<void> Function() steps) async {
     t.view.devicePixelRatio = 1;
@@ -421,9 +440,10 @@ class _Flow {
       await t.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: const MaterialApp(
+          child: MaterialApp(
+            navigatorObservers: [this],
             onGenerateRoute: financeRoute,
-            home: FinanceHome(initial: MoneyPage.overview),
+            home: const FinanceHome(initial: MoneyPage.overview),
           ),
         ),
       );
@@ -458,24 +478,42 @@ class _Flow {
     }
   }
 
-  // Финансовое хранилище читает и шифрует реальные файлы вне часов виджета.
+  // Реальные файлы и compute завершаются вне часов виджета. Пока ждём
+  // данные, пропускаем события ОС и обрабатываем готовые кадры, не запуская
+  // новые live-опросы каждые 750 мс виртуального времени. Продвигаем
+  // только смену маршрута и обычные анимации после загрузки.
   Future<void> settle([bool Function()? until]) async {
-    for (var i = 0; i < 350; i++) {
-      await t.pump(const Duration(milliseconds: 80));
+    final elapsed = Stopwatch()..start();
+    var step = Duration.zero;
+    var animated = Duration.zero;
+    do {
+      await t.pump(step);
       final error = t.takeException();
       if (error != null) throw error;
-      if (until?.call() ??
-          (!t.binding.hasScheduledFrame &&
-              find.byType(CircularProgressIndicator).evaluate().isEmpty &&
-              find.byType(LinearProgressIndicator).evaluate().isEmpty)) {
+      final animatingUi = until == null && !loading;
+      if (until?.call() ?? (animatingUi && !t.binding.hasScheduledFrame)) {
         return;
       }
+      if ((transitioning || animatingUi) &&
+          animated < const Duration(seconds: 2)) {
+        step = const Duration(milliseconds: 80);
+        animated += step;
+        continue;
+      }
+      step = Duration.zero;
       await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 3)),
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
       );
-    }
-    fail('Ожидание экрана. $diagnostics');
+    } while (elapsed.elapsed < const Duration(seconds: 15));
+    fail(
+      'Ожидание экрана ${elapsed.elapsed}, анимации $animated, '
+      'загрузка $loading, кадр ${t.binding.hasScheduledFrame}. $diagnostics',
+    );
   }
+
+  bool get loading =>
+      find.byType(CircularProgressIndicator).evaluate().isNotEmpty ||
+      find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
 
   String get diagnostics =>
       '${server.unexpected} / ${server.calls.map((c) => c.path).toSet()} / ${t.widgetList<Text>(find.byType(Text)).map((w) => w.data).join(", ")}';
@@ -568,6 +606,17 @@ class _Flow {
     await settle();
   }
 
+  Future<void> openEntry(String button) async {
+    await tap(button, wait: false);
+    // Заголовок с номером виден ещё до загрузки самой записи.
+    await settle(
+      () =>
+          find.text('Операция № 818').evaluate().isNotEmpty &&
+          find.text('Дом № ${_shares.keys.first}').evaluate().isNotEmpty,
+    );
+    await settle();
+  }
+
   Future<void> confirmInterrupted() async {
     server.loseReply = true;
     await tap('Провести операцию');
@@ -578,7 +627,7 @@ class _Flow {
     await t.pump(const Duration(seconds: 1));
     await settle();
     expect(sync.offline, isFalse);
-    await tap('Проверить результат');
+    await openEntry('Проверить результат');
     expect(server.requests('/journal/results/$key'), hasLength(1));
     expect(find.text('Операция № 818'), findsOneWidget);
     for (final share in _shares.entries) {
@@ -590,7 +639,7 @@ class _Flow {
     await tap(find.byTooltip('Новая операция'));
     await tap('Проверить результат по номеру');
     await t.enterText(find.byType(TextField).first, key);
-    await tap('Проверить');
+    await openEntry('Проверить');
     expect(server.requests('/journal/results/$key'), hasLength(2));
     expect(find.text('Операция № 818'), findsOneWidget);
     await back();
@@ -666,7 +715,6 @@ class _Flow {
     if (find.text('Проверить данные').evaluate().isNotEmpty) {
       await tap('Проверить данные');
     }
-    final before = server.requests('/activity').length;
     final start = server.requests('/journal/entries').length;
     await tap('Журнал операций');
     final query = server.requests('/journal/entries')[start].queryParameters;
@@ -678,9 +726,38 @@ class _Flow {
     } else {
       expect(find.textContaining('Прочие расходы'), findsWidgets);
     }
-    await back();
+    // Предыдущий отчёт виден и во время перезагрузки. Задерживаем ответ
+    // до закрытия маршрута и отличаем новый снимок по времени формирования.
+    final before = server.requests('/activity').length;
+    final route = ModalRoute.of(t.element(find.byType(JournalScreen)))!;
+    var closed = false;
+    unawaited(route.completed.then((_) => closed = true));
+    final reply = server.reportReply = Completer<void>();
+    final time = year == 2024 ? '11:26' : '11:27';
+    final updated = find.text(
+      'Сформирован 03.01.2026 в $time по времени организации.',
+    );
+    try {
+      await t.pageBack();
+      await settle(() => closed);
+      await settle(() => server.requests('/activity').length > before);
+      expect(server.requests('/activity').last.queryParameters, {'year': year});
+      expect(updated, findsNothing);
+    } finally {
+      server.reportStamp = '2026-01-03T$time:00Z';
+      server.reportReply = null;
+      reply.complete();
+    }
+    await settle(
+      () =>
+          updated.evaluate().isNotEmpty &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    );
+    expect(updated, findsOneWidget);
+    expect(find.text('Предпросмотр за $year год'), findsOneWidget);
     expect(server.requests('/activity').length, greaterThan(before));
     expect(server.requests('/activity').last.queryParameters, {'year': year});
+    check('Выплаты', year == 2024 ? 0 : 100000);
   }
 
   Future<void> archive() async {
