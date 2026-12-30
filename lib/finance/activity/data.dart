@@ -1,6 +1,7 @@
 part of 'screens.dart';
 
 typedef _Json = Map<String, dynamic>;
+List<_Json> _rows(dynamic value) => (value as List? ?? const []).cast<_Json>();
 
 String _date(String iso) => iso.substring(0, 10).split('-').reversed.join('.');
 
@@ -95,6 +96,13 @@ class _Report {
       year = json['year'],
       lastYear = DateTime.parse(json['today']).year,
       snapshot = json['snapshot'],
+      latestVersion = json['latest_version'],
+      distributions = _rows(json['distributions']),
+      origins = _rows(json['origins']),
+      periods = _rows(json['periods']),
+      unallocated = json['unallocated'] == null
+          ? null
+          : _Flow(json['unallocated']),
       period = '${_date(json['from_date'])} – ${_date(json['to_date'])}',
       updated =
           '${_date(json['generated_at'])} в ${(json['generated_at'] as String).substring(11, 16)}',
@@ -129,6 +137,9 @@ class _Report {
   }
 
   final int org, year, lastYear;
+  final int? latestVersion;
+  final List<_Json> distributions, origins, periods;
+  final _Flow? unallocated;
   final String name, snapshot, period, updated, requisites, accrualNote;
   final _Flow totals;
   final int? accrued, opening, added, closing, difference, mismatches;
