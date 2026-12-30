@@ -96,24 +96,13 @@ class _PaymentDraftState extends State<_PaymentDraft> {
               const Text(
                 'Копия банка в черновик не входит. Прикрепите файл перед отправкой.',
               ),
-            Wrap(
-              children: [
-                if (saved != null && !outdated && !stale)
-                  TextButton(
-                    onPressed: busy ? null : () => widget.restore(saved!),
-                    child: const Text('Восстановить черновик'),
-                  ),
-                if (!stale)
-                  TextButton(
-                    onPressed: busy ? null : _save,
-                    child: const Text('Сохранить черновик'),
-                  ),
-                if (saved != null)
-                  TextButton(
-                    onPressed: busy ? null : _delete,
-                    child: const Text('Удалить черновик'),
-                  ),
-              ],
+            _DraftActions(
+              busy: busy,
+              restore: saved != null && !outdated && !stale
+                  ? () => widget.restore(saved!)
+                  : null,
+              save: stale ? null : _save,
+              delete: saved != null ? _delete : null,
             ),
             if (notice != null) Text(notice!),
             if (error != null) _Warning(error!, onRetry: _read),
