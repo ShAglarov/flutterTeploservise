@@ -9,6 +9,15 @@ const _titles = {
   'transit': 'Списание по всей ведомости',
 };
 
+const _actionIcons = {
+  'paid': Icons.payments_outlined,
+  'cancelled': Icons.cancel_outlined,
+  'rejected': Icons.money_off_rounded,
+  'absent': Icons.person_off_outlined,
+  'refund': Icons.undo_rounded,
+  'transit': Icons.account_balance_outlined,
+};
+
 class _Action extends StatefulWidget {
   const _Action({
     required this.desk,
@@ -127,7 +136,7 @@ class _ActionState extends State<_Action> {
     child: (rows) {
       if (rows.length != 1 ||
           rows.single['version'] != widget.original['version'] ||
-          !(rows.single['actions'] as List).contains(widget.action)) {
+          !widget.desk.allows(rows.single, widget.action)) {
         return _List(
           api: widget.desk.api,
           children: const [
@@ -186,14 +195,30 @@ class _ActionState extends State<_Action> {
         api: widget.desk.api,
         children: [
           if (_changed)
-            const Text(
+            const PayrollNote(
+              warning: true,
               'Данные выплаты изменились. Ввод сохранён. Проверьте актуальную выплату в ведомости перед подтверждением.',
             ),
-          Text(
+          PayrollHeading(
+            _actionIcons[widget.action]!,
             recording
                 ? 'Оформить запись по документу'
                 : _titles[widget.action]!,
-            style: Theme.of(context).textTheme.titleLarge,
+            large: true,
+            hint: switch (widget.action) {
+              'paid' when recording =>
+                'Деньги уже переданы. Укажите реквизиты прежней выдачи.',
+              'paid' => 'Сверьте получателя, сумму и дату по документу.',
+              'transit' =>
+                'Выберите счёт для денег в пути. Операция охватывает все строки ведомости.',
+              'refund' =>
+                'Укажите только фактически возвращённую сумму и дату возврата.',
+              'rejected' when inTransit =>
+                'Проверьте поступление денег обратно на счёт.',
+              'rejected' => 'Укажите основание отказа из сообщения банка.',
+              'absent' => 'Убедитесь, что получатель не забрал деньги в кассе.',
+              _ => 'Отменяйте резерв только до передачи денег.',
+            },
           ),
           Text(_sourceName(row)),
           if (_transfer) ...[
@@ -232,6 +257,8 @@ class _ActionState extends State<_Action> {
                 _candidate = v.trim();
               }),
               number: true,
+              hint:
+                  'Номер строки для связи с выпиской есть в разделе «Банк и сверка».',
             ),
           if (invalidCandidate)
             Text(
@@ -262,11 +289,9 @@ class _ActionState extends State<_Action> {
             onTap: _pickDay,
           ),
           if (bankReference)
-            const Text(
-              'Введите только точный идентификатор банковской операции из выписки '
-              'до 120 символов, без ФИО и назначения платежа. '
-              'Система сверяет счёт, сумму, дату и идентификатор. '
-              'Уже проведённое движение повторно не исполняется.',
+            const PayrollNote(
+              'Укажите точный идентификатор из выписки до 120 символов, без ФИО и назначения платежа.',
+              icon: Icons.lock_outline,
             ),
           _input(
             label,
@@ -283,13 +308,15 @@ class _ActionState extends State<_Action> {
             ),
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
             value: _confirm,
             title: Text(message),
             onChanged: valid ? (v) => setState(() => _confirm = v!) : null,
           ),
           FilledButton(
             onPressed: valid && _confirm ? () => _save(row) : null,
-            child: Text(
+            child: PayrollButtonLabel(
+              Icons.check_circle_outline_rounded,
               recording
                   ? 'Записать состоявшуюся выплату'
                   : 'Подтвердить операцию',

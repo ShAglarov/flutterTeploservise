@@ -100,12 +100,14 @@ Future<bool> _ask(
 }) async {
   Widget button(BuildContext context, bool enabled) => FilledButton(
     onPressed: enabled ? () => Navigator.pop(context, true) : null,
-    child: Text(action),
+    child: PayrollButtonLabel(Icons.check_rounded, action),
   );
   final accepted = await showDialog<bool>(
     context: context,
     useRootNavigator: false,
     builder: (context) => AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 22),
+      actionsOverflowButtonSpacing: 10,
       title: Text(title),
       scrollable: true,
       content: Column(
@@ -128,7 +130,7 @@ Future<bool> _ask(
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('Назад'),
+          child: const PayrollButtonLabel(Icons.arrow_back_rounded, 'Назад'),
         ),
         if (onlineApi == null)
           button(context, true)
@@ -257,19 +259,19 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
   }) => TextFormField(
     key: ValueKey(id),
     initialValue: value(id),
-    decoration: InputDecoration(
-      labelText: label,
-      suffixText: cash ? '₽' : null,
-      helperText: hint,
-      helperMaxLines: 5,
-      errorMaxLines: 3,
-    ),
+    decoration: payrollField(label, suffix: cash ? '₽' : null, hint: hint),
     keyboardType: cash
         ? const TextInputType.numberWithOptions(decimal: true)
         : min != null
         ? TextInputType.number
         : TextInputType.text,
-    onChanged: (v) => values[id] = v,
+    onChanged: (v) {
+      if (cash && values.containsKey('deductions')) {
+        change(id, v);
+      } else {
+        values[id] = v;
+      }
+    },
     validator: (raw) {
       final text = raw?.trim() ?? '';
       if (text.isEmpty) return optional ? null : 'Заполните поле';
@@ -295,13 +297,17 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
   ) => DropdownButtonFormField<T>(
     key: ValueKey(id),
     isExpanded: true,
-    decoration: InputDecoration(labelText: label),
+    itemHeight: null,
+    decoration: payrollField(label),
     initialValue: values[id],
     items: [
       for (final item in options.entries)
         DropdownMenuItem(
           value: item.key,
-          child: Text(item.value, overflow: TextOverflow.ellipsis),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(item.value),
+          ),
         ),
     ],
     onChanged: (v) => change(id, v),
@@ -343,7 +349,10 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
   }
 
   Widget toggle(String id, String label) => CheckboxListTile(
-    contentPadding: EdgeInsets.zero,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    tileColor: AppTheme.subtleFill(context),
+    controlAffinity: ListTileControlAffinity.leading,
     title: Text(label),
     value: values[id] == true,
     onChanged: (v) => change(id, v),
@@ -351,8 +360,20 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
 
   Future<void> _submit() async {
     if (_sending) return;
-    if (!_form.currentState!.validate()) {
+    final errors = _form.currentState!.validateGranularly();
+    if (errors.isNotEmpty) {
       setState(() => _error = 'Проверьте выделенные поля');
+      final field = errors.first;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (field.mounted) {
+          Scrollable.ensureVisible(
+            field.context,
+            alignment: 0.3,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+          );
+        }
+      });
       return;
     }
     FocusScope.of(context).unfocus();
@@ -410,6 +431,12 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
                                 spacing: 14,
                                 children: [
                                   FinanceSyncBar(api: widget.api),
+                                  if (widget.onlineOnly &&
+                                      _unavailable(widget.api))
+                                    const PayrollNote(
+                                      'Ввод сохранится на этом экране. Для подтверждения нужна связь с сервером.',
+                                      icon: Icons.cloud_off_outlined,
+                                    ),
                                   if (_stale)
                                     const Text(
                                       'Данные изменились. Введённые значения сохранены на экране. Откройте карточку заново.',
@@ -452,7 +479,10 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
                                   _checkError != null && sync?.offline != true
                               ? null
                               : _submit,
-                          child: Text(
+                          child: PayrollButtonLabel(
+                            _stale
+                                ? Icons.sync_problem_rounded
+                                : Icons.fact_check_outlined,
                             _stale
                                 ? 'Требуется сверка'
                                 : _sending
