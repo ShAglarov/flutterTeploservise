@@ -899,3 +899,114 @@ class _FiltersState extends State<_Filters> {
     );
   }
 }
+
+/// Keep every bank section discoverable without horizontal scrolling. Under a
+/// keyboard or large type, a single labeled menu leaves the list usable.
+class _BankSections extends StatelessWidget {
+  const _BankSections(this.tabs);
+  final TabController tabs;
+  static const labels = [
+    'Операции',
+    'Версии реестров',
+    'Расхождения',
+    'Сверка дня',
+  ];
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final ink = dark ? const Color(0xff99cdff) : const Color(0xff065bac);
+    return ListenableBuilder(
+      listenable: tabs,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, box) {
+          final height =
+              MediaQuery.sizeOf(context).height -
+              MediaQuery.viewInsetsOf(context).bottom;
+          final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          if (height < 540 || box.maxWidth < 280 || scale > 1.32) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: PopupMenuButton<int>(
+                tooltip: 'Разделы банка',
+                initialValue: tabs.index,
+                onSelected: (index) => tabs.animateTo(index),
+                itemBuilder: (_) => [
+                  for (final (i, label) in labels.indexed)
+                    CheckedPopupMenuItem(
+                      value: i,
+                      checked: i == tabs.index,
+                      child: Text(label),
+                    ),
+                ],
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          labels[tabs.index],
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: ink,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(Icons.expand_circle_down_outlined, color: ink),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+          final columns = box.maxWidth >= 740 * scale ? 4 : 2;
+          final width = (box.maxWidth - 8 * (columns - 1)) / columns;
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final (i, label) in labels.indexed)
+                  SizedBox(
+                    width: width,
+                    child: Semantics(
+                      selected: i == tabs.index,
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          backgroundColor: i == tabs.index
+                              ? const Color(0xff0764c7)
+                              : ink.withAlpha(24),
+                          foregroundColor: i == tabs.index ? Colors.white : ink,
+                          minimumSize: const Size(44, 46),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 7,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                        ),
+                        onPressed: () => tabs.animateTo(i),
+                        child: Text(
+                          label,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

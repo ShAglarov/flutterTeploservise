@@ -50,6 +50,9 @@ class _Summary extends StatelessWidget {
     final settings = data['settings'] as _Row;
     final remind =
         data['in_hours'] == true && (device || data['reminder'] != null);
+    final zone = data['timezone'];
+    final city =
+        gisTimezones.where((z) => z.id == zone).firstOrNull?.city ?? zone;
     final time = (data['checked_at'] as String).substring(11, 16);
     final detail = theme.textTheme.bodySmall?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
@@ -86,10 +89,7 @@ class _Summary extends StatelessWidget {
                             ),
                           ),
                         ),
-                        Text(
-                          'Проверено в $time · ${data['timezone']}',
-                          style: detail,
-                        ),
+                        Text('Проверено в $time · $city', style: detail),
                       ],
                     ),
                   ),
@@ -210,7 +210,10 @@ class _QuickAction extends StatelessWidget {
         foregroundColor: _ink(context),
         backgroundColor: _ink(context).withAlpha(20),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
     ),
@@ -246,7 +249,7 @@ class _DeadlineButton extends StatelessWidget {
               ? ink.withAlpha(25)
               : theme.colorScheme.surface,
           foregroundColor: selected || late ? ink : theme.colorScheme.onSurface,
-          textStyle: TextStyle(
+          textStyle: theme.textTheme.labelLarge?.copyWith(
             fontSize: 14,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           ),

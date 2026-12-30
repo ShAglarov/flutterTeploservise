@@ -286,19 +286,6 @@ class _BankHomeState extends State<_BankHome>
             icon: const Icon(Icons.refresh),
           ),
         ],
-        bottom: widget.candidateId != null
-            ? null
-            : TabBar(
-                controller: _tabs,
-                isScrollable: true,
-                tabAlignment: TabAlignment.start,
-                tabs: const [
-                  Tab(text: 'Операции'),
-                  Tab(text: 'Версии реестров'),
-                  Tab(text: 'Расхождения'),
-                  Tab(text: 'Сверка дня'),
-                ],
-              ),
       ),
       body: SafeArea(
         child: _BankPage(
@@ -333,6 +320,7 @@ class _BankHomeState extends State<_BankHome>
                 ),
                 child: Column(
                   children: [
+                    _BankSections(_tabs),
                     _accountPicker(data, accounts, account),
                     Expanded(
                       child: TabBarView(

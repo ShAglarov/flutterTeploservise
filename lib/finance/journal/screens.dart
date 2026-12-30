@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/permission_service.dart';
+import '../../utils/gis_dictionaries.dart' show gisTimezones;
 import '../finance_api.dart';
 import '../finance_guide.dart';
 import '../finance_sync.dart';

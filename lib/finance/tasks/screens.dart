@@ -9,6 +9,7 @@ import '../../repositories/offline_outbox_repository.dart';
 import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/gis_dictionaries.dart' show gisTimezones;
 import '../../utils/network_errors.dart';
 import '../../widgets/ios_ui.dart';
 import '../destinations.dart';

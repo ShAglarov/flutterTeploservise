@@ -110,7 +110,10 @@ class _OverviewState extends _ReadState<_Overview> {
           period['expenses'],
         ).any((item) => item['category'] == _payrollCategory);
     final attention = response['attention'] as _Data;
-    final updated = DateTime.parse(response['updated_at']);
+    final updated = DateTime.parse(response['updated_at']).toUtc();
+    final zone = response['timezone'];
+    final city =
+        gisTimezones.where((z) => z.id == zone).firstOrNull?.city ?? zone;
     final past = response['to_date'] != response['today'];
     final theme = Theme.of(context);
     final balances = <String, int>{};
@@ -292,7 +295,8 @@ class _OverviewState extends _ReadState<_Overview> {
                 style: theme.textTheme.titleMedium,
               ),
               Text(
-                'Обновлено ${_time(updated)} UTC · ${response['timezone']}',
+                'Обновлено ${_day(_iso(updated))} в ${_time(updated)} UTC'
+                '\nЧасовой пояс учёта · $city',
                 style: theme.textTheme.bodySmall,
               ),
             ],

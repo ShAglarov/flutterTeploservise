@@ -169,6 +169,32 @@ Future<void> _fee(WidgetTester tester, String value) async {
 }
 
 void main() {
+  testWidgets('Четыре самостоятельных действия видны без боковой прокрутки', (
+    tester,
+  ) async {
+    final requests = await _start(tester);
+    final labels = ['Операции', 'Версии реестров', 'Расхождения', 'Сверка дня'];
+    for (final label in labels) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
+    await _tap(tester, 'Версии реестров');
+    expect(find.textContaining('Здесь появятся версии'), findsOneWidget);
+    await _tap(tester, 'Операции');
+    expect(find.text('Как сверить выписку'), findsOneWidget);
+    expect(requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('При крупном шрифте меню сохраняет все разделы банка', (
+    tester,
+  ) async {
+    await _start(tester, narrow: true);
+    await tester.tap(find.byTooltip('Разделы банка'));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Расхождения');
+    expect(find.text('Возможный повтор № 9'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Отбор выписки сохраняет счёт и введённый номер', (tester) async {
     final requests = await _start(tester);
     final guide = tester.widget<FinanceGuide>(find.byType(FinanceGuide));

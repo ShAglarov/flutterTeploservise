@@ -385,7 +385,10 @@ class _Action extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
         ),
-        textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+        textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+          fontWeight: FontWeight.w600,
+          fontSize: 14,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
