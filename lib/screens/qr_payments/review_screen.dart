@@ -1,9 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../finance/finance_api.dart';
+import '../../finance/finance_sync.dart';
+import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
+import '../../services/permission_service.dart';
 import '../../services/qr_payments_service.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/money_format.dart';
+import 'decision_screen.dart';
 import 'qr_guidance.dart';
 
 class QrReviewScreen extends ConsumerStatefulWidget {
@@ -13,13 +19,17 @@ class QrReviewScreen extends ConsumerStatefulWidget {
   ConsumerState<QrReviewScreen> createState() => _QrReviewScreenState();
 }
 
-class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
+class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
+    with FinanceLiveState<QrReviewScreen> {
+  bool _again = false;
   late final QrPaymentsService _api;
   int _offset = 0;
   bool _busy = false;
   String? _error;
   bool _bankDisconnected = false;
   QrTransferPage? _page;
+  QrDecisionPage? _records;
+  bool _history = false;
 
   @override
   void initState() {
@@ -29,8 +39,11 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
   }
 
   Future<void> _load([int? offset]) async {
-    if (_busy ||
-        ref.read(qrPaymentsProvider) != _api ||
+    if (_busy) {
+      _again = true;
+      return;
+    }
+    if (ref.read(qrPaymentsProvider) != _api ||
         ref.read(isOfflineProvider) ||
         !_api.canReview) {
       return;
@@ -39,12 +52,20 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
       _busy = true;
       _error = null;
       _bankDisconnected = false;
-      _page = null;
+      if (offset != null) {
+        _page = null;
+        _records = null;
+      }
       _offset = offset ?? _offset;
     });
     try {
-      final result = await _api.reviews(_offset);
-      if (mounted) setState(() => _page = result);
+      if (_history) {
+        final records = await _api.history(_offset);
+        if (mounted) setState(() => _records = records);
+      } else {
+        final result = await _api.reviews(_offset);
+        if (mounted) setState(() => _page = result);
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -53,11 +74,29 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
         });
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_again) {
+          _again = false;
+          await _load();
+        }
+      }
     }
   }
 
   Future<void> _open(QrBankTransfer row) async {
+    if (row.canResolve) {
+      final submitted = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => QrDecisionScreen(api: _api, row: row),
+        ),
+      );
+      if (mounted && ref.read(qrPaymentsProvider) == _api) {
+        await _load(submitted == true ? 0 : null);
+      }
+      return;
+    }
     final result = await Navigator.push<QrInvoice>(
       context,
       MaterialPageRoute(
@@ -77,6 +116,17 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
   Widget build(BuildContext context) {
     final valid = ref.watch(qrPaymentsProvider) == _api && _api.canReview;
     final offline = ref.watch(isOfflineProvider);
+    final canDecide =
+        valid &&
+        ref.watch(currentOrganizationFunctionProvider).hasUk &&
+        ref
+            .watch(permissionStateProvider)
+            .hasPermission(PermissionKey.financeReconcile);
+    if (canDecide) {
+      watchFinance(ref.watch(financeApiProvider), () async {
+        if (ModalRoute.isCurrentOf(context) != false) await _load();
+      });
+    }
     ref.listen(isOfflineProvider, (_, offline) {
       if (!offline) _load();
     });
@@ -85,7 +135,8 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
         : offline
         ? 'Сверка доступна только при подключении к серверу.'
         : _error;
-    final page = warning == null ? _page : null;
+    final page = warning == null && !_history ? _page : null;
+    final records = warning == null && _history && canDecide ? _records : null;
     return Scaffold(
       appBar: AppBar(
         title: const FittedBox(
@@ -106,7 +157,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
             child: ListView(
-              key: ValueKey(_offset),
+              key: ValueKey((_offset, _history)),
               padding: const EdgeInsets.all(16),
               children: [
                 if (_busy) const LinearProgressIndicator(),
@@ -119,6 +170,47 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
                       color: Theme.of(context).colorScheme.error,
                     ),
                   ),
+                if (canDecide && !offline && !_bankDisconnected)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      icon: Icon(
+                        _history ? Icons.fact_check_outlined : Icons.history,
+                      ),
+                      label: Text(
+                        _history ? 'К спорным переводам' : 'Принятые решения',
+                      ),
+                      onPressed: _busy
+                          ? null
+                          : () {
+                              _history = !_history;
+                              _load(0);
+                            },
+                    ),
+                  ),
+                if (records != null) ...[
+                  Text(
+                    'Решения по спорным переводам',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  if (records.items.isEmpty) const Text('Пока нет решений.'),
+                  for (final item in records.items) QrDecisionCard(item),
+                  Wrap(
+                    spacing: 12,
+                    children: [
+                      if (_offset > 0)
+                        TextButton(
+                          onPressed: () => _load(_offset - 50),
+                          child: const Text('Назад'),
+                        ),
+                      if (records.more)
+                        TextButton(
+                          onPressed: () => _load(_offset + 50),
+                          child: const Text('Дальше'),
+                        ),
+                    ],
+                  ),
+                ],
                 if (page != null) ...[
                   Text(
                     'Ожидают сверки: ${page.total}',
@@ -136,13 +228,16 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
                       child: ListTile(
                         key: ValueKey('qr-transfer-${item.id}'),
                         title: Text(
-                          '${formatRubForUi(item.amount / 100)} от ${formatDateRu(item.bookedOn)}',
+                          '${formatMoney(item.amount)} от ${formatDateRu(item.bookedOn)}',
                         ),
                         subtitle: Text(
                           '${item.reason}\n${item.purpose.isEmpty ? 'Без назначения' : item.purpose}',
                           maxLines: 4,
                           overflow: TextOverflow.ellipsis,
                         ),
+                        leading: item.canResolve
+                            ? const Icon(Icons.fact_check_outlined)
+                            : null,
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => _open(item),
                       ),

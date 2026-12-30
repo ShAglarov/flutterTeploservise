@@ -113,6 +113,7 @@ class _PaymentTotals extends StatelessWidget {
           'нет актуального долга — ${exclusions.noDebt}',
         if (exclusions.contact > 0)
           'нужно уточнить номер — ${exclusions.contact}',
+        if (exclusions.payees > 0) 'разные или неполные реквизиты — ${exclusions.payees}',
         if (exclusions.review > 0) 'платёж на проверке — ${exclusions.review}',
       ],
       if (preview.unsubscribedCount > 0)
@@ -132,6 +133,11 @@ class _PaymentTotals extends StatelessWidget {
           'Только основные номера и телефоны из подтверждённых кабинетов жильцов. Номера, связанные с несколькими счетами, пропускаем.',
           style: theme.textTheme.bodySmall,
         ),
+        if ((exclusions?.payees ?? 0) > 0)
+          Text(
+            'Общая ссылка для этих документов заблокирована. В платёжных реквизитах разделите суммы по получателям и обновите предпросмотр.',
+            style: theme.textTheme.bodyMedium,
+          ),
         if (skipped.isNotEmpty)
           Text(
             'Исключены (${skipped.join(', ')}).',

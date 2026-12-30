@@ -12,6 +12,7 @@ import '../../models/permission_key.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../screens/cashier_detail/cashier_receipt_dialog.dart';
 import '../../screens/payment_documents_screen.dart';
+import '../../screens/qr_payments/review_screen.dart';
 import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';

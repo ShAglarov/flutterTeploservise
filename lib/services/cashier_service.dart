@@ -242,9 +242,12 @@ class CashierService {
       '/payment-documents/$docId/receipt-data',
       queryParameters: params.isEmpty ? null : params,
     );
-    return ReceiptDataModel.fromJson(
-      Map<String, dynamic>.from(resp.data as Map),
-    );
+    final data = Map<String, dynamic>.from(resp.data as Map);
+    // A cached copy predates possible changes to payees and QR status.
+    if (resp.extra[offlineCacheExtraKey] == true) {
+      ReceiptDataModel.suppressOfflinePaymentQr(data);
+    }
+    return ReceiptDataModel.fromJson(data);
   }
 
   Future<Uint8List> downloadServerReceiptPdf(int docId) async {

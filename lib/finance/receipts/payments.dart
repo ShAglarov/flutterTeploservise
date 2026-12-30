@@ -20,12 +20,20 @@ String _distributionLabel(List<_Row> parts, int total) {
       .join(' · ');
 }
 
-String _method(_Row row) => row['method'] == 'bank' ? 'Банк' : 'Касса';
+String _method(_Row row) => row['channel'] == 'bank_qr'
+    ? 'Банк · QR'
+    : row['method'] == 'bank'
+    ? 'Банк'
+    : 'Касса';
 String _paymentStatus(_Row row) => switch (row['status']) {
   'posted' => 'Проведено',
   'cancelled' => 'Отменено',
   'refunded' => 'Деньги возвращены',
   'history' => 'Для справки',
+  'bank' when row['channel'] == 'bank_qr' =>
+    row['candidate_status'] == 'conflict'
+        ? 'Оплата учтена · есть расхождение'
+        : 'Оплата учтена',
   'bank' => switch (row['candidate_status']) {
     'conflict' => 'Расхождение с банком',
     'ignored' => 'Отклонено при банковской сверке',
@@ -49,11 +57,67 @@ class _PaymentSummary extends StatelessWidget {
         ReceiptLabel(bank ? 'Безналичная оплата' : 'Наличные', tone: tone),
         _total(context, row['amount_cents']),
         Text('${_method(row)} · ${_paymentStatus(row)}'),
-        if (bank &&
+        if (row['channel'] == 'bank_qr') ...[
+          const Text('Наличные в смене не меняются.'),
+          if (row['qr_journey'] case final _Row journey) _QrJourney(journey),
+        ] else if (bank &&
             row['status'] == 'bank' &&
             row['entry_id'] == null &&
             !['matched', 'ignored'].contains(row['candidate_status']))
           const Text('Ждём сверки с выпиской. Остаток кассы не меняется.'),
+      ],
+    );
+  }
+}
+
+class _QrJourney extends StatelessWidget {
+  const _QrJourney(this.data);
+  final _Row data;
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = data['entry_id'];
+    final pending = data['pending_count'] as int? ?? 0;
+    final movement = switch (data['movement_status']) {
+      'restricted' => 'Нет доступа к журналу',
+      'posted' => 'Приход в журнале № $entry',
+      'conflict' => 'Расхождение в журнале. Проверьте связь с выпиской.',
+      _ => 'Приход в журнале ждёт сопоставления с выпиской',
+    };
+    final day = switch (data['day_status']) {
+      'restricted' => 'Нет доступа к сверке дня',
+      'matched' when data['checked_at'] != null =>
+        'День ${_stamp(data['day'])} сверен · ${_stamp(data['checked_at'])} · '
+            '${data['reviewer_name'] ?? 'Сотрудник № ${data['checked_by']}'}',
+      'conflict' => 'Есть расхождения. Сверьте остаток и операции дня.',
+      _ => 'Сверка дня не завершена',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (data['reference'] != null)
+          SelectableText('Код ${data['reference']}'),
+        ReceiptHint(
+          data['payment_status'] == 'advance'
+              ? 'Аванс на лицевом счёте'
+              : 'Зачислено на лицевой счёт',
+          icon: Icons.task_alt_rounded,
+          tone: ReceiptTone.bank,
+        ),
+        ReceiptHint(
+          movement,
+          icon: Icons.menu_book_outlined,
+          tone: data['movement_status'] == 'posted'
+              ? ReceiptTone.bank
+              : ReceiptTone.review,
+        ),
+        ReceiptHint(
+          pending > 0 ? '$day Осталось проверить операций — $pending.' : day,
+          icon: Icons.event_available_outlined,
+          tone: data['day_status'] == 'matched'
+              ? ReceiptTone.bank
+              : ReceiptTone.review,
+        ),
       ],
     );
   }
@@ -85,6 +149,9 @@ class _PaymentListState extends ConsumerState<_PaymentList> {
   Widget build(BuildContext context) {
     final api = widget.api;
     final shift = widget.shiftId;
+    final canReviewQr = ref
+        .watch(permissionStateProvider)
+        .hasPermission(PermissionKey.accountCreate);
     final canReconcile = ref
         .watch(permissionStateProvider)
         .hasPermission('finance.reconcile');
@@ -123,6 +190,17 @@ class _PaymentListState extends ConsumerState<_PaymentList> {
                       ],
                     ),
                   if (shift == null && canReconcile) ...[
+                    if (canReviewQr)
+                      OutlinedButton(
+                        onPressed: () async {
+                          await _open(context, api, const QrReviewScreen());
+                          if (context.mounted) reload();
+                        },
+                        child: const _ButtonLabel(
+                          Icons.qr_code_rounded,
+                          'Спорные переводы по QR',
+                        ),
+                      ),
                     const ReceiptHint(
                       'Старые чеки добавятся в историю. Долг жильца и остаток кассы сохранятся.',
                       icon: Icons.history,
@@ -278,6 +356,7 @@ class _PaymentDetail extends ConsumerWidget {
           'auto' => 'Автораспределение',
           'offline' => 'Автономная касса',
           'legacy' => 'История кассы',
+          'bank_qr' => 'Перевод по QR',
           'reconcile' => 'Сверка чеков',
           _ => '—',
         };
@@ -445,7 +524,8 @@ class _PaymentDetail extends ConsumerWidget {
                       'Движение № ${row['entry_id']}',
                     ),
                   ),
-                if (bank) _BankProofCard(api, row, reload),
+                if (bank && row['channel'] != 'bank_qr')
+                  _BankProofCard(api, row, reload),
                 if (bank && (can('finance.reconcile') || journal))
                   OutlinedButton(
                     onPressed: () async {

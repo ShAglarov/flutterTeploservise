@@ -1874,6 +1874,21 @@ List<ReceiptInfoQr> _buildFallbackInfoQrs(
 }
 
 class ReceiptDataModel {
+  static const offlinePaymentQrNotice =
+      'Для платёжного QR проверьте получателей при подключении к серверу.';
+
+  /// A cached receipt can predate a change to the debt or its payees.
+  /// Information codes (resident portal, etc.) remain available.
+  static bool suppressOfflinePaymentQr(Map<String, dynamic> item) {
+    final hadCode = item.remove('qr_string') != null;
+    final hadBytes = item.remove('qr_bytes') != null;
+    item.remove('qr_reference');
+    item.remove('qr_amount');
+    if (!hadCode && !hadBytes && _toDouble(item['total_debt']) < 0.005) return false;
+    item['qr_error'] = offlinePaymentQrNotice;
+    return true;
+  }
+
   static const String defaultJkhPortalUrl =
       'https://standart.teploservis05.ru/jkh';
 
@@ -2124,6 +2139,7 @@ class ReceiptDataModel {
     CashierDocumentDetails details, {
     Map<String, dynamic>? orgRequisites,
     bool isOfflinePending = true,
+    bool allowPaymentQr = true,
     String? receiptNumber,
   }) {
     final periodLabel = formatPeriodRu(details.periodDate);
@@ -2271,7 +2287,9 @@ class ReceiptDataModel {
     }
 
     OfflineQrResult? qr;
-    if (totalDebt >= 0.005) {
+    if (totalDebt >= 0.005 && !allowPaymentQr) {
+      qr = const OfflineQrResult(error: offlinePaymentQrNotice);
+    } else if (totalDebt >= 0.005) {
       qr = GostQrBuilder.build(
         orgRequisites: orgRequisites,
         accountNumber: details.accountNumber ?? '',
@@ -2340,7 +2358,14 @@ class ReceiptDataModel {
       );
 
   /// Возвращает копию с переопределённым ФИО кассира (null / пустая строка скрывают строку).
-  ReceiptDataModel copyWithCashierName(String? nextCashierName) {
+  ReceiptDataModel copyWithCashierName(String? nextCashierName) =>
+      _printCopy(nextCashierName, allowPaymentQr: true);
+
+  ReceiptDataModel get offlinePrintCopy =>
+      qrString == null && qrBytesBase64 == null && qrReference == null
+          ? this : _printCopy(cashierName, allowPaymentQr: false);
+
+  ReceiptDataModel _printCopy(String? nextCashierName, {required bool allowPaymentQr}) {
     final cleaned = nextCashierName?.trim();
     return ReceiptDataModel(
       docId: docId,
@@ -2375,11 +2400,11 @@ class ReceiptDataModel {
       recalcLines: recalcLines,
       debtPeriodLabel: debtPeriodLabel,
       debtBreakdown: debtBreakdown,
-      qrString: qrString,
-      qrBytesBase64: qrBytesBase64,
-      qrReference: qrReference,
+      qrString: allowPaymentQr ? qrString : null,
+      qrBytesBase64: allowPaymentQr ? qrBytesBase64 : null,
+      qrReference: allowPaymentQr ? qrReference : null,
       qrAmount: qrAmount,
-      qrError: qrError,
+      qrError: allowPaymentQr ? qrError : offlinePaymentQrNotice,
       infoQrs: infoQrs,
       org: org,
       isOfflinePending: isOfflinePending,

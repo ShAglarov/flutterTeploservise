@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/cashier_detail_models.dart';
 import '../services/base_api_service.dart';
+import '../services/offline_cache_interceptor.dart' show offlineCacheExtraKey;
 import '../widgets/house_selection_dialog.dart';
 import '../widgets/house_kind_filter.dart';
 import '../services/location_service.dart';
@@ -399,6 +400,14 @@ class _ReceiptGenerationScreenState
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+      if (resp.extra[offlineCacheExtraKey] == true) {
+        for (final item in items) {
+          if (ReceiptDataModel.suppressOfflinePaymentQr(item)) {
+            data['qr_ready'] = false;
+            data['qr_error'] = ReceiptDataModel.offlinePaymentQrNotice;
+          }
+        }
+      }
       final infoQrs = (((data['info_qrs'] ?? data['info_qr_codes']) as List?) ??
               const [])
           .whereType<Map>()
