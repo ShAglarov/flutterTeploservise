@@ -10,6 +10,8 @@ import '../widgets/ios_ui.dart';
 import 'management_company_detail_screen.dart';
 import 'management_company_form_screen.dart';
 
+/// Isolated legacy directory for offline and realtime tests. The production
+/// settings entry opens ManagementRegistryScreen, with its own API and roles.
 class ManagementCompanyListScreen extends ConsumerStatefulWidget {
   const ManagementCompanyListScreen({super.key});
 
@@ -30,7 +32,7 @@ class _ManagementCompanyListScreenState
   }
 
   Future<void> _deleteCompany(ManagementCompanyResponse company) async {
-    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.managementCompanyDelete)) {
+    if (!ref.read(permissionStateProvider).allowsAction(PermissionKey.managementCompanyDelete)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -50,10 +52,12 @@ class _ManagementCompanyListScreenState
       icon: Icons.delete_outline_rounded,
     );
 
-    if (confirmed && mounted) {
+    if (confirmed && mounted && !isLocalCompany(company.id) &&
+        ref.read(permissionStateProvider).allowsAction(PermissionKey.managementCompanyDelete)) {
       try {
         final service = ref.read(managementCompanyServiceProvider);
         await service.deleteManagementCompany(company.id);
+        if (!mounted) return;
         ref.invalidate(managementCompaniesProvider);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -92,7 +96,7 @@ class _ManagementCompanyListScreenState
         builder: (_) => const ManagementCompanyFormScreen(),
       ),
     );
-    if (created == true) {
+    if (mounted && created == true) {
       ref.invalidate(managementCompaniesProvider);
     }
   }
@@ -124,7 +128,7 @@ class _ManagementCompanyListScreenState
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.managementCompanyCreate)) ...[
+          if (ref.watch(permissionStateProvider).allowsAction(PermissionKey.managementCompanyCreate)) ...[
             IosCircleIconButton(
               icon: Icons.add_rounded,
               iconColor: AppTheme.accent(context),
@@ -208,6 +212,10 @@ class _ManagementCompanyListScreenState
   }
 
   Widget _buildCompanyCard(ManagementCompanyResponse company) {
+    final rights = ref.read(permissionStateProvider);
+    final canEdit = rights.allowsAction(PermissionKey.managementCompanyUpdate);
+    final canDelete = !isLocalCompany(company.id) &&
+        rights.allowsAction(PermissionKey.managementCompanyDelete);
     final housesCount = company.locationUUIDs.length;
     final cs = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -273,53 +281,55 @@ class _ManagementCompanyListScreenState
               ],
             ),
           ),
-          PopupMenuButton<String>(
-            icon: Icon(Icons.more_horiz_rounded, color: secondaryColor, size: 22),
-            onSelected: (value) {
-              if (value == 'edit') {
-                Navigator.push<bool>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        ManagementCompanyFormScreen(company: company),
+          if (canEdit || canDelete)
+            PopupMenuButton<String>(
+              icon: Icon(Icons.more_horiz_rounded, color: secondaryColor, size: 22),
+              onSelected: (value) {
+                if (!mounted) return;
+                if (value == 'edit' && ref.read(permissionStateProvider).allowsAction(PermissionKey.managementCompanyUpdate)) {
+                  Navigator.push<bool>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          ManagementCompanyFormScreen(company: company),
+                    ),
+                  ).then((updated) {
+                    if (mounted && updated == true) {
+                      ref.invalidate(managementCompaniesProvider);
+                    }
+                  });
+                } else if (value == 'delete') {
+                  _deleteCompany(company);
+                }
+              },
+              itemBuilder: (ctx) => [
+                if (canEdit)
+                  PopupMenuItem(
+                    value: 'edit',
+                    child: Row(
+                      children: [
+                        Icon(Icons.edit_outlined,
+                            color: AppTheme.orange(ctx), size: 18),
+                        const SizedBox(width: 10),
+                        const Text('Редактировать'),
+                      ],
+                    ),
                   ),
-                ).then((updated) {
-                  if (updated == true) {
-                    ref.invalidate(managementCompaniesProvider);
-                  }
-                });
-              } else if (value == 'delete') {
-                _deleteCompany(company);
-              }
-            },
-            itemBuilder: (ctx) => [
-              if (ref.read(permissionStateProvider).hasPermission(PermissionKey.managementCompanyUpdate))
-                PopupMenuItem(
-                  value: 'edit',
-                  child: Row(
-                    children: [
-                      Icon(Icons.edit_outlined,
-                          color: AppTheme.orange(ctx), size: 18),
-                      const SizedBox(width: 10),
-                      const Text('Редактировать'),
-                    ],
+                if (canDelete)
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Row(
+                      children: [
+                        Icon(Icons.delete_outline,
+                            color: AppTheme.red(ctx), size: 18),
+                        const SizedBox(width: 10),
+                        Text('Удалить',
+                            style: TextStyle(color: AppTheme.red(ctx))),
+                      ],
+                    ),
                   ),
-                ),
-              if (ref.read(permissionStateProvider).hasPermission(PermissionKey.managementCompanyDelete))
-                PopupMenuItem(
-                  value: 'delete',
-                  child: Row(
-                    children: [
-                      Icon(Icons.delete_outline,
-                          color: AppTheme.red(ctx), size: 18),
-                      const SizedBox(width: 10),
-                      Text('Удалить',
-                          style: TextStyle(color: AppTheme.red(ctx))),
-                    ],
-                  ),
-                ),
-            ],
-          ),
+              ],
+            ),
         ],
       ),
     );
@@ -331,7 +341,7 @@ class _ManagementCompanyListScreenState
         dark ? const Color(0xFFD1D1D6) : const Color(0xFF44444C);
     final canCreate = ref
         .watch(permissionStateProvider)
-        .hasPermission(PermissionKey.managementCompanyCreate);
+        .allowsAction(PermissionKey.managementCompanyCreate);
     return _scrollableEmpty(
       IosEmptyState(
         icon: Icons.business_rounded,

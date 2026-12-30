@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import '../models/gis_details_models.dart';
 import '../models/location_models.dart';
+import '../models/management_company_models.dart';
 import '../models/permission_key.dart';
 import '../models/user_role.dart';
 import '../services/gis_details_service.dart';
@@ -1177,6 +1178,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       final latitude = parseGisDecimal(_latController.text)!;
       final longitude = parseGisDecimal(_lngController.text)!;
       final legacySelection = _localCompanyChanged &&
+          !isLocalCompany(_selectedManagementCompanyId ?? '') &&
+          ref.read(permissionStateProvider).allowsAction(PermissionKey.managementCompanyRead) &&
           (ref.read(registryMapProvider)?.revision ?? 0) == 0
           ? _selectedManagementCompanyId : null;
       final mergedAdditionalData = _buildMergedAdditionalData();
@@ -1470,18 +1473,24 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   }
 
   Future<void> _selectManagementCompany() async {
+    final session = TenantService.sessionGeneration;
+    bool available() => mounted && session == TenantService.sessionGeneration &&
+        (ref.read(registryMapProvider)?.revision ?? 0) == 0 &&
+        ref.read(permissionStateProvider).allowsAction(PermissionKey.managementCompanyRead);
+    if (!available()) return;
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (context) => const ManagementCompanySelectionDialog(),
     );
 
-    if (mounted && result != null) {
-      setState(() {
-        _localCompanyChanged = true;
-        _selectedManagementCompanyId = result['id'];
-        _selectedManagementCompanyName = result['name'];
-      });
-    }
+    if (result == null || !available()) return;
+    final id = result['id']?.toString().trim() ?? '';
+    if (id.isEmpty || isLocalCompany(id)) return;
+    setState(() {
+      _localCompanyChanged = true;
+      _selectedManagementCompanyId = id;
+      _selectedManagementCompanyName = result['name']?.toString();
+    });
   }
 
   Future<void> _selectFromDatabase() async {
@@ -1912,7 +1921,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                               padding: EdgeInsets.all(14),
                               child: Text('Управляющая организация определится по адресу из общего реестра. После сохранения проверьте привязку в карточке.'),
                             )
-                          else
+                          else if (ref.watch(permissionStateProvider).allowsAction(PermissionKey.managementCompanyRead))
                             _buildActionRow(
                               Icons.business_center_rounded,
                               green,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/management_company_models.dart';
 import '../services/base_api_service.dart';
 import '../services/snapshot_pagination.dart';
 import '../utils/app_theme.dart';
@@ -57,7 +58,12 @@ class _ManagementCompanySelectionDialogState
       );
       if (!mounted || request != _request) return;
       setState(() {
-        _companies = companies;
+        // Выпадающий список назначает существующую УК дому. Черновики из
+        // изолированного справочника ещё не имеют серверного идентификатора.
+        _companies = companies.where((row) {
+          final id = row['id']?.toString().trim() ?? '';
+          return id.isNotEmpty && !isLocalCompany(id);
+        }).toList();
         _isLoading = false;
         _errorMessage = null;
       });

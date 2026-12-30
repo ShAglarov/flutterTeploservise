@@ -422,7 +422,7 @@ class SyncWorker {
           break;
         case 'management_company':
           await _processManagementCompanyChange(change, payload);
-          break;
+          return _Outcome.sent;
         case 'account':
           return await _processAccountChange(change, payload);
         case 'heating_network_batch':
@@ -1032,20 +1032,24 @@ class SyncWorker {
     final targetId = payload['company_id']?.toString() ??
         payload['id']?.toString() ??
         (change.entityId != null && change.entityId! > 0 ? change.entityId.toString() : null);
+    if (targetId != null && isLocalCompany(targetId)) {
+      throw const _DependencyNotReady();
+    }
+    ManagementCompanyResponse? result;
     final body = Map<String, dynamic>.from(payload)
       ..remove('company_id')
       ..remove('id');
     switch (change.actionType) {
       case 'create':
         final create = ManagementCompanyCreate.fromJson(body);
-        await _mcService.createManagementCompany(create, idempotencyKey: _idemKey);
+        result = await _mcService.createManagementCompany(create, idempotencyKey: _idemKey);
         break;
       case 'update':
         if (targetId == null || targetId.isEmpty) {
           throw StateError('ManagementCompany update missing UUID company_id');
         }
         final update = ManagementCompanyUpdate.fromJson(body);
-        await _mcService.updateManagementCompany(
+        result = await _mcService.updateManagementCompany(
           targetId,
           update,
           idempotencyKey: _idemKey,
@@ -1061,7 +1065,10 @@ class SyncWorker {
           idempotencyKey: _idemKey,
         );
         break;
+      default:
+        throw UnsupportedError('Unknown company action ${change.actionType}');
     }
+    await _repository.acceptCompany(change, result, _cacheStore);
   }
 
   Future<_Outcome> _processAccountChange(PendingChangeDb change, Map<String, dynamic> payload) async {

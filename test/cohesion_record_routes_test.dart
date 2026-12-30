@@ -114,6 +114,9 @@ class _App {
     addTearDown(bus.dispose);
     final dio = fakeDio(api);
     addTearDown(dio.close);
+    api.on('GET', '/api/v1/management-companies/42', (_) => const FakeReply(200, {
+      'id': '42', 'name': 'Учебная УК', 'created_at': '2026-01-01',
+    }));
     for (final path in [
       'gis/details/entrances',
       'gis/details/rooms',
@@ -148,6 +151,8 @@ class _App {
             (_, _) => const PermissionSnapshot(
               isLoaded: true,
               permissions: {
+                PermissionKey.managementCompanyRead: true,
+                PermissionKey.managementCompanyUpdate: true,
                 PermissionKey.incidentRead: true,
                 PermissionKey.incidentCommentRead: true,
                 PermissionKey.accountRead: true,

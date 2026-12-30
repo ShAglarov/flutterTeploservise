@@ -22,12 +22,12 @@ class _Companies extends Fake implements ManagementCompanyService {
   @override
   Future<ManagementCompanyResponse> getManagementCompany(String id) async {
     details.add(id);
-    return _row(id);
+    return _row(id, id: id);
   }
 }
 
-ManagementCompanyResponse _row(String name) => ManagementCompanyResponse(
-  id: 'A',
+ManagementCompanyResponse _row(String name, {String id = 'A'}) => ManagementCompanyResponse(
+  id: id,
   name: name,
   locationUUIDs: const [],
   createdAt: '2026-12-14',
@@ -106,5 +106,8 @@ void main() {
         .publishForRemoteReaders(_changed('B'));
     await tester.pump(Duration.zero);
     expect(api.details, ['A', 'B', 'B']);
+    for (final id in ['A', 'B']) {
+      expect(container.read(managementCompanyDetailProvider(id)).requireValue.id, id);
+    }
   });
 }

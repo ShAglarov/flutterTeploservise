@@ -296,6 +296,7 @@ void main() {
         await tester.pumpWidget(
           UncontrolledProviderScope(
             container: container,
+            // Изолированный справочник для проверки WS, без маршрута из настроек.
             child: const MaterialApp(home: ManagementCompanyListScreen()),
           ),
         );
