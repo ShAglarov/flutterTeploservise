@@ -28,20 +28,18 @@ Future<bool> _openDetail(
     Scaffold(
       appBar: AppBar(title: Text('Операция № $id')),
       body: SafeArea(
-        child: _BankPage(
-          api: session.api,
-          child: ValueListenableBuilder<_Directory?>(
-            valueListenable: directory,
-            builder: (_, current, _) => _Detail(
-              session: session,
-              directory: directory,
-              id: id,
-              afterWrite: () => changed = true,
-              accounts: current!.accounts,
-              accountId: accountId,
-              today: current.today,
-              originId: originId,
-            ),
+        child: ValueListenableBuilder<_Directory?>(
+          valueListenable: directory,
+          builder: (_, current, _) => _Detail(
+            session: session,
+            standalone: true,
+            directory: directory,
+            id: id,
+            afterWrite: () => changed = true,
+            accounts: current!.accounts,
+            accountId: accountId,
+            today: current.today,
+            originId: originId,
           ),
         ),
       ),
@@ -62,7 +60,9 @@ class _Detail extends StatefulWidget {
     this.onChanged,
     this.afterWrite,
     this.originId,
+    this.standalone = false,
   });
+  final bool standalone;
   final _Session session;
   final ValueNotifier<_Directory?> directory;
   final int id;
@@ -96,15 +96,14 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
     super.dispose();
   }
 
+  _Json get _params => {
+    if (accountId != null) 'account_id': accountId,
+    if (appliedSearch.isNotEmpty) 'q': appliedSearch,
+  };
+
   Future<dynamic> _fetch() async {
     final current = ++generation;
-    final row = await session.api.get(
-      path,
-      query: {
-        if (accountId != null) 'account_id': accountId,
-        if (appliedSearch.isNotEmpty) 'q': appliedSearch,
-      },
-    );
+    final row = await session.api.get(path, query: _params);
     if (mounted && current == generation) {
       final options = {
         for (final item in _rows(row['candidates'])) item['id'] as int: item,
@@ -715,7 +714,7 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
   @override
   Widget build(BuildContext context) {
     watchFinance(session.api, _refresh);
-    return _Result(
+    final content = _Result(
       keepData: true,
       future: request,
       reload: _reload,
@@ -1067,6 +1066,12 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
           ],
         );
       },
+    );
+    if (!widget.standalone) return content;
+    return _BankPage(
+      api: session.api,
+      keys: [financeReadKey(path, query: _params)],
+      child: content,
     );
   }
 }

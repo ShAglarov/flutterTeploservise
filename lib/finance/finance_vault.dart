@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -20,6 +21,23 @@ class FinanceVault {
   // A replacement session may open the same scope before the previous screen
   // has finished saving. Keep all instances in FIFO order, including clear().
   static Future<void> _tail = Future.value();
+
+  // Keep the revision check and the snapshot write together across sessions
+  // sharing the same store. Never hold this lock while calling the server.
+  static Future<void>? _snapshotTail;
+
+  static Future<T> withSnapshots<T>(Future<T> Function() action) async {
+    final prior = _snapshotTail;
+    final done = Completer<void>();
+    _snapshotTail = done.future;
+    try {
+      if (prior != null) await prior;
+      return await action();
+    } finally {
+      if (identical(_snapshotTail, done.future)) _snapshotTail = null;
+      done.complete();
+    }
+  }
 
   Future<T> _run<T>(Future<T> Function() action) {
     final result = _tail.then((_) async {

@@ -544,7 +544,14 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
               ? 'Черновик сметы'
               : 'Смета · инцидент № ${widget.incidentId}',
           [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(
+              api: api,
+              keys: [
+                '/context',
+                if (!_pending) '/purchases/incident/${widget.incidentId}',
+                if (p['id'] != null) '/purchases/${p['id']}',
+              ],
+            ),
             _DraftNotice(_draft),
             if (_pending)
               const _Hint(
@@ -1114,7 +1121,17 @@ class _CatalogState extends State<_Catalog> with FinanceLiveState<_Catalog> {
                   final rows = _rows(snap.data);
                   return CustomScrollView(
                     slivers: [
-                      SliverToBoxAdapter(child: FinanceSyncBar(api: api)),
+                      SliverToBoxAdapter(
+                        child: FinanceSyncBar(
+                          api: api,
+                          keys: [
+                            financeReadKey(
+                              '/purchases/catalog',
+                              query: {'q': _query.trim()},
+                            ),
+                          ],
+                        ),
+                      ),
                       if (rows.isNotEmpty)
                         SliverToBoxAdapter(
                           child: Padding(

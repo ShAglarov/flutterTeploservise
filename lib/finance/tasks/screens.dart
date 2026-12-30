@@ -66,7 +66,8 @@ class _DeskState extends ConsumerState<_Desk>
   bool get _denied =>
       _sync?.denied == true ||
       !MoneyPage.tasks.allowed(ref.read(permissionStateProvider));
-  bool get _snapshot => _offline || _sync?.snapshotTime != null;
+  bool get _snapshot =>
+      _offline || _sync?.snapshotFor(const ['/tasks']) != null;
 
   Future<void> _live() async {
     _dialogChanged?.value++;
@@ -190,7 +191,13 @@ class _DeskState extends ConsumerState<_Desk>
                     ))
               as _Row;
       if (!_current(revision) || _denied) return;
-      if (open != null && !local && _snapshot) {
+      if (open != null &&
+          !local &&
+          (_offline ||
+              _sync?.snapshotFor([
+                    financeReadKey('/tasks', query: {'check': open['id']}),
+                  ]) !=
+                  null)) {
         _reportDecision(_onlineOnly);
         return;
       }
@@ -466,7 +473,8 @@ class _DeskState extends ConsumerState<_Desk>
       final result =
           await widget.api.getFresh('/receipts/operation/$number') as _Row;
       if (!mounted || !_current(revision) || _denied) return;
-      if (_snapshot) {
+      if (_offline ||
+          _sync?.snapshotFor(['/receipts/operation/$number']) != null) {
         _reportDecision(_onlineOnly);
         return;
       }
@@ -536,7 +544,7 @@ class _DeskState extends ConsumerState<_Desk>
                     shrinkWrap: true,
                     padding: const EdgeInsets.all(24),
                     children: [
-                      FinanceSyncBar(api: widget.api),
+                      FinanceSyncBar(api: widget.api, keys: const ['/tasks']),
                       if (_sync?.denied != true)
                         _Notice(
                           _denied
@@ -591,7 +599,7 @@ class _DeskState extends ConsumerState<_Desk>
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                FinanceSyncBar(api: widget.api),
+                FinanceSyncBar(api: widget.api, keys: const ['/tasks']),
                 if (_busy) const LinearProgressIndicator(),
                 if (_decision != null) _Notice(_decision!),
                 if (_draftError != null) _Notice(_draftError!, warning: true),

@@ -207,6 +207,10 @@ class _PendingFinance {
                     method == 'PUT' && path != '/purchases/$id')) {
           throw const FormatException('Нет подтверждения операции');
         }
+        await owner._confirmed(
+          path,
+          checkKey: owner._checkKey(path, row['data']),
+        );
         await owner.drafts.remove(key);
       } catch (e) {
         owner._guard();
@@ -223,13 +227,6 @@ class _PendingFinance {
               : 'unknown',
         });
         rethrow;
-      } finally {
-        if (!owner._disposed && !owner._blocked) {
-          owner._serverRevision = null;
-          owner._revision++;
-          owner._served.clear();
-          owner.changed();
-        }
       }
     } finally {
       _claims.remove(key);

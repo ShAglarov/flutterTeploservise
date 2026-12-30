@@ -173,6 +173,7 @@ class _Page extends StatefulWidget {
     required this.title,
     required this.load,
     required this.content,
+    this.readKeys = const [],
     this.editPayment,
     this.loadFresh,
   });
@@ -183,6 +184,7 @@ class _Page extends StatefulWidget {
   final Future<dynamic> Function()? loadFresh;
   final Widget Function(dynamic data, VoidCallback reload) content;
   final _Row? editPayment;
+  final Iterable<String> readKeys;
 
   @override
   State<_Page> createState() => _PageState();
@@ -414,6 +416,7 @@ class _Submit extends StatefulWidget {
     required this.submit,
     required this.check,
     this.enabled = true,
+    this.readKeys = const [],
     this.verify,
   });
   final FinanceApi api;
@@ -422,6 +425,7 @@ class _Submit extends StatefulWidget {
   final bool enabled;
   final Future<void> Function() submit;
   final VoidCallback check;
+  final Iterable<String> readKeys;
   final Future<void> Function()? verify;
 
   @override
@@ -434,7 +438,11 @@ class _SubmitState extends State<_Submit> {
 
   bool get offline =>
       financeIsOffline(widget.api) ||
-      financeSyncFor(widget.api)?.snapshotTime != null ||
+      financeSyncFor(widget.api)?.snapshotFor(
+            context.findAncestorWidgetOfExactType<_Page>()?.readKeys ??
+                widget.readKeys,
+          ) !=
+          null ||
       financeSyncFor(widget.api)?.denied == true;
 
   Future<void> _send() async {

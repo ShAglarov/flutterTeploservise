@@ -31,7 +31,10 @@ class _ControlRecipientState extends State<ControlRecipient>
 
   bool get _offline =>
       financeIsOffline(widget.api) ||
-      financeSyncFor(widget.api)?.snapshotTime != null;
+      financeSyncFor(
+            widget.api,
+          )?.snapshotFor(['/purchases/${widget.purchaseId}/controllers']) !=
+          null;
   bool get _denied => financeSyncFor(widget.api)?.denied ?? false;
 
   @override

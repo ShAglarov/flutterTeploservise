@@ -208,7 +208,10 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             if (!widget.inline)
-                              FinanceSyncBar(api: session.api),
+                              FinanceSyncBar(
+                                api: session.api,
+                                keys: ['/purchases/${widget.id}'],
+                              ),
                             if (_busy) const LinearProgressIndicator(),
                             if (_error case final error?)
                               _Hint(

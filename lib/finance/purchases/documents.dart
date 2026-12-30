@@ -955,7 +955,10 @@ class _UploadState extends ConsumerState<_Upload>
     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
     padding: const EdgeInsets.all(16),
     children: [
-      FinanceSyncBar(api: widget.api),
+      FinanceSyncBar(
+        api: widget.api,
+        keys: ['/purchases/${widget.order['id']}'],
+      ),
       if (!_online)
         const PurchaseNote(
           'Без сети можно подготовить и сохранить листы. Отправка доступна только вручную при подключении.',

@@ -17,8 +17,12 @@ import 'screens.dart';
 typedef _Order = Map<String, dynamic>;
 typedef _Review = ({List<_Order> orders, bool blocked});
 
-bool _snapshot(FinanceApi api) =>
-    financeIsOffline(api) || financeSyncFor(api)?.snapshotTime != null;
+String _ordersKey(int id) =>
+    financeReadKey('/purchases', query: {'incident_id': id});
+
+bool _snapshot(FinanceApi api, int id) =>
+    financeIsOffline(api) ||
+    financeSyncFor(api)?.snapshotFor([_ordersKey(id)]) != null;
 
 bool _denied(FinanceApi api) => financeSyncFor(api)?.denied ?? false;
 
@@ -270,7 +274,7 @@ class _OrdersCardState extends State<_OrdersCard>
 
   Widget _card() {
     if (_denied(widget.api)) return FinanceSyncBar(api: widget.api);
-    final snapshot = widget.offline || _snapshot(widget.api);
+    final snapshot = widget.offline || _snapshot(widget.api, widget.incidentId);
     if (_unavailable(_error) || (_rows == null && _error == null)) {
       return const SizedBox.shrink();
     }
@@ -297,7 +301,10 @@ class _OrdersCardState extends State<_OrdersCard>
                   tooltip: 'Обновить закупки',
                 ),
               ),
-              FinanceSyncBar(api: widget.api),
+              FinanceSyncBar(
+                api: widget.api,
+                keys: [_ordersKey(widget.incidentId)],
+              ),
               if (_error != null)
                 PurchaseNote(financeError(_error!), warning: true),
               if (_error == null) ...[
@@ -397,7 +404,7 @@ Future<bool> canDeleteIncidentWithPurchases(
   }
   final api = ref.read(financeApiProvider);
   if (_denied(api)) return false;
-  if (_snapshot(api)) return true;
+  if (_snapshot(api, incidentId)) return true;
   final List<_Order> rows;
   try {
     rows = await _orders(api, incidentId);
@@ -471,7 +478,7 @@ Future<bool> reviewIncidentPurchases(
       identical(rights, ref.read(permissionStateProvider));
 
   if (!current()) return false;
-  if (ref.read(isOfflineProvider) || _snapshot(api)) {
+  if (ref.read(isOfflineProvider) || _snapshot(api, incidentId)) {
     return await _emergency(context, 'Нет связи для проверки закупок') &&
         current();
   }
@@ -490,7 +497,7 @@ Future<bool> reviewIncidentPurchases(
         current();
   }
   if (!context.mounted || !current()) return false;
-  if (ref.read(isOfflineProvider) || _snapshot(api)) {
+  if (ref.read(isOfflineProvider) || _snapshot(api, incidentId)) {
     return await _emergency(context, 'Нет связи для проверки закупок') &&
         current();
   }
@@ -555,7 +562,8 @@ class _CompletionState extends ConsumerState<_Completion>
     'revoke': 'Отозвать поручение',
   };
 
-  bool get _offline => ref.read(isOfflineProvider) || _snapshot(widget.api);
+  bool get _offline =>
+      ref.read(isOfflineProvider) || _snapshot(widget.api, widget.incidentId);
   bool get _current =>
       mounted &&
       !_lostAccess &&
@@ -718,7 +726,10 @@ class _CompletionState extends ConsumerState<_Completion>
       builder: (context, _) => sync.denied
           ? AlertDialog(
               scrollable: true,
-              content: FinanceSyncBar(api: widget.api),
+              content: FinanceSyncBar(
+                api: widget.api,
+                keys: [_ordersKey(widget.incidentId)],
+              ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(context, false),
@@ -726,7 +737,7 @@ class _CompletionState extends ConsumerState<_Completion>
                 ),
               ],
             )
-          : _content(offline || _snapshot(widget.api)),
+          : _content(offline || _snapshot(widget.api, widget.incidentId)),
     );
   }
 

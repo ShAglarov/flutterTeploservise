@@ -85,7 +85,7 @@ class _ActTemplateState extends State<_ActTemplate>
         return _FormPage(
           'Форма внутреннего акта',
           [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(api: api, keys: [_path]),
             _Section('Форма организации', [
               if (saved['applied_at'] case final String date)
                 Text(

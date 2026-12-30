@@ -93,6 +93,7 @@ class _PolicyState extends ConsumerState<FinancePolicy>
   @override
   Future<Map<String, dynamic>?> fetch() async {
     final result = await api.get('/policy');
+    loadedKey = '/policy';
     if (!validSession) return null;
     versions = (result['versions'] as List)
         .map((row) => Map.of(row as Map))

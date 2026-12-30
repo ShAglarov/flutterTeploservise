@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -37,6 +38,8 @@ class _Server {
   final _Vault vault = _Vault();
   final requests = <RequestOptions>[];
   int? failure;
+  Completer<void>? delayed;
+  final started = Completer<void>();
   int? failWrite;
   String? marker;
   String cursor = 'one';
@@ -47,7 +50,11 @@ class _Server {
     final dio = Dio()
       ..interceptors.add(
         InterceptorsWrapper(
-          onRequest: (o, h) {
+          onRequest: (o, h) async {
+            if (delayed != null && o.path.endsWith('/journal/overview')) {
+              if (!started.isCompleted) started.complete();
+              await delayed!.future;
+            }
             requests.add(o);
             final poll = o.path.endsWith('/changes');
             final code = poll
@@ -77,6 +84,10 @@ class _Server {
                             o.queryParameters['since'] != null &&
                             cursor != o.queryParameters['since'],
                       }
+                    : o.path.endsWith('/payroll/payments') && o.method == 'GET'
+                    ? [
+                        {'id': 42, 'status': 'paid', 'entry_id': 12},
+                      ]
                     : o.path.endsWith('/context')
                     ? {
                         'organization_id': org,
@@ -118,8 +129,13 @@ Future<void> _draft(_Server server) async {
   api.close();
 }
 
-Future<void> _send(WidgetTester t, _Server server) async {
+Future<void> _send(
+  WidgetTester t,
+  _Server server, {
+  VoidCallback? onChange,
+}) async {
   final api = server.open();
+  if (onChange != null) financeSyncFor(api)!.changes.listen((_) => onChange());
   final first = api.get('/tasks');
   await t.pump(const Duration(milliseconds: 10));
   await first;
@@ -159,6 +175,215 @@ Future<void> _send(WidgetTester t, _Server server) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'После проводки обзор до записи не выдаётся даже после перезапуска',
+    () async {
+      final s = _Server();
+      final api = s.open();
+      const dates = {'from_date': '2026-03-01', 'to_date': '2026-03-31'};
+      await api.get('/journal/overview', query: dates);
+      var events = 0;
+      financeSyncFor(api)!.changes.listen((_) => events++);
+      await api.post('/journal/manual', _payload);
+      await Future<void>.delayed(Duration.zero);
+      api.close();
+      final restarted = s.open(offline: true);
+      await expectLater(
+        restarted.get('/journal/overview', query: dates),
+        _unsaved,
+      );
+      expect(events, 1);
+    },
+  );
+
+  test('Настройки меняют контекст и текущую дату правил, каталог независим',
+      () async {
+    final s = _Server();
+    final api = s.open();
+    const search = {'q': 'труба'};
+    await api.get('/context');
+    await api.get('/policy');
+    await api.get('/purchases/catalog', query: search);
+    await api.put('/settings', {'timezone': 'Europe/Moscow', 'enabled': false});
+    api.close();
+    final offline = s.open(offline: true);
+    await expectLater(offline.get('/context'), _unsaved);
+    await expectLater(offline.get('/policy'), _unsaved);
+    expect((await offline.get('/purchases/catalog', query: search))['id'], 12);
+    offline.close();
+
+    final next = s.open();
+    await next.get('/context');
+    await next.get('/policy');
+    await next.post('/purchases/catalog', {'name': 'Труба'});
+    next.close();
+    final local = s.open(offline: true);
+    await expectLater(local.get('/purchases/catalog', query: search), _unsaved);
+    expect((await local.get('/context'))['organization_id'], 1);
+    expect((await local.get('/policy'))['id'], 12);
+  });
+
+  test('Передача договоров отменяет прежние итоги по бухгалтерам', () async {
+    final s = _Server();
+    final api = s.open();
+    await api.get('/payroll/accountants');
+    await api.post('/payroll/reassign', {'from_id': 1, 'to_id': 2});
+    api.close();
+    final offline = s.open(offline: true);
+    await expectLater(offline.get('/payroll/accountants'), _unsaved);
+  });
+
+  test('Восстановленная выплата обновляет ревизию только один раз', () async {
+    final s = _Server();
+    final first = s.open();
+    await first.get('/journal/overview');
+    s.failWrite = 504;
+    const payload = {'request_key': 'original'};
+    await expectLater(
+      first.post('/payroll/payments/42/action', payload),
+      throwsA(isA<DioException>()),
+    );
+    first.close();
+    final restored = s.open();
+    var events = 0;
+    financeSyncFor(restored)!.changes.listen((_) => events++);
+    await restored.getFresh('/payroll/payments', query: payload);
+    await Future<void>.delayed(Duration.zero);
+    expect(events, 1);
+    restored.close();
+    await expectLater(s.open(offline: true).get('/journal/overview'), _unsaved);
+    final next = s.open();
+    financeSyncFor(next)!.changes.listen((_) => events++);
+    await next.getFresh('/payroll/payments', query: payload);
+    await Future<void>.delayed(Duration.zero);
+    expect(events, 1);
+    expect(s.writes, 1);
+  });
+
+  test(
+    'Поздний GET не возвращает на диск итог до подтверждения POST',
+    () async {
+      final s = _Server()..delayed = Completer<void>();
+      final api = s.open();
+      final pending = api.get('/journal/overview');
+      await s.started.future;
+      await api.post('/journal/manual', _payload);
+      s.delayed!.complete();
+      await expectLater(pending, _unsaved);
+      api.close();
+      await expectLater(
+        s.open(offline: true).get('/journal/overview'),
+        _unsaved,
+      );
+    },
+  );
+
+  test(
+    'Потерянный ответ проверяется исходным ключом, пустой ответ не подтверждает',
+    () async {
+      final s = _Server();
+      final api = s.open();
+      await api.get('/journal/overview');
+      var events = 0;
+      financeSyncFor(api)!.changes.listen((_) => events++);
+      s.failWrite = 504;
+      await expectLater(
+        api.post('/journal/manual', _payload),
+        throwsA(isA<DioException>()),
+      );
+      s.failure = 404;
+      await expectLater(
+        api.getFresh('/journal/results/stable'),
+        throwsA(isA<DioException>()),
+      );
+      expect(events, 0);
+      s.failure = null;
+      await api.getFresh('/journal/results/stable');
+      await api.getFresh('/journal/results/stable');
+      await Future<void>.delayed(Duration.zero);
+      expect(events, 1);
+      expect(s.writes, 1);
+      api.close();
+      await expectLater(
+        s.open(offline: true).get('/journal/overview'),
+        _unsaved,
+      );
+    },
+  );
+
+  testWidgets(
+    'Панель отображает только дату текущей выборки и сохраняет её до GET',
+    (t) async {
+      final s = _Server();
+      final api = s.open();
+      const path = '/journal/entries';
+      const a = {'offset': 0, 'limit': 50};
+      const b = {'limit': 50, 'offset': 50};
+      final initial = api.get(path, query: a);
+      await t.pump(const Duration(milliseconds: 10));
+      await initial;
+      s.failure = 503;
+      final copy = api.get(path, query: a);
+      await t.pump(const Duration(milliseconds: 10));
+      await copy;
+      s.failure = null;
+      final next = api.get(path, query: b);
+      await t.pump(const Duration(milliseconds: 10));
+      await next;
+      final sync = financeSyncFor(api)!;
+      final keyA = financeReadKey(path, query: {'limit': 50, 'offset': 0});
+      final keyB = financeReadKey(path, query: b);
+      expect(sync.snapshotFor([keyA]), isNotNull);
+      expect(sync.snapshotFor([keyB]), isNull);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                FinanceSyncBar(api: api, keys: [keyA]),
+                FinanceSyncBar(api: api, keys: [keyB]),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('Сохранённые данные'), findsOneWidget);
+      final check = api.getFresh('/journal/results/earlier');
+      await t.pump(const Duration(milliseconds: 10));
+      await check;
+      expect(sync.snapshotFor([keyA]), isNotNull);
+      final fresh = api.get(path, query: a);
+      await t.pump(const Duration(milliseconds: 10));
+      await fresh;
+      await t.pump();
+      expect(find.textContaining('Сохранённые данные'), findsNothing);
+      api.close();
+    },
+  );
+
+  testWidgets(
+    'Подтверждённая отложенная проводка снимает итог, не затрагивая справочник',
+    (t) async {
+      final s = _Server();
+      final first = s.open();
+      final reads = Future.wait([
+        first.get('/journal/overview'),
+        first.get('/context'),
+      ]);
+      await t.pump(const Duration(milliseconds: 10));
+      await reads;
+      first.close();
+      await _draft(s);
+      var events = 0;
+      await _send(t, s, onChange: () => events++);
+      expect(events, 1);
+      final local = s.open(offline: true);
+      await expectLater(local.get('/journal/overview'), _unsaved);
+      expect((await local.get('/context'))['organization_id'], 1);
+      local.close();
+    },
+  );
+
   test(
     'Private snapshots survive restart only for identical query within 24 hours',
     () async {
@@ -360,6 +585,10 @@ void main() {
       await t.pump(const Duration(milliseconds: 10));
       expect(updates, 1);
       expect(sync.offline, isFalse);
+      expect(sync.snapshotTime, isNotNull);
+      final read = api.get('/context');
+      await t.pump(const Duration(milliseconds: 10));
+      await read;
       expect(sync.snapshotTime, isNull);
       s.cursor = 'two';
       await t.pump(const Duration(seconds: 1));
@@ -396,7 +625,9 @@ void main() {
     testWidgets('Queue blocks repeat submission after $failure', (t) async {
       final s = _Server()..failWrite = failure;
       await _draft(s);
-      await _send(t, s);
+      var events = 0;
+      await _send(t, s, onChange: () => events++);
+      expect(events, 0);
       expect(s.writes, 1);
       final item = s.vault.data[(await s.vault.keys('draft/')).single]!;
       expect(item['status'], failure == 409 ? 'conflict' : 'unknown');

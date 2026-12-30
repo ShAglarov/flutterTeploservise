@@ -200,6 +200,7 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
       api: api,
       editPayment: row,
       title: 'Подтверждение оплаты № $id',
+      readKeys: const ['/context'],
       load: () => api.get('/context'),
       loadFresh: () => api.getFresh('/context'),
       content: (data, _) {
@@ -216,7 +217,7 @@ class _BankProofFormState extends ConsumerState<_BankProofForm> {
             payee.runes.length <= 160;
         return _Fields(
           children: [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(api: api, keys: const ['/context']),
             _Panel(
               tone: ReceiptTone.bank,
               children: [

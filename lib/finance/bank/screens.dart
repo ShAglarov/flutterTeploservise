@@ -163,16 +163,15 @@ class _BankHomeState extends State<_BankHome>
 
   int? get accountId => query['account_id'] as int?;
 
+  Map<String, dynamic> get _params => {
+    ...query,
+    'offset': offset,
+    'limit': widget.candidateId == null ? _pageSize : 1,
+  };
+
   Future<dynamic> _fetch() async {
     final current = ++generation;
-    final data = await session.api.get(
-      '/bank',
-      query: {
-        ...query,
-        'offset': offset,
-        'limit': widget.candidateId == null ? _pageSize : 1,
-      },
-    );
+    final data = await session.api.get('/bank', query: _params);
     if (mounted && current == generation) {
       directory.value = (
         accounts: _rows(data['accounts']),
@@ -291,6 +290,7 @@ class _BankHomeState extends State<_BankHome>
       body: SafeArea(
         child: _BankPage(
           api: session.api,
+          keys: [financeReadKey('/bank', query: _params)],
           child: _Result(
             keepData: keepData,
             future: request,

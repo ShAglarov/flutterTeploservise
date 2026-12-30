@@ -119,7 +119,7 @@ class _ReviewPageState extends State<_ReviewPage>
       '/payroll/cards',
       query: {'user_id': widget.card['user_id']},
     );
-    return _Data(scope, result);
+    return _Data(scope, result, userId: widget.card['user_id']);
   }
 
   Future<void> _visit(Widget page) async {
@@ -187,7 +187,7 @@ class _ReviewPageState extends State<_ReviewPage>
         child: ListView(
           padding: const EdgeInsets.all(14),
           children: [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(api: api, keys: [data.readKey]),
             _Panel([
               PayrollHeading(
                 Icons.description_outlined,

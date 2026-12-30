@@ -12,6 +12,9 @@ abstract class FinanceSync extends ChangeNotifier {
 
   bool get offline;
   DateTime? get snapshotTime;
+
+  /// Existing integrations without per-query timestamps remain conservative.
+  DateTime? snapshotFor(Iterable<String> keys) => snapshotTime;
   bool get denied;
   int get pending;
   Future<Map<String, dynamic>?> readDraft(String key);
@@ -78,8 +81,9 @@ mixin FinanceLiveState<T extends StatefulWidget> on State<T> {
 }
 
 class FinanceSyncBar extends StatelessWidget {
-  const FinanceSyncBar({super.key, required this.api});
+  const FinanceSyncBar({super.key, required this.api, this.keys = const []});
   final FinanceApi api;
+  final Iterable<String> keys;
 
   @override
   Widget build(BuildContext context) {
@@ -88,7 +92,7 @@ class FinanceSyncBar extends StatelessWidget {
     return ListenableBuilder(
       listenable: sync,
       builder: (context, _) {
-        final time = sync.snapshotTime?.toLocal();
+        final time = sync.snapshotFor(keys)?.toLocal();
         final count = sync.pending;
         if (!sync.offline && !sync.denied && count == 0 && time == null) {
           return const SizedBox.shrink();

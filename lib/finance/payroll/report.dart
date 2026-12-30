@@ -113,7 +113,10 @@ class _ReportState extends State<_Report>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 10,
               children: [
-                FinanceSyncBar(api: _api),
+                FinanceSyncBar(
+                  api: _api,
+                  keys: [financeReadKey('/payroll/report', query: _query)],
+                ),
                 const PayrollHeading(
                   Icons.date_range_rounded,
                   'Период сверки',

@@ -305,6 +305,8 @@ extension FinanceFresh on FinanceApi {
     }
     final result = await _remote('GET', path, query: query);
     local._guard();
+    await local._verified(path, query, result);
+    local._guard();
     return result;
   }
 }

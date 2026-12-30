@@ -217,7 +217,15 @@ class _QueueState extends State<_Queue> with FinanceLiveState<_Queue> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FinanceSyncBar(api: api),
+                  FinanceSyncBar(
+                    api: api,
+                    keys: [
+                      financeReadKey(
+                        '/purchases',
+                        query: {'incident_id': ?widget.incidentId},
+                      ),
+                    ],
+                  ),
                   FinanceGuide(
                     topic: 'purchases',
                     title: 'От заявки до покупки',
@@ -735,7 +743,10 @@ class _SettingsState extends State<_Settings> with FinanceLiveState<_Settings> {
         return _FormPage(
           'Правила закупок',
           [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(
+              api: api,
+              keys: const ['/purchases/settings', '/purchases/staff'],
+            ),
             _Section('Согласование', [
               if (_approvers.isEmpty)
                 const _Hint(

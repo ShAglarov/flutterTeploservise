@@ -18,7 +18,7 @@ Future<_Row> _loadShift(
     final copy = await api.get(path) as _Row;
     // Снимок подходит для чтения, но не для смены режима всей кассы.
     // При расхождении с известной паузой перепроверяем её на сервере.
-    if (!current() || financeSyncFor(api)?.snapshotTime != null) {
+    if (!current() || financeSyncFor(api)?.snapshotFor([path]) != null) {
       return copy;
     }
     final paused = copy['enabled'] == false;
@@ -179,6 +179,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
     return _Page(
       api: api,
       title: 'Кассовые смены',
+      readKeys: const [_shiftPath],
       load: () => _loadShift(ref, api, _shiftPath),
       loadFresh: () async {
         final directory = await _loadShift(ref, api, _shiftPath, verify: true);
@@ -241,7 +242,7 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FinanceSyncBar(api: api),
+                  FinanceSyncBar(api: api, keys: const [_shiftPath]),
                   if (paused) const _Warning(cashierPauseNotice),
                   if (pending != 0) _localQueue(context, api, pending, reload),
                   if (featured != null && !attention) ...[
@@ -438,6 +439,7 @@ class _ShiftDetail extends ConsumerWidget {
     return _Page(
       api: api,
       title: 'Смена № $id',
+      readKeys: [_shiftPath, '$_shiftPath/$id'],
       load: load,
       loadFresh: () => load(verify: true),
       content: (data, reload) {
@@ -456,7 +458,7 @@ class _ShiftDetail extends ConsumerWidget {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(api: api, keys: [_shiftPath, '$_shiftPath/$id']),
             if (paused) const _Warning(cashierPauseNotice),
             _Panel(
               tone: ReceiptTone.cash,
@@ -1026,7 +1028,13 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
                   Expanded(
                     child: _Fields(
                       children: [
-                        FinanceSyncBar(api: api),
+                        FinanceSyncBar(
+                          api: api,
+                          keys: [
+                            _shiftPath,
+                            '$_shiftPath/${widget.shift['id']}',
+                          ],
+                        ),
                         if (checking) const LinearProgressIndicator(),
                         if (liveError != null)
                           _Warning(liveError!, onRetry: _refresh),
@@ -1233,6 +1241,7 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
                       child: _Submit(
                         api,
                         label,
+                        readKeys: [_shiftPath, '$_shiftPath/${shift['id']}'],
                         enabled:
                             ready &&
                             permitted &&

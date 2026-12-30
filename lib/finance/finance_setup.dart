@@ -29,6 +29,7 @@ mixin FinanceSettingEditor<T extends ConsumerStatefulWidget>
   FinanceSync? get sync => financeSyncFor(api);
 
   String? get draftName;
+  String? loadedKey;
   String get currentDescription;
   Map<String, dynamic> get inputs;
   void fill(Map<String, dynamic> values);
@@ -251,7 +252,7 @@ mixin FinanceSettingEditor<T extends ConsumerStatefulWidget>
       builder: (_, _) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          FinanceSyncBar(api: api),
+          FinanceSyncBar(api: api, keys: [?loadedKey]),
           if (!binding.denied) Expanded(child: form()),
         ],
       ),
@@ -461,13 +462,13 @@ class _FinanceSetupState extends ConsumerState<FinanceSetup>
 
   @override
   Future<Map<String, dynamic>?> fetch() async {
-    final result = await api.get(
-      widget.readiness ? '/readiness' : '/context',
-      query: range == null
-          ? null
-          : {'date_from': day(range!.start), 'date_to': day(range!.end)},
-    );
+    final path = widget.readiness ? '/readiness' : '/context';
+    final query = range == null
+        ? null
+        : {'date_from': day(range!.start), 'date_to': day(range!.end)};
+    final result = await api.get(path, query: query);
     if (!validSession) return null;
+    loadedKey = financeReadKey(path, query: query);
     value = Map<String, dynamic>.from(result as Map);
     if (widget.readiness) return null;
     return {

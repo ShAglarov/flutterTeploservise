@@ -144,6 +144,7 @@ abstract class _ReadState<T extends ConsumerStatefulWidget>
   String? error;
   _Data? data;
 
+  Iterable<String> get readKeys => const [];
   Future<_Data> fetch();
   Widget buildScreen(BuildContext context);
   bool get fullScreen => true;
@@ -316,7 +317,7 @@ abstract class _ReadState<T extends ConsumerStatefulWidget>
   Widget get progress => ListView(
     padding: const EdgeInsets.all(14),
     children: [
-      if (fullScreen) FinanceSyncBar(api: api),
+      if (fullScreen) FinanceSyncBar(api: api, keys: readKeys),
       if (error == null)
         const Center(child: CircularProgressIndicator())
       else
@@ -503,7 +504,7 @@ class _ResultDialogState extends ConsumerState<_ResultDialog>
       error = null;
     });
     try {
-      final result = await widget.api.get('/journal/results/$id');
+      final result = await widget.api.getFresh('/journal/results/$id');
       if (!mounted ||
           ref.read(financeApiProvider) != widget.api ||
           ModalRoute.of(context)?.isCurrent != true) {
@@ -511,7 +512,7 @@ class _ResultDialogState extends ConsumerState<_ResultDialog>
       }
       if (denied ||
           financeIsOffline(widget.api) ||
-          sync?.snapshotTime != null) {
+          sync?.snapshotFor(['/journal/results/$id']) != null) {
         setState(() {
           busy = false;
           error = offline;

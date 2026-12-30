@@ -26,11 +26,11 @@ Widget _withSync(FinanceApi api, Widget Function(FinanceSync? sync) build) {
       : ListenableBuilder(listenable: sync, builder: (_, _) => build(sync));
 }
 
-bool _unavailable(FinanceApi api) {
+bool _unavailable(FinanceApi api, [Iterable<String> keys = const []]) {
   final sync = financeSyncFor(api);
   return financeIsOffline(api) ||
       sync?.denied == true ||
-      sync?.snapshotTime != null;
+      sync?.snapshotFor(keys) != null;
 }
 
 /// A live notification is only a hint. Compare the server versions and the
@@ -42,7 +42,7 @@ Future<bool> _currentContract(
   _Row? accrual,
   bool settlement = false,
 }) async {
-  final result = await data.scope.api.get(
+  final result = await data.scope.api.getFresh(
     '/payroll/cards',
     query: {'user_id': original['user_id']},
   );
@@ -149,6 +149,7 @@ class _Editor extends StatefulWidget {
   const _Editor({
     required this.api,
     this.checkFresh,
+    this.readKeys = const [],
     this.onlineOnly = false,
     required this.title,
     required this.action,
@@ -158,6 +159,7 @@ class _Editor extends StatefulWidget {
     required this.submit,
   });
   final FinanceApi api;
+  final Iterable<String> readKeys;
   final Future<bool> Function()? checkFresh;
   final bool onlineOnly;
   final String title, action, today;
@@ -233,7 +235,7 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
         !_stale &&
         !_denied &&
         financeSyncFor(widget.api)?.denied != true &&
-        (!widget.onlineOnly || !_unavailable(widget.api)) &&
+        (!widget.onlineOnly || !_unavailable(widget.api, widget.readKeys)) &&
         (_checkError == null ||
             !widget.onlineOnly && financeIsOffline(widget.api));
   }
@@ -432,9 +434,12 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 spacing: 14,
                                 children: [
-                                  FinanceSyncBar(api: widget.api),
+                                  FinanceSyncBar(
+                                    api: widget.api,
+                                    keys: widget.readKeys,
+                                  ),
                                   if (widget.onlineOnly &&
-                                      _unavailable(widget.api))
+                                      _unavailable(widget.api, widget.readKeys))
                                     const PayrollNote(
                                       'Ввод сохранится на этом экране. Для подтверждения нужна связь с сервером.',
                                       icon: Icons.cloud_off_outlined,
@@ -477,7 +482,10 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
                               _sending ||
                                   _stale ||
                                   widget.onlineOnly &&
-                                      _unavailable(widget.api) ||
+                                      _unavailable(
+                                        widget.api,
+                                        widget.readKeys,
+                                      ) ||
                                   _checkError != null && sync?.offline != true
                               ? null
                               : _submit,

@@ -199,12 +199,17 @@ class _PageState extends ConsumerState<_Page>
     _dirty = _conflict = false;
   }
 
-  Future<_Row> _getReport(int? version) async =>
-      await widget.api.get(
-            _path,
-            query: version == null ? null : {'version': version},
-          )
-          as _Row;
+  String? _reportKey;
+
+  Future<_Row> _getReport(int? version) async {
+    final path = _path;
+    final query = version == null ? null : {'version': version};
+    final result = await widget.api.get(path, query: query) as _Row;
+    if (_allowed() && path == _path) {
+      _reportKey = financeReadKey(path, query: query);
+    }
+    return result;
+  }
 
   Future<void> _load({bool houses = false, int? version}) async {
     if (_busy || !_allowed()) return;
@@ -1447,7 +1452,10 @@ class _PageState extends ConsumerState<_Page>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FinanceSyncBar(api: widget.api),
+                  FinanceSyncBar(
+                    api: widget.api,
+                    keys: ['$_base/houses', ?_reportKey],
+                  ),
                   if (_houses.isNotEmpty && (_report != null || _house == null))
                     _guide(rights),
                   if (_busy)

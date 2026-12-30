@@ -25,12 +25,21 @@ class _Permissions extends PermissionStateNotifier {
   );
 }
 
+class _ScopedSync extends JournalTestSync {
+  @override
+  DateTime? snapshotFor(Iterable<String> keys) =>
+      keys.contains('/journal/entries/8') ? snapshotTime : null;
+}
+
 class _Api extends FinanceApi {
-  _Api() : super(Dio()) {
+  _Api([JournalTestSync? bound])
+    : sync = bound ?? JournalTestSync(),
+      super(Dio()) {
     bindFinanceSync(this, sync);
   }
 
-  final sync = JournalTestSync();
+  final JournalTestSync sync;
+  bool missing = false;
   final reads = <String>[];
   final writes = <Map<String, dynamic>>[];
   int available = 100000;
@@ -60,7 +69,16 @@ class _Api extends FinanceApi {
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     reads.add(path);
-    if (path.startsWith('/journal/results/')) return {'entry_id': 51};
+    if (path.startsWith('/journal/results/')) {
+      if (missing) {
+        final request = RequestOptions(path: path);
+        throw DioException(
+          requestOptions: request,
+          response: Response(requestOptions: request, statusCode: 404),
+        );
+      }
+      return {'entry_id': 51};
+    }
     if (path == '/journal/options') {
       final current = account;
       final delay = optionsDelay;
@@ -260,6 +278,33 @@ void main() {
     expect(api.reads.where((path) => path == '/journal/entries/7').length, 3);
     expect(api.writes, isEmpty);
   });
+
+  testWidgets(
+    'Снимок другого движения не мешает проверить исходный номер без повтора POST',
+    (t) async {
+      final sync = _ScopedSync()..snapshotTime = DateTime(2026, 4, 12);
+      final api = _Api(sync)
+        ..failSubmit = true
+        ..missing = true;
+      await _open(t, api);
+      expect(find.textContaining('Сохранённые данные'), findsNothing);
+      await _fill(t);
+      await _tap(t, 'Проверить');
+      await _tap(t, 'Провести операцию');
+      final key = api.writes.single['request_id'];
+      await _tap(t, 'Проверить результат');
+      expect(
+        api.reads.where((p) => p == '/journal/results/$key'),
+        hasLength(1),
+      );
+      expect(find.text('Повторить запрос'), findsNothing);
+      expect(find.textContaining('Пока нет подтверждения'), findsOneWidget);
+      api.missing = false;
+      await _tap(t, 'Проверить результат');
+      expect(api.writes, hasLength(1));
+      expect(find.text('Начать'), findsOneWidget);
+    },
+  );
 
   testWidgets('Офлайн-ответ и снимок проверки не завершают денежную операцию', (
     t,

@@ -33,6 +33,16 @@ class _Rights extends PermissionStateNotifier {
   void revoke() => state = const PermissionSnapshot(isLoaded: true);
 }
 
+class _OtherPaymentSnapshot extends PayrollSyncFake {
+  @override
+  DateTime? snapshotFor(Iterable<String> keys) =>
+      keys.contains(
+        financeReadKey('/payroll/payments', query: {'payment_id': 7}),
+      )
+      ? snapshotTime
+      : null;
+}
+
 class _Api extends FinanceApi {
   _Api() : super(Dio());
   final calls = <(String, _Map)>[];
@@ -846,6 +856,9 @@ void main() {
     tester,
   ) async {
     final api = _Api()..failAfterPosting = true;
+    final sync = _OtherPaymentSnapshot()..snapshotTime = DateTime(2026, 4, 12);
+    bindFinanceSync(api, sync);
+    addTearDown(sync.dispose);
     await _open(tester, api);
     await _tap(tester, 'Подтвердить выдачу');
     await _enter(tester, 'Подтверждение исполнения банка', 'Б-33');
@@ -870,6 +883,8 @@ void main() {
       ),
       isTrue,
     );
+    expect(api.reads.where((r) => r.$2?['request_key'] != null), hasLength(1));
+    expect(find.textContaining('Сохранённые данные'), findsNothing);
     expect(api.calls, hasLength(1));
     expect(find.text('Операция № 45'), findsOneWidget);
   });

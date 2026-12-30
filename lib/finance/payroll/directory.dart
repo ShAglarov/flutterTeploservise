@@ -1,8 +1,9 @@
 part of 'screens.dart';
 
 class _Data {
-  _Data(this.scope, _Row result)
-    : cards = _rows(result['contracts']),
+  _Data(this.scope, _Row result, {int? userId})
+    : readKey = financeReadKey('/payroll/cards', query: {'user_id': ?userId}),
+      cards = _rows(result['contracts']),
       unconfigured = scope.manage ? _rows(result['unconfigured']) : const [],
       myActs = _rows(result['my_acts']),
       today = result['today'],
@@ -10,7 +11,7 @@ class _Data {
 
   final _Workspace scope;
   final List<_Row> cards, unconfigured, myActs;
-  final String today;
+  final String today, readKey;
   final _Row lastRun;
 
   List<_Row> contractsFor(int id) =>
@@ -92,11 +93,13 @@ class _DirectoryState extends State<_Directory>
       query: {if (widget.userId != null) 'user_id': widget.userId},
     );
     if (!mounted) throw StateError('Закрыт раздел расчётов');
-    return _Data(_scope, json);
+    return _Data(_scope, json, userId: widget.userId);
   }
 
   Future<void> _run() async {
-    if (_running || _loading || _unavailable(_scope.api)) return;
+    if (_running || _loading || _unavailable(_scope.api, [?_result?.readKey])) {
+      return;
+    }
     setState(() => _running = true);
     try {
       await _scope.api.post('/payroll/run', {});
@@ -304,7 +307,7 @@ class _DirectoryState extends State<_Directory>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        FinanceSyncBar(api: _scope.api),
+        FinanceSyncBar(api: _scope.api, keys: [data.readKey]),
         if (_scope.source case final source?)
           _Panel([
             PayrollHeading(
@@ -420,7 +423,10 @@ class _DirectoryState extends State<_Directory>
                 message:
                     'Проверить все доступные договоры и начислить пропущенные суммы по действующим условиям.',
                 child: OutlinedButton.icon(
-                  onPressed: !_unavailable(_scope.api) && !_running && !_loading
+                  onPressed:
+                      !_unavailable(_scope.api, [?_result?.readKey]) &&
+                          !_running &&
+                          !_loading
                       ? _run
                       : null,
                   icon: const Icon(Icons.event_repeat),
@@ -547,7 +553,10 @@ class _ReassignState extends State<_Reassign>
             ? _readState(_api)
             : ListView(
                 children: [
-                  FinanceSyncBar(api: _api),
+                  FinanceSyncBar(
+                    api: _api,
+                    keys: const ['/payroll/accountants'],
+                  ),
                   const Padding(
                     padding: EdgeInsets.all(24),
                     child: Text(
@@ -568,6 +577,7 @@ class _ReassignState extends State<_Reassign>
       key: ObjectKey(result),
       child: _Editor(
         api: _api,
+        readKeys: const ['/payroll/accountants'],
         checkFresh: () => _checkFresh(result),
         onlineOnly: true,
         title: 'Передача договоров',

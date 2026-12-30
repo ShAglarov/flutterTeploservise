@@ -91,7 +91,7 @@ class _Intent {
 }
 
 /// Все подтверждения проходят через один экран. По неясному ответу разрешено
-/// только проверить прежний номер или повторить ровно тот же запрос.
+/// только проверить прежний номер на сервере.
 abstract class _EditState<T extends ConsumerStatefulWidget>
     extends ConsumerState<T>
     with FinanceLiveState<T> {
@@ -105,7 +105,6 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   bool _busy = false;
   bool _stored = false;
   bool _unknown = false;
-  bool _notFound = false;
   bool _bankConflict = false;
   bool _changed = false;
   bool _refreshing = false;
@@ -161,13 +160,23 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
     }
   }
 
-  bool get _fromSnapshot =>
-      financeIsOffline(api) || financeSyncFor(api)?.snapshotTime != null;
+  Iterable<String> get readKeys => const ['/context'];
+
+  bool _checkUnavailable(_Intent intent) =>
+      financeIsOffline(api) ||
+      financeSyncFor(
+            api,
+          )?.snapshotFor(['/journal/results/${intent.data['request_id']}']) !=
+          null;
 
   bool _blocked(_Intent intent, {required bool checkOnly}) {
     if (_busy || _refreshing || _bankConflict) return true;
-    if (checkOnly) return _fromSnapshot;
-    if ((_unknown && _fromSnapshot) || reviewIssue != null) return true;
+    if (checkOnly) return _checkUnavailable(intent);
+    if (_unknown || reviewIssue != null) return true;
+    if (!financeIsOffline(api) &&
+        financeSyncFor(api)?.snapshotFor(readKeys) != null) {
+      return true;
+    }
     return financeIsOffline(api) &&
         (_unknown || intent.patch || intent.attachment != null);
   }
@@ -392,17 +401,18 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
     setState(() {
       _busy = true;
       _error = null;
-      _notFound = false;
     });
     try {
       final response = checkOnly
-          ? await api.get('/journal/results/${intent.data['request_id']}')
+          ? await api.getFresh('/journal/results/${intent.data['request_id']}')
           : intent.patch
           ? await api.patch(intent.path, intent.data)
           : await api.post(intent.path, intent.payload);
       if (!mounted || !sessionActive) return;
       // Отложенный черновик и снимок /results не подтверждают проводку.
-      if (offline || financeIsOffline(api) || (checkOnly && _fromSnapshot)) {
+      if (offline ||
+          financeIsOffline(api) ||
+          (checkOnly && _checkUnavailable(intent))) {
         setState(() {
           _busy = false;
           _unknown = true;
@@ -411,7 +421,9 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
         });
         return;
       }
-      Navigator.of(context).pop(result(response as _Row));
+      final id = result(response as _Row);
+      if (id <= 0) throw const FormatException();
+      Navigator.of(context).pop(id);
     } catch (error) {
       if (!sessionActive) return;
       if (error is FinanceOfflineException && !checkOnly) {
@@ -433,13 +445,14 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
             status == null ||
             status >= 500 ||
             status == 408;
-        _notFound = checkOnly && status == 404 && !_fromSnapshot;
+        final notFound =
+            checkOnly && status == 404 && !_checkUnavailable(intent);
         _bankConflict =
             status == 409 &&
             detail is Map &&
             detail['code'] == 'bank_reference_exists';
-        _error = _notFound
-            ? 'Пока нет подтверждения. Можно проверить снова или повторить тот же запрос.'
+        _error = notFound
+            ? 'Пока нет подтверждения. Повторите проверку по исходному номеру.'
             : financeError(error);
       });
     } finally {
@@ -454,7 +467,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        FinanceSyncBar(api: api),
+        FinanceSyncBar(api: api, keys: readKeys),
         if (_changed)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -609,7 +622,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                               ? 'Без сети доступен только черновик. Для проведения потребуется проверка на сервере.'
                               : 'Для сохранения изменений подключитесь к серверу.',
                         ),
-                      if (_unknown && _fromSnapshot)
+                      if (_unknown && _checkUnavailable(pending))
                         const Text(
                           'Результат можно проверить после подключения к серверу.',
                         ),
@@ -680,17 +693,6 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                                     child: const JournalLabel(
                                       Icons.edit_outlined,
                                       'Изменить',
-                                    ),
-                                  ),
-                                if (_notFound)
-                                  OutlinedButton(
-                                    onPressed:
-                                        _blocked(pending!, checkOnly: false)
-                                        ? null
-                                        : () => _submit(),
-                                    child: const JournalLabel(
-                                      Icons.refresh_rounded,
-                                      'Повторить запрос',
                                     ),
                                   ),
                                 if (_stored)
@@ -824,6 +826,15 @@ class _JournalFormState extends _EditState<JournalForm> {
 
   @override
   Future<void> refreshLive() => _loadMoney(initial: false);
+
+  @override
+  Iterable<String> get readKeys => _linked
+      ? [
+          '/journal/entries/${widget.entry!['id']}',
+          '/journal/accounts',
+          '/context',
+        ]
+      : const ['/journal/options'];
 
   Future<void> _loadMoney({required bool initial}) async {
     if (!sessionActive) return;

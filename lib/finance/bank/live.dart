@@ -3,7 +3,12 @@ part of 'screens.dart';
 /// The queue, a pushed card and a full-screen editor each own a single bar.
 /// An inline card and the day tab share the queue's bar.
 class _BankPage extends StatelessWidget {
-  const _BankPage({required this.api, required this.child});
+  const _BankPage({
+    required this.api,
+    required this.child,
+    this.keys = const [],
+  });
+  final Iterable<String> keys;
   final FinanceApi api;
   final Widget child;
 
@@ -16,7 +21,7 @@ class _BankPage extends StatelessWidget {
           constraints: BoxConstraints(maxHeight: box.maxHeight * .28),
           child: SingleChildScrollView(
             primary: false,
-            child: FinanceSyncBar(api: api),
+            child: FinanceSyncBar(api: api, keys: keys),
           ),
         ),
         Expanded(child: child),

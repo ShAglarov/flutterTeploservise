@@ -81,6 +81,11 @@ class _DraftState extends State<_Draft> {
   String? _stamp;
   bool _changed = false;
 
+  Iterable<String> get _readKeys => [
+    financeReadKey('/payroll/cards', query: {'user_id': ?widget.userId}),
+    _accountsPath,
+  ];
+
   Future<bool> _load() async {
     final results = await Future.wait([
       widget.api.get(
@@ -182,7 +187,7 @@ class _DraftState extends State<_Draft> {
   }
 
   Future<void> _review(List<_Line> lines) async {
-    if (_busy || !_online(widget.api)) return;
+    if (_busy || !_online(widget.api, _readKeys)) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
@@ -200,7 +205,7 @@ class _DraftState extends State<_Draft> {
         await widget.api.post('$_paymentsPath/preview', request),
       );
       if (!mounted) return;
-      if (!_online(widget.api)) {
+      if (!_online(widget.api, _readKeys)) {
         setState(() => _error = _networkRequired);
         return;
       }
@@ -231,6 +236,7 @@ class _DraftState extends State<_Draft> {
     final balance = rows.first['balance_cents'] as int?;
     return _List(
       key: const ValueKey('preview'),
+      readKeys: _readKeys,
       api: widget.api,
       children: [
         if (_changed)
@@ -269,7 +275,7 @@ class _DraftState extends State<_Draft> {
           'Подготовка закрепит суммы за ведомостью. Каждую фактическую выдачу нужно подтвердить отдельно.',
         ),
         FilledButton(
-          onPressed: _online(widget.api) && !_changed
+          onPressed: _online(widget.api, _readKeys) && !_changed
               ? () => widget.submit(_paymentsPath, _confirmed!)
               : null,
           child: const PayrollButtonLabel(
@@ -296,18 +302,24 @@ class _DraftState extends State<_Draft> {
     child: (_) {
       if (_denied) return const Center(child: Text('Доступ к выплатам закрыт'));
       if (_retryConflict != null) {
-        return _List(api: widget.api, children: [Text(_retryConflict!)]);
+        return _List(
+          api: widget.api,
+          readKeys: _readKeys,
+          children: [Text(_retryConflict!)],
+        );
       }
       if (_preview != null) return _confirmation(_preview!);
       if (_lines.isEmpty) {
         return _List(
           api: widget.api,
+          readKeys: _readKeys,
           children: const [Text('Нет доступных договоров')],
         );
       }
       if (_accounts.isEmpty) {
         return _List(
           api: widget.api,
+          readKeys: _readKeys,
           children: const [
             Text('Нет кассы или счёта с подтверждённым остатком'),
           ],
@@ -327,7 +339,9 @@ class _DraftState extends State<_Draft> {
           _period.isNotEmpty || selected.any((line) => line.advance);
       final cash = _source?['kind'] == 'cash';
       String? missingStep() {
-        if (!_online(widget.api)) return 'Для проверки нужна связь с сервером.';
+        if (!_online(widget.api, _readKeys)) {
+          return 'Для проверки нужна связь с сервером.';
+        }
         if (_source == null) return 'Выберите источник выплаты.';
         if (cash && _cashier == null) return 'Выберите кассира для выдачи.';
         if (_basis.trim().isEmpty) return 'Укажите основание ведомости.';
@@ -354,6 +368,7 @@ class _DraftState extends State<_Draft> {
               Expanded(
                 child: _List(
                   key: const ValueKey('draft'),
+                  readKeys: _readKeys,
                   api: widget.api,
                   children: [
                     if (_changed)
