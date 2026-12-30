@@ -139,9 +139,11 @@ final outboxChatItemsProvider =
 /// в «Центре синхронизации» или успешное подтверждение сервером (`synced`).
 class OfflineOutboxRepository {
   final AppDatabase _db;
+  final DateTime Function() _clock;
   static const _uuid = Uuid();
 
-  OfflineOutboxRepository(this._db);
+  OfflineOutboxRepository(this._db, {DateTime Function() clock = DateTime.now})
+      : _clock = clock;
 
   OfflineBlobStore get blobs => OfflineBlobStore(_db);
   OfflineFileStagingService get staging => OfflineFileStagingService(blobs);
@@ -383,7 +385,7 @@ class OfflineOutboxRepository {
     DateTime? now,
     bool ignoreSchedule = false,
   }) async {
-    final current = (now ?? DateTime.now()).toUtc();
+    final current = (now ?? _clock()).toUtc();
     final q = _db.select(_db.offlineOutbox)
       ..where((t) =>
           t.organizationId.equals(organizationId) &
@@ -400,10 +402,80 @@ class OfflineOutboxRepository {
       final byTime = a.clientCreatedAt.compareTo(b.clientCreatedAt);
       return byTime != 0 ? byTime : a.id.compareTo(b.id);
     });
-    if (ignoreSchedule) return rows;
-    return rows
-        .where((r) => r.nextRetryAt == null || !current.isBefore(r.nextRetryAt!.toUtc()))
-        .toList();
+    return rows.where((row) {
+      if (!ignoreSchedule && row.nextRetryAt?.isAfter(current) == true) return false;
+      return !OutboxOperationType.isChatOperation(row.operationType) ||
+          !_chatPaused(decodePayload(row), current);
+    }).toList();
+  }
+
+  // Drift stores nextRetryAt in whole seconds. Keep the precise server
+  // deadline in the command so even a manual send cannot round it down.
+  static const _chatNotBefore = '_chat_server_retry_until';
+
+  static bool _chatPaused(Map<String, dynamic> payload, DateTime now) {
+    final until = payload[_chatNotBefore];
+    return until is int && now.microsecondsSinceEpoch < until;
+  }
+
+  Future<void> deferChatForServer(
+    OfflineOutboxDb item, {
+    required Duration pause,
+    required int retryCount,
+    required String message,
+  }) {
+    final now = _clock().toUtc();
+    final deadline = now.add(pause);
+    final payload = decodePayload(item)
+      ..[_chatNotBefore] = deadline.microsecondsSinceEpoch;
+    return (_db.update(_db.offlineOutbox)
+          ..where((t) =>
+              t.id.equals(item.id) &
+              t.status.isIn([OutboxStatus.syncing, OutboxStatus.pending]) &
+              t.retryCount.equals(item.retryCount)))
+        .write(OfflineOutboxCompanion(
+          status: const Value(OutboxStatus.pending),
+          retryCount: Value(retryCount),
+          lastErrorRu: Value(message),
+          nextRetryAt: Value(deadline),
+          payloadJson: Value(jsonEncode(payload)),
+          updatedAt: Value(now),
+        ));
+  }
+
+  /// Called inside the claim transaction. Another sender can have deferred
+  /// the head since getDuePending(), including earlier in this same sweep.
+  Future<bool> claimChat(OfflineOutboxDb item) async {
+    final row = await getById(item.id);
+    if (row == null || row.status != OutboxStatus.pending ||
+        row.payloadJson != item.payloadJson) {
+      return false;
+    }
+    final payload = decodePayload(row);
+    if (_chatPaused(payload, _clock())) return false;
+    final incident = row.docId ?? payload['incident_id'];
+    if (incident is int) {
+      final earlier = await (_db.select(_db.offlineOutbox)
+        ..where((t) =>
+            t.organizationId.equals(row.organizationId) &
+            t.userId.equals(row.userId) &
+            t.operationType.equals(OutboxOperationType.incidentChatMessage) &
+            (t.docId.equals(incident) | t.docId.isNull()) &
+            t.status.isIn([OutboxStatus.pending, OutboxStatus.syncing]) &
+            (t.clientCreatedAt.isSmallerThanValue(row.clientCreatedAt) |
+                (t.clientCreatedAt.equals(row.clientCreatedAt) &
+                    t.id.isSmallerThanValue(row.id)))))
+        .get();
+      if (earlier.any((other) =>
+          (other.docId ?? decodePayload(other)['incident_id']) == incident)) {
+        return false;
+      }
+    }
+    if (!await claim(item.id)) return false;
+    if (payload.remove(_chatNotBefore) != null) {
+      await writePayload(item.id, payload);
+    }
+    return true;
   }
 
   // Keep existing cashier/chat FIFO. Temporary parents and their updates

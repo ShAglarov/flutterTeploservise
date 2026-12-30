@@ -8,6 +8,7 @@ import 'data_sync_service.dart';
 import 'device_id_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'realtime_service.dart';
+import 'realtime_transport.dart' show httpOnlyExtraKey;
 
 final syncServiceProvider = Provider<SyncService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -117,7 +118,11 @@ class SyncService {
         final response = await _dio.get(
           '/sync/incremental',
           queryParameters: queryParams,
-          options: Options(extra: const {offlineBypassExtraKey: true}),
+          // Recovery must not depend on the RPC channel it is repairing.
+          options: Options(extra: const {
+            offlineBypassExtraKey: true,
+            httpOnlyExtraKey: true,
+          }),
         );
         if (stale() || response.data is! Map) {
           break;

@@ -274,6 +274,54 @@ void main() {
     },
   );
 
+  test('invalid pages coalesce into one resume from the last commit', () async {
+    var applied = 0;
+    socket.bind((
+      _, {
+      required recovery,
+      required entityIds,
+      required actionHead,
+    }) async {
+      applied++;
+    });
+    socket.handle(_ready);
+    await _tick();
+    socket.handle(_changes());
+    await _tick();
+    expect(frames.last['applied_through'], 1);
+    frames.clear();
+
+    final invalid = {..._changes(after: 1, through: 3), 'head': 2};
+    socket.handle(invalid);
+    socket.handle(invalid);
+    // Missing cursor metadata must not look like a lost ACK for page 1.
+    socket.handle({..._changes(), 'after': null});
+    expect(socket.replayActive, isFalse);
+    expect(frames, isEmpty);
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(applied, 1);
+    expect(frames.single, {
+      'type': 'resume', 'v': 3, 'epoch': 'stream',
+      'after': 1, 'include_cursor': true,
+    });
+    expect(socket.diagnostics.retries, 1);
+    expect(socket.diagnostics.issue, ReplayIssue.decode);
+    socket.handle(_changes(after: 1, through: 2));
+    await _tick();
+    expect(frames.last['applied_through'], 2);
+    expect(socket.replayActive, isTrue);
+
+    socket.handle({..._changes(after: 2, through: 3), 'effects': 'invalid'});
+    organization++;
+    socket.switchOrganization();
+    frames.clear();
+    socket.handle({..._ready, 'organization_id': organization});
+    await _tick();
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(frames.single['after'], 0);
+    expect(socket.diagnostics.retries, 0);
+  });
+
   test('reset recovers all scopes and cannot ack after disconnect', () async {
     final wait = Completer<void>();
     Set<String>? touched;

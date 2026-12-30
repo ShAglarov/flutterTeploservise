@@ -297,6 +297,9 @@ class OutboxSyncService {
       final first = DateTime.tryParse(payload['_first_attempt_at'] as String? ?? '') ??
           (item.retryCount > 0 ? item.clientCreatedAt : null);
       final claimed = await _repository.transaction(() async {
+        if (OutboxOperationType.isChatOperation(item.operationType)) {
+          return _repository.claimChat(item);
+        }
         if (!await _repository.claim(item.id)) return false;
         if (guarded && first == null) {
           payload['_first_attempt_at'] = DateTime.now().toUtc().toIso8601String();
@@ -456,7 +459,8 @@ class OutboxSyncService {
         (payload['client_message_id'] as String?) ?? item.idempotencyKey;
     final attachmentName = payload['attachment_name'] as String?;
 
-    final Response<dynamic> resp;
+    final fields = {'text': text, 'client_message_id': clientMsgId};
+    Object body = fields;
     final blobKey = payload['attachment_blob'] as String?;
     if (blobKey != null || localPath != null && localPath.isNotEmpty) {
       final blob = blobKey == null ? null : await _repository.blobs.get(blobKey);
@@ -470,12 +474,11 @@ class OutboxSyncService {
       }
       final fileName = attachmentName ?? blob?.name ??
           localPath!.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last;
-      final formData = FormData.fromMap({
+      body = FormData.fromMap({
         'file': blob != null
             ? MultipartFile.fromBytes(blob.bytes, filename: fileName)
             : await MultipartFile.fromFile(localPath!, filename: fileName),
-        'text': text,
-        'client_message_id': clientMsgId,
+        ...fields,
       });
       // Reading a large attachment can span logout and a different tenant.
       if (!_current(item)) {
@@ -483,29 +486,22 @@ class OutboxSyncService {
             lastErrorRu: item.lastErrorRu, nextRetryAt: item.nextRetryAt);
         return _OutboxOutcome.deferred;
       }
-      resp = await _dio.request<dynamic>(
-        item.endpoint,
-        data: formData,
-        options: Options(
-          method: 'POST',
-          headers: {'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write':'1'},
-          extra: {if (bypassOffline) offlineBypassExtraKey: true},
-        ),
-      );
-    } else {
-      resp = await _dio.request<dynamic>(
-        item.endpoint,
-        data: {
-          'text': text,
-          'client_message_id': clientMsgId,
-        },
-        options: Options(
-          method: 'POST',
-          headers: {'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write':'1'},
-          extra: {if (bypassOffline) offlineBypassExtraKey: true},
-        ),
-      );
     }
+    final resp = await _dio.post<dynamic>(
+      item.endpoint,
+      data: body,
+      options: Options(
+        headers: {
+          'Idempotency-Key': item.idempotencyKey,
+          'X-Offline-Write': '1',
+        },
+        extra: {
+          offlineReplayExtraKey: true,
+          retrySkipExtraKey: true,
+          if (bypassOffline) offlineBypassExtraKey: true,
+        },
+      ),
+    );
 
     final sync = _syncRepository;
     if (sync == null || resp.data is! Map) {
@@ -583,10 +579,17 @@ class OutboxSyncService {
         (networkError && await serverStillReachable(_probeServer))) {
       final count = min(item.retryCount + 1, maxServer500Retries);
       final pause = busy ?? retryPause(count);
-      await _repository.markPendingRetry(
-        item.id, retryCount: count, lastErrorRu: 'Ожидает подтверждения сервера',
-        nextRetryAt: DateTime.now().toUtc().add(pause),
-      );
+      const message = 'Ожидает подтверждения сервера';
+      if (busy != null && OutboxOperationType.isChatOperation(item.operationType)) {
+        await _repository.deferChatForServer(
+          item, pause: pause, retryCount: count, message: message,
+        );
+      } else {
+        await _repository.markPendingRetry(
+          item.id, retryCount: count, lastErrorRu: message,
+          nextRetryAt: DateTime.now().toUtc().add(pause),
+        );
+      }
       if (_timer != null) _wake.schedule(pause, syncPending);
       return _OutboxOutcome.deferred;
     }

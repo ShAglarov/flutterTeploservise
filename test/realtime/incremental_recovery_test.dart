@@ -11,8 +11,12 @@ import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
+import 'package:teploservice_flutter/services/realtime_transport.dart';
+import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/sync_service.dart';
+
+import '../offline/fake_adapter.dart';
 
 class _Device extends DeviceIdService {
   _Device() : super(SecureStorageService());
@@ -78,6 +82,45 @@ void main() {
     realtime.dispose();
     dio.close();
     await db.close();
+  });
+
+  test('history and its retry use HTTP even while RPC is available', () async {
+    final socket = RealtimeTransport(() => 11);
+    addTearDown(socket.detach);
+    final http = FakeAdapter();
+    dio.options.baseUrl = 'https://test.local/api/v1';
+    dio.options.headers['Authorization'] = 'Bearer test';
+    dio.httpClientAdapter = RealtimeAdapter(http, socket);
+    dio.interceptors.add(RetryInterceptor(dio: dio, delayFn: (_) async {}));
+    final queries = <Frame>[];
+    socket.open(dio.options.baseUrl, (frame) {
+      if (frame['type'] != 'query') return;
+      queries.add(frame);
+      socket.handle({
+        'type': 'result', 'v': 3, 'status': 503,
+        'request_id': frame['request_id'],
+      });
+    });
+    socket.handle({
+      'type': 'ready', 'v': 3, 'organization_id': 11,
+      'user_id': 7, 'rpc': true, 'replay': true,
+    });
+    expect(socket.canRoute(Uri.parse(dio.options.baseUrl)), isTrue);
+    http.on('GET', '/api/v1/sync/incremental', (_) {
+      if (http.calls.length == 1) return const FakeReply(503);
+      return const FakeReply(200, {
+        'actions': [], 'next_sync_id': 12, 'has_more': false,
+      });
+    });
+    await repo.updateSyncCursor(SyncService.replayKey, 7);
+    await container.read(syncServiceProvider).incrementalSync();
+    expect(queries, isEmpty);
+    expect(http.calls, hasLength(2));
+    for (final request in http.requests) {
+      expect(request.extra[httpOnlyExtraKey], isTrue);
+      expect(request.queryParameters['last_sync_action_id'], 7);
+    }
+    expect(await repo.getSyncCursor(SyncService.replayKey), 12);
   });
 
   test('A late HTTP page cannot rewind a newer WebSocket cursor', () async {
