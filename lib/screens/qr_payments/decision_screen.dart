@@ -8,6 +8,7 @@ import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../services/permission_service.dart';
 import '../../services/qr_payments_service.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/money_format.dart' show formatDateRu;
 
 const _choices = {
@@ -46,6 +47,7 @@ class _QrDecisionScreenState extends ConsumerState<QrDecisionScreen>
       mounted &&
       ref.read(qrPaymentsProvider) == widget.api &&
       widget.api.canReview &&
+      ref.read(currentOrganizationFunctionProvider).hasUk &&
       ref
           .read(permissionStateProvider)
           .hasPermission(PermissionKey.financeReconcile) &&
@@ -173,8 +175,16 @@ class _QrDecisionScreenState extends ConsumerState<QrDecisionScreen>
     final allowed =
         session == widget.api &&
         session.canReview &&
+        ref.watch(currentOrganizationFunctionProvider).hasUk &&
         can(PermissionKey.financeReconcile);
-    if (allowed) watchFinance(ref.watch(financeApiProvider), _refresh);
+    if (allowed) {
+      final api = ref.watch(financeApiProvider);
+      api.startFinanceSync();
+      watchFinance(api, () async {
+        // _open already reloads the options when the finance card closes.
+        if (ModalRoute.isCurrentOf(context) != false) await _refresh();
+      });
+    }
     ref.listen(isOfflineProvider, (_, nowOffline) {
       if (nowOffline) {
         setState(() => _checked = false);
