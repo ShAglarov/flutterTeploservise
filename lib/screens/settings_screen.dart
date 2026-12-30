@@ -12,6 +12,7 @@ import '../models/organization_models.dart';
 import '../models/location_models.dart';
 import '../models/user_role.dart';
 import '../models/permission_key.dart';
+import '../finance/advances/assist_links.dart';
 import '../finance/finance_home.dart';
 import '../providers/app_update_provider.dart';
 import '../providers/auth_providers.dart';
@@ -1085,6 +1086,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
+          ?advanceSearchGroup(advanceMenu(r)),
           ?financeSearch,
           if (canDataImport || canAccountImport)
             SettingsSubgroup(
@@ -4394,6 +4396,16 @@ class UserProfileScreen extends ConsumerWidget {
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () => Navigator.pushNamed(context, '/finance/employee',
                         arguments: currentUser.id),
+                  ),
+
+                if (canSearchAdvances(advanceMenu(ref)))
+                  ListTile(
+                    leading: const Icon(Icons.request_quote_outlined),
+                    title: const Text('Заявки сотрудника'),
+                    subtitle: const Text(advanceTitle),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.pushNamed(context, advancePath,
+                        arguments: {'buyer_id': currentUser.id}),
                   ),
 
                 // Действия над пользователем — каждое по своему праву.

@@ -419,6 +419,9 @@ class _ShiftDetail extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final permissions = ref.watch(permissionStateProvider);
     final mayRead = permissions.hasPermission('finance.read');
+    final showAdvances = advanceMenu(ref).any(
+      const {'advance.cash', 'advance.read', 'advance.account'}.contains,
+    );
     Future<(_Row, _Row)> load({bool verify = false}) async {
       final values = await Future.wait([
         if (directory != null && !verify && financeIsOffline(api))
@@ -476,6 +479,14 @@ class _ShiftDetail extends ConsumerWidget {
                 ],
               ],
             ),
+            if (showAdvances)
+              ListTile(
+                leading: const Icon(Icons.request_quote_outlined),
+                title: const Text('Подотчёт за смену'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.pushNamed(context, advancePath,
+                    arguments: {'shift_id': id}),
+              ),
             if (pending > 0)
               ReceiptHint(
                 'Оплат на проверке — $pending. Откройте «Оплаты смены», чтобы увидеть их.',

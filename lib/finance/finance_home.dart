@@ -6,6 +6,8 @@ import '../screens/incident_detail_screen.dart';
 import '../screens/cashier_detail/cashier_detail_screen.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
+import 'advances/assist_links.dart';
+import 'advances/assist_navigation.dart';
 import 'bank/screens.dart';
 import 'destinations.dart';
 import 'finance_api.dart';
@@ -33,6 +35,14 @@ import 'reports/screens.dart' as finance;
 Route<dynamic>? financeRoute(RouteSettings settings) {
   final path = settings.name;
   if (path == null || !path.startsWith('/finance/')) return null;
+  if (path.startsWith(advancePath)) {
+    final target = AdvanceTarget.parse(settings);
+    return MaterialPageRoute<void>(
+      settings: settings,
+      builder: (_) =>
+          target == null ? const _Denied() : AdvanceDestination(target),
+    );
+  }
   final arg = settings.arguments;
   final id = arg is int && arg > 0 ? arg : null;
   final page = switch (path) {
@@ -164,6 +174,7 @@ class FinanceHome extends StatelessWidget {
   final MoneyPage? initial;
   @override
   Widget build(BuildContext context) => _SessionBoundary(
+    allowAdvances: initial == null,
     builder: (access) => _Tabs(access: access, initial: initial),
   );
 }
@@ -171,7 +182,8 @@ class FinanceHome extends StatelessWidget {
 /// A route belongs to the identity that opened it, including a re-login to
 /// the same organization. Never reinterpret an old document ID in a new session.
 class _SessionBoundary extends ConsumerStatefulWidget {
-  const _SessionBoundary({required this.builder});
+  const _SessionBoundary({required this.builder, this.allowAdvances = false});
+  final bool allowAdvances;
   final Widget Function(PermissionSnapshot) builder;
   @override
   ConsumerState<_SessionBoundary> createState() => _SessionBoundaryState();
@@ -186,11 +198,17 @@ class _SessionBoundaryState extends ConsumerState<_SessionBoundary> {
     final current = ref.watch(tenantSessionProvider);
     final hasUk = ref.watch(currentOrganizationFunctionProvider).hasUk;
     final rights = ref.watch(permissionStateProvider);
-    if (org == null ||
-        activeOrg != org ||
-        current != session ||
-        MoneyPage.tabs(rights, hasUk: hasUk).isEmpty) {
+    if (org == null || activeOrg != org || current != session) {
       return const _Denied();
+    }
+    if (MoneyPage.tabs(rights, hasUk: hasUk).isEmpty) {
+      if (!widget.allowAdvances) return const _Denied();
+      final grants = ref.watch(advanceMenuProvider);
+      if (grants.isLoading) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      if (grants.asData?.value.isNotEmpty != true) return const _Denied();
+      return const AdvanceDestination(AdvanceTarget.home);
     }
     final api = ref.watch(financeApiProvider);
     api.startFinanceSync();
@@ -224,15 +242,16 @@ class _Denied extends StatelessWidget {
   );
 }
 
-class _Tabs extends StatefulWidget {
+class _Tabs extends ConsumerStatefulWidget {
   const _Tabs({required this.access, this.initial});
   final PermissionSnapshot access;
   final MoneyPage? initial;
   @override
-  State<_Tabs> createState() => _TabsState();
+  ConsumerState<_Tabs> createState() => _TabsState();
 }
 
-class _TabsState extends State<_Tabs> {
+class _TabsState extends ConsumerState<_Tabs> {
+  bool advancesSelected = false;
   late MoneyPage? selected = widget.initial;
   JournalPosition journal = JournalPosition();
 
@@ -248,8 +267,14 @@ class _TabsState extends State<_Tabs> {
   Widget build(BuildContext context) {
     final pages = MoneyPage.tabs(widget.access, hasUk: true);
     final index = pages.indexOf(selected ?? pages.first);
-    final current = index < 0 ? 0 : index;
-    final content = pages[current] == MoneyPage.journal
+    final advances = advanceMenu(ref).isNotEmpty;
+    final count = pages.length + (advances ? 1 : 0);
+    final current = advances && advancesSelected
+        ? pages.length
+        : (index < 0 ? 0 : index);
+    final content = current == pages.length
+        ? const AdvanceDestination(AdvanceTarget.home)
+        : pages[current] == MoneyPage.journal
         ? JournalScreen(key: ObjectKey(journal), position: journal)
         : _screen(pages[current], widget.access);
     String label(MoneyPage p) {
@@ -265,7 +290,7 @@ class _TabsState extends State<_Tabs> {
       return p.label;
     }
 
-    if (pages.length == 1) return content;
+    if (count == 1) return content;
     void change(int i) {
       if (i == current) return;
       // Switching tabs must respect nested forms and pending payment checks.
@@ -284,11 +309,14 @@ class _TabsState extends State<_Tabs> {
         return;
       }
       FocusScope.of(context).unfocus();
-      setState(() => selected = pages[i]);
+      setState(() {
+        advancesSelected = i == pages.length;
+        if (!advancesSelected) selected = pages[i];
+      });
     }
 
     final wide = MediaQuery.sizeOf(context).width >= 960;
-    final slot = MediaQuery.sizeOf(context).width / pages.length;
+    final slot = MediaQuery.sizeOf(context).width / count;
     final palette = Theme.of(context).colorScheme;
     final activeColor = Theme.of(context).brightness == Brightness.dark
         ? const Color(0xff90caff)
@@ -314,11 +342,21 @@ class _TabsState extends State<_Tabs> {
                       icon: Icon(p.icon),
                       label: Text(label(p)),
                     ),
+                  if (advances)
+                    const NavigationRailDestination(
+                      icon: Icon(Icons.request_quote_outlined),
+                      label: Text('Подотчёт'),
+                    ),
                 ],
               ),
             ),
           if (wide) const VerticalDivider(width: 1),
-          Expanded(key: ValueKey(pages[current]), child: content),
+          Expanded(
+            key: ValueKey(
+              current == pages.length ? advancePath : pages[current],
+            ),
+            child: content,
+          ),
         ],
       ),
       bottomNavigationBar: wide
@@ -350,6 +388,12 @@ class _TabsState extends State<_Tabs> {
                         ? 'Штат'
                         : label(p),
                     tooltip: p.label,
+                  ),
+                if (advances)
+                  const NavigationDestination(
+                    icon: Icon(Icons.request_quote_outlined),
+                    label: 'Подотчёт',
+                    tooltip: advanceTitle,
                   ),
               ],
             ),
