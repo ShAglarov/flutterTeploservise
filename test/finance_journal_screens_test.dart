@@ -924,6 +924,8 @@ void main() {
         final api = _Api();
         await _show(tester, const OverviewScreen(), api, sync: sync);
         expect(find.byType(FinanceSyncBar), findsOneWidget);
+        expect(find.text('Платёжный календарь'), findsOneWidget);
+        expect(find.byIcon(Icons.event_note_rounded), findsOneWidget);
         await _tap(tester, find.byIcon(Icons.date_range_outlined));
         Navigator.of(tester.element(find.byType(DateRangePickerDialog))).pop(
           DateTimeRange(start: DateTime(2026, 3, 1), end: DateTime(2026, 3, 4)),

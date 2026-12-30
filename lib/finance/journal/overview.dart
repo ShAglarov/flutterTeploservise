@@ -167,7 +167,7 @@ class _OverviewState extends _ReadState<_Overview> {
           ),
         OutlinedButton.icon(
           onPressed: () => Navigator.of(context).pushNamed('/finance/calendar'),
-          icon: const Icon(Icons.date_range_outlined),
+          icon: const Icon(Icons.event_note_rounded),
           label: const Text('Платёжный календарь'),
         ),
         TextButton.icon(
