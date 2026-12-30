@@ -168,9 +168,12 @@ Future<ProviderContainer> _finance(
       currentOrganizationProvider.overrideWithBuild((_, _) => 7),
       currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
       permissionStateProvider.overrideWithBuild(
-        (_, _) => const PermissionSnapshot(
+        (_, _) => PermissionSnapshot(
           isLoaded: true,
-          permissions: {'finance.read': true},
+          permissions: {
+            'finance.read': true,
+            for (final key in server.rights) key: true,
+          },
         ),
       ),
       financeApiProvider.overrideWithValue(finance),
@@ -484,6 +487,7 @@ void main() {
       mode: OrganizationFunction.uk,
       home: const FinanceHome(initial: MoneyPage.tools),
     );
+    expect(server.requests, isEmpty);
     await tester.tap(find.byTooltip(advanceTitle));
     await tester.pumpAndSettle();
     expect(find.byType(AdvanceHub), findsOneWidget);

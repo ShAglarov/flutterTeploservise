@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/permission_key.dart';
 import '../../screens/settings/settings_catalog.dart';
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
@@ -25,8 +26,7 @@ bool canSearchAdvances(Set<String> grants) => grants.any(_searchRoles.contains);
 bool canUseAssist(Set<String> grants) =>
     canSearchAdvances(grants) || grants.contains('advance.records');
 
-/// Only the advance API resolves legacy mappings and RSO permissions. Keep
-/// just the grant names, never the directory, balances or purchases.
+/// Entry guard for a dedicated advance screen. Fetch no list of applications.
 final advanceMenuProvider = FutureProvider.autoDispose<Set<String>>((
   ref,
 ) async {
@@ -54,8 +54,19 @@ final advanceMenuProvider = FutureProvider.autoDispose<Set<String>>((
   }
 });
 
-Set<String> advanceMenu(WidgetRef ref) =>
-    ref.watch(advanceMenuProvider).asData?.value ?? const {};
+/// A menu is a hint, not an access grant. Build it synchronously from the
+/// current permission snapshot. Opening a destination still checks the server.
+Set<String> advanceMenu(WidgetRef ref) {
+  final org = ref.watch(currentOrganizationProvider);
+  ref.watch(tenantSessionProvider);
+  final snapshot = ref.watch(permissionStateProvider);
+  final mode = ref.watch(currentOrganizationFunctionProvider);
+  if (!snapshot.isLoaded || org == null || org <= 0) return const {};
+  return PermissionKey.effectiveAdvanceRights(
+    snapshot.permissions,
+    mode.apiValue,
+  );
+}
 
 /// Both settings and the operator palette use this catalogue. A match can
 /// only navigate, including for words such as “выгрузка” or “выдать”.
