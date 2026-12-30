@@ -1,9 +1,7 @@
-import 'package:universal_io/universal_io.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -21,6 +19,7 @@ import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
 import '../utils/platform_info.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/avatar_upload.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/logout_confirm.dart';
 import 'account_deletion_screen.dart';
@@ -255,40 +254,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   Future<void> _pickAndUploadAvatar(APIUserResponse user) async {
     try {
-      final picker = ImagePicker();
-      final picked = await picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 512,
-        maxHeight: 512,
-        imageQuality: 80,
-      );
-      if (picked == null) return;
-
-      final userService = ref.read(userServiceProvider);
-      final avatarService = ref.read(avatarCacheServiceProvider);
-
-      // Инвалидируем старый кеш
-      if (user.avatarUrl != null) {
-        await avatarService.invalidateAvatar(user.avatarUrl!);
-      }
-
-      final updatedUser = AppPlatform.isWeb
-          ? await userService.uploadAvatarBytes(
-              user.id,
-              await picked.readAsBytes(),
-              picked.name.isNotEmpty ? picked.name : 'avatar.jpg',
-            )
-          : await userService.uploadAvatar(
-              user.id,
-              File(picked.path),
-            );
-
-      // Инвалидируем новый URL тоже (чтобы перезагрузить)
-      if (updatedUser.avatarUrl != null) {
-        await avatarService.invalidateAvatar(updatedUser.avatarUrl!);
-      }
-
-      if (mounted) {
+      final uploaded = await pickAndUploadAvatar(ref, user);
+      if (uploaded && mounted) {
         ref.invalidate(currentUserProvider);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

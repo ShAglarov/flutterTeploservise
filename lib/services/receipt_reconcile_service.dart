@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/receipt_reconcile_models.dart';
+import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 
 /// Riverpod-провайдер API-сервиса сверки по чекам и диагностики аномалий.
@@ -15,24 +16,6 @@ class ReceiptReconcileService {
   final Dio _dio;
 
   ReceiptReconcileService(this._dio);
-
-  Options _concurrencyOptions(
-    String? ifUnmodifiedSince, {
-    Duration? sendTimeout,
-    Duration? receiveTimeout,
-    ResponseType? responseType,
-  }) {
-    final headers = <String, dynamic>{};
-    if (ifUnmodifiedSince != null && ifUnmodifiedSince.isNotEmpty) {
-      headers['If-Unmodified-Since'] = ifUnmodifiedSince;
-    }
-    return Options(
-      headers: headers.isEmpty ? null : headers,
-      sendTimeout: sendTimeout,
-      receiveTimeout: receiveTimeout,
-      responseType: responseType,
-    );
-  }
 
   /// `GET /api/v1/receipt-reconcile/diagnostics` — диагностика 5 классов аномалий организации.
   Future<OrgDiagnosticsReport> getDiagnostics({
@@ -182,7 +165,7 @@ class ReceiptReconcileService {
     final resp = await _dio.post(
       '/receipt-reconcile/items/$itemId/apply',
       data: body.isEmpty ? null : body,
-      options: _concurrencyOptions(
+      options: conditionalWriteOptions(
         ifUnmodifiedSince,
         receiveTimeout: const Duration(seconds: 90),
       ),
@@ -213,7 +196,7 @@ class ReceiptReconcileService {
     final resp = await _dio.post(
       '/receipt-reconcile/items/$itemId/undo',
       data: reason == null || reason.trim().isEmpty ? null : {'reason': reason.trim()},
-      options: _concurrencyOptions(
+      options: conditionalWriteOptions(
         ifUnmodifiedSince,
         receiveTimeout: const Duration(seconds: 90),
       ),
