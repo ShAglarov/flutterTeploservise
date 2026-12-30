@@ -27,17 +27,28 @@ class _Operations extends StatelessWidget {
         SliverToBoxAdapter(
           child: _Panel(
             title: 'Вся выборка · ${t.count}',
+            icon: Icons.receipt_long_outlined,
             children: [
               _Amount('Поступления', t.income),
               _Amount('Расходы', t.expense),
               _Amount('Изменение с переводами', t.change, signed: true),
-              if (report.privacyNote case final note?) Text(note),
+              if (report.privacyNote case final note?)
+                _Hint(note, icon: Icons.lock_outline_rounded),
               if (showBalances)
-                const Text(
-                  'Остатки до и после операции учитывают все движения на счёте в порядке регистрации, включая скрытые фильтрами.',
+                const _Hint(
+                  'Остатки до и после операции учитывают все движения по счёту, включая скрытые фильтрами.',
+                ),
+              if (movements.isNotEmpty)
+                _Hint(
+                  wide
+                      ? 'Выберите строку для просмотра деталей.'
+                      : 'Нажмите на операцию, чтобы открыть документ.',
+                  icon: Icons.touch_app_outlined,
                 ),
               if (t.count == 0)
                 const Text('Операций за выбранный период не найдено.'),
+              if (t.count == 0)
+                const _Hint('Измените период или снимите один из фильтров.'),
             ],
           ),
         ),
@@ -93,10 +104,29 @@ class _Operations extends StatelessWidget {
             final amount = Text(
               row.isShare ? 'Доля ${_signed(row.amount)}' : _signed(row.amount),
               textAlign: TextAlign.end,
-              style: Theme.of(context).textTheme.titleMedium,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: _flowColour(context, row.amount >= 0),
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             );
-            final label = Text('${row.date} · ${row.kind} · ${row.channel}');
+            final label = Text(
+              '${row.date} · ${row.kind} · ${row.channel}',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            );
             return Card(
+              elevation: 0,
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(
+                  color: expanded
+                      ? _accent(context)
+                      : AppTheme.glassBorder(context),
+                ),
+              ),
               color: expanded
                   ? Theme.of(context).colorScheme.secondaryContainer
                   : null,
@@ -135,11 +165,27 @@ class _Operations extends StatelessWidget {
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            title,
+                            Row(
+                              children: [
+                                _Badge(
+                                  row.amount >= 0
+                                      ? Icons.south_west_rounded
+                                      : Icons.north_east_rounded,
+                                  colour: _flowColour(context, row.amount >= 0),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(child: title),
+                                const Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 20,
+                                ),
+                              ],
+                            ),
                             amount,
                             label,
                             account,
                             ..._entryBalances(row),
+                            const Divider(height: 18),
                             ..._details(context, row, rights),
                           ],
                         ),
@@ -150,9 +196,14 @@ class _Operations extends StatelessWidget {
         ),
         if (report.rows.length < t.count)
           SliverToBoxAdapter(
-            child: TextButton(
-              onPressed: more,
-              child: Text('Показать ещё · ${report.rows.length} из ${t.count}'),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: _Action(
+                'Показать ещё · ${report.rows.length} из ${t.count}',
+                more,
+                icon: Icons.expand_more_rounded,
+                hint: 'Загрузить следующую страницу без изменения итогов',
+              ),
             ),
           ),
       ],
@@ -177,7 +228,10 @@ VoidCallback? _openDocument(
 
 List<Widget> _entryBalances(_Movement row) => [
   if (row.isShare) ...[
-    const Text('В выборке учтена доля операции'),
+    const _Hint(
+      'В выборке учтена доля операции',
+      icon: Icons.pie_chart_outline_rounded,
+    ),
     _Amount('Полная сумма', row.fullAmount, signed: true),
   ],
   if (row.after case final after?) ...[
@@ -194,17 +248,21 @@ List<Widget> _details(
   if (row.description.isNotEmpty) Text(row.description),
   if (row.incident != null)
     if (rights.hasPermission('incident.read'))
-      TextButton(
+      TextButton.icon(
+        icon: const Icon(Icons.open_in_new_rounded, size: 16),
         onPressed: () => Navigator.of(
           context,
         ).pushNamed('/finance/incident', arguments: row.incident),
-        child: Text('Инцидент № ${row.incident}'),
+        label: Text('Инцидент № ${row.incident}'),
       )
     else
       Text('Инцидент № ${row.incident}'),
   if (row.house.isNotEmpty) Text(row.house),
   Text('${row.method} · ${row.direction}'),
-  Text('Регистрация ${row.registered}'),
+  Text(
+    'Регистрация ${row.registered}',
+    style: Theme.of(context).textTheme.bodySmall,
+  ),
 ];
 
 /// The list keeps its width and scroll offset while the selection changes.
@@ -245,9 +303,11 @@ class _EntryPane extends StatelessWidget {
           ..._details(context, current, rights),
           if (open != null) ...[
             const SizedBox(height: 12),
-            FilledButton.tonal(
-              onPressed: open,
-              child: const Text('Открыть операцию'),
+            _Action(
+              'Открыть операцию',
+              open,
+              icon: Icons.open_in_new_rounded,
+              primary: true,
             ),
           ],
         ],

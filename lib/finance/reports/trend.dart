@@ -13,9 +13,8 @@ class _DailyTrend extends StatelessWidget {
     final days = groups.where((g) => g.key != null).toList(growable: false);
     if (days.length < 2) return const SizedBox.shrink();
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final receipts = dark ? Colors.tealAccent.shade100 : Colors.teal.shade700;
-    final costs = dark ? Colors.orange.shade300 : Colors.deepOrange.shade700;
+    final receipts = _flowColour(context, true);
+    final costs = _flowColour(context, false);
     final text = MediaQuery.textScalerOf(context);
     final showYear =
         days.first.label.substring(6) != days.last.label.substring(6);
@@ -59,6 +58,7 @@ class _DailyTrend extends StatelessWidget {
 
     return _Panel(
       title: 'Дни с операциями',
+      icon: Icons.bar_chart_rounded,
       children: [
         Wrap(
           spacing: 16,
@@ -142,9 +142,9 @@ class _DailyTrend extends StatelessWidget {
             );
           },
         ),
-        Text(
-          'Переводы исключены. Нажмите на день, чтобы открыть его операции.',
-          style: theme.textTheme.bodySmall,
+        const _Hint(
+          'Нажмите на день для просмотра операций. Переводы в график не входят.',
+          icon: Icons.touch_app_outlined,
         ),
       ],
     );
