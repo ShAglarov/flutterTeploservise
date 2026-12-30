@@ -482,6 +482,19 @@ class WhatsappPreviewSample {
       );
 }
 
+const whatsappPaymentPurpose = 'payment_qr';
+
+typedef WhatsappPaymentExclusions = ({int noDebt, int contact, int review});
+
+WhatsappPaymentExclusions? _paymentExclusions(Object? data) {
+  if (data is! Map) return null;
+  return (
+    noDebt: _toInt(data['no_debt']),
+    contact: _toInt(data['contact']),
+    review: _toInt(data['review']),
+  );
+}
+
 class WhatsappPreviewResponse {
   final String? previewToken;
   final int totalRecipients;
@@ -501,6 +514,7 @@ class WhatsappPreviewResponse {
   final List<String> collectWarnings;
   final WhatsappScheduleEstimate? scheduleEstimate;
   final List<WhatsappPreviewSample> samples;
+  final WhatsappPaymentExclusions? paymentExcluded;
 
   const WhatsappPreviewResponse({
     this.previewToken,
@@ -521,6 +535,7 @@ class WhatsappPreviewResponse {
     this.collectWarnings = const [],
     this.scheduleEstimate,
     required this.samples,
+    this.paymentExcluded,
   });
 
   factory WhatsappPreviewResponse.fromJson(Map<String, dynamic> j) {
@@ -529,6 +544,7 @@ class WhatsappPreviewResponse {
     final rawCollectWarn = (j['collect_warnings'] as List?) ?? const [];
     final totalRec = _toInt(j['total_recipients']);
     return WhatsappPreviewResponse(
+      paymentExcluded: _paymentExclusions(j['payment_excluded']),
       previewToken: j['preview_token']?.toString().trim(),
       totalRecipients: totalRec,
       activeRecipients: _toInt(j['active_recipients'], totalRec),

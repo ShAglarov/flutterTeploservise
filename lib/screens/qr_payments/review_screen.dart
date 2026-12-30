@@ -329,7 +329,7 @@ class _MatchScreenState extends ConsumerState<_MatchScreen> {
                         labelText: 'Код счёта',
                         hintText: 'INV-XXXXXXXXXX',
                         helperText:
-                            'Код указан в карточке документа в разделе «Оплата по QR».',
+                            'Откройте платёжный документ и нажмите «Чек» или «Выдать чек». Скопируйте код INV.',
                         helperMaxLines: 3,
                       ),
                       onChanged: (_) => setState(() {

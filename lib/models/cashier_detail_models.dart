@@ -1920,6 +1920,7 @@ class ReceiptDataModel {
   final List<ReceiptDebtItem> debtBreakdown;
   final String? qrString;
   final String? qrBytesBase64;
+  final String? qrReference;
   final double qrAmount;
   final String? qrError;
   final List<ReceiptInfoQr> infoQrs;
@@ -1962,6 +1963,7 @@ class ReceiptDataModel {
     this.debtBreakdown = const [],
     this.qrString,
     this.qrBytesBase64,
+    this.qrReference,
     required this.qrAmount,
     this.qrError,
     this.infoQrs = const [],
@@ -2102,6 +2104,7 @@ class ReceiptDataModel {
           .toList(),
       qrString: j['qr_string']?.toString(),
       qrBytesBase64: j['qr_bytes']?.toString(),
+      qrReference: j['qr_reference']?.toString(),
       qrAmount: _toDouble(j['qr_amount'] ?? j['total_debt']),
       qrError: j['qr_error']?.toString(),
       infoQrs: (((j['info_qrs'] ?? j['info_qr_codes']) as List?) ?? const [])
@@ -2374,6 +2377,7 @@ class ReceiptDataModel {
       debtBreakdown: debtBreakdown,
       qrString: qrString,
       qrBytesBase64: qrBytesBase64,
+      qrReference: qrReference,
       qrAmount: qrAmount,
       qrError: qrError,
       infoQrs: infoQrs,

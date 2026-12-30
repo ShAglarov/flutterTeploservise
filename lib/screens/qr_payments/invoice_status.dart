@@ -1,0 +1,172 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../providers/connectivity_provider.dart';
+import '../../services/qr_payments_service.dart';
+import '../../utils/network_errors.dart';
+
+/// Only the open receipt monitors its issued reference. Document and cashier
+/// screens already receive committed payments over the realtime event bus.
+class QrInvoiceStatus extends ConsumerStatefulWidget {
+  const QrInvoiceStatus({
+    super.key,
+    required this.documentId,
+    required this.accountId,
+    required this.account,
+    required this.debtKopecks,
+    required this.onPaid,
+    required this.reference,
+    required this.onInvalidated,
+    required this.onRejected,
+  });
+
+  final int documentId;
+  final int accountId;
+  final String account;
+  final int debtKopecks;
+  final VoidCallback onPaid;
+  final String reference;
+  final VoidCallback onInvalidated;
+  final ValueChanged<String> onRejected;
+
+  @override
+  ConsumerState<QrInvoiceStatus> createState() => _QrInvoiceStatusState();
+}
+
+class _QrInvoiceStatusState extends ConsumerState<QrInvoiceStatus> {
+  late final QrPaymentsService _api;
+  late final AppLifecycleListener _lifecycle;
+  QrInvoice? _invoice;
+  String? _error;
+  Timer? _timer;
+  bool _busy = false;
+  bool _active = true;
+  bool _notified = false;
+
+  bool get _valid =>
+      mounted &&
+      _active &&
+      !_notified &&
+      ref.read(qrPaymentsProvider) == _api &&
+      _api.canIssue &&
+      !ref.read(isOfflineProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    _api = ref.read(qrPaymentsProvider);
+    _lifecycle = AppLifecycleListener(
+      onHide: () {
+        _active = false;
+        _timer?.cancel();
+      },
+      onResume: () {
+        _active = true;
+        _load();
+      },
+    );
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (_busy || !_valid) return;
+    _timer?.cancel();
+    _busy = true;
+    final QrInvoice invoice;
+    try {
+      invoice = await _api.find(widget.reference);
+      if (!_valid) return;
+      if (invoice.accountId != widget.accountId ||
+          invoice.account != widget.account ||
+          invoice.documentId != widget.documentId ||
+          invoice.amount != widget.debtKopecks) {
+        throw const FormatException();
+      }
+    } catch (e) {
+      if (!_valid) return;
+      if (isNetworkError(e) && !isQrBankDisconnected(e)) {
+        setState(() => _error = 'Нет связи для проверки перевода');
+        _timer = Timer(const Duration(seconds: 30), _load);
+      } else {
+        _notified = true;
+        widget.onRejected(
+          isQrBankDisconnected(e)
+              ? 'Сверка с банком отключена. Проверьте выписку перед повторной выдачей чека.'
+              : qrFailure(e),
+        );
+      }
+      return;
+    } finally {
+      _busy = false;
+    }
+    setState(() {
+      _invoice = invoice;
+      _error = null;
+    });
+    if (invoice.status == InvoiceStatus.paid) {
+      _notified = true;
+      widget.onPaid();
+    } else if (invoice.status != InvoiceStatus.pending) {
+      // A superseded or disputed receipt must no longer expose the old QR.
+      _notified = true;
+      widget.onInvalidated();
+    } else {
+      _timer = Timer(const Duration(seconds: 30), _load);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final valid = ref.watch(qrPaymentsProvider) == _api && _api.canIssue;
+    ref.listen(isOfflineProvider, (_, offline) {
+      if (offline) {
+        _timer?.cancel();
+      } else {
+        _load();
+      }
+    });
+    final code = widget.reference;
+    if (!valid ||
+        ref.watch(isOfflineProvider) ||
+        !QrInvoice.referencePattern.hasMatch(code)) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final status =
+        _error ??
+        switch (_invoice?.status) {
+          null => 'Проверяем поступление',
+          InvoiceStatus.pending => 'Ожидаем перевод',
+          InvoiceStatus.review => 'Перевод на сверке',
+          InvoiceStatus.paid => 'Оплата зачислена в кассу',
+          InvoiceStatus.superseded => 'Счёт устарел',
+        };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 10,
+        runSpacing: 4,
+        children: [
+          SelectableText(code, style: theme.textTheme.labelLarge),
+          Text(
+            status,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: _error != null ? theme.colorScheme.error : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

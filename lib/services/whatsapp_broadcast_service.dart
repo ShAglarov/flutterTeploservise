@@ -191,6 +191,19 @@ class WhatsappBroadcastService {
     );
   }
 
+  Options _campaignOptions(String purpose) {
+    if (purpose != whatsappPaymentPurpose) return _retryableOptions();
+    // Never queue a payment notice for offline replay or re-send it after a timeout.
+    return _retryableOptions(receiveTimeout: const Duration(seconds: 70))
+        .copyWith(extra: const {
+          httpOnlyExtraKey: true,
+          offlineBypassExtraKey: true,
+          offlineNoStoreExtraKey: true,
+          offlineSkipFallbackExtraKey: true,
+          retrySkipExtraKey: true,
+        });
+  }
+
   Future<WhatsappPreviewResponse> previewCampaign({
     required String messageTemplate,
     String? greetingTemplate,
@@ -264,7 +277,7 @@ class WhatsappBroadcastService {
         'allow_gis_owner_match_without_consent':
             ?allowGisOwnerMatchWithoutConsent,
       },
-      options: _retryableOptions(),
+      options: _campaignOptions(campaignPurpose),
     );
     return WhatsappPreviewResponse.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -356,7 +369,7 @@ class WhatsappBroadcastService {
         'preview_token': ?previewToken,
         'start_immediately': startImmediately,
       },
-      options: _retryableOptions(),
+      options: _campaignOptions(campaignPurpose),
     );
     return WhatsappCampaignItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),

@@ -8,7 +8,7 @@ import 'package:teploservice_flutter/finance/destinations.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
-import 'package:teploservice_flutter/screens/qr_payments/invoice_screen.dart';
+import 'package:teploservice_flutter/screens/qr_payments/invoice_status.dart';
 import 'package:teploservice_flutter/screens/qr_payments/review_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
@@ -129,12 +129,21 @@ class _BankStub implements HttpClientAdapter {
       );
 }
 
-Widget invoicePage(VoidCallback onPaid) => QrInvoiceScreen(
-  documentId: 77,
-  accountId: 12,
-  account: '0077-1',
-  debtKopecks: 150001,
-  onPaid: onPaid,
+Widget invoicePage(
+  VoidCallback onPaid, {
+  VoidCallback? onInvalidated,
+  ValueChanged<String>? onRejected,
+}) => Scaffold(
+  body: QrInvoiceStatus(
+    documentId: 77,
+    accountId: 12,
+    account: '0077-1',
+    debtKopecks: 150001,
+    reference: refCode,
+    onPaid: onPaid,
+    onInvalidated: onInvalidated ?? () => fail('unexpected invalidation'),
+    onRejected: onRejected ?? (message) => fail(message),
+  ),
 );
 
 Future<void> tap(WidgetTester tester, Finder finder) async {
@@ -220,8 +229,17 @@ void main() {
     expect(bank.calls, hasLength(1));
   });
 
+  test('Explicit API issuance only sends the document identifier', () async {
+    final bank = _BankStub();
+    final api = QrPaymentsService(bank.dio, canIssue: true, canReview: false);
+    final bill = await api.issue(77);
+    expect(bank.calls.single.data, {'payment_document_id': 77});
+    expect(bank.calls.single.extra[skipAuthReplayExtraKey], true);
+    expect(bill.bytes, cp1251Encode(payload));
+  });
+
   testWidgets(
-    'Only GET status confirms a QR payment. Issuance sends no amount or payment command',
+    'Receipt monitors its own reference using GET only and confirms once',
     (tester) async {
       tester.view.physicalSize = const Size(340, 700);
       tester.view.devicePixelRatio = 1;
@@ -230,28 +248,19 @@ void main() {
       int updates = 0;
       await tester.pumpWidget(bank.app(invoicePage(() => updates++)));
       await tester.pumpAndSettle();
-      expect(bank.calls.single.method, 'GET');
-      expect(bank.calls.single.queryParameters, {'payment_document_id': 77});
-      await tap(tester, find.text('Получить QR-код'));
-      expect(bank.calls.last.data, {'payment_document_id': 77});
-      expect(bank.calls.last.extra[skipAuthReplayExtraKey], true);
-      expect(
-        tester.widget<BankQrImage>(find.byType(BankQrImage)).bytes,
-        cp1251Encode(payload),
-      );
-      expect(find.text('Ожидаем подтверждения банка'), findsOneWidget);
-      await tap(tester, find.text('Проверить статус'));
-      expect(bank.calls.last.path, '/qr-payments/invoices/$refCode');
+      expect(bank.calls.single.path, '/qr-payments/invoices/$refCode');
+      expect(find.text(refCode), findsOneWidget);
+      expect(find.text('Ожидаем перевод'), findsOneWidget);
+      expect(find.text('Получить QR-код'), findsNothing);
       expect(updates, 0);
       bank.latest = invoice('paid');
-      await tester.pump(const Duration(seconds: 16));
+      await tester.pump(const Duration(seconds: 31));
       await tester.pumpAndSettle();
-      expect(find.byType(BankQrImage), findsNothing);
       expect(find.text('Оплата зачислена в кассу'), findsOneWidget);
       expect(updates, 1);
-      expect(bank.calls.where((o) => o.method != 'GET').length, 1);
-      expect(bank.calls.length, 4);
+      expect(bank.calls.length, 2);
       for (final req in bank.calls) {
+        expect(req.method, 'GET');
         expect(req.headers['Cache-Control'], 'no-store');
         expect(req.extra[offlineNoStoreExtraKey], true);
         expect(req.extra[offlineSkipFallbackExtraKey], true);
@@ -260,31 +269,28 @@ void main() {
         expect(req.followRedirects, false);
       }
       await tester.pump(const Duration(minutes: 1));
-      expect(bank.calls.length, 4);
+      expect(bank.calls.length, 2);
     },
   );
 
-  testWidgets(
-    'Reopen existing pending invoice without posting. Session change immediately hides it',
-    (tester) async {
-      final bank = _BankStub()..latest = invoice();
-      await tester.pumpWidget(
-        bank.app(invoicePage(() => fail('not confirmed'))),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byType(BankQrImage), findsOneWidget);
-      final scope = ProviderScope.containerOf(
-        tester.element(find.byType(QrInvoiceScreen)),
-        listen: false,
-      );
-      scope.read(currentOrganizationProvider.notifier).set(2);
-      await tester.pumpAndSettle();
-      expect(find.byType(BankQrImage), findsNothing);
-      await tester.pump(const Duration(seconds: 20));
-      expect(bank.calls.single.method, 'GET');
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+  testWidgets('A changed session immediately hides the receipt status', (
+    tester,
+  ) async {
+    final bank = _BankStub()..latest = invoice();
+    await tester.pumpWidget(bank.app(invoicePage(() => fail('not confirmed'))));
+    await tester.pumpAndSettle();
+    expect(find.text(refCode), findsOneWidget);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(QrInvoiceStatus)),
+      listen: false,
+    );
+    scope.read(currentOrganizationProvider.notifier).set(2);
+    await tester.pumpAndSettle();
+    expect(find.text(refCode), findsNothing);
+    await tester.pump(const Duration(seconds: 31));
+    expect(bank.calls.single.method, 'GET');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('Status recovers from a lost poll without retrying a write', (
     tester,
@@ -294,9 +300,9 @@ void main() {
     await tester.pumpWidget(bank.app(invoicePage(() => updates++)));
     await tester.pumpAndSettle();
     bank.failure = 502;
-    await tester.pump(const Duration(seconds: 16));
+    await tester.pump(const Duration(seconds: 31));
     await tester.pumpAndSettle();
-    expect(find.byType(BankQrImage), findsNothing);
+    expect(find.text('Нет связи для проверки перевода'), findsOneWidget);
     expect(updates, 0);
     bank.failure = null;
     bank.latest = invoice('paid');
@@ -306,15 +312,74 @@ void main() {
     expect(bank.calls.every((o) => o.method == 'GET'), isTrue);
   });
 
-  testWidgets('Server denial hides the code and stops polling', (tester) async {
-    final bank = _BankStub()..latest = invoice();
-    await tester.pumpWidget(bank.app(invoicePage(() => fail('not confirmed'))));
+  for (final status in [403, 503]) {
+    testWidgets('Receipt rejects stale bank code after HTTP $status', (
+      tester,
+    ) async {
+      final bank = _BankStub()..latest = invoice();
+      String? failure;
+      await tester.pumpWidget(
+        bank.app(
+          invoicePage(
+            () => fail('not confirmed'),
+            onRejected: (msg) => failure = msg,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      bank.failure = status;
+      await tester.pump(const Duration(seconds: 31));
+      await tester.pumpAndSettle();
+      expect(
+        failure,
+        contains(
+          status == 403
+              ? 'Доступ к платежам закрыт'
+              : 'Сверка с банком отключена',
+        ),
+      );
+      await tester.pump(const Duration(minutes: 1));
+      expect(bank.calls.length, 2);
+      expect(bank.calls.every((request) => request.method == 'GET'), isTrue);
+    });
+  }
+
+  testWidgets('A payment for a different account cannot update the receipt', (
+    tester,
+  ) async {
+    final bank = _BankStub()..latest = (invoice('paid')..['account_id'] = 9999);
+    String? failure;
+    await tester.pumpWidget(
+      bank.app(
+        invoicePage(
+          () => fail('wrong account'),
+          onRejected: (message) => failure = message,
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
-    bank.failure = 403;
-    await tap(tester, find.text('Проверить статус'));
-    expect(find.byType(BankQrImage), findsNothing);
-    expect(find.textContaining('Доступ к платежам закрыт'), findsOneWidget);
-    await tester.pump(const Duration(minutes: 1));
+    expect(failure, isNotNull);
+    expect(find.text('Оплата зачислена в кассу'), findsNothing);
+    expect(bank.calls.single.method, 'GET');
+  });
+
+  testWidgets('Polling stops in the background and resumes on foreground', (
+    tester,
+  ) async {
+    final bank = _BankStub()..latest = invoice();
+    int updates = 0;
+    await tester.pumpWidget(bank.app(invoicePage(() => updates++)));
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    bank.latest = invoice('paid');
+    await tester.pump(const Duration(minutes: 2));
+    expect(bank.calls.length, 1);
+    expect(updates, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(updates, 1);
     expect(bank.calls.length, 2);
   });
 
@@ -325,40 +390,29 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(bank.calls, isEmpty);
-    expect(find.byType(BankQrImage), findsNothing);
-    expect(find.text('Получить QR-код'), findsNothing);
+    expect(find.text(refCode), findsNothing);
   });
 
-  testWidgets('An unavailable connector never issues a local substitute', (
-    tester,
-  ) async {
-    final bank = _BankStub()..failure = 503;
-    await tester.pumpWidget(bank.app(invoicePage(() => fail('not confirmed'))));
-    await tester.pumpAndSettle();
-    expect(
-      find.textContaining('Банковская сверка по QR не подключена'),
-      findsOneWidget,
-    );
-    expect(find.textContaining('QR-код в обычной квитанции'), findsOneWidget);
-    expect(find.textContaining('только после подключения'), findsOneWidget);
-    expect(find.text('Получить QR-код'), findsNothing);
-    expect(bank.calls.single.method, 'GET');
-  });
-
-  testWidgets('При отключении банка прежний QR исчезает из кассы', (
-    tester,
-  ) async {
-    final bank = _BankStub()..latest = invoice();
-    await tester.pumpWidget(bank.app(invoicePage(() => fail('not confirmed'))));
-    await tester.pumpAndSettle();
-    expect(find.byType(BankQrImage), findsOneWidget);
-    bank.failure = 503;
-    await tap(tester, find.text('Проверить статус'));
-    expect(find.byType(BankQrImage), findsNothing);
-    expect(find.textContaining('обычной квитанции'), findsOneWidget);
-    expect(find.text('Получить QR-код'), findsNothing);
-    expect(bank.calls.every((request) => request.method == 'GET'), isTrue);
-  });
+  for (final status in ['review', 'superseded']) {
+    testWidgets('Receipt refreshes a $status bill without a new payment', (
+      tester,
+    ) async {
+      final bank = _BankStub()..latest = invoice(status);
+      int refreshes = 0;
+      await tester.pumpWidget(
+        bank.app(
+          invoicePage(
+            () => fail('not confirmed'),
+            onInvalidated: () => refreshes++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(minutes: 1));
+      expect(refreshes, 1);
+      expect(bank.calls.single.method, 'GET');
+    });
+  }
 
   test(
     'Reject contradictory QR and unconfirmed amount, including cached replies',
