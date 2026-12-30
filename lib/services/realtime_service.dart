@@ -858,22 +858,26 @@ class RealtimeService {
   /// Async implementation — async/await вместо .then()/.catchError()
   /// чтобы ошибки не проглатывались молча.
   Future<void> _sendPongAsync() async {
-    final Map<String, dynamic> pongData = {'type': 'pong'};
+    final channel = _channel;
 
     // 1. Device info — ВСЕГДА пытаемся получить
     try {
-      final deviceInfo = await _deviceService.getDeviceInfo();
-      pongData['device_type'] = deviceInfo.deviceType;
-      pongData['device_os'] = deviceInfo.deviceOs;
-      pongData['device_model'] = deviceInfo.deviceModel;
-      pongData['device_model_id'] = deviceInfo.deviceModelId;
+      _pongDeviceInfo = await _deviceService.getDeviceInfo();
     } catch (e) {
       logDebug('⚠️ [Pong] getDeviceInfo FAILED: $e');
       // Отправляем pong без device info — но хотя бы не теряем pong
     }
 
+    if (channel != null && identical(channel, _channel)) _queuePong(channel);
+  }
+
+  DeviceInfoData? _pongDeviceInfo;
+
+  // При выходе шлюз синхронно закрывает сокет. Используем уже загруженные
+  // данные устройства, а до их получения допустим обычный pong без метаданных.
+  void _queuePong(WebSocketChannel channel) {
     try {
-      _channel?.sink.add(jsonEncode(pongData));
+      channel.sink.add(jsonEncode({'type': 'pong', ...?_pongDeviceInfo?.toJson()}));
     } catch (e) {
       logDebug('⚠️ [Pong] WebSocket send FAILED: $e');
     }
@@ -883,12 +887,13 @@ class RealtimeService {
   /// Вызывается при logout и при закрытии приложения (AppLifecycleState.detached).
   /// Fire-and-forget — не ждёт ответа.
   void sendLastPong() {
-    if (_channel == null || !_isConnected) {
+    final channel = _channel;
+    if (channel == null || !_isConnected) {
       dev.log('⚠️ [LastGasp] WebSocket не подключён — финальный pong не отправлен', name: 'WS');
       return;
     }
     dev.log('🚨 [LastGasp] Отправляем финальный pong...', name: 'WS');
-    _sendDevicePong();
+    _queuePong(channel);
   }
 
   // ADDED: Active Client Heartbeat. Proactively sends a ping every 20s.

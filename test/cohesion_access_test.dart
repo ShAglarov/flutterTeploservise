@@ -13,10 +13,13 @@ import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/providers/auth_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/login_screen.dart';
+import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/saved_credentials_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/server_manager.dart';
@@ -24,6 +27,7 @@ import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_cache_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/services/work_location_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/constants.dart';
 
@@ -36,10 +40,31 @@ class _Device extends DeviceIdService {
       throw UnsupportedError('device plugins disabled');
 }
 
+class _Socket extends RealtimeService {
+  _Socket(_Storage storage) : super(storage, _Device(storage));
+  final pong = Completer<void>();
+  bool connected = false;
+  @override
+  bool get isConnected => connected;
+  @override
+  void sendLastPong() => pong.complete();
+}
+
+class _Location extends Fake implements WorkLocationService {
+  final started = Completer<bool>();
+  final release = Completer<void>();
+  @override
+  Future<void> disconnect({bool remote = false}) async {
+    if (!started.isCompleted) started.complete(remote);
+    await release.future;
+  }
+}
+
 class _Storage extends SecureStorageService {
   bool failWrite = false;
   bool hangWrite = false;
   bool hangConsents = false;
+  final consentStarted = Completer<void>();
   bool hangActive = false;
 
   @override
@@ -60,8 +85,12 @@ class _Storage extends SecureStorageService {
   }
 
   @override
-  Future<void> clearAiDataConsents() =>
-      hangConsents ? Completer<void>().future : super.clearAiDataConsents();
+  Future<void> clearAiDataConsents() {
+    consentStarted.complete();
+    return hangConsents
+        ? Completer<void>().future
+        : super.clearAiDataConsents();
+  }
 }
 
 class _SavedTiles extends SavedCredentialsService {
@@ -114,6 +143,8 @@ void main() {
     late ProviderContainer container;
     late Auth auth;
     late _Storage storage;
+    late _Socket socket;
+    late _Location location;
     late ServerManagerNotifier manager;
     late FakeAdapter api;
     late SavedCredentialsService saved;
@@ -144,6 +175,9 @@ void main() {
     setUp(() async {
       manager = await _manager();
       storage = _Storage();
+      socket = _Socket(storage);
+      addTearDown(socket.dispose);
+      location = _Location()..release.complete();
       offline = false;
       refreshToken = 'first';
       final token =
@@ -188,6 +222,8 @@ void main() {
       container = ProviderContainer(
         overrides: [
           databaseProvider.overrideWithValue(db),
+          realtimeServiceProvider.overrideWithValue(socket),
+          workLocationServiceProvider.overrideWith((_) => location),
           secureStorageServiceProvider.overrideWithValue(storage),
           deviceIdServiceProvider.overrideWithValue(_Device(storage)),
           dioProvider.overrideWithValue(dio),
@@ -206,6 +242,55 @@ void main() {
       vault = container.read(offlineAuthVaultProvider);
       await login();
     });
+
+    test(
+      'Выход останавливает фоновые задачи сразу после финального pong',
+      () async {
+        final gate = container.read(backgroundProcessGateProvider);
+        final generation = gate.generation;
+        expect(gate.isBackgroundWorkAllowed, isTrue);
+        socket.connected = true;
+        final logout = auth.logout();
+        await socket.pong.future;
+        expect(gate.mode, BackgroundProcessMode.transitioning);
+        expect(gate.isGenerationCurrent(generation), isFalse);
+        await logout;
+        expect(gate.mode, BackgroundProcessMode.login);
+      },
+    );
+
+    for (final switchServer in [false, true]) {
+      test(
+        'Шлюз закрыт до отключения геопозиции, смена сервера = $switchServer',
+        () async {
+          location = _Location();
+          final gate = container.read(backgroundProcessGateProvider);
+          final generation = gate.generation;
+          expect(gate.isBackgroundWorkAllowed, isTrue);
+          final signedOut = Completer<void>();
+          container.listen(authProvider, (_, next) {
+            if (next.status == AuthStatus.unauthenticated) signedOut.complete();
+          });
+          if (switchServer) {
+            unawaited(auth.resetForServerSwitch());
+          } else {
+            container.read(tokenRefreshCoordinatorProvider).invalidateSession();
+            container
+                .read(realtimeEventBusProvider)
+                .fireAppEvent(AppEvent.logout);
+          }
+          expect(
+            await location.started.future.timeout(const Duration(seconds: 2)),
+            switchServer,
+          );
+          expect(gate.isGenerationCurrent(generation), isFalse);
+          expect(gate.isBackgroundWorkAllowed, isFalse);
+          location.release.complete();
+          await signedOut.future.timeout(const Duration(seconds: 2));
+          expect(gate.mode, BackgroundProcessMode.login);
+        },
+      );
+    }
 
     test(
       'Только подтверждённая смена заменяет пароль без сети и сбрасывает быстрый вход',
@@ -356,7 +441,16 @@ void main() {
         await UserCacheService.clear();
         storage.hangConsents = true;
         api.on('POST', '/api/v1/users/me/delete', (_) => const FakeReply(200));
-        await auth.deleteMyAccount(password: 'old');
+        final gate = container.read(backgroundProcessGateProvider);
+        final generation = gate.generation;
+        expect(gate.isBackgroundWorkAllowed, isTrue);
+        final deletion = auth.deleteMyAccount(password: 'old');
+        await storage.consentStarted.future;
+        expect(gate.mode, BackgroundProcessMode.transitioning);
+        expect(gate.isGenerationCurrent(generation), isFalse);
+        expect(container.read(authProvider).status, AuthStatus.authenticated);
+        await deletion;
+        expect(gate.mode, BackgroundProcessMode.login);
         expect(
           api.calls.where((c) => c.endsWith('/users/me/delete')),
           hasLength(1),
