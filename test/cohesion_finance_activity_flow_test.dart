@@ -381,7 +381,7 @@ class _Rights extends PermissionStateNotifier {
   void revoke() => state = const PermissionSnapshot(isLoaded: true);
 }
 
-class _Flow {
+class _Flow extends NavigatorObserver {
   _Flow(this.t);
   final WidgetTester t;
   final server = _Server();
@@ -389,6 +389,20 @@ class _Flow {
   final rights = _Rights();
   late final ProviderContainer container;
   FinanceSync get sync => financeSyncFor(container.read(financeApiProvider))!;
+
+  TransitionRoute<dynamic>? _top;
+  TransitionRoute<dynamic>? _previous;
+
+  @override
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    _top = topRoute is TransitionRoute ? topRoute : null;
+    _previous = previousTopRoute is TransitionRoute ? previousTopRoute : null;
+  }
+
+  // Уходящий экран может показывать индикатор до окончания перехода.
+  bool get transitioning =>
+      _top?.animation?.isAnimating == true ||
+      _previous?.animation?.isAnimating == true;
 
   Future<void> run(Future<void> Function() steps) async {
     t.view.devicePixelRatio = 1;
@@ -426,9 +440,10 @@ class _Flow {
       await t.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: const MaterialApp(
+          child: MaterialApp(
+            navigatorObservers: [this],
             onGenerateRoute: financeRoute,
-            home: FinanceHome(initial: MoneyPage.overview),
+            home: const FinanceHome(initial: MoneyPage.overview),
           ),
         ),
       );
@@ -463,24 +478,42 @@ class _Flow {
     }
   }
 
-  // Финансовое хранилище читает и шифрует реальные файлы вне часов виджета.
+  // Реальные файлы и compute завершаются вне часов виджета. Пока ждём
+  // данные, пропускаем события ОС и обрабатываем готовые кадры, не запуская
+  // новые live-опросы каждые 750 мс виртуального времени. Продвигаем
+  // только смену маршрута и обычные анимации после загрузки.
   Future<void> settle([bool Function()? until]) async {
-    for (var i = 0; i < 350; i++) {
-      await t.pump(const Duration(milliseconds: 80));
+    final elapsed = Stopwatch()..start();
+    var step = Duration.zero;
+    var animated = Duration.zero;
+    do {
+      await t.pump(step);
       final error = t.takeException();
       if (error != null) throw error;
-      if (until?.call() ??
-          (!t.binding.hasScheduledFrame &&
-              find.byType(CircularProgressIndicator).evaluate().isEmpty &&
-              find.byType(LinearProgressIndicator).evaluate().isEmpty)) {
+      final animatingUi = until == null && !loading;
+      if (until?.call() ?? (animatingUi && !t.binding.hasScheduledFrame)) {
         return;
       }
+      if ((transitioning || animatingUi) &&
+          animated < const Duration(seconds: 2)) {
+        step = const Duration(milliseconds: 80);
+        animated += step;
+        continue;
+      }
+      step = Duration.zero;
       await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 3)),
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
       );
-    }
-    fail('Ожидание экрана. $diagnostics');
+    } while (elapsed.elapsed < const Duration(seconds: 15));
+    fail(
+      'Ожидание экрана ${elapsed.elapsed}, анимации $animated, '
+      'загрузка $loading, кадр ${t.binding.hasScheduledFrame}. $diagnostics',
+    );
   }
+
+  bool get loading =>
+      find.byType(CircularProgressIndicator).evaluate().isNotEmpty ||
+      find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
 
   String get diagnostics =>
       '${server.unexpected} / ${server.calls.map((c) => c.path).toSet()} / ${t.widgetList<Text>(find.byType(Text)).map((w) => w.data).join(", ")}';
@@ -573,6 +606,17 @@ class _Flow {
     await settle();
   }
 
+  Future<void> openEntry(String button) async {
+    await tap(button, wait: false);
+    // Заголовок с номером виден ещё до загрузки самой записи.
+    await settle(
+      () =>
+          find.text('Операция № 818').evaluate().isNotEmpty &&
+          find.text('Дом № ${_shares.keys.first}').evaluate().isNotEmpty,
+    );
+    await settle();
+  }
+
   Future<void> confirmInterrupted() async {
     server.loseReply = true;
     await tap('Провести операцию');
@@ -583,7 +627,7 @@ class _Flow {
     await t.pump(const Duration(seconds: 1));
     await settle();
     expect(sync.offline, isFalse);
-    await tap('Проверить результат');
+    await openEntry('Проверить результат');
     expect(server.requests('/journal/results/$key'), hasLength(1));
     expect(find.text('Операция № 818'), findsOneWidget);
     for (final share in _shares.entries) {
@@ -595,7 +639,7 @@ class _Flow {
     await tap(find.byTooltip('Новая операция'));
     await tap('Проверить результат по номеру');
     await t.enterText(find.byType(TextField).first, key);
-    await tap('Проверить');
+    await openEntry('Проверить');
     expect(server.requests('/journal/results/$key'), hasLength(2));
     expect(find.text('Операция № 818'), findsOneWidget);
     await back();
@@ -696,7 +740,7 @@ class _Flow {
     try {
       await t.pageBack();
       await settle(() => closed);
-      await waitForDisk(() => server.requests('/activity').length > before);
+      await settle(() => server.requests('/activity').length > before);
       expect(server.requests('/activity').last.queryParameters, {'year': year});
       expect(updated, findsNothing);
     } finally {
@@ -704,7 +748,7 @@ class _Flow {
       server.reportReply = null;
       reply.complete();
     }
-    await waitForDisk(
+    await settle(
       () =>
           updated.evaluate().isNotEmpty &&
           find.byType(LinearProgressIndicator).evaluate().isEmpty,
@@ -714,25 +758,6 @@ class _Flow {
     expect(server.requests('/activity').length, greaterThan(before));
     expect(server.requests('/activity').last.queryParameters, {'year': year});
     check('Выплаты', year == 2024 ? 0 : 100000);
-  }
-
-  // Шифрование и чтение идут по реальным часам, но продвижение времени
-  // виджета запускает очередной live-опрос. Обрабатываем только готовые
-  // события и кадры, без ожидания глобального покоя анимаций приложения.
-  Future<void> waitForDisk(bool Function() ready) async {
-    final elapsed = Stopwatch()..start();
-    do {
-      await t.pump(Duration.zero);
-      final error = t.takeException();
-      if (error != null) throw error;
-      if (ready()) return;
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 3)),
-      );
-    } while (elapsed.elapsed < const Duration(seconds: 5));
-    fail(
-      'Не дождались ответа ФХД. ${server.requests('/activity').map((r) => r.queryParameters)} / $diagnostics',
-    );
   }
 
   Future<void> archive() async {
