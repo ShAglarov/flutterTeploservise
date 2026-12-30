@@ -99,7 +99,8 @@ Future<ProviderContainer> _show(
             'accounts_count': 1,
           },
           '/tariffs/mass-charge/preview' => {
-            'revision': 'preview',
+            'revision':
+                '19c0e42bf0a3875c39fe8dbc8811fc09ab41efd06d902cbe27878d06a530b2df',
             'errors': [
               {'account_id': 42, 'account_number': '007'},
             ],
