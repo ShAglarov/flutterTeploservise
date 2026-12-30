@@ -44,6 +44,7 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
     '/finance/payroll' => MoneyPage.payroll,
     '/finance/payment' ||
     '/finance/receipt' ||
+    '/finance/cash-year' ||
     '/finance/shifts' => MoneyPage.shifts,
     '/finance/bank' => MoneyPage.bank,
     '/finance/calendar' ||
@@ -125,6 +126,7 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
           ),
           '/finance/entry' => JournalScreen(entryId: id),
           '/finance/bank' => BankScreen(candidateId: id),
+          '/finance/cash-year' => const CashYearScreen(),
           '/finance/shifts' => CashShiftsScreen(shiftId: id),
           '/finance/journal' => JournalScreen(accountId: id),
           '/finance/employee' => PayrollScreen(userId: id),

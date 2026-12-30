@@ -157,6 +157,24 @@ class _Api extends FinanceApi {
         'reviewers': reviewers,
         'shifts': [?shift],
       },
+      '/receipts/cash-year' => <String, dynamic>{
+        'account_id': query!['account_id'],
+        'year': query['year'] ?? 2027,
+        'current_year': 2027,
+        'first_year': 2025,
+        'name': 'Касса № 2',
+        'from_date': query['year'] == null ? '2027-01-01' : '2026-01-01',
+        'to_date': query['year'] == null ? '2027-01-01' : '2026-12-31',
+        'opening_cents': query['year'] == null ? 4100000 : 4000000,
+        'closing_cents': 4100000,
+        'balance_cents': 4100000,
+        'income_cents': query['year'] == null ? 0 : 100000,
+        'expense_cents': 0,
+        'transfer_in_cents': 0,
+        'transfer_out_cents': 0,
+        'refund_cents': 0,
+        'expense_refund_cents': 0,
+      },
       '/receipts/shifts/13' => shift!,
       '/receipts/payments' => [payment],
       '/receipts/payments/22' => payment,
@@ -282,6 +300,45 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'Из поиска открывается итог назначенной кассы с проверкой доступа',
+    (tester) async {
+      final api = _Api();
+      await _show(
+        tester,
+        api,
+        home: const CashYearScreen(),
+        permissions: ['finance.cashier'],
+      );
+      expect(
+        api.reads,
+        containsAllInOrder(['/receipts/shifts', '/receipts/cash-year']),
+      );
+      expect(find.text('Остаток на сегодня'), findsOneWidget);
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Переход между годами показывает перенос остатка без новой оплаты',
+    (tester) async {
+      final api = _Api();
+      await _show(tester, api, width: 340, scale: 1.2);
+      await _tap(tester, 'Касса за год');
+      expect(api.queryParams, {'account_id': 42});
+      expect(find.text('С начала 2027 года'), findsOneWidget);
+      expect(find.text(formatMoney(4100000)), findsNWidgets(2));
+      expect(find.text(formatMoney(100000)), findsNothing);
+      await _tap(tester, '2026 год');
+      expect(api.queryParams, {'account_id': 42, 'year': 2026});
+      expect(find.text(formatMoney(100000)), findsOneWidget);
+      await _tap(tester, 'С начала 2027 года');
+      expect(find.text(formatMoney(100000)), findsNothing);
+      expect(api.writes, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'Карточка смены по ссылке проверяет смену и список доступных касс',
     (tester) async {
