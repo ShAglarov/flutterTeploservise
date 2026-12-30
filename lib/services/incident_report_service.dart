@@ -171,18 +171,14 @@ class IncidentReportService {
     bool compact = false,
     int? dispatcherId,
     int? engineerId,
-  }) =>
-      _pdf(
-        '/incident-reports/shift',
-        {
-          'format': 'pdf',
-          'shift_date': ?shiftDate,
-          'compact': compact,
-          'dispatcher_id': ?dispatcherId,
-          'engineer_id': ?engineerId,
-        },
-        compact ? 'Краткий отчёт о дежурстве.pdf' : 'Отчёт о дежурстве.pdf',
-      );
+  }) async {
+    return _writePdf(await downloadShiftPdfBytes(
+      shiftDate: shiftDate,
+      compact: compact,
+      dispatcherId: dispatcherId,
+      engineerId: engineerId,
+    ));
+  }
 
   Future<({Uint8List bytes, String fileName})> downloadPeriodPdfBytes({
     required DateTime from,
@@ -210,19 +206,15 @@ class IncidentReportService {
     int? boilerHouseId,
     int? houseId,
     String? status,
-  }) =>
-      _pdf(
-        '/incident-reports/period',
-        {
-          'format': 'pdf',
-          'date_from': _d(from),
-          'date_to': _d(to),
-          'boiler_house_id': ?boilerHouseId,
-          'house_id': ?houseId,
-          'status': ?status,
-        },
-        'Отчёт по инцидентам.pdf',
-      );
+  }) async {
+    return _writePdf(await downloadPeriodPdfBytes(
+      from: from,
+      to: to,
+      boilerHouseId: boilerHouseId,
+      houseId: houseId,
+      status: status,
+    ));
+  }
 
   Future<({Uint8List bytes, String fileName})> _pdfBytes(
     String path,
@@ -244,12 +236,7 @@ class IncidentReportService {
     return (bytes: Uint8List.fromList(response.data ?? const []), fileName: name);
   }
 
-  Future<File> _pdf(
-    String path,
-    Map<String, dynamic> query,
-    String fallbackName,
-  ) async {
-    final downloaded = await _pdfBytes(path, query, fallbackName);
+  Future<File> _writePdf(({Uint8List bytes, String fileName}) downloaded) async {
     final dir = await getTemporaryDirectory();
     final file = File(p.join(dir.path, downloaded.fileName));
     await file.writeAsBytes(downloaded.bytes);

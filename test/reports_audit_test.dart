@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show zlib;
+import 'dart:io' show Directory, zlib;
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/screens/reports/report_export.dart';
@@ -561,6 +562,60 @@ void main() {
     expect(pdf, contains('Запись16.12.202600:15'));
     expect(pdf, contains('13:10(сервер,часовойпояснеуказан)'));
     expect(pdf, isNot(contains('13:50')));
+  });
+
+  test('PDF и CSV конструктора выгружают только выбранный раздел', () async {
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final dir = await Directory.systemTemp.createTemp('pulse_reports_');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getTemporaryDirectory');
+      return dir.path;
+    });
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(channel, null);
+      await dir.delete(recursive: true);
+    });
+
+    final result = {
+      'summary': {'total_charged': 87654.32, 'total_paid': 21122.21},
+      'monthly_dynamics': months,
+      'payments_register': paymentTimes,
+    };
+    const selected = {'payments_register'};
+    const period = 'Декабрь 2026';
+    const location = 'Учебный дом';
+    final csv = await ReportExporter.exportCsvBytes(
+      reportResult: result, periodLabel: period, locationName: location,
+      selectedSections: selected,
+    );
+    final pdf = await ReportExporter.exportPdfBytes(
+      reportResult: result, periodLabel: period, locationName: location,
+      selectedSections: selected,
+    );
+    final csvFile = await ReportExporter.exportCsv(
+      reportResult: result, periodLabel: period, locationName: location,
+      selectedSections: selected,
+    );
+    final pdfFile = await ReportExporter.exportPdf(
+      reportResult: result, periodLabel: period, locationName: location,
+      selectedSections: selected,
+    );
+    expect(await csvFile.readAsBytes(), csv);
+    for (final content in [
+      utf8.decode(csv), _readPdfText(pdf), _readPdfText(await pdfFile.readAsBytes()),
+    ]) {
+      final text = content.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+      expect(text, contains('реестрплатежей'));
+      expect(text, contains('16:50'));
+      // Подсказка о сверке упоминает сводку и без её таблицы.
+      expect(text, isNot(contains('уникальныхлс')));
+      expect(text, isNot(contains('запериодначислено')));
+      expect(text, isNot(contains('87654.32')));
+      expect(text, isNot(contains('динамикапопериодам')));
+      expect(text, isNot(contains('85.02')));
+    }
   });
 
   test('PDF печатает расшифрованный период даже после 400-й строки', () async {
