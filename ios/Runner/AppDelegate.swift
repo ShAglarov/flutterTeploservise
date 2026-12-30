@@ -40,13 +40,14 @@ struct PushAudience {
 
   func accepts(_ data: [AnyHashable: Any]) -> Bool {
     if let org = data["organization_id"], org as? Int != organization { return false }
-    if data["type"] as? String == "finance_payment_confirmed" {
+    let advance = data["type"] as? String == "advance_tasks"
+    if advance || data["type"] as? String == "finance_payment_confirmed" {
       guard let organization, organization > 0,
             data["organization_id"] as? Int == organization,
             data["recipient_ids"] as? [Int] == [user],
             let ticket = data["ticket"] as? String, ticket.utf8.count == 32,
             ticket.allSatisfy({ "0123456789abcdef".contains($0) }),
-            data["event_id"] as? String == "payment-" + ticket else { return false }
+            data["event_id"] as? String == (advance ? "advance-" : "payment-") + ticket else { return false }
       return true
     }
     if data["action_user_id"] as? Int == user { return false }

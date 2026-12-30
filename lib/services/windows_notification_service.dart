@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
+import '../finance/advances/tasks_push.dart';
 import '../utils/app_logger.dart';
 import 'background_process_gate.dart';
 import 'incident_push_navigation.dart';
@@ -135,8 +136,9 @@ class WindowsNotificationService {
               recipients.first != user) {
             return;
           }
-          if (data['type'] == paymentPushType) {
-            final envelope = paymentPushEnvelope(
+          final advance = data['type'] == advancePushType;
+          if (advance || data['type'] == paymentPushType) {
+            final envelope = (advance ? advanceEnvelope : paymentPushEnvelope)(
               data,
               user: user,
               organization: org,
@@ -145,19 +147,21 @@ class WindowsNotificationService {
             final event = envelope['event_id'] as String;
             if (_events.contains(event)) return;
             final access = await permissions();
-            if (!valid() ||
-                !gate.isBackgroundWorkAllowed ||
-                !paymentAudience(access, hasUk: hasUk()) ||
-                !_events.add(event)) {
+            if (!valid() || !gate.isBackgroundWorkAllowed) return;
+            final allowed = advance
+                ? advanceAudience(access, hasUk() ? 'uk' : 'rso')
+                : paymentAudience(access, hasUk: hasUk());
+            if (!allowed || !_events.add(event)) {
               return;
             }
             if (_events.length > 512) _events.remove(_events.first);
+            final text = advance ? advancePushBody : paymentPushBody;
             if (_isForeground?.call() == true) {
-              _presentBanner(paymentPushTitle, paymentPushBody, () {
+              _presentBanner('Pulse', text, () {
                 if (valid()) onOpen(envelope);
               });
             } else {
-              await _show(paymentPushTitle, paymentPushBody, envelope);
+              await _show('Pulse', text, envelope);
             }
             return;
           }
