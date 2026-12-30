@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/finance/finance_home.dart';
 import 'package:teploservice_flutter/finance/finance_sync.dart';
 import 'package:teploservice_flutter/finance/finance_vault.dart';
 import 'package:teploservice_flutter/finance/finance_widgets.dart';
+import 'package:teploservice_flutter/finance/journal/screens.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
@@ -54,6 +55,8 @@ class _Server implements HttpClientAdapter {
   bool loseReply = false;
   bool closed = true;
   int revision = 0;
+  String reportStamp = _stamp;
+  Completer<void>? reportReply;
   Completer<void>? pdf;
   final unexpected = <String>[];
 
@@ -140,7 +143,7 @@ class _Server implements HttpClientAdapter {
       'organization_name': _company,
       'year': year,
       'today': _today,
-      'generated_at': _stamp,
+      'generated_at': reportStamp,
       'from_date': '$year-01-01',
       'to_date': '$year-12-31',
       'snapshot': '$year-$spent-$closed',
@@ -298,6 +301,8 @@ class _Server implements HttpClientAdapter {
           'totals': {'in_cents': 0, 'out_cents': spent, ..._flow(spent)},
         });
       case 'GET /finance/activity':
+        final reply = reportReply;
+        if (reply != null) await reply.future;
         return _json(report(year));
       case 'GET /finance/activity/versions':
         return _json([
@@ -666,7 +671,6 @@ class _Flow {
     if (find.text('Проверить данные').evaluate().isNotEmpty) {
       await tap('Проверить данные');
     }
-    final before = server.requests('/activity').length;
     final start = server.requests('/journal/entries').length;
     await tap('Журнал операций');
     final query = server.requests('/journal/entries')[start].queryParameters;
@@ -678,9 +682,57 @@ class _Flow {
     } else {
       expect(find.textContaining('Прочие расходы'), findsWidgets);
     }
-    await back();
+    // Предыдущий отчёт виден и во время перезагрузки. Задерживаем ответ
+    // до закрытия маршрута и отличаем новый снимок по времени формирования.
+    final before = server.requests('/activity').length;
+    final route = ModalRoute.of(t.element(find.byType(JournalScreen)))!;
+    var closed = false;
+    unawaited(route.completed.then((_) => closed = true));
+    final reply = server.reportReply = Completer<void>();
+    final time = year == 2024 ? '11:26' : '11:27';
+    final updated = find.text(
+      'Сформирован 03.01.2026 в $time по времени организации.',
+    );
+    try {
+      await t.pageBack();
+      await settle(() => closed);
+      await waitForDisk(() => server.requests('/activity').length > before);
+      expect(server.requests('/activity').last.queryParameters, {'year': year});
+      expect(updated, findsNothing);
+    } finally {
+      server.reportStamp = '2026-01-03T$time:00Z';
+      server.reportReply = null;
+      reply.complete();
+    }
+    await waitForDisk(
+      () =>
+          updated.evaluate().isNotEmpty &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    );
+    expect(updated, findsOneWidget);
+    expect(find.text('Предпросмотр за $year год'), findsOneWidget);
     expect(server.requests('/activity').length, greaterThan(before));
     expect(server.requests('/activity').last.queryParameters, {'year': year});
+    check('Выплаты', year == 2024 ? 0 : 100000);
+  }
+
+  // Шифрование и чтение идут по реальным часам, но продвижение времени
+  // виджета запускает очередной live-опрос. Обрабатываем только готовые
+  // события и кадры, без ожидания глобального покоя анимаций приложения.
+  Future<void> waitForDisk(bool Function() ready) async {
+    final elapsed = Stopwatch()..start();
+    do {
+      await t.pump(Duration.zero);
+      final error = t.takeException();
+      if (error != null) throw error;
+      if (ready()) return;
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 3)),
+      );
+    } while (elapsed.elapsed < const Duration(seconds: 5));
+    fail(
+      'Не дождались ответа ФХД. ${server.requests('/activity').map((r) => r.queryParameters)} / $diagnostics',
+    );
   }
 
   Future<void> archive() async {
