@@ -13,6 +13,7 @@ import '../utils/app_logger.dart';
 import '../utils/platform_info.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
+import 'payment_push.dart';
 import 'work_location_device.dart';
 import 'realtime_transport.dart' show httpOnlyExtraKey;
 
@@ -125,6 +126,14 @@ bool acceptsForegroundPush(
   Map<String, dynamic> data,
   MobilePushSession session,
 ) {
+  if (data['type'] == paymentPushType) {
+    return paymentPushEnvelope(
+          data,
+          user: session.user,
+          organization: session.organization,
+        ) !=
+        null;
+  }
   if (data.containsKey('organization_id') &&
       int.tryParse('${data['organization_id']}') != session.organization) {
     return false;
@@ -186,11 +195,12 @@ class _AndroidPush {
       return;
     }
     _lastShown = id;
+    final payment = message.data['type'] == paymentPushType;
     unawaited(
       _nativeNotification('show', {
         'id': id,
-        'title': alert.title,
-        'body': alert.body,
+        'title': payment ? paymentPushTitle : alert.title,
+        'body': payment ? paymentPushBody : alert.body,
       }),
     );
   }
