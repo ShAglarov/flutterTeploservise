@@ -8,6 +8,8 @@ import 'utils/app_theme.dart';
 import 'finance/finance_home.dart';
 import 'finance/finance_api.dart';
 import 'finance/tasks/reminder.dart';
+import 'finance/advances/api.dart';
+import 'finance/advances/tasks_push.dart';
 import 'utils/image_cache_budget.dart';
 import 'utils/platform_info.dart';
 import 'providers/theme_provider.dart';
@@ -580,6 +582,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     return current() ? ref.read(permissionStateProvider) : const PermissionSnapshot();
   }
 
+  String? _advanceEvent;
+
   Future<void> _openPush(
     Map<String, dynamic> payload,
     OfflineIdentity identity,
@@ -591,8 +595,35 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     try {
       final reminder = payload['type'] == financeReminderType;
       final Route<void> route;
-      bool Function()? paymentStillAllowed;
-      if (payload['type'] == paymentPushType) {
+      bool Function()? stillAllowed;
+      final advance = payload['type'] == advancePushType;
+      if (advance) {
+        final function = ref.read(currentOrganizationFunctionProvider);
+        final generation = TenantService.sessionGeneration;
+        final dio = ref.read(dioProvider);
+        bool active() => current() && generation == TenantService.sessionGeneration &&
+            !ref.read(isOfflineProvider) && function == ref.read(currentOrganizationFunctionProvider) &&
+            identical(dio, ref.read(dioProvider));
+        PermissionSnapshot? verified;
+        final destination = await checkedAdvanceDestination(
+          payload,
+          user: identity.user!,
+          organization: identity.org,
+          current: active,
+          refresh: () async {
+            await ref.read(permissionStateProvider.notifier).loadFromServer();
+            if (!active() || lastPermissionLoadError != null) return false;
+            verified = ref.read(permissionStateProvider);
+            return advanceAudience(verified!, function.apiValue);
+          },
+          check: (ticket) => ref.read(advanceApiProvider).post('/tasks/open', {'ticket': ticket}),
+        );
+        stillAllowed = () => active() && identical(verified, ref.read(permissionStateProvider));
+        if (destination == null || !stillAllowed()) return;
+        final page = financeRoute(destination);
+        if (page == null) return;
+        route = page as Route<void>;
+      } else if (payload['type'] == paymentPushType) {
         final function = ref.read(currentOrganizationFunctionProvider);
         final dio = ref.read(dioProvider);
         final generation = TenantService.sessionGeneration;
@@ -611,7 +642,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           dio: dio,
         );
         if (target == null || !active()) return;
-        paymentStillAllowed = () => active() &&
+        stillAllowed = () => active() &&
             paymentDestinationAllowed(target, ref.read(permissionStateProvider), hasUk: function.hasUk);
         route = MaterialPageRoute<void>(
           settings: RouteSettings(name: '/confirmed-payment', arguments: target),
@@ -694,7 +725,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         );
       }
       if (_mapKey.currentContext == null) await WidgetsBinding.instance.endOfFrame;
-      if (!current() || paymentStillAllowed?.call() == false) return;
+      if (!current() || stillAllowed?.call() == false) return;
       final context = _mapKey.currentContext;
       if (context == null || !context.mounted) return;
       final navigator = Navigator.of(context, rootNavigator: true);
@@ -704,6 +735,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           previous?.settings.arguments == route.settings.arguments) {
         return;
       }
+      if (advance && previous?.isCurrent == true && _advanceEvent == payload['event_id']) return;
+      _advanceEvent = advance ? payload['event_id'] as String : null;
       _pushRoute = route;
       final closed = navigator.push(route);
       if (previous != null && previous.isActive) navigator.removeRoute(previous);

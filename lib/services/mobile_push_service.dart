@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
+import '../finance/advances/tasks_push.dart';
 import '../utils/app_logger.dart';
 import '../utils/platform_info.dart';
 import 'base_api_service.dart';
@@ -126,6 +127,14 @@ bool acceptsForegroundPush(
   Map<String, dynamic> data,
   MobilePushSession session,
 ) {
+  if (data['type'] == advancePushType) {
+    return advanceEnvelope(
+          data,
+          user: session.user,
+          organization: session.organization,
+        ) !=
+        null;
+  }
   if (data['type'] == paymentPushType) {
     return paymentPushEnvelope(
           data,
@@ -196,11 +205,16 @@ class _AndroidPush {
     }
     _lastShown = id;
     final payment = message.data['type'] == paymentPushType;
+    final advance = message.data['type'] == advancePushType;
     unawaited(
       _nativeNotification('show', {
         'id': id,
-        'title': payment ? paymentPushTitle : alert.title,
-        'body': payment ? paymentPushBody : alert.body,
+        'title': advance || payment ? paymentPushTitle : alert.title,
+        'body': advance
+            ? advancePushBody
+            : payment
+            ? paymentPushBody
+            : alert.body,
       }),
     );
   }
