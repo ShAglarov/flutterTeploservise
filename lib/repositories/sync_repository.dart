@@ -2187,6 +2187,9 @@ class SyncRepository {
               ..where((t) => t.backendId.isBiggerOrEqualValue(0))).go();
         await (_db.delete(_db.boilerHouses)..where((t) => t.backendId.isBiggerThanValue(0))).go();
       }
+      // Здесь очищаются только прежние типизированные таблицы этих четырёх
+      // сущностей. MyAccounts в эту очистку не входит. У офлайн-списков
+      // отдельные записи CachedRecords, см. OfflineCollections.
       if (isFull || normalized.contains('management_company')) {
         await _db.delete(_db.managementCompanies).go();
       }
