@@ -5,11 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
 import '../models/meter_models.dart';
-import '../repositories/offline_accounts.dart';
 import '../services/base_api_service.dart';
 import '../services/meter_service.dart';
 import '../services/realtime_event_bus.dart';
-import '../services/tenant_service.dart';
+import 'confirmed_account_id_provider.dart';
 
 /// affected_ids у meter_value содержит идентификаторы показаний, а не ПУ.
 bool affectsMeter(RealtimeDomainEvent e, int meterId) {
@@ -95,25 +94,4 @@ final meterSettingsProvider =
   return ref.watch(meterServiceProvider).getSettings();
 }, retry: (_, _) => null);
 
-// Временный ЛС не является адресом серверного запроса. Подписка на очередь
-// отдаёт и начальное состояние, включая уже завершённое создание.
-final meterAccountIdProvider = StreamProvider.autoDispose.family<int?, int>((ref, id) async* {
-  final session = ref.watch(tenantSessionProvider);
-  final owner = ref.watch(offlineIdentityProvider);
-  final accounts = ref.watch(offlineAccountsProvider);
-  var first = true;
-  await for (final changes in accounts.watchChanges()) {
-    if (!first && !changes.contains(id)) continue;
-    first = false;
-    final resolved = await accounts.resolveId(id);
-    if (!ref.mounted || ref.read(tenantSessionProvider) != session ||
-        owner != ref.read(offlineIdentityProvider)) {
-      return;
-    }
-    if (resolved != null && resolved > 0) {
-      yield resolved;
-      return;
-    }
-    yield null;
-  }
-}, retry: (_, _) => null);
+final meterAccountIdProvider = confirmedAccountIdProvider;

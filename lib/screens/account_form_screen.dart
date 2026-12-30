@@ -12,6 +12,7 @@ import '../services/location_service.dart';
 import '../services/tenant_service.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../repositories/offline_accounts.dart';
+import '../providers/confirmed_account_id_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../utils/offline_write.dart';
@@ -114,6 +115,19 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   int _servicesRequest = 0;
   int _phonesRequest = 0;
   bool _suppressDirty = false;
+
+  int? _confirmedId;
+
+  // Правки сохраняются по исходной модели. Смежным экранам и серверным
+  // операциям передаём только подтверждённый ID в той же сессии.
+  bool get _sameOwner => mounted &&
+      _session == TenantService.sessionGeneration &&
+      identical(_accounts, ref.read(offlineAccountsProvider));
+
+  int? get _serverId => _sameOwner &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead)
+      ? _confirmedId
+      : null;
 
   bool get _isEditing => widget.account != null;
 
@@ -223,25 +237,48 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
       readsFromServer: true,
       onEvents: (_) => _loadEntrances(),
     );
-    if (a != null) {
-      subscribeRealtime(
-        const {'extra_service', 'account_extra_service', 'extra_service_subscriber'},
-        readsFromServer: true,
-        onEvents: (_) => _loadExtraServices(silent: true),
-      );
-      subscribeRealtime(
-        const {'account', 'resident', 'resident_profile', 'gis_appeal', 'incident'},
-        where: (e) {
-          if (e.entityType == 'account') return e.affectsId(a.id);
-          final owner = e.entityData?['account_id'] ?? (e.parentType == 'account' ? e.parentId : null);
-          return owner == null || owner.toString() == a.id.toString();
-        },
-        readsFromServer: true,
-        onEvents: (_) => _loadExtraPhones(silent: true),
-      );
-      _loadExtraServices();
-      _loadExtraPhones();
+    if (a == null) return;
+    if (a.id > 0) {
+      _attachServerAccount(a.id);
+    } else if (a.id < 0) {
+      ref.listenManual(confirmedAccountIdProvider(a.id), (_, next) {
+        final id = next.asData?.value;
+        if (id == null || _confirmedId != null || !_sameOwner) return;
+        _attachServerAccount(id);
+      }, fireImmediately: true);
     }
+  }
+
+  void _attachServerAccount(int id) {
+    _confirmedId = id;
+    subscribeRealtime(
+      const {'extra_service', 'account_extra_service', 'extra_service_subscriber'},
+      readsFromServer: true,
+      onEvents: (_) => _loadExtraServices(silent: true),
+    );
+    subscribeRealtime(
+      const {'account', 'resident', 'resident_profile', 'gis_appeal', 'incident'},
+      where: (e) {
+        if (e.entityType == 'account') return e.affectsId(id);
+        final owner = e.entityData?['account_id'] ?? (e.parentType == 'account' ? e.parentId : null);
+        return owner == null || owner.toString() == id.toString();
+      },
+      readsFromServer: true,
+      onEvents: (_) => _loadExtraPhones(silent: true),
+    );
+    ref.listenManual(
+      permissionStateProvider.select((p) => p.hasPermission(PermissionKey.accountRead)),
+      (_, allowed) {
+        if (!allowed) {
+          ++_servicesRequest;
+          ++_phonesRequest;
+          return;
+        }
+        _loadExtraServices();
+        _loadExtraPhones();
+      },
+      fireImmediately: true,
+    );
   }
 
   /// Подъезды дома — для подсказки и выбора в поле «Подъезд».
@@ -304,8 +341,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     try {
       final service = ref.read(locationServiceProvider);
       void ensureCurrent() {
-        if (!mounted || _session != TenantService.sessionGeneration ||
-            !identical(_accounts, ref.read(offlineAccountsProvider))) {
+        if (!_sameOwner) {
           throw StateError('Сеанс изменился. Откройте лицевые счета заново.');
         }
         final key = _isEditing ? PermissionKey.accountUpdate : PermissionKey.accountCreate;
@@ -460,6 +496,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final perms = ref.watch(permissionStateProvider);
+    final serverId = _serverId;
     final premiseTitle = widget.account?.premiseTitle;
     final source = widget.account?.registrySourceLabel;
     final canSave = _isEditing
@@ -628,7 +665,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               Text(source, style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
             PropertyNote(widget.account?.notes),
 
-            if (_isEditing) ...[
+            if (serverId != null) ...[
               const SizedBox(height: 8),
               IosGlassCard(
                 child: Column(
@@ -643,7 +680,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) => AccountDossier360Screen(
-                            accountId: widget.account!.id,
+                            accountId: serverId,
                             accountTitle:
                                 premiseTitle ?? 'Л/С ${widget.account!.accountNumber}',
                           ),
@@ -659,7 +696,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) => ResidentDossierScreen(
-                            accountId: widget.account!.id,
+                            accountId: serverId,
                             accountTitle: premiseTitle ?? 'ЛС ${widget.account!.accountNumber}',
                           ),
                         ),
@@ -675,7 +712,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                         MaterialPageRoute(
                           builder: (_) => AnnouncementEditorScreen(
                             initialTargetType: 'account',
-                            initialAccountId: widget.account!.id,
+                            initialAccountId: serverId,
                             initialAccountLabel:
                                 premiseTitle ?? 'ЛС ${widget.account!.accountNumber}${widget.account!.fio != null ? ' · ${widget.account!.fio}' : ''}',
                           ),
@@ -790,7 +827,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                   keyboard: TextInputType.phone,
                   inputFormatters: const [RuPhoneInputFormatter()],
                   validator: validateRuPhoneOptional),
-              if (_isEditing) ...[
+              if (serverId != null) ...[
                 _divider(),
                 _buildExtraPhonesBlock(cs, canSave: canSave),
               ],
@@ -933,26 +970,28 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                   'комнаты коммуналки, договоры найма и ТКО',
                   _openDetails,
                 ),
-                _divider(),
-                _buildLinkRow(
-                  Icons.add_business_outlined,
-                  Colors.indigo,
-                  'Дополнительные услуги',
-                  _extraSubtitle,
-                  _openExtraServices,
-                ),
-                _divider(),
-                _buildLinkRow(
-                  Icons.calculate_outlined,
-                  Colors.blue,
-                  'Режимы и расчёт начислений',
-                  'формулы по услугам, нормативы, показания',
-                  () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => ResourceRulesScreen(
-                      accountId: widget.account!.id, accountTitle: 'ЛС ${_number.text}',
-                    ),
-                  )),
-                ),
+                if (serverId != null) ...[
+                  _divider(),
+                  _buildLinkRow(
+                    Icons.add_business_outlined,
+                    Colors.indigo,
+                    'Дополнительные услуги',
+                    _extraSubtitle,
+                    _openExtraServices,
+                  ),
+                  _divider(),
+                  _buildLinkRow(
+                    Icons.calculate_outlined,
+                    Colors.blue,
+                    'Режимы и расчёт начислений',
+                    'формулы по услугам, нормативы, показания',
+                    () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => ResourceRulesScreen(
+                        accountId: serverId, accountTitle: 'ЛС ${_number.text}',
+                      ),
+                    )),
+                  ),
+                ],
                 if (perms.hasPermission(PermissionKey.accountRead)) ...[
                   _divider(),
                   _buildLinkRow(
@@ -1141,13 +1180,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   /// части квартир дома. Касса показывает подключённые услуги в
   /// карточке документа и принимает по ним оплату.
   Future<void> _openExtraServices() async {
-    final model = widget.account;
-    if (model == null) return;
+    final id = _serverId;
+    if (id == null) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: false,
-      builder: (_) => _AccountExtraServicesSheet(accountId: model.id),
+      builder: (_) => _AccountExtraServicesSheet(accountId: id),
     );
     await _loadExtraServices();
   }
@@ -1155,21 +1194,21 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   Future<void> _loadExtraServices({bool silent = false}) async {
     if (!mounted) return;
     final request = ++_servicesRequest;
-    final model = widget.account;
-    if (model == null) return;
+    final id = _serverId;
+    if (id == null) return;
     if (!silent) setState(() => _extraLoading = true);
     try {
       final resp = await ref
           .read(dioProvider)
-          .get('/extra-services/accounts/${model.id}');
+          .get('/extra-services/accounts/$id');
       final items = (resp.data['items'] as List?) ?? [];
-      if (!mounted || request != _servicesRequest) return;
+      if (_serverId != id || request != _servicesRequest) return;
       setState(() {
         _extraServices = items.cast<Map<String, dynamic>>();
         _extraLoading = false;
       });
     } catch (_) {
-      if (!mounted || request != _servicesRequest) return;
+      if (_serverId != id || request != _servicesRequest) return;
       setState(() => _extraLoading = false);
     }
   }
@@ -1177,11 +1216,11 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   Future<void> _loadExtraPhones({bool silent = false}) async {
     if (!mounted) return;
     final request = ++_phonesRequest;
-    final model = widget.account;
-    if (model == null) return;
+    final id = _serverId;
+    if (id == null) return;
     if (!silent) setState(() => _extraPhonesLoading = true);
     try {
-      final resp = await ref.read(dioProvider).get('/accounts/${model.id}/phones');
+      final resp = await ref.read(dioProvider).get('/accounts/$id/phones');
       final data = resp.data;
       final rawItems = data is Map ? (data['items'] as List? ?? const []) : const [];
       final list = rawItems
@@ -1196,7 +1235,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           : const <Map<String, dynamic>>[];
       final serverUpdatedAt =
           data is Map ? data['updated_at']?.toString() : null;
-      if (!mounted || request != _phonesRequest) return;
+      if (_serverId != id || request != _phonesRequest) return;
       if (!silent && _conflictCtrl?.isDirty == false && _conflictCtrl?.baseVersion == null) {
         _conflictCtrl?.setBaseVersion(serverUpdatedAt);
       }
@@ -1206,21 +1245,21 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         _extraPhonesLoading = false;
       });
     } catch (_) {
-      if (!mounted || request != _phonesRequest) return;
+      if (_serverId != id || request != _phonesRequest) return;
       setState(() => _extraPhonesLoading = false);
     }
   }
 
   Future<void> _addOrEditExtraPhone([AccountPhoneItem? existing]) async {
-    final model = widget.account;
-    if (model == null) return;
+    final id = _serverId;
+    if (id == null) return;
     final saved = await showAccountExtraPhoneEditorDialog(
       context: context,
       ref: ref,
-      accountId: model.id,
+      accountId: id,
       existing: existing,
     );
-    if (saved != null && mounted) {
+    if (saved != null && _serverId == id) {
       if (saved.isPrimary) {
         _suppressDirty = true;
         _phone.text = formatRuPhoneDisplay(saved.phone);
@@ -1232,13 +1271,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   }
 
   Future<void> _deleteExtraPhone(AccountPhoneItem item) async {
-    final model = widget.account;
-    if (model == null) return;
+    final id = _serverId;
+    if (id == null) return;
     try {
       final resp = await ref
           .read(whatsappBroadcastServiceProvider)
-          .deleteAccountExtraPhone(model.id, item.id);
-      if (!mounted) return;
+          .deleteAccountExtraPhone(id, item.id);
+      if (_serverId != id) return;
       if (resp['primary_phone_cleared'] == true) {
         _suppressDirty = true;
         _phone.text = '';
@@ -1253,7 +1292,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         _extraPhones = _extraPhones.where((e) => e.id != item.id).toList();
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || _serverId != id) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('Не удалось удалить номер: ${_errorText(e)}'),
         backgroundColor: AppTheme.errorRed,
@@ -1419,9 +1458,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     final model = widget.account;
     if (model == null) return;
     bool sameAccount() =>
-        mounted && widget.account?.id == model.id &&
-        _session == TenantService.sessionGeneration &&
-        identical(_accounts, ref.read(offlineAccountsProvider)) &&
+        _sameOwner && widget.account?.id == model.id &&
         ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead);
     if (!sameAccount()) return;
     Future<Response> readDocuments() async {
