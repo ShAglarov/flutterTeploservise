@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/location_models.dart';
+import '../services/list_revalidation.dart';
 import '../services/resource_billing_service.dart';
 import 'accountant_help_screen.dart';
 import 'resource_rules_screen.dart';
@@ -111,6 +112,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             current = patched;
           }
           if (ok && !_isLoading) {
+            _tariffRead?.cancel();
             ++_loadVersion;
             setState(() => _tariffs = current);
             return;
@@ -123,12 +125,24 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
 
   @override
   void dispose() {
+    _cancelLists();
     _filterScrollCtrl.dispose();
     super.dispose();
   }
 
+  ListRevalidation? _tariffRead;
+  ListRevalidation? _extraRead;
+
+  void _cancelLists() {
+    _tariffRead?.cancel();
+    _extraRead?.cancel();
+  }
+
   int _loadVersion = 0;
   Future<void> _load({bool silent = false}) async {
+    _cancelLists();
+    final tariffs = _tariffRead = ListRevalidation();
+    final extras = _extraRead = ListRevalidation();
     final version = ++_loadVersion;
     if (!silent) {
       setState(() {
@@ -143,23 +157,30 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       };
       if (_selectedService != null) params['service'] = _selectedService;
 
-      final resp = await dio.get('/tariffs/', queryParameters: params);
+      final resp = await dio.get('/tariffs/', queryParameters: params, options: tariffs.options());
       if (!mounted || version != _loadVersion) return;
-      if (resp.statusCode == 200) {
-        setState(
-            () => _tariffs = (resp.data as List).cast<Map<String, dynamic>>());
-      }
+      tariffs.apply(resp, (response) {
+        if (!mounted || version != _loadVersion || response.statusCode != 200) return;
+        final rows = List<Map<String, dynamic>>.from(response.data as List);
+        setState(() {
+          _tariffs = rows;
+          _isLoading = false;
+          _error = null;
+        });
+      });
 
       try {
-        final extra = await dio
-            .get('/extra-services/', queryParameters: {'active_only': true});
-        if (!mounted || version != _loadVersion) return;
-        final items = (extra.data['items'] as List?) ?? [];
-        setState(() => _extraServices = {
-              for (final item in items.cast<Map<String, dynamic>>())
-                item['code'] as String:
-                    (item['name'] ?? item['code']) as String,
-            });
+        final extra = await dio.get('/extra-services/',
+            queryParameters: {'active_only': true}, options: extras.options());
+        extras.apply(extra, (response) {
+          if (!mounted || !identical(extras, _extraRead)) return;
+          final items = (response.data['items'] as List?) ?? [];
+          final labels = {
+            for (final item in items.cast<Map<String, dynamic>>())
+              item['code'] as String: (item['name'] ?? item['code']) as String,
+          };
+          setState(() => _extraServices = labels);
+        });
       } catch (_) {
         // Ошибка подгрузки названий доп. услуг не должна скрывать список тарифов
       }

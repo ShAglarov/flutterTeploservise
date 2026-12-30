@@ -6,6 +6,7 @@ import '../database/offline_identity.dart';
 import '../models/announcement_models.dart';
 import '../providers/announcement_publications.dart';
 import '../repositories/offline_outbox_repository.dart';
+import '../services/list_revalidation.dart';
 import '../services/offline_cache_store.dart';
 import '../services/tenant_service.dart';
 import '../models/permission_key.dart';
@@ -54,6 +55,7 @@ class _AnnouncementsManagementScreenState
         (p) => p.isLoaded && p.hasPermission(PermissionKey.announcementRead),
       ),
       (_, allowed) {
+        _listRead?.cancel();
         ++_liveRequest;
         _confirmed.clear();
         _page = null;
@@ -80,6 +82,14 @@ class _AnnouncementsManagementScreenState
         _load(silent: true);
       },
     );
+  }
+
+  ListRevalidation? _listRead;
+
+  @override
+  void dispose() {
+    _listRead?.cancel();
+    super.dispose();
   }
 
   int _liveRequest = 0;
@@ -116,6 +126,7 @@ class _AnnouncementsManagementScreenState
   }
 
   Future<void> _load({bool silent = false}) async {
+    _listRead?.cancel();
     if (!_canRead) {
       _loading = false;
       return;
@@ -128,18 +139,23 @@ class _AnnouncementsManagementScreenState
       });
     }
     try {
-      final page = await ref
-          .read(announcementServiceProvider)
-          .listAnnouncements(tab: _tab);
-      if (!_canRead || load != _liveRequest) return;
-      setState(() {
-        for (final item in page.items) {
-          if (!item.offlineQueued) _confirmed.remove(item.id);
-        }
-        _page = page;
-        _error = null;
-        _loading = false;
-      });
+      final tab = _tab;
+      final refresh = _listRead = ListRevalidation();
+      void apply(StaffAnnouncementsPage page) {
+        if (!_canRead || load != _liveRequest || tab != _tab) return;
+        setState(() {
+          for (final item in page.items) {
+            if (!item.offlineQueued) _confirmed.remove(item.id);
+          }
+          _page = page;
+          _error = null;
+          _loading = false;
+        });
+      }
+
+      apply(await ref.read(announcementServiceProvider)
+          .listAnnouncements(tab: tab, revalidation: refresh));
+      refresh.listen((response) => apply(AnnouncementService.parseList(response)));
     } catch (e) {
       if (!_canRead || load != _liveRequest) return;
       if (!silent || _page == null || _loading) {

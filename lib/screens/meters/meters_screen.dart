@@ -19,6 +19,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/meter_providers.dart';
+import '../../services/list_revalidation.dart';
 import '../../services/meter_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../services/permission_service.dart';
@@ -72,6 +73,8 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   final Set<int> _selectedIds = {};
 
   static const int _pageSize = 50;
+  ListRevalidation? _listRead;
+  int _localDelta = 0;
   int _loadSeq = 0;
   int _statsSeq = 0;
   bool _refreshing = false;
@@ -135,6 +138,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             current = next;
           }
           if (patchedOk && mounted && (current.length >= _items.length || _total == _items.length)) {
+            _listRead?.cancel();
             setState(() {
               _total += current.length - _items.length;
               _items = current;
@@ -152,6 +156,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
 
   @override
   void dispose() {
+    _listRead?.cancel();
     _searchDebounce?.cancel();
     _searchCtrl.dispose();
     _kpiScrollCtrl.dispose();
@@ -189,10 +194,13 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   }
 
   Future<void> _load({bool reset = false, bool silent = false}) async {
+    _listRead?.cancel();
+    // Перечитывание нескольких страниц после события должно быть цельным.
+    final refresh = _listRead = reset && !silent ? ListRevalidation() : null;
     final seq = ++_loadSeq;
     _refreshing = true;
     final target = silent && reset ? _items.length : _pageSize;
-    final offset = reset ? 0 : _items.length;
+    final offset = reset ? 0 : (_items.length - _localDelta).clamp(0, 1 << 30);
 
     if (!silent) {
       setState(() {
@@ -209,6 +217,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       final svc = ref.read(meterServiceProvider);
       final tab = _tabController.index;
       Future<MeterListPage> loadPage(int start) => svc.listMeters(
+        revalidation: start == 0 ? refresh : null,
         scope: switch (tab) { 0 => 'ipu', 1 => 'odpu', _ => null },
         status: tab == 2 || (tab < 2 && !_includeArchived) ? 'active' : null,
         verification: tab == 2 ? 'due' : null,
@@ -229,18 +238,27 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         page = await loadPage(rows.length);
         rows.addAll(page.items);
       }
-      if (!mounted || seq != _loadSeq) return;
-      setState(() {
-        final unique = <int, MeterModel>{
-          if (!reset) for (final item in _items) item.id: item,
-          for (final item in rows) item.id: item,
-        };
-        _items = unique.values.toList();
-        _selectedIds.retainAll(unique.keys);
-        _total = page.total;
-        _loading = false;
-        _loadingMore = false;
-        _error = null;
+      void apply(List<MeterModel> rows, int total) {
+        if (!mounted || seq != _loadSeq || tab != _tabController.index) return;
+        setState(() {
+          final unique = <int, MeterModel>{
+            if (!reset) for (final item in _items) item.id: item,
+            for (final item in rows) item.id: item,
+          };
+          _items = unique.values.toList();
+          _selectedIds.retainAll(unique.keys);
+          if (reset) _localDelta = refresh?.localDelta ?? 0;
+          _total = total + _localDelta;
+          _loading = false;
+          _loadingMore = false;
+          _error = null;
+        });
+      }
+
+      apply(rows, page.total);
+      refresh?.listen((response) {
+        final next = MeterListPage.fromJson(response.data as Map<String, dynamic>);
+        apply(next.items, next.total);
       });
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
@@ -255,6 +273,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   }
 
   void _onSearchChanged(String val) {
+    _listRead?.cancel();
     _searchDebounce?.cancel();
     ++_loadSeq;
     _searchDebounce = Timer(const Duration(milliseconds: 300), () {

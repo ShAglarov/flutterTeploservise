@@ -5,6 +5,7 @@ import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
 import '../providers/resident_registration_providers.dart';
 import '../services/base_api_service.dart';
+import '../services/list_revalidation.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -56,16 +57,20 @@ class _ResidentsManagementScreenState
 
   @override
   void dispose() {
+    _listRead?.cancel();
     _debounce?.cancel();
     _searchCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
 
+  ListRevalidation? _listRead;
   int _liveRequest = 0;
 
   Future<void> _load({bool silent = false}) async {
     _debounce?.cancel();
+    _listRead?.cancel();
+    final refresh = _listRead = ListRevalidation();
     final load = ++_liveRequest;
     final savedOffset =
         (silent && _scrollCtrl.hasClients) ? _scrollCtrl.offset : null;
@@ -84,27 +89,30 @@ class _ResidentsManagementScreenState
       if (_statusFilter != 'all') params['status'] = _statusFilter;
       if (_onlyCourtDecision) params['has_court_decision'] = true;
 
-      final resp = await dio.get('/residents', queryParameters: params);
-      if (!mounted || load != _liveRequest) return;
-      if (resp.statusCode == 200) {
-        setState(() {
-          _residents = (resp.data as List)
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
-          _error = null;
-          _isLoading = false;
-        });
-        if (savedOffset != null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && load == _liveRequest && _scrollCtrl.hasClients) {
-              _scrollCtrl.jumpTo(
-                savedOffset.clamp(0.0, _scrollCtrl.position.maxScrollExtent),
-              );
-            }
+      final initial = await dio.get('/residents', queryParameters: params,
+          options: refresh.options());
+      refresh.apply(initial, (resp) {
+        if (!mounted || load != _liveRequest) return;
+        if (resp.statusCode == 200) {
+          setState(() {
+            _residents = (resp.data as List)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+            _error = null;
+            _isLoading = false;
           });
+          if (savedOffset != null && identical(resp, initial)) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && load == _liveRequest && _scrollCtrl.hasClients) {
+                _scrollCtrl.jumpTo(
+                  savedOffset.clamp(0.0, _scrollCtrl.position.maxScrollExtent),
+                );
+              }
+            });
+          }
         }
-      }
+      });
     } catch (e) {
       if (!mounted || load != _liveRequest) return;
       if (!silent || _residents.isEmpty) {
@@ -117,6 +125,7 @@ class _ResidentsManagementScreenState
   }
 
   void _onSearchChanged() {
+    _listRead?.cancel();
     ++_liveRequest;
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 400), () {

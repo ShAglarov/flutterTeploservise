@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../database/offline_identity.dart';
 import '../models/announcement_audience.dart';
 import '../models/permission_key.dart';
+import '../services/list_revalidation.dart';
 import '../services/announcement_recipients.dart';
 import '../models/pulse_review.dart';
 import '../providers/connectivity_provider.dart';
@@ -345,6 +346,7 @@ class _WhatsappBroadcastScreenState
 
   @override
   void dispose() {
+    _campaignRead?.cancel();
     _audienceRevision.dispose();
     _gisPolicy.dispose();
     _searchDebounce?.cancel();
@@ -1030,9 +1032,15 @@ class _WhatsappBroadcastScreenState
 
   // A just-created campaign may not be visible in the history GET yet.
   final _campaignReceipts = <int, WhatsappCampaignItem>{};
+  ListRevalidation? _campaignRead;
+  bool _campaignRequestActive = false;
+  bool get _loadingHistory => _campaignRequestActive || _campaignRead?.waiting == true;
   int _versionCampaigns = 0;
   Future<void> _loadCampaigns({bool silent = false}) async {
+    _campaignRead?.cancel();
+    final refresh = _campaignRead = ListRevalidation();
     final version = ++_versionCampaigns;
+    _campaignRequestActive = true;
     if (!silent) {
       setState(() {
         _campaignsLoading = true;
@@ -1040,26 +1048,32 @@ class _WhatsappBroadcastScreenState
       });
     }
     try {
-      final list =
-          await ref.read(whatsappBroadcastServiceProvider).listCampaigns();
-      if (!_currentOwner || version != _versionCampaigns) return;
-      setState(() {
-        for (final item in list) {
-          _campaignReceipts.remove(item.id);
-        }
-        _campaigns = [..._campaignReceipts.values.toList().reversed, ...list];
-        _campaignsLoading = false;
-        _campaignsError = null;
-      });
-      _syncCampaignPolling();
+      void apply(List<WhatsappCampaignItem> list) {
+        if (!_currentOwner || version != _versionCampaigns) return;
+        setState(() {
+          for (final item in list) {
+            _campaignReceipts.remove(item.id);
+          }
+          _campaigns = [..._campaignReceipts.values.toList().reversed, ...list];
+          _campaignsLoading = false;
+          _campaignsError = null;
+        });
+        _syncCampaignPolling();
+      }
+
+      apply(await ref.read(whatsappBroadcastServiceProvider)
+          .listCampaigns(revalidation: refresh));
+      refresh.listen((response) => apply(WhatsappBroadcastService.parseCampaigns(response)));
     } catch (e) {
-      if (!mounted || version != _versionCampaigns) return;
+      if (!_currentOwner || version != _versionCampaigns) return;
       if (!silent || _campaigns.isEmpty) {
         setState(() {
           _campaignsLoading = false;
           _campaignsError = 'Ошибка загрузки кампаний: $e';
         });
       }
+    } finally {
+      if (version == _versionCampaigns) _campaignRequestActive = false;
     }
   }
 
@@ -1069,7 +1083,8 @@ class _WhatsappBroadcastScreenState
       _campaignsPollTimer = Timer.periodic(
         const Duration(seconds: 3),
         (_) {
-          if (mounted && !ref.read(realtimeTransportProvider).replayActive) {
+          if (_currentOwner && !_loadingHistory &&
+              !ref.read(realtimeTransportProvider).replayActive) {
             _loadCampaigns(silent: true);
           }
         },
@@ -2698,7 +2713,8 @@ class _WhatsappBroadcastScreenState
     void selectTab(String value) {
       setState(() => _activeTab = value);
       if (value == 'campaigns') {
-        _loadCampaigns();
+        // При первом открытии вкладки уже может идти обновление из _loadInitialData.
+        if (!_loadingHistory) _loadCampaigns();
       } else if (value == 'dialogs') {
         _loadDialogs();
       } else if (value == 'monthly') {

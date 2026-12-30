@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'list_revalidation.dart';
 import 'offline_blob_store.dart';
 import 'offline_resolver_domains.dart';
 import 'local_reports_engine.dart';
@@ -43,22 +44,32 @@ class OfflineCacheInterceptor extends Interceptor {
   final bool Function()? isUncertain;
   final bool Function()? isActive;
   final Future<void> Function(RequestOptions options)? revalidate;
+  final Object Function()? sessionKey;
+  // Для клиентов приложения первый показ имеет смысл только с получателем.
+  // Отдельные клиенты с собственным наблюдением Drift сохраняют прежний режим.
+  final bool requireListOwner;
+  static const _backgroundKey = 'pulse_background_list_read';
   // One immediate first paint per list and complete snapshot. A manual
   // refresh, pagination request or reload after a write must see the server.
-  final _openedLists = <String, DateTime>{};
+  final _openedLists = <String, (Object?, DateTime)>{};
   DateTime? _lastWrite;
   static const _initialLists = {
-    '/accounts', '/meters', '/meter-readings', '/benefits', '/subsidies',
-    '/residents', '/announcements', '/legal-cases', '/debt-notices',
-    '/tariffs', '/extra-services', '/org-requisites', '/gis/executors',
-    '/house-documents', '/house-works', '/work-plans', '/work-reports',
-    // Онлайн список диалогов сразу запрашивает актуальные непрочитанные.
-    '/whatsapp/campaigns',
+    // Открытые страницы передают ListRevalidation. Выбор из формы и другие
+    // разовые запросы при доступном сервере получают его ответ напрямую.
+    '/accounts', '/meters', '/benefits', '/subsidies', '/residents',
+    '/announcements', '/debt-notices', '/tariffs', '/extra-services',
+    '/org-requisites', '/gis/executors', '/whatsapp/campaigns',
+    // Нет подписчика на корневой GET. Для домов читают путь с ID,
+    // для показаний и дел используются другие выборки и карточки.
+    // Корни нужны для обнаружения изменений в recordResponse.
+    '/meter-readings', '/legal-cases', '/house-documents',
+    '/house-works', '/work-plans', '/work-reports',
   };
   final bool Function(String path)? canRead;
 
   OfflineCacheInterceptor(this._store, this._isServerUnreachable, {
     this.isUncertain, this.canRead, this.isActive, this.revalidate,
+    this.sessionKey, this.requireListOwner = false,
   });
 
   /// Маршруты, которые в HTTP-кэш не пишутся:
@@ -101,6 +112,11 @@ class OfflineCacheInterceptor extends Interceptor {
           requestOptions: options, reason: 'Подключение уже закрыто', stackTrace: StackTrace.current));
     }
     final path = normalizePath(options);
+    final background = options.extra[_backgroundKey] as _ListRead?;
+    if (background != null && !background.accepts(options)) {
+      return handler.reject(DioException.requestCancelled(
+          requestOptions: options, reason: 'Запрос списка устарел', stackTrace: StackTrace.current));
+    }
     final offline = _isServerUnreachable();
     final bypass = options.extra[offlineBypassExtraKey] == true;
     final read = options.method == 'GET' &&
@@ -173,32 +189,46 @@ class OfflineCacheInterceptor extends Interceptor {
 
   Future<Response?> _firstPaint(RequestOptions options, String path) async {
     try {
+      final owner = ListRevalidation.of(options);
+      if ((owner == null && requireListOwner) || owner?.cancelled == true) return null;
       final store = _store();
+      final session = sessionKey?.call();
+      final token = options.extra[_snapshotKey];
       final query = normalizedQuery(options);
+      bool current() => owner?.cancelled != true && isActive?.call() != false &&
+          sessionKey?.call() == session && token == _store().version(path) &&
+          canRead?.call(path) != false;
       if (query.containsKey('search') || query.containsKey('q') ||
-          (query['skip'] ?? query['offset'] ?? '0') != '0') {
+          (query['skip'] ?? '0') != '0' || (query['offset'] ?? '0') != '0' ||
+          options.extra[deferSnapshotSaveKey] == true) {
         return null;
       }
       final updated = await store.warmedAt('all');
-      if (updated == null || updated == _openedLists[path] ||
+      if (updated == null || (session, updated) == _openedLists[path] ||
           DateTime.now().difference(updated) > const Duration(minutes: 30) ||
           (_lastWrite != null && !updated.isAfter(_lastWrite!))) {
         return null;
       }
-      _openedLists[path] = updated;
+      _openedLists[path] = (session, updated);
       final result = await OfflineResolver.resolve(store, path, query);
-      if (result == null || isActive?.call() == false ||
-          options.extra[_snapshotKey] != _store().version(path) ||
-          canRead?.call(path) == false) {
+      if (result == null || !current()) {
         return null;
       }
       if (!_isServerUnreachable()) {
+        final read = _ListRead(options, current, updated, result);
+        owner?.start(current);
         final refresh = options.copyWith(
-          extra: {...options.extra, offlineSkipFallbackExtraKey: true, retrySkipExtraKey: true},
-          headers: Map<String,dynamic>.of(options.headers),
+          extra: {
+            ...options.extra, _backgroundKey: read,
+            offlineSkipFallbackExtraKey: true, retrySkipExtraKey: true,
+          },
+          queryParameters: Map<String, dynamic>.of(options.queryParameters),
+          headers: Map<String, dynamic>.of(options.headers),
         );
         unawaited(revalidate!(refresh).catchError((Object e) {
           logDebug('Не удалось обновить $path в фоне: $e');
+        }).whenComplete(() {
+          if (!read.published) owner?.cancel();
         }));
       }
       return _response(options, result, updated);
@@ -262,7 +292,15 @@ class OfflineCacheInterceptor extends Interceptor {
         await _saveBytes(response);
       } else if (options.responseType == ResponseType.json &&
           (response.data is Map || response.data is List)) {
-        await _save(response);
+        // Этот же путь вызывается после успешного повтора 401. Не запускаем
+        // ещё один GET и не доставляем повторно результат одного запроса.
+        final read = options.extra[_backgroundKey] as _ListRead?;
+        if (read != null && (!read.accepts(options) || !read.isListResponse(response))) return;
+        final saved = await _save(response);
+        if (read != null && saved && read.accepts(options)) {
+          read.published = true;
+          read.owner?.publish(response);
+        }
       }
     }
   }
@@ -298,19 +336,38 @@ class OfflineCacheInterceptor extends Interceptor {
     return true;
   }
 
-  Future<void> _save(Response response) async {
+  Future<bool> _save(Response response) async {
     try {
       final options = response.requestOptions;
       final path = normalizePath(options);
       final encoded = jsonEncode(response.data);
-      if (encoded.length > _maxBodyChars) return;
+      if (encoded.length > _maxBodyChars) return false;
       final store = _store();
       final token = options.extra[_snapshotKey];
-      if (token == null) return;
-      await store.saveIfCurrent(path, token, () async {
+      if (token == null) return false;
+      final read = options.extra[_backgroundKey] as _ListRead?;
+      final owner = ListRevalidation.of(options);
+      final query = normalizedQuery(options);
+      final session = owner == null ? null : sessionKey?.call();
+      bool current() => owner == null || (!owner.cancelled && isActive?.call() != false &&
+          sessionKey?.call() == session && token == _store().version(path) &&
+          canRead?.call(path) != false);
+      if (!current()) return false;
+      dynamic visible = response.data;
+      final saved = await store.saveIfCurrent(path, token, () async {
+        if (read != null &&
+            (await store.warmedAt('all') != read.warmedAt || !read.accepts(options))) {
+          throw const _ObsoleteList();
+        }
+        // В HTTP-кэше остаётся точный ответ. При ручном и фоновом обновлении
+        // сохраняем в Drift и списке правки из очереди, включая удаления.
+        if (owner != null) {
+          visible = await _ListRead.withPending(store, owner, path, query, visible, read?.local);
+        }
         await store.putHttp(cacheKey(options), path, encoded, response.statusCode ?? 200);
-        await OfflineResolver.absorb(store, path, normalizedQuery(options), response.data);
-        final data = response.data;
+        await OfflineResolver.absorb(store, path, query, visible);
+        if (!current() || (read != null && !read.accepts(options))) throw const _ObsoleteList();
+        final data = visible;
         if (data is! Map) return;
         final card = _caseCard.firstMatch(path);
         final embedded = data['legal_case'] is Map && data['account_id'] is int &&
@@ -322,8 +379,15 @@ class OfflineCacheInterceptor extends Interceptor {
           );
         }
       });
+      if (!saved || !current()) return false;
+      if (owner != null) response.data = visible;
+      return true;
+    } on _ObsoleteList {
+      // Транзакция откатилась при смене контекста во время записи.
+      return false;
     } catch (e) {
       logDebug('⚠️ [OfflineCache] save skipped: $e');
+      return false;
     }
   }
 
@@ -540,6 +604,82 @@ class OfflineCacheInterceptor extends Interceptor {
         .join('&');
     return 'GET $host${normalizePath(options)}?$query';
   }
+}
+
+/// Маркер сохраняется в extra при повторе с новым JWT. В отличие от ключа
+/// HTTP-кэша здесь важен весь адрес сервера, включая схему и порт.
+class _ListRead {
+  _ListRead(RequestOptions options, this.current, this.warmedAt, this.local)
+      : key = _key(options), owner = ListRevalidation.of(options);
+
+  final DateTime warmedAt;
+  final Object local;
+
+  final (String, String, String) key;
+  final ListRevalidation? owner;
+  final bool Function() current;
+  bool published = false;
+
+  static (String, String, String) _key(RequestOptions options) => (
+    options.baseUrl,
+    OfflineCacheInterceptor.normalizePath(options),
+    jsonEncode(OfflineCacheInterceptor.normalizedQuery(options)),
+  );
+
+  bool accepts(RequestOptions options) =>
+      !published && options.method == 'GET' && identical(owner, ListRevalidation.of(options)) &&
+      key == _key(options) && current();
+
+  bool isListResponse(Response response) {
+    final data = response.data;
+    final page = local is Map;
+    final rows = page && data is Map ? data['items'] : data;
+    return response.statusCode == 200 && page == (data is Map) &&
+        rows is List && rows.every((row) => row is Map<String, dynamic>);
+  }
+
+  // Для /accounts и /announcements объединением уже занимаются владельцы
+  // списка. Здесь используем именно отфильтрованный снимок первого показа.
+  static Future<dynamic> withPending(
+    OfflineCacheStore store,
+    ListRevalidation owner,
+    String path,
+    Map<String, String> query,
+    dynamic data,
+    Object? local,
+  ) async {
+    final collection = const {
+      '/tariffs': OfflineCollections.tariff,
+      '/extra-services': OfflineCollections.extraService,
+      '/org-requisites': OfflineCollections.orgRequisites,
+      '/benefits': OfflineCollections.benefit,
+      '/debt-notices': OfflineCollections.debtNotice,
+      '/subsidies': OfflineCollections.subsidy,
+      '/meters': OfflineCollections.meter,
+      '/gis/executors': OfflineCollections.gisExecutor,
+    }[path];
+    if (collection == null) return data;
+    final remote = data is Map ? data['items'] : data;
+    if (remote is! List) return data;
+    final pending = await store.pendingMutationIds(collection);
+    if (pending.isEmpty) return data;
+    final snapshot = local ?? await OfflineResolver.resolve(store, path, query);
+    final first = snapshot is Map ? snapshot['items'] : snapshot;
+    final rows = [
+      if (first is List)
+        for (final row in first.whereType<Map<String, dynamic>>())
+          if (pending.contains(row['id'])) row,
+      for (final row in remote.cast<Map<String, dynamic>>())
+        if (!pending.contains(row['id'])) row,
+    ];
+    // Не сдвигать серверный offset из-за вставки или удаления в локальной очереди.
+    owner.localDelta = rows.length - remote.length;
+    return data is Map ? <String, dynamic>{...data, 'items': rows} : rows;
+  }
+}
+
+class _ObsoleteList implements Exception {
+  const _ObsoleteList();
 }
 
 /// Пометка запроса, ответ на который в HTTP-кэш не пишется — например,

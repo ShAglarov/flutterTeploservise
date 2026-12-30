@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/announcement_models.dart';
 import 'base_api_service.dart';
+import 'list_revalidation.dart';
 import 'offline_mutation_router.dart' show offlineQueuedExtraKey;
 import 'snapshot_pagination.dart';
 
@@ -11,6 +12,7 @@ class AnnouncementService {
   AnnouncementService(this._dio);
 
   Future<StaffAnnouncementsPage> listAnnouncements({
+    ListRevalidation? revalidation,
     String tab = 'active',
     String? targetType,
     String? priority,
@@ -18,6 +20,7 @@ class AnnouncementService {
   }) async {
     final resp = await _dio.get(
       '/announcements',
+      options: revalidation?.options(),
       queryParameters: {
         'tab': tab,
         if (targetType != null && targetType.isNotEmpty)
@@ -26,6 +29,10 @@ class AnnouncementService {
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
       },
     );
+    return parseList(resp);
+  }
+
+  static StaffAnnouncementsPage parseList(Response<dynamic> resp) {
     return StaffAnnouncementsPage.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );

@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
 import '../utils/offline_write.dart';
 import 'base_api_service.dart';
+import 'list_revalidation.dart';
 import 'realtime_event_bus.dart';
 import 'tenant_service.dart';
 
@@ -76,7 +79,14 @@ final gisExecutorServiceProvider = Provider<GisExecutorService>((ref) {
 ///
 /// Перечитывается при смене сервера, организации или сотрудника.
 final gisExecutorsProvider =
-    FutureProvider.autoDispose<List<GisExecutor>>((ref) async {
+    FutureProvider.autoDispose<List<GisExecutor>>((ref) {
+  // Сохраняем контракт .future, refresh и тестовых override. Каждое новое
+  // значение потока меняет future, но не запускает повторный запрос.
+  if (ref.isRefresh) ref.invalidate(_executorLists);
+  return ref.watch(_executorLists.future);
+});
+
+final _executorLists = StreamProvider.autoDispose<List<GisExecutor>>((ref) {
   ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
@@ -84,7 +94,21 @@ final gisExecutorsProvider =
       .onEntitiesCoalesced({'gis_executor'}, readsFromServer: true)
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
-  return ref.watch(gisExecutorServiceProvider).list();
+  final refresh = ListRevalidation();
+  final lists = StreamController<List<GisExecutor>>();
+  ref.onDispose(() {
+    refresh.cancel();
+    lists.close();
+  });
+  final service = ref.watch(gisExecutorServiceProvider);
+  service.list(revalidation: refresh).then((initial) {
+    if (!ref.mounted) return;
+    lists.add(initial);
+    refresh.listen((response) => lists.add(GisExecutorService.parseList(response)));
+  }, onError: (Object error, StackTrace stack) {
+    if (ref.mounted) lists.addError(error, stack);
+  });
+  return lists.stream;
 });
 
 class GisExecutorService {
@@ -93,9 +117,13 @@ class GisExecutorService {
   GisExecutorService(this._dio);
 
   /// Активные исполнители; первым идёт «по умолчанию».
-  Future<List<GisExecutor>> list({bool activeOnly = true}) async {
+  Future<List<GisExecutor>> list({bool activeOnly = true, ListRevalidation? revalidation}) async {
     final resp = await _dio.get('/gis/executors',
-        queryParameters: {'active_only': activeOnly});
+        queryParameters: {'active_only': activeOnly}, options: revalidation?.options());
+    return parseList(resp);
+  }
+
+  static List<GisExecutor> parseList(Response<dynamic> resp) {
     return (resp.data as List)
         .map((e) => GisExecutor.fromJson(e as Map<String, dynamic>))
         .toList();

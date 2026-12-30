@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../services/list_revalidation.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
@@ -59,6 +60,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
             current = patched;
           }
           if (ok && !_isLoading) {
+            _listRead?.cancel();
             ++_loadVersion;
             setState(() => _services = current);
             return;
@@ -69,8 +71,18 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     );
   }
 
+  ListRevalidation? _listRead;
+
+  @override
+  void dispose() {
+    _listRead?.cancel();
+    super.dispose();
+  }
+
   int _loadVersion = 0;
   Future<void> _load({bool silent = false}) async {
+    _listRead?.cancel();
+    final refresh = _listRead = ListRevalidation();
     final version = ++_loadVersion;
     if (!mounted || version != _loadVersion) return;
     if (!silent) {
@@ -81,9 +93,17 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      final services = await dio.get('/extra-services/');
+      final services = await dio.get('/extra-services/', options: refresh.options());
       if (!mounted || version != _loadVersion) return;
-      final items = (services.data['items'] as List?) ?? [];
+      refresh.apply(services, (response) {
+        if (!mounted || version != _loadVersion) return;
+        final rows = List<Map<String, dynamic>>.from(response.data['items'] as List? ?? const []);
+        setState(() {
+          _services = rows;
+          _isLoading = false;
+          _error = null;
+        });
+      });
       List catalog = _portalCatalog;
       try {
         final portal = await dio.get('/extra-services/portal-catalog');
@@ -93,12 +113,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
         if (!isNetworkError(error)) rethrow;
       }
       if (!mounted || version != _loadVersion) return;
-      setState(() {
-        _services = items.cast<Map<String, dynamic>>();
-        _portalCatalog = catalog.cast<Map<String, dynamic>>();
-        _isLoading = false;
-        _error = null;
-      });
+      setState(() => _portalCatalog = catalog.cast<Map<String, dynamic>>());
     } catch (e) {
       if (!mounted || version != _loadVersion) return;
       if (silent && _services.isNotEmpty) return;

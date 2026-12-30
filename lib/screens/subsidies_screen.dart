@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../services/list_revalidation.dart';
 import '../widgets/house_selection_dialog.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
@@ -93,6 +94,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
             current = patched;
           }
           if (ok && !_isLoading) {
+            _listRead?.cancel();
             ++_loadVersion;
             setState(() => _items = current);
             _loadStatsOnly();
@@ -105,9 +107,10 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   }
 
   Future<void> _loadStatsOnly() async {
+    final version = _loadVersion;
     try {
       final resp = await ref.read(dioProvider).get('/subsidies/stats');
-      if (mounted && resp.data is Map) {
+      if (mounted && version == _loadVersion && resp.data is Map) {
         setState(() => _stats = Map<String, dynamic>.from(resp.data as Map));
       }
     } catch (_) {}
@@ -150,6 +153,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
 
   @override
   void dispose() {
+    _listRead?.cancel();
     _searchTimer?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -159,11 +163,15 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   int _total = 0;
   bool _isLoadingMore = false;
   String? _loadMoreError;
+  ListRevalidation? _listRead;
+  int _localDelta = 0;
   int _loadVersion = 0;
   Future<void> _load({bool silent = false, bool append = false}) async {
     if (append && (_isLoadingMore || _isLoading || _items.length >= _total)) {
       return;
     }
+    _listRead?.cancel();
+    final refresh = _listRead = ListRevalidation();
     final version = ++_loadVersion;
     if (append) {
       setState(() {
@@ -181,19 +189,18 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{
-        'skip': append ? _items.length : 0,
+        'skip': append ? (_items.length - _localDelta).clamp(0, 1 << 30) : 0,
         'limit': _pageSize,
       };
       if (_searchQuery.isNotEmpty) params['search'] = _searchQuery;
       if (_statusFilter != null) params['status'] = _statusFilter;
 
-      final resp = await dio.get('/subsidies/', queryParameters: params);
-      final statsResp = append ? null : await dio.get('/subsidies/stats');
-
-      if (mounted && version == _loadVersion) {
+      final initial = await dio.get('/subsidies/', queryParameters: params,
+          options: append ? null : refresh.options());
+      refresh.apply(initial, (resp) {
+        if (!mounted || version != _loadVersion) return;
         final page = List<Map<String, dynamic>>.from(resp.data['items']);
-        final total = (resp.data['total'] as num?)?.toInt() ??
-            (append ? _items.length + page.length : page.length);
+        final total = (resp.data['total'] as num?)?.toInt();
         setState(() {
           if (append) {
             final existingIds = _items.map((e) => e['id']).toSet();
@@ -202,16 +209,16 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
             _items = [..._items, ...deduped];
           } else {
             _items = page;
+            _localDelta = refresh.localDelta;
           }
-          _total = total;
-          if (statsResp != null) {
-            _stats = Map<String, dynamic>.from(statsResp.data);
-          }
+          _total = total == null ? _items.length : total + _localDelta;
           _isLoading = false;
           _isLoadingMore = false;
           _loadMoreError = null;
         });
-      }
+      });
+      // Сбой вспомогательного GET не должен скрыть доступный список.
+      if (!append && mounted && version == _loadVersion) await _loadStatsOnly();
     } catch (e) {
       if (mounted && version == _loadVersion) {
         setState(() {
@@ -285,6 +292,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                         height: searchHeight,
                         onChanged: (_) {
                           setState(() {});
+                          _listRead?.cancel();
                           ++_loadVersion;
                           _searchTimer?.cancel();
                           _searchTimer = Timer(
