@@ -13,6 +13,7 @@ import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../models/management_company_models.dart';
 import 'base_api_service.dart';
+import 'queue_authorization.dart';
 import 'boiler_house_service.dart';
 import 'comment_service.dart';
 import 'equipment_service.dart';
@@ -42,6 +43,7 @@ final syncWorkerProvider = Provider<SyncWorker>((ref) {
     equipmentService: ref.watch(equipmentServiceProvider),
     cacheStore: ref.watch(offlineCacheStoreProvider),
     dio: ref.watch(dioProvider),
+    authorization: ref.watch(queueAuthorizationProvider),
     isServerUnreachable: () => ref.read(isOfflineProvider),
     probeServer: () => ref.read(serverReachabilityProvider.notifier).probeNow(),
   );
@@ -89,6 +91,8 @@ class SyncWorker {
   final OfflineCacheStore _cacheStore;
   final Dio _dio;
   final bool Function() _isServerUnreachable;
+  final QueueAuthorization? _authorization;
+  bool get _canSend => !_disposed && (_authorization?.canSend ?? true);
   final Future<bool> Function()? _probeServer;
   StreamSubscription<void>? _inserts;
   final _wake = DeliveryWakeup();
@@ -129,6 +133,7 @@ class SyncWorker {
     required OfflineCacheStore cacheStore,
     required Dio dio,
     required bool Function() isServerUnreachable,
+    QueueAuthorization? authorization,
     Future<bool> Function()? probeServer,
     DateTime Function() now = DateTime.now,
   })  : _repository = repository,
@@ -142,6 +147,7 @@ class SyncWorker {
         _cacheStore = cacheStore,
         _dio = dio,
         _probeServer = probeServer,
+        _authorization = authorization,
         _isServerUnreachable = isServerUnreachable,
         _now = now;
 
@@ -225,6 +231,9 @@ class SyncWorker {
       // отправке в момент открытия базы.
       if (_startup != null) await _startup;
       if (_disposed) return 0;
+      final authorization = _authorization;
+      if (authorization != null && !await authorization.authorize()) return 0;
+      if (!_canSend) return 0;
       do {
         _rerunRequested = false;
         final now = _now();
@@ -239,12 +248,12 @@ class SyncWorker {
         _emitActivity(SyncActivity(isSyncing: true, lastSentCount: sent));
 
         for (final listed in pendingChanges) {
-          if (_disposed) break;
+          if (!_canSend) break;
           // Перечитываем: отправка предыдущего изменения могла заменить
           // временный id в этом (комментарий к только что созданному
           // инциденту), и старый снимок отправился бы с ним.
           final change = await _repository.getPendingChangeById(listed.id);
-          if (_disposed) break;
+          if (!_canSend) break;
           if (change == null || change.syncStatus != 'pending') continue;
           final lane = (change.entityType, change.entityId ?? -change.id);
           if (blocked.contains(lane)) continue;
@@ -252,7 +261,9 @@ class SyncWorker {
             blocked.add(lane);
             continue;
           }
-          final outcome = await asOfflineReplay(() => _processChange(change));
+          final outcome = await guardDelivery(
+            _dio, _authorization, () => asOfflineReplay(() => _processChange(change)),
+          );
           if (outcome == _Outcome.sent) {
             sent++;
           } else {
@@ -266,7 +277,7 @@ class SyncWorker {
           }
         }
         if (!_disposed) await _repository.purgeSyncedChanges();
-      } while (!_disposed && _rerunRequested);
+      } while (_canSend && _rerunRequested);
     } catch (e) {
       logDebug('❌ [SyncWorker] Sync loop failed: $e');
     } finally {
@@ -347,7 +358,7 @@ class SyncWorker {
         if (locked == null) return _Outcome.deferred;
         change = locked;
       }
-      if (_disposed) {
+      if (!_canSend) {
         await _repository.updatePendingStatus(change.id, 'pending');
         return _Outcome.deferred;
       }
@@ -404,6 +415,11 @@ class SyncWorker {
       await _repository.updatePendingStatus(change.id, 'pending');
       return _Outcome.deferred;
     } catch (e) {
+      if (deliveryPaused(e) ||
+          (e is DioException && e.type == DioExceptionType.cancel && !_canSend)) {
+        await _repository.updatePendingStatus(change.id, 'pending');
+        return _Outcome.deferred;
+      }
       return _handleFailure(change, e, attemptAt);
     }
   }

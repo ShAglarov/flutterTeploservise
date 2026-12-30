@@ -324,13 +324,25 @@ class OfflineAuthVaultService {
   });
 
   /// Обновляет снимок прав активного пользователя в vault.
-  Future<void> updatePermissions(PermissionSnapshot snapshot) => _serialize(() async {
+  Future<void> updatePermissions(
+    PermissionSnapshot snapshot, {
+    OfflineIdentity? owner,
+    bool Function()? current,
+  }) => _serialize(() async {
     if (!snapshot.isLoaded) return;
     final activeKey = await _read(_activeKeyStorageKey);
     if (activeKey == null || activeKey.isEmpty) return;
     final entries = await _loadAll();
     final existing = entries[activeKey];
-    if (existing == null) return;
+    if (existing == null || current?.call() == false) return;
+    if (owner != null) {
+      final subject = OfflineIdentityNotifier.subject(existing.accessToken) ?? existing.userJson?['id'];
+      final host = OfflineIdentityNotifier.serverKey(existing.serverBaseUrl);
+      if (owner.user == null || subject != owner.user || owner.org != existing.organizationId ||
+          !owner.folder.startsWith('${host}_')) {
+        return;
+      }
+    }
     entries[activeKey] = existing.copyWith(
       permissionsJson: {
         'permissions': snapshot.permissions,

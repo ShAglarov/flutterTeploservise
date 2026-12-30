@@ -1,0 +1,371 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/services/background_process_gate.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/outbox_sync_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/queue_authorization.dart';
+import 'package:teploservice_flutter/services/reconnect_sync.dart';
+import 'package:teploservice_flutter/services/server_reachability_service.dart';
+import 'package:teploservice_flutter/services/sync_worker.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/services/user_cache_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
+
+import 'offline/fake_adapter.dart';
+
+class _Online extends ServerReachabilityNotifier {
+  @override
+  ServerReachability build() => ServerReachability.reachable;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'Один допуск на два запроса, позднее подтверждение старого поколения бесполезно',
+    () async {
+      final gate = BackgroundProcessGate(
+        initialMode: BackgroundProcessMode.active,
+      );
+      addTearDown(gate.dispose);
+      final check = Completer<bool>();
+      var count = 0;
+      final access = QueueAuthorization(
+        gate: gate,
+        isCurrent: () => true,
+        verified: () => true,
+        refresh: () {
+          count++;
+          return check.future;
+        },
+      );
+      final old = access.authorize();
+      expect(access.authorize(), same(old));
+      expect(count, 1);
+      gate.transitionTo(BackgroundProcessMode.offline);
+      expect(await access.authorize(), isFalse);
+      gate.transitionTo(BackgroundProcessMode.active);
+      check.complete(true);
+      expect(await old, isFalse);
+      expect(access.canSend, isFalse);
+      expect(await access.authorize(), isTrue);
+      expect(count, 2);
+      gate.transitionTo(BackgroundProcessMode.transitioning);
+      expect(access.canSend, isFalse);
+      expect(await access.authorize(), isFalse);
+      expect(count, 2);
+    },
+  );
+
+  group('Очереди с реальной проверкой профиля и снимка', () {
+    late ProviderContainer container;
+    late AppDatabase db;
+    late FakeAdapter server;
+    late SyncRepository repo;
+    late OfflineOutboxRepository outbox;
+    late SyncWorker worker;
+    late OutboxSyncService sender;
+    late BackgroundProcessGate gate;
+    late QueueAuthorization access;
+
+    APIUserResponse profile({int id = 7, int? org = 10}) => APIUserResponse(
+      id: id,
+      username: 'test',
+      email: 'test@test.invalid',
+      createdAt: '2026-01-01',
+      role: UserRole.dispatcher,
+      organizationId: org,
+      canEditOffline: true,
+    );
+    const profilePath = '/api/v1/users/me';
+    const rightsPath = '/api/v1/permissions/me';
+    const incidentPath = '/api/v1/incidents/';
+    const chatPath = '/api/v1/incidents/75/comments/';
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({
+        'offline_legacy_server': 'other',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      await TenantService.setOrganization(10);
+      await UserCacheService.saveUser(profile());
+      db = AppDatabase.forTesting(NativeDatabase.memory());
+      server = FakeAdapter();
+      final dio = fakeDio(server);
+      addTearDown(dio.close);
+      container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          dioProvider.overrideWithValue(dio),
+          serverReachabilityProvider.overrideWith(_Online.new),
+          isOfflineProvider.overrideWithValue(false),
+          outboxActorScopeProvider.overrideWithValue(
+            const OutboxActorScope(organizationId: 10, userId: 7),
+          ),
+        ],
+      );
+      await container.read(offlineIdentityProvider.notifier).activate(7);
+      await container
+          .read(permissionStateProvider.notifier)
+          .restoreSnapshot(
+            const PermissionSnapshot(
+              version: 3,
+              isLoaded: true,
+              permissions: {'incident.create': true},
+            ),
+          );
+      gate = container.read(backgroundProcessGateProvider);
+      access = container.read(queueAuthorizationProvider);
+      repo = container.read(syncRepositoryProvider);
+      outbox = container.read(offlineOutboxRepositoryProvider);
+      worker = container.read(syncWorkerProvider);
+      sender = container.read(outboxSyncServiceProvider);
+      server.on('GET', profilePath, (_) => FakeReply(200, profile().toJson()));
+      server.on(
+        'GET',
+        rightsPath,
+        (_) => const FakeReply(200, {
+          'version': 3,
+          'permissions': {'incident.create': true},
+        }),
+      );
+      server.on(
+        'POST',
+        incidentPath,
+        (_) => const FakeReply(201, {'id': 75, 'title': 'Проверка'}),
+      );
+      server.on(
+        'POST',
+        chatPath,
+        (request) => FakeReply(200, {
+          'id': 81,
+          'incident_id': 75,
+          'text': 'Проверка',
+          'user_id': 7,
+          'created_at': '2026-12-28T12:10:01Z',
+          'client_message_id': request.data['client_message_id'],
+        }),
+      );
+    });
+
+    tearDown(() async {
+      container.dispose();
+      await db.close();
+      await UserCacheService.clear();
+      await TenantService.clear();
+    });
+
+    test(
+      'Кэш или профиль другого сотрудника и организации не открывает отправку',
+      () async {
+        server.on('GET', profilePath, (_) => const FakeReply.offline());
+        expect(await access.authorize(), isFalse);
+        expect(container.read(currentUserProvider).requireValue.id, 7);
+        for (final other in [
+          profile(org: null),
+          profile(org: 12),
+          profile(id: 8),
+        ]) {
+          server.on('GET', profilePath, (_) => FakeReply(200, other.toJson()));
+          expect(await access.authorize(), isFalse);
+        }
+        server.on(
+          'GET',
+          profilePath,
+          (_) => FakeReply(200, profile().toJson()),
+        );
+        expect(await access.authorize(), isTrue);
+        expect(access.canSend, isTrue);
+        container.read(offlineIdentityProvider.notifier).clear();
+        expect(access.canSend, isFalse);
+      },
+    );
+
+    test(
+      'Кэш прав не разрешает даже ручной повтор. После проверки родитель уходит раньше чата',
+      () async {
+        final temp = await repo.saveIncidentOffline(
+          create: IncidentCreate(title: 'Проверка'),
+        );
+        final message = await outbox.enqueue(
+          organizationId: 10,
+          userId: 7,
+          docId: temp,
+          operationType: OutboxOperationType.incidentChatMessage,
+          title: 'Чат',
+          endpoint: '/incidents/$temp/comments/',
+          payload: {'incident_id': temp, 'text': 'Проверка'},
+        );
+        final success = server.routes['GET $rightsPath']!;
+        server.on('GET', rightsPath, (_) => const FakeReply(503, {}));
+        worker.start();
+        sender.start();
+        await Future.wait([worker.whenIdle, sender.whenIdle]);
+        expect(await Future.wait([worker.syncNow(), sender.syncNow()]), [0, 0]);
+        expect(container.read(permissionCheckProvider), PermissionCheck.failed);
+        expect(container.read(permissionStateProvider).isLoaded, isTrue);
+        expect(server.calls.where((path) => path.startsWith('POST')), isEmpty);
+        final parent = (await repo.getPendingChanges()).single;
+        expect(parent.retryCount ?? 0, 0);
+        expect(parent.syncStatus, 'pending');
+        final pending = (await outbox.getById(message.id))!;
+        expect(pending.status, OutboxStatus.pending);
+        expect(pending.retryCount, 0);
+        server.on('GET', rightsPath, success);
+        expect(await access.authorize(), isTrue);
+        expect(
+          await syncAfterReconnect(
+            worker: worker,
+            sender: sender,
+            isCurrent: () => access.canSend,
+          ),
+          2,
+        );
+        expect(await Future.wait([sender.syncNow(), worker.syncNow()]), [0, 0]);
+        expect(server.calls.where((path) => path.startsWith('POST')), [
+          'POST $incidentPath',
+          'POST $chatPath',
+        ]);
+        expect(await repo.getPendingChanges(), isEmpty);
+        expect((await outbox.getById(message.id))?.status, OutboxStatus.synced);
+      },
+    );
+
+    test(
+      'Отзыв только права комментария при ожидании токена блокирует POST',
+      () async {
+        final dio = container.read(dioProvider);
+        expect(await access.authorize(), isTrue);
+        final rights = container.read(permissionStateProvider.notifier);
+        const key = PermissionKey.incidentCommentCreate;
+        rights.applyDelta({key: true}, null, 4);
+        final fetchingToken = Completer<void>();
+        final token = Completer<void>();
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) async {
+              if (!fetchingToken.isCompleted) fetchingToken.complete();
+              await token.future;
+              handler.next(request);
+            },
+          ),
+        );
+        final post = guardDelivery(
+          dio,
+          access,
+          () => dio.post('/incidents/75/comments/'),
+          permission: () =>
+              container.read(permissionStateProvider).hasPermission(key),
+        );
+        await fetchingToken.future;
+        rights.applyDelta({key: false}, null, 5);
+        expect(access.canSend, isTrue);
+        token.complete();
+        await expectLater(post, throwsA(predicate<Object>(deliveryPaused)));
+        await expectLater(
+          guardDelivery(
+            dio,
+            null,
+            () => dio.post('/incidents/75/comments/'),
+            permission: () => null,
+          ),
+          throwsA(predicate<Object>(deliveryPaused)),
+        );
+        expect(server.calls.where((call) => call.startsWith('POST')), isEmpty);
+      },
+    );
+
+    for (final authCancel in [true, false]) {
+      test(
+        'Отзыв перед HTTP оставляет обе записи без новых попыток, отмена авторизацией $authCancel',
+        () async {
+          await repo.saveIncidentOffline(
+            create: IncidentCreate(title: 'Проверка'),
+          );
+          final message = await outbox.enqueue(
+            organizationId: 10,
+            userId: 7,
+            docId: 75,
+            operationType: OutboxOperationType.incidentChatMessage,
+            title: 'Чат',
+            endpoint: '/incidents/75/comments/',
+            payload: {'incident_id': 75, 'text': 'Проверка'},
+          );
+          var pauses = 0;
+          container
+              .read(dioProvider)
+              .interceptors
+              .add(
+                InterceptorsWrapper(
+                  onRequest: (request, handler) {
+                    if (request.method == 'POST') {
+                      pauses++;
+                      gate.transitionTo(BackgroundProcessMode.offline);
+                      if (authCancel) {
+                        handler.reject(
+                          DioException.requestCancelled(
+                            requestOptions: request,
+                            reason: 'Сессия изменена',
+                            stackTrace: StackTrace.current,
+                          ),
+                        );
+                        return;
+                      }
+                    }
+                    handler.next(request);
+                  },
+                ),
+              );
+          expect(await worker.syncNow(), 0);
+          gate.transitionTo(BackgroundProcessMode.active);
+          expect(await sender.syncNow(), 0);
+          expect(pauses, 2);
+          expect(
+            server.calls.where((call) => call.startsWith('POST')),
+            isEmpty,
+          );
+          expect((await repo.getPendingChanges()).single.retryCount ?? 0, 0);
+          final item = (await outbox.getById(message.id))!;
+          expect(item.status, OutboxStatus.pending);
+          expect(item.retryCount, 0);
+        },
+      );
+    }
+
+    test(
+      'Потеря доступа останавливает уже запущенный проход до второй записи',
+      () async {
+        await repo.saveIncidentOffline(create: IncidentCreate(title: 'Первый'));
+        await repo.saveIncidentOffline(create: IncidentCreate(title: 'Второй'));
+        server.on('POST', incidentPath, (_) {
+          gate.transitionTo(BackgroundProcessMode.transitioning);
+          return const FakeReply(201, {'id': 75, 'title': 'Первый'});
+        });
+        expect(await worker.syncNow(), 1);
+        expect(await worker.syncNow(), 0);
+        expect((await repo.getPendingChanges()).single.retryCount ?? 0, 0);
+        expect(
+          server.calls.where((call) => call.startsWith('POST')),
+          hasLength(1),
+        );
+      },
+    );
+  });
+}

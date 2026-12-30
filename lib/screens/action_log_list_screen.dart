@@ -42,8 +42,10 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   bool get _hasLogs => _allLogs.isNotEmpty || _liveLogs.isNotEmpty;
   bool _sessionEnded = false;
   bool _denied = false;
+  bool _waitingForCheck = false;
+  bool _retryingJournal = false;
   bool _confirmedAccess = false;
-  bool get _blocked => _sessionEnded || _denied;
+  bool get _blocked => _sessionEnded || _denied || _waitingForCheck;
   ModalRoute<dynamic>? _details;
   bool _isLoading = true;
   bool _hasMore = true;
@@ -128,7 +130,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _appSub = bus.appEvents.listen((event) {
       if (!mounted) return;
       if (event == AppEvent.logout) _endSession();
-      if (event == AppEvent.permissionsStale) _setDenied(true);
+      if (event == AppEvent.permissionsStale) _verifyAccess();
     });
   }
 
@@ -395,6 +397,34 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _clearLogs();
   }
 
+  void _verifyAccess() {
+    if (_sessionEnded) return;
+    if (_retryingJournal) {
+      // Сам повтор журнала получил 403. Не запускать бесконечный цикл GET.
+      _setDenied(true);
+      return;
+    }
+    _waitingForCheck = true;
+    _clearLogs();
+    unawaited(ref.read(permissionStateProvider.notifier).loadFromServer());
+  }
+
+  Future<void> _afterCheck() async {
+    if (!_waitingForCheck || _sessionEnded) return;
+    final rights = ref.read(permissionStateProvider);
+    setState(() {
+      _waitingForCheck = false;
+      _denied = !rights.isLoaded || !rights.hasPermission(PermissionKey.actionLogRead);
+    });
+    if (_denied) return;
+    _retryingJournal = true;
+    try {
+      await _loadLogs();
+    } finally {
+      _retryingJournal = false;
+    }
+  }
+
   void _setDenied(bool denied) {
     if (_sessionEnded || _denied == denied) return;
     _denied = denied;
@@ -470,8 +500,25 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       if (prev != next) _endSession();
     });
     ref.listen(permissionStateProvider, (prev, next) {
-      _setDenied(!next.isLoaded || !next.hasPermission(PermissionKey.actionLogRead));
+      if (!_waitingForCheck) {
+        _setDenied(!next.isLoaded || !next.hasPermission(PermissionKey.actionLogRead));
+      }
     });
+    ref.listen(permissionCheckProvider, (_, next) {
+      if (next == PermissionCheck.confirmed) unawaited(_afterCheck());
+    });
+    if (_waitingForCheck && !_sessionEnded) {
+      final checking = ref.watch(permissionCheckProvider) == PermissionCheck.checking;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Журнал действий')),
+        body: Center(child: checking
+            ? const CircularProgressIndicator()
+            : Column(mainAxisSize: MainAxisSize.min, children: [
+                const Text('Не удалось проверить права.'),
+                TextButton(onPressed: _verifyAccess, child: const Text('Повторить проверку')),
+              ])),
+      );
+    }
     if (_blocked) {
       return Scaffold(
         appBar: AppBar(title: const Text('Журнал действий')),

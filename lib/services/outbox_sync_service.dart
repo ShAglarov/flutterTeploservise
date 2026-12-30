@@ -13,6 +13,7 @@ import '../utils/network_errors.dart';
 import '../utils/delivery_retry.dart';
 import '../providers/connectivity_provider.dart';
 import 'base_api_service.dart';
+import 'queue_authorization.dart';
 import 'offline_billing.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_media_cache.dart';
@@ -41,6 +42,7 @@ final outboxSyncServiceProvider = Provider<OutboxSyncService>((ref) {
     repository: ref.watch(offlineOutboxRepositoryProvider),
     dio: ref.watch(dioProvider),
     actorScope: () => ref.read(outboxActorScopeProvider),
+    authorization: ref.watch(queueAuthorizationProvider),
     isServerUnreachable: () => ref.read(isOfflineProvider),
     probeServer: () => ref.read(serverReachabilityProvider.notifier).probeNow(),
     syncRepository: ref.watch(syncRepositoryProvider),
@@ -76,6 +78,8 @@ class OutboxSyncService {
   final Dio _dio;
   final OutboxActorScope Function() _actorScope;
   final bool Function() _isServerUnreachable;
+  final QueueAuthorization? _authorization;
+  bool get _canSend => !_disposed && (_authorization?.canSend ?? true);
   final Future<bool> Function()? _probeServer;
   StreamSubscription<void>? _inserts;
   final _wake = DeliveryWakeup();
@@ -104,6 +108,7 @@ class OutboxSyncService {
     required Dio dio,
     required OutboxActorScope Function() actorScope,
     required bool Function() isServerUnreachable,
+    QueueAuthorization? authorization,
     Future<bool> Function()? probeServer,
     SyncRepository? syncRepository,
     this.canReplay,
@@ -112,6 +117,7 @@ class OutboxSyncService {
         _dio = dio,
         _actorScope = actorScope,
         _probeServer = probeServer,
+        _authorization = authorization,
         _isServerUnreachable = isServerUnreachable,
         _allowMutation = allowMutation,
         _syncRepository = syncRepository;
@@ -189,6 +195,9 @@ class OutboxSyncService {
       // отправке в момент открытия базы.
       if (_startup != null) await _startup;
       if (_disposed) return 0;
+      final authorization = _authorization;
+      if (authorization != null && !await authorization.authorize()) return 0;
+      if (!_canSend) return 0;
       do {
         _rerunRequested = false;
         final scope = _actorScope();
@@ -206,14 +215,16 @@ class OutboxSyncService {
         );
 
         for (final listed in items) {
-          if (_disposed) break;
+          if (!_canSend) break;
           final item = await _repository.getById(listed.id);
-          if (_disposed) break;
+          if (!_canSend) break;
           if (item == null || item.status != OutboxStatus.pending) continue;
 
           if (await _repository.isBlocked(item)) continue;
           if (!_current(item)) break;
-          final outcome = await _sendOne(item, bypassOffline: bypassOfflineCheck);
+          final outcome = await guardDelivery(
+            _dio, _authorization, () => _sendOne(item, bypassOffline: bypassOfflineCheck),
+          );
           if (outcome == _OutboxOutcome.synced) {
             syncedCount++;
           } else if (outcome == _OutboxOutcome.networkDown) {
@@ -224,7 +235,7 @@ class OutboxSyncService {
           // При Poison Pill (_OutboxOutcome.failedNeedsReview) или
           // временной задержке (deferred) — ПРОДОЛЖАЕМ остальные записи!
         }
-      } while (!_disposed && _rerunRequested);
+      } while (_canSend && _rerunRequested);
     } catch (e) {
       logDebug('❌ [OutboxSync] Loop error: $e');
     } finally {
@@ -244,7 +255,7 @@ class OutboxSyncService {
   }
 
   bool _current(OfflineOutboxDb item) {
-    if (_disposed) return false;
+    if (!_canSend) return false;
     final current = _actorScope();
     return current.userId == item.userId && current.organizationId == item.organizationId;
   }
@@ -297,6 +308,7 @@ class OutboxSyncService {
       final first = DateTime.tryParse(payload['_first_attempt_at'] as String? ?? '') ??
           (item.retryCount > 0 ? item.clientCreatedAt : null);
       final claimed = await _repository.transaction(() async {
+        if (!_current(item)) return false;
         if (OutboxOperationType.isChatOperation(item.operationType)) {
           return _repository.claimChat(item);
         }
@@ -404,6 +416,12 @@ class OutboxSyncService {
       );
       return _OutboxOutcome.synced;
     } catch (e) {
+      if (deliveryPaused(e) ||
+          (e is DioException && e.type == DioExceptionType.cancel && !_canSend)) {
+        await _repository.markPendingRetry(item.id, retryCount: item.retryCount,
+            lastErrorRu: item.lastErrorRu, nextRetryAt: item.nextRetryAt);
+        return _OutboxOutcome.deferred;
+      }
       return _handleFailure(item, e);
     }
   }

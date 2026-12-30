@@ -67,6 +67,28 @@ class BackgroundProcessGate {
       _generation == capturedGeneration &&
       _mode == BackgroundProcessMode.active;
 
+  /// События сети меняют только состояние действующего сеанса. Выход
+  /// и вход управляются авторизацией, даже при положительном ответе пробы.
+  bool get canResume => !_disposed &&
+      (_mode == BackgroundProcessMode.active || _mode == BackgroundProcessMode.offline);
+
+  Future<int?> resumeAfterProbe({
+    required Future<bool> Function() probe,
+    required bool Function() currentSession,
+    required bool Function() offline,
+  }) async {
+    final captured = _generation;
+    if (!canResume || !currentSession()) return null;
+    final reachable = await probe();
+    if (!canResume || _generation != captured || !currentSession()) return null;
+    if (offline()) {
+      transitionTo(BackgroundProcessMode.offline, reason: 'app_resumed_unreachable');
+      return null;
+    }
+    if (!reachable) return null;
+    return transitionTo(BackgroundProcessMode.active, reason: 'app_resumed_reachable');
+  }
+
   /// Регистрирует синхронный колбэк, который вызывается немедленно при уходе из `active`.
   void registerPauseHook(String id, BackgroundPauseCallback callback) {
     if (_disposed) return;
