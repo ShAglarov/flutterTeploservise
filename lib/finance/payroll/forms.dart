@@ -266,7 +266,9 @@ class _EditorState extends State<_Editor> with FinanceLiveState<_Editor> {
         ? TextInputType.number
         : TextInputType.text,
     onChanged: (v) {
-      if (cash && values.containsKey('deductions')) {
+      if (cash &&
+          (values.containsKey('deductions') ||
+              values.containsKey('register_lines'))) {
         change(id, v);
       } else {
         values[id] = v;
