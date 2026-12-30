@@ -216,9 +216,12 @@ class RealtimeTransport {
     _retryStep = 0;
   }
 
-  void _retryReplay(ReplayIssue issue) {
+  void _retryReplay(
+    ReplayIssue issue, {
+    ReplayPhase phase = ReplayPhase.retrying,
+  }) {
     _replayFailed = true;
-    diagnostics._report(ReplayPhase.retrying, issue);
+    diagnostics._report(phase, issue);
     if (_retry != null || !_current || !_replay) return;
     final generation = _generation;
     // После общего обрыва клиенты не должны одновременно запрашивать архивы.
@@ -237,6 +240,10 @@ class RealtimeTransport {
 
   Future<void> resume() async {
     if (!_current || !_replay || _busy || _apply == null) return;
+    // A foreground resume supersedes the pending timer, without resetting
+    // backoff until a page has actually committed.
+    _retry?.cancel();
+    _retry = null;
     final generation = _generation;
     _busy = true;
     var stage = ReplayIssue.readCursor;
@@ -301,18 +308,22 @@ class RealtimeTransport {
 
   Future<void> _consume(Frame frame, int generation) async {
     final epoch = frame['epoch'];
+    final after = frame['after'];
     final through = frame['through'];
     final head = frame['head'];
     final reset = frame['reset'] == true;
     final effects = frame['effects'];
     if (epoch is! String ||
         epoch.length > 32 ||
+        after is! int ||
+        after < 0 ||
         through is! int ||
         head is! int ||
         through < 0 ||
+        (!reset && after > through) ||
         through > head ||
         effects is! Map) {
-      diagnostics._report(ReplayPhase.invalidPage);
+      _retryReplay(ReplayIssue.decode, phase: ReplayPhase.invalidPage);
       return;
     }
     diagnostics._received++;
@@ -324,7 +335,7 @@ class RealtimeTransport {
         ? ReplayPhase.catchingUp
         : ReplayPhase.subscribed;
     try {
-      if (_epoch == epoch && through == _after && frame['after'] != _after) {
+      if (_epoch == epoch && through == _after && after != _after) {
         stage = ReplayIssue.acknowledge;
         _ack(); // ACK may have been lost after local commit.
         _cancelRetry();
@@ -332,7 +343,7 @@ class RealtimeTransport {
         diagnostics._report(next);
         return;
       }
-      if (frame['after'] != _after ||
+      if (after != _after ||
           (!reset &&
               ((_epoch.isNotEmpty && epoch != _epoch) || through <= _after))) {
         stage = ReplayIssue.request;

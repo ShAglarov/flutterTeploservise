@@ -47,9 +47,13 @@ final realtimeServiceProvider = Provider<RealtimeService>((ref) {
 });
 
 class RealtimeService {
+  static const _handshakeTimeout = Duration(seconds: 15);
   final SecureStorageService _storage;
   final DeviceIdService _deviceService;
   final TokenRefreshCoordinator _refreshCoordinator;
+  final Dio? _ticketDio;
+  final WebSocketChannel Function(Uri, {required Duration connectionTimeout})
+      _connector;
   final bool Function()? _isServerUnreachable;
   final bool Function()? _isBackgroundAllowed;
   final Duration _nudgePingTimeout;
@@ -89,7 +93,12 @@ class RealtimeService {
   /// Payload is the reason string (e.g. 'deactivated', 'blocked').
   final _forceLogoutController = StreamController<String>.broadcast();
   Stream<String> get onForceLogout => _forceLogoutController.stream;
-  bool _forceLoggedOut = false;
+  // A chat screen or connectivity callback can ask to connect while logout
+  // is still clearing storage. Only a new login may open the socket again.
+  int? _forcedLogoutSession;
+  bool get _forceLoggedOut => _forcedLogoutSession != null &&
+      (!_refreshCoordinator.active ||
+          _forcedLogoutSession == _refreshCoordinator.generation);
 
   /// Stream that emits when server sends permission_update.
   final _permissionUpdateController = StreamController<Map<String, dynamic>>.broadcast();
@@ -183,12 +192,17 @@ class RealtimeService {
     this._deviceService, {
     this.transport,
     TokenRefreshCoordinator? refreshCoordinator,
+    Dio? ticketDio,
+    WebSocketChannel Function(Uri, {required Duration connectionTimeout})
+        connector = connectWebSocket,
     bool Function()? isServerUnreachable,
     bool Function()? isBackgroundAllowed,
     Duration nudgePingTimeout = const Duration(seconds: 4),
     Future<void> Function()? onNudgeReconnectOverride,
   })  : _refreshCoordinator =
             refreshCoordinator ?? TokenRefreshCoordinator(_storage),
+        _ticketDio = ticketDio,
+        _connector = connector,
         _isServerUnreachable = isServerUnreachable,
         _isBackgroundAllowed = isBackgroundAllowed,
         _nudgePingTimeout = nudgePingTimeout,
@@ -305,7 +319,7 @@ class RealtimeService {
   /// Called from app lifecycle handler on resume from background/sleep.
   /// Resets retry count to avoid exponential backoff after device sleep.
   Future<void> reconnectNow() async {
-    if (_disposed) return;
+    if (_disposed || _forceLoggedOut) return;
     final generation = ++_connectionGeneration;
     dev.log('RealtimeService: 🔄 reconnectNow() — forcing immediate reconnect', name: 'WS');
     
@@ -315,10 +329,7 @@ class RealtimeService {
     _stableConnectionTimer?.cancel();
     _watchdogTimer?.cancel();
     _heartbeatTimer?.cancel();
-    _subscription?.cancel();
-    try { _channel?.sink.close(); } catch (_) {}
-    _channel = null;
-    _subscription = null;
+    _closeSocket();
     _isConnected = false;
     _isConnecting = false; // Reset to allow connect()
     _retryCount = 0; // Reset backoff — this is an intentional reconnect
@@ -349,7 +360,7 @@ class RealtimeService {
       final token = await _storage.getAccessToken();
       if (generation != _connectionGeneration || token == null || token.isEmpty) return null;
 
-      final dio = Dio(BaseOptions(
+      final dio = _ticketDio ?? Dio(BaseOptions(
         baseUrl: AppConstants.baseUrl,
         connectTimeout: const Duration(seconds: 10),
         receiveTimeout: const Duration(seconds: 10),
@@ -412,7 +423,7 @@ class RealtimeService {
   Future<void> connect() async {
     // Отложенный reconnect мог сработать уже после dispose — открывать
     // сокет и заводить таймеры в уничтоженном сервисе нельзя.
-    if (_disposed) return;
+    if (_disposed || _forceLoggedOut) return;
     if (_isBackgroundAllowed != null && !_isBackgroundAllowed()) {
       dev.log('RealtimeService: connect() skipped — BackgroundProcessGate paused', name: 'WS');
       return;
@@ -420,7 +431,7 @@ class RealtimeService {
     if (_isConnecting || _channel != null) return;
     final generation = ++_connectionGeneration;
     _isConnecting = true;
-    _forceLoggedOut = false; // Reset flag on new connection attempt
+    _forcedLogoutSession = null;
 
     try {
       final token = await _storage.getAccessToken();
@@ -467,9 +478,9 @@ class RealtimeService {
       // SECURITY: не логируем URL — он содержит access token в query-параметре
       dev.log('RealtimeService: Connecting to WS for device $deviceId', name: 'WS');
 
-      _channel = connectWebSocket(
+      final channel = _channel = _connector(
         Uri.parse(url),
-        connectionTimeout: const Duration(seconds: 15),
+        connectionTimeout: _handshakeTimeout,
       );
 
       // OFFLINE: connect() ленивый — канал создаётся сразу, а рукопожатие
@@ -478,10 +489,12 @@ class RealtimeService {
       // доступен: ServerReachability переключался в online, а приложение
       // запускало догоняющую синхронизацию в пустоту. Ошибка рукопожатия
       // уходит в catch ниже → _handleDisconnect → backoff.
-      await _channel!.ready;
+      // The IO client only bounds TCP setup. Web has no such timeout.
+      // Bound the entire handshake here, including the HTTP upgrade.
+      await channel.ready.timeout(_handshakeTimeout);
       if (generation != _connectionGeneration) return;
 
-      _subscription = _channel?.stream.listen(
+      _subscription = channel.stream.listen(
         (data) {
           if (generation == _connectionGeneration) _handleMessage(data, socketId);
         },
@@ -511,7 +524,6 @@ class RealtimeService {
       // MODIFIED: Do NOT reset _retryCount = 0 instantly.
       // Schedule a deferred reset after 5 seconds of stable connection.
       _isConnected = true;
-      final channel = _channel!;
       transport?.open(base, (frame) => channel.sink.add(jsonEncode(frame)));
       _emitConnectionState(true);
 
@@ -605,7 +617,7 @@ class RealtimeService {
           unawaited(handleWorkLocationRequest(decoded));
           return;
         }
-        if (transport?.handle(decoded) == true) return;
+        if (decoded['type'] != 'force_logout' && transport?.handle(decoded) == true) return;
         if (decoded['type'] == 'organization_switched') {
           transport?.switchOrganization();
           return;
@@ -618,14 +630,18 @@ class RealtimeService {
           _emit(_diagnosticsController, null);
         }
 
-        final msgId = decoded['msg_id'] as String?;
+        final msgId = decoded['msg_id'] is String ? decoded['msg_id'] as String : null;
 
         // КРИТИЧНО: Обработка принудительного выхода (деактивация/блокировка)
         if (decoded['type'] == 'force_logout') {
+          _forcedLogoutSession = _refreshCoordinator.generation;
           _enqueueAck(msgId);
-          final reason = (decoded['data'] as Map<String, dynamic>?)?['reason'] ?? 'unknown';
+          _flushAcks();
+          final reason = switch (decoded['data']) {
+            {'reason': final String value} => value,
+            _ => 'unknown',
+          };
           dev.log('RealtimeService: ⛔ FORCE_LOGOUT received: reason=$reason', name: 'WS');
-          _forceLoggedOut = true;
           _emit(_forceLogoutController, reason);
           disconnect(); // Чистое закрытие без reconnect
           return;
@@ -729,11 +745,24 @@ class RealtimeService {
     }
   }
 
+  void _closeSocket() {
+    final subscription = _subscription;
+    final channel = _channel;
+    _subscription = null;
+    _channel = null;
+    // Closing a stalled handshake may itself hang or fail after a new
+    // connection opens. Never await it or operate on a replacement channel.
+    subscription?.cancel().ignore();
+    try {
+      channel?.sink.close().ignore();
+    } catch (_) {}
+  }
+
   void _handleDisconnect() {
     if (_disposed) return;
     _connectionGeneration++;
     _clearSession();
-    try { _channel?.sink.close(); } catch (_) {}
+    _closeSocket();
 
     // ADDED: Cancel the deferred backoff reset — connection failed before proving stability
     _stableConnectionTimer?.cancel();
@@ -745,9 +774,6 @@ class RealtimeService {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
 
-    _subscription?.cancel();
-    _subscription = null;
-    _channel = null;
     _isConnected = false;
     _emitConnectionState(false);
 
@@ -813,10 +839,7 @@ class RealtimeService {
     _heartbeatTimer = null;
 
     _reconnectTimer?.cancel();
-    _subscription?.cancel();
-    _channel?.sink.close();
-    _channel = null;
-    _subscription = null;
+    _closeSocket();
     _isConnected = false;
     _emitConnectionState(false);
     dev.log('RealtimeService: Manually disconnected', name: 'WS');
@@ -858,6 +881,7 @@ class RealtimeService {
   /// Async implementation — async/await вместо .then()/.catchError()
   /// чтобы ошибки не проглатывались молча.
   Future<void> _sendPongAsync() async {
+    final generation = _connectionGeneration;
     final Map<String, dynamic> pongData = {'type': 'pong'};
 
     // 1. Device info — ВСЕГДА пытаемся получить
@@ -872,6 +896,7 @@ class RealtimeService {
       // Отправляем pong без device info — но хотя бы не теряем pong
     }
 
+    if (generation != _connectionGeneration || !_isConnected) return;
     try {
       _channel?.sink.add(jsonEncode(pongData));
     } catch (e) {
