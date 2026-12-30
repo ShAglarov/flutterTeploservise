@@ -1,13 +1,30 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/offline_identity.dart';
 import '../models/api_models.dart';
 import '../services/user_cache_service.dart';
 import '../services/user_service.dart';
 import 'connectivity_provider.dart';
 import 'user_presence_provider.dart';
 
+/// Кэш не привязан к ProviderContainer. Пока загружается новый профиль,
+/// в памяти ещё могут быть данные предыдущего сотрудника или организации.
+APIUserResponse? cachedOfflineUserForOwner(Ref ref) {
+  final owner = ref.watch(offlineIdentityProvider);
+  final cached = UserCacheService.current;
+  if (cached == null || cached.id != owner.user) return null;
+  if (cached.organizationId != null && cached.organizationId != owner.org) {
+    return null;
+  }
+  return cached;
+}
+
+APIUserResponse? _offlineUser(Ref ref) {
+  final profile = ref.watch(currentUserProvider);
+  return profile.value ?? (profile.isLoading ? cachedOfflineUserForOwner(ref) : null);
+}
+
 final canReadOfflineProvider = Provider<bool>((ref) {
-  final me = ref.watch(currentUserProvider);
-  return UserCacheService.canUseOfflineRead(me.value ?? (me.isLoading ? UserCacheService.current : null));
+  return UserCacheService.canUseOfflineRead(_offlineUser(ref));
 });
 
 /// Может ли текущий пользователь редактировать данные без интернета.
@@ -16,8 +33,7 @@ final canReadOfflineProvider = Provider<bool>((ref) {
 /// Источник — currentUserProvider (GET /users/me + UserCacheService),
 /// дополненный мгновенным WS-снимком из usersWithPresenceProvider для текущего user.id.
 final canEditOfflineProvider = Provider<bool>((ref) {
-  final profile = ref.watch(currentUserProvider);
-  final me = profile.value ?? (profile.isLoading ? UserCacheService.current : null);
+  final me = _offlineUser(ref);
   if (me == null) return false;
   final users = ref.watch(usersWithPresenceProvider.select((s) => s.users));
   APIUserResponse? liveMe;
