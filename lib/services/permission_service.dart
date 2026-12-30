@@ -115,11 +115,12 @@ class PermissionCheckNotifier extends Notifier<PermissionCheck> {
 }
 
 typedef _Session = ({int generation, int tenant, int token, OfflineIdentity owner});
-typedef _CheckAttempt = ({_Session session, int gate});
+typedef _CheckAttempt = ({_Session session, int gate, Object? denial});
 
 class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<bool>? _inFlightLoad;
   _CheckAttempt? _loadingFor;
+  Object? _denial;
   Future<void> _writes = Future.value();
 
   _Session get _session => (
@@ -225,10 +226,17 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     await verifyFromServer();
   }
 
+  /// Ответ, запрошенный до 403, не подтверждает доступ после отказа.
+  /// Новый маркер от шины отделяет его от запроса обоих подписчиков.
+  Future<bool> verifyAfterDenial(Object notice) {
+    _denial = notice;
+    return verifyFromServer();
+  }
+
   /// Кэш и запоздалая версия не подтверждают актуальность прав.
   Future<bool> verifyFromServer() {
     final gate = ref.read(backgroundProcessGateProvider);
-    final attempt = (session: _session, gate: gate.generation);
+    final attempt = (session: _session, gate: gate.generation, denial: _denial);
     if (_loadingFor == attempt && _inFlightLoad != null) return _inFlightLoad!;
     _loadingFor = attempt;
     final request = _doLoadFromServer(attempt).whenComplete(() {
@@ -322,6 +330,7 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
 
   void _resetCheck() {
     _generation++;
+    _denial = null;
     _loadingFor = null;
     _inFlightLoad = null;
     _cacheLoadFuture = null;

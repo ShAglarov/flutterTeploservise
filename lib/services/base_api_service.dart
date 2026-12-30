@@ -622,11 +622,15 @@ class AuthInterceptor extends Interceptor {
       final isPermissionDenied =
           (rawDetail is String && rawDetail.startsWith('permission_denied')) ||
               (rawDetail is Map && rawDetail['code'] == 'permission_denied');
-      if (isPermissionDenied) {
+      // Отказ самой проверки не должен инициировать следующую проверку.
+      final path = options.uri.path.replaceFirst(RegExp(r'/+$'), '');
+      if (isPermissionDenied && !path.endsWith('/permissions/me')) {
         logDebug(
           '🔐 [AuthInterceptor] 403 $rawDetail — refreshing permissions',
         );
-        _eventBus.fireAppEvent(AppEvent.permissionsStale);
+        final journal = options.method == 'GET' &&
+            (path.endsWith('/action-logs') || path.endsWith('/action-logs/users'));
+        _eventBus.fireAppEvent(journal ? AppEvent.journalAccessRejected : AppEvent.permissionsStale);
       }
       return handler.next(err);
     }

@@ -197,11 +197,22 @@ void main() {
   ) async {
     setup();
     final filters = <Object?>[];
+    final delayedJournal = Completer<void>();
+    // Второй подписчик события, как Auth в приложении.
+    final listener = bus.appEvents.listen((event) {
+      if (event != AppEvent.logout) {
+        unawaited(rights.verifyAfterDenial(bus.permissionNotice));
+      }
+    });
+    addTearDown(listener.cancel);
     dio.interceptors.add(
       InterceptorsWrapper(
-        onRequest: (request, handler) {
+        onRequest: (request, handler) async {
           final logs = request.path == '/action-logs/';
-          if (logs) filters.add(request.queryParameters['user_id']);
+          if (logs) {
+            filters.add(request.queryParameters['user_id']);
+            if (filters.length == 2) await delayedJournal.future;
+          }
           handler.resolve(
             Response(
               requestOptions: request,
@@ -235,15 +246,39 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Автор журнала'), findsOneWidget);
+    final beforeDenial = rights.verifyFromServer();
+    final earlierResponse = remote.response;
+    remote.response = Completer();
     bus.fireAppEvent(AppEvent.permissionsStale);
     await tester.pump();
     await tester.pump();
+    expect(remote.requests, 2);
     expect(find.text('Автор журнала'), findsNothing);
+    earlierResponse.complete(_grant);
+    expect(await beforeDenial, isFalse);
+    await tester.pump();
+    expect(container.read(permissionCheckProvider), PermissionCheck.checking);
+    expect(filters, [3]);
+
+    remote.response.complete(_grant.copyWith());
+    await tester.pump();
+    expect(container.read(permissionCheckProvider), PermissionCheck.confirmed);
+    // В Dio запуск цепочки перехватчиков запланирован таймером.
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(filters, [3, 3]);
+    // Второй сторонний отказ во время повторного GET журнала.
+    remote.response = Completer();
+    bus.fireAppEvent(AppEvent.permissionsStale);
+    await tester.pump();
+    delayedJournal.complete();
+    await tester.pump();
+    expect(find.text('Автор журнала'), findsNothing);
+    expect(remote.requests, 3);
     remote.response.complete(_grant.copyWith());
     await tester.pumpAndSettle();
     expect(container.read(permissionStateProvider), same(_grant));
     expect(find.text('Автор журнала'), findsOneWidget);
-    expect(filters, [3, 3]);
+    expect(filters, [3, 3, 3]);
 
     remote.response = Completer()..complete(null);
     bus.fireAppEvent(AppEvent.permissionsStale);
@@ -254,7 +289,55 @@ void main() {
     await tester.tap(find.text('Повторить проверку'));
     await tester.pumpAndSettle();
     expect(find.text('Нет доступа к журналу действий.'), findsOneWidget);
-    expect(filters, [3, 3]);
-    expect(remote.requests, 3);
+    expect(filters, [3, 3, 3]);
+    expect(remote.requests, 5);
+  });
+  testWidgets('Собственный 403 журнала закрывает экран без цикла HTTP', (
+    tester,
+  ) async {
+    setup();
+    await rights.restoreSnapshot(_grant);
+    var requests = 0;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path != '/action-logs/') {
+            handler.resolve(
+              Response(requestOptions: options, statusCode: 200, data: []),
+            );
+            return;
+          }
+          requests++;
+          if (requests == 1) {
+            handler.resolve(
+              Response(requestOptions: options, statusCode: 200, data: []),
+            );
+            return;
+          }
+          bus.fireAppEvent(AppEvent.journalAccessRejected);
+          handler.reject(
+            DioException.badResponse(
+              statusCode: 403,
+              requestOptions: options,
+              response: Response(requestOptions: options, statusCode: 403),
+            ),
+          );
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: ActionLogListScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    remote.response = Completer()..complete(_grant.copyWith());
+    bus.fireAppEvent(AppEvent.permissionsStale);
+    await tester.pumpAndSettle();
+    rights.applyDelta({'other': true}, null, 4);
+    await tester.pumpAndSettle();
+    expect(find.text('Нет доступа к журналу действий.'), findsOneWidget);
+    expect(requests, 2);
   });
 }
