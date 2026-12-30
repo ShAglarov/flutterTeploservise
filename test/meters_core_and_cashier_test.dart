@@ -7,10 +7,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/location_models.dart' show AccountCreate;
 import 'package:teploservice_flutter/models/meter_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/repositories/offline_accounts.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/providers/meter_providers.dart';
+import 'package:teploservice_flutter/screens/meters/meters_screen.dart';
+import 'package:teploservice_flutter/services/offline_cache_store.dart';
+import 'package:teploservice_flutter/services/offline_mutation_router.dart';
 import 'package:teploservice_flutter/screens/cashier_detail/cashier_meters_card.dart';
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
@@ -25,6 +32,11 @@ import 'package:teploservice_flutter/widgets/meters/meter_reading_sheet.dart';
 class _StubPermNotifier extends PermissionStateNotifier {
   final PermissionSnapshot _snap;
   _StubPermNotifier(this._snap);
+
+  void revokeCharge() {
+    state = state.copyWith(permissions: {...state.permissions, PermissionKey.accountCreate: false});
+  }
+
   @override
   PermissionSnapshot build() => _snap;
 }
@@ -892,6 +904,184 @@ void main() {
       await tester.pump(Duration.zero);
     });
 
+    for (final scenario in [
+      'открытый ЛС', 'временный ЛС', 'иной ЛС', 'иной месяц', 'иной ресурс', 'отзыв права',
+    ]) {
+      testWidgets('Касса предлагает сверку только после подтверждения своей команды — $scenario', (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final queue = OfflineOutboxRepository(db);
+        final accounts = OfflineAccounts(SyncRepository(db), OfflineCacheStore(db, organizationId: 1));
+        final account = scenario == 'временный ЛС'
+            ? await accounts.create(AccountCreate(locationId: 10, accountNumber: '0077-1'))
+            : 12;
+        const actor = OutboxActorScope(organizationId: 1, userId: 1);
+        final today = MeterUiHelper.toIsoDate(DateTime.now());
+        final month = '${today.substring(0, 7)}-01';
+        final adapter = _MockAdapter();
+        adapter.jsonHandlers['GET /payment-documents/77/details'] =
+            (_) => {..._sampleCashierDetails(), 'account_id': account, 'period_date': month};
+        adapter.jsonHandlers['GET /import/xls-details/12'] = (_) => [];
+        adapter.jsonHandlers['GET /meters/by-account/12'] = (_) => {
+          'total': 1,
+          'account_id': 12,
+          'items': [_sampleMeterJson(latestT1: null)],
+        };
+        adapter.jsonHandlers['GET /meters/101/values'] = (_) => [];
+        adapter.jsonHandlers['POST /tariffs/mass-charge/preview'] = (_) => {
+          'revision': 'a' * 64, 'errors': [], 'charges_made': 1, 'total_exact': '12',
+        };
+        final dio = Dio()..httpClientAdapter = adapter;
+        dio.interceptors.add(OfflineMutationInterceptor(
+          preferQueue: true,
+          repository: () => queue,
+          cache: () => OfflineCacheStore(db),
+          actor: () => actor,
+          offline: () => false,
+          canEdit: () => true,
+          hasPermission: (_) => true,
+        ));
+        final rights = _StubPermNotifier(const PermissionSnapshot(
+          isLoaded: true,
+          permissions: {
+            PermissionKey.accountRead: true,
+            PermissionKey.accountCreate: true,
+            PermissionKey.meterRead: true,
+            PermissionKey.meterReadings: true,
+          },
+        ));
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            dioProvider.overrideWithValue(dio),
+            isOfflineProvider.overrideWithValue(false),
+            outboxActorScopeProvider.overrideWithValue(actor),
+            outboxSyncActivityProvider.overrideWith((_) => const Stream<OutboxSyncActivity>.empty()),
+            permissionStateProvider.overrideWith(() => rights),
+            offlineAccountsProvider.overrideWithValue(accounts),
+          ],
+          child: const MaterialApp(home: CashierDetailScreen(docId: 77)),
+        ));
+        await tester.pumpAndSettle();
+        Future<void> tap(Finder finder) async {
+          await tester.ensureVisible(finder);
+          await tester.tap(finder);
+          await tester.pumpAndSettle();
+        }
+        final amount = find.byKey(const Key('cashier_smart_amount_field'));
+        await tester.enterText(amount, '123');
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        if (account < 0) {
+          expect(adapter.calls.where((c) => c.path.contains('by-account/')), isEmpty);
+          expect(adapter.calls.where((c) => c.path.contains('/$account')), isEmpty);
+          final creation = (await accounts.creationSnapshot(account))!;
+          await accounts.accept(creation, {'id': 12, 'account_number': '0077-1', 'location_id': 10});
+          await tester.pumpAndSettle();
+          expect(adapter.calls.where((c) => c.path == '/meters/by-account/12'), hasLength(1));
+        }
+        await tap(find.byKey(const Key('cashier_meter_add_reading_101')));
+        await tester.enterText(find.byKey(const Key('meter_reading_t1_field')), '110');
+        await tester.pumpAndSettle();
+        await tap(find.byKey(const Key('meter_reading_submit_btn')));
+        final row = (await queue.getUnsyncedForOrganization(1, userId: 1)).single;
+        expect(row.docId, isNegative);
+        final prompt = find.text('Проверить начисление');
+        expect(find.textContaining('Ожидает отправки'), findsOneWidget);
+        expect(prompt, findsNothing);
+        final response = {
+          'id': 1199, 'status': 'active', 'meter_id': 101, 'meter_resource_id': 1010,
+          'account_id': scenario == 'иной ЛС' ? 13 : 12,
+          'period': scenario == 'иной месяц' ? '2001-01-01' : month,
+          'resource': scenario == 'иной ресурс' ? 'hot_water' : 'cold_water', 'value_t1': '110',
+        };
+        final submitted = MeterService(dio).addValue(101, meterResourceId: 1010, valueT1: '111');
+        await tester.pumpAndSettle();
+        await submitted;
+        final other = (await queue.getUnsyncedForOrganization(1, userId: 1)).last;
+        await queue.acceptMutation(other, {...response, 'id': 1201});
+        await tester.pumpAndSettle();
+        expect(prompt, findsNothing);
+        if (scenario == 'отзыв права') {
+          rights.revokeCharge();
+          await tester.pumpAndSettle();
+        }
+        await queue.acceptMutation(row, response);
+        await tester.pumpAndSettle();
+        if (scenario != 'открытый ЛС' && scenario != 'временный ЛС') {
+          expect(prompt, findsNothing);
+          expect(adapter.calls.where((c) => c.path.contains('mass-charge')), isEmpty);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(Duration.zero);
+          return;
+        }
+        expect(prompt, findsOneWidget);
+        expect(find.textContaining('Ожидает отправки'), findsNothing);
+        expect(adapter.calls.where((c) => c.path.contains('mass-charge')), isEmpty);
+        expect(tester.widget<TextField>(amount).controller?.text, '123');
+        await tap(prompt);
+        final preview = adapter.calls.singleWhere((c) => c.path == '/tariffs/mass-charge/preview');
+        expect(preview.data, {
+          'period_date': month, 'account_id': 12, 'resource': 'cold_water', 'resource_only': true,
+        });
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await queue.acceptMutation(row, response);
+        await tester.pumpAndSettle();
+        expect(prompt, findsNothing);
+        expect(adapter.calls.where((c) => c.path == '/tariffs/mass-charge'), isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(Duration.zero);
+      });
+    }
+
+    testWidgets('Реестр и открытые настройки делят загрузку с провайдерами', (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final adapter = _MockAdapter();
+      adapter.jsonHandlers['GET /meters/stats'] = (_) => {'ipu_active': 3};
+      adapter.jsonHandlers['GET /meters/settings'] = (_) => {'verification_warn_days': 60};
+      adapter.jsonHandlers['GET /meters/'] = (_) => {'items': [], 'total': 0};
+      final bus = RealtimeEventBus();
+      addTearDown(bus.dispose);
+      final container = ProviderContainer(overrides: [
+        dioProvider.overrideWithValue(Dio()..httpClientAdapter = adapter),
+        realtimeEventBusProvider.overrideWithValue(bus),
+        permissionStateProvider.overrideWithBuild((_, _) => const PermissionSnapshot(
+          isLoaded: true,
+          permissions: {PermissionKey.meterRead: true, PermissionKey.meterSettings: true},
+        )),
+      ]);
+      addTearDown(container.dispose);
+      container.listen(meterStatsProvider, (_, _) {});
+      container.listen(meterSettingsProvider, (_, _) {});
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: MetersScreen()),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('meters_open_settings_btn')));
+      await tester.pumpAndSettle();
+      int calls(String path) => adapter.calls.where((c) => c.path == '/meters/$path').length;
+      expect(calls('stats'), 1);
+      expect(calls('settings'), 1);
+      for (final entity in ['meter_settings', 'meter_gis_batch']) {
+        bus.publish(RealtimeDomainEvent(
+          entityType: entity, action: RealtimeAction.update,
+          rawAction: 'update', receivedAt: DateTime.now(),
+        ));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(calls('stats'), entity == 'meter_settings' ? 2 : 3);
+        expect(calls('settings'), 2);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('WS meter_value update refreshes CashierMetersCard & header chip WITHOUT resetting typed payment sum', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -1049,6 +1239,22 @@ void main() {
         tester.widget<TextField>(amountField).controller?.text,
         '1234',
       );
+
+      currentT1 = '139.25';
+      bus.publish(RealtimeDomainEvent(
+        entityType: 'meter_value',
+        action: RealtimeAction.update,
+        rawAction: 'update',
+        entityId: '1001',
+        entityData: const {'meter_id': 101},
+        receivedAt: DateTime.now(),
+      ));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(metersFetchCount, 3);
+      expect(detailsFetchCount, 1);
+      expect(find.textContaining('139,25 м³'), findsOneWidget);
+      expect(tester.widget<TextField>(amountField).controller?.text, '1234');
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(Duration.zero);

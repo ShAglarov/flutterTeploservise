@@ -201,6 +201,41 @@ extension OutboxProjection on OfflineOutboxRepository {
     return (await _related(row)).any((other) => other.id < row.id);
   }
 
+  // Подписка может начаться уже после ответа сервера. Drift отдаст текущую
+  // строку после фиксации транзакции, включая присвоенный показанию ID.
+  Stream<({String? status, Map<String, dynamic>? reading})> watchMeterReading(
+    OutboxActorScope actor, {
+    required int commandId,
+    required int temporaryId,
+  }) async* {
+    if (temporaryId >= 0 || commandId <= 0 || actor.userId <= 0) return;
+    final query = _db.select(_db.offlineOutbox)
+      ..where((t) =>
+          t.id.equals(commandId) &
+          t.docId.equals(temporaryId) &
+          t.organizationId.equals(actor.organizationId) &
+          t.userId.equals(actor.userId) &
+          t.method.equals('POST') &
+          t.operationType.equals('mutation:${OfflineCollections.meterValue}'));
+    await for (final row in query.watchSingleOrNull().distinct()) {
+      if (row?.status != OutboxStatus.synced) {
+        yield (status: row?.status, reading: null);
+        if (row == null) return;
+        continue;
+      }
+      final payload = OfflineOutboxRepository.decodePayload(row!);
+      final id = payload['_confirmed_reading_id'];
+      final reading = id is int && id > 0
+          ? await OfflineCacheStore(_db).getRecord(OfflineCollections.meterValue, '$id')
+          : null;
+      final organization = reading?['organization_id'];
+      final current = reading != null && reading['_local_pending'] != true &&
+          (organization == null || organization == actor.organizationId);
+      yield (status: row.status, reading: current ? reading : null);
+      return;
+    }
+  }
+
   /// Reconcile a confirmed write with local data and rebase the immediate
   /// successor. Never replace a later unsent edit with an earlier response.
   Future<void> acceptMutation(
@@ -331,6 +366,14 @@ extension OutboxProjection on OfflineOutboxRepository {
       await store.putRecords(collection, [
         _record(collection, realId, confirmed),
       ]);
+    }
+    if (collection == OfflineCollections.meterValue && create && id < 0) {
+      // Не доверять одной только локальной пометке is_active. Для предложения
+      // расчёта нужен подтверждённый сервером статус именно этой команды.
+      if ((server['status'] == 'active' || server['status'] == null && server['is_active'] == true) &&
+          server['is_active'] != false && later.isEmpty) {
+        await writePayload(row.id, {...payload, '_confirmed_reading_id': realId});
+      }
     }
     await staging.discard(payload);
     await markSynced(row.id);

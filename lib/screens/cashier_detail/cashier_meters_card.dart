@@ -1,21 +1,22 @@
 /// Карточка приборов учёта квартиры (ИПУ) для окна кассы (`CashierDetailScreen`).
 ///
-/// Имеет собственное состояние и собственную подписку [RealtimeScreenMixin]
-/// на `{'meter', 'meter_value'}` по `accountId` — обновления показаний по WebSocket
-/// обновляют ТОЛЬКО эту карточку и чип шапки через [onSummaryChanged],
-/// не вызывая перестройку формы оплаты и не сбрасывая введённые кассиром суммы.
+/// За обновления сводки отвечает [accountMetersProvider]. Изменение показаний
+/// обновляет только эту карточку и чип шапки, сохраняя ввод кассира.
 library;
+
+import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../database/offline_identity.dart';
 import '../../models/meter_models.dart';
 import '../../providers/meter_providers.dart';
+import '../../repositories/offline_outbox_repository.dart';
 import '../../services/meter_service.dart';
-import '../../services/realtime_event_bus.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
-import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_lifecycle_dialogs.dart';
@@ -32,6 +33,7 @@ class CashierMetersCard extends ConsumerStatefulWidget {
   final ValueNotifier<int>? expandTrigger;
   final ValueChanged<AccountMetersChipSummary?>? onSummaryChanged;
   final ValueChanged<MeterValueModel>? onReadingSaved;
+  final bool Function(MeterValueModel)? canPreviewReading;
 
   const CashierMetersCard({
     super.key,
@@ -44,34 +46,30 @@ class CashierMetersCard extends ConsumerStatefulWidget {
     this.expandTrigger,
     this.onSummaryChanged,
     this.onReadingSaved,
+    this.canPreviewReading,
   });
 
   @override
   ConsumerState<CashierMetersCard> createState() => _CashierMetersCardState();
 }
 
-class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
-    with RealtimeScreenMixin<CashierMetersCard> {
+class _CashierMetersCardState extends ConsumerState<CashierMetersCard> {
   AccountMetersSummary? _summary;
   bool _loading = true;
   String? _error;
   bool _hiddenOnUnsupported = false;
   late bool _expanded;
-  int _loadSeq = 0;
+  ProviderSubscription<AsyncValue<AccountMetersSummary>>? _subscription;
+  final _watchers = <int, StreamSubscription<Object?>>{};
+  final _pending = <int, ({String meter, bool failed})>{};
+  final _confirmed = <int, MeterValueModel>{};
 
   @override
   void initState() {
     super.initState();
     _expanded = widget.initiallyExpanded;
     widget.expandTrigger?.addListener(_onExpandTriggered);
-    _load();
-
-    subscribeRealtime(
-      const {'meter', 'meter_value'},
-      readsFromServer: true,
-      where: _matchesAccount,
-      onEvents: (_) => _load(silent: true),
-    );
+    _watchSummary();
   }
 
   @override
@@ -81,16 +79,17 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
       oldWidget.expandTrigger?.removeListener(_onExpandTriggered);
       widget.expandTrigger?.addListener(_onExpandTriggered);
     }
+    if (oldWidget.canAddReadings && !widget.canAddReadings) _clearReadings();
     if (oldWidget.accountId != widget.accountId) {
-      _summary = null;
-      _hiddenOnUnsupported = false;
-      _load();
+      _clearReadings();
+      _watchSummary();
     }
   }
 
   @override
   void dispose() {
     widget.expandTrigger?.removeListener(_onExpandTriggered);
+    _clearReadings();
     super.dispose();
   }
 
@@ -100,11 +99,36 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
     }
   }
 
-  bool _matchesAccount(RealtimeDomainEvent e) {
-    if (affectsMeterAccount(e, widget.accountId)) return true;
-    final known = _summary?.items;
-    if (known != null && known.any((m) => affectsMeter(e, m.id))) return true;
-    return false;
+  void _clearReadings() {
+    for (final watcher in _watchers.values) {
+      watcher.cancel();
+    }
+    _watchers.clear();
+    _pending.clear();
+    _confirmed.clear();
+  }
+
+  void _watchSummary() {
+    _subscription?.close();
+    final accountId = widget.accountId;
+    _subscription = ref.listenManual(accountMetersProvider(accountId), (_, next) {
+      if (!mounted || accountId != widget.accountId) return;
+      final error = next.error;
+      final hidden = error is DioException && const {403, 404}.contains(error.response?.statusCode);
+      final summary = hidden ? null : next.value;
+      setState(() {
+        _summary = summary;
+        _hiddenOnUnsupported = hidden;
+        _loading = next.isLoading && summary == null;
+        _error = hidden || error == null || summary != null ? null : extractMeterError(error).message;
+      });
+      // fireImmediately может сработать во время сборки родительского экрана.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && accountId == widget.accountId && identical(_summary, summary)) {
+          _notifySummary(summary);
+        }
+      });
+    }, fireImmediately: true);
   }
 
   void _notifySummary(AccountMetersSummary? summary) {
@@ -123,68 +147,91 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
     }
   }
 
-  Future<void> _load({bool silent = false}) async {
-    final seq = ++_loadSeq;
-    if (!silent && mounted) {
+  void _load() => ref.invalidate(accountMetersProvider(widget.accountId));
+
+  bool _belongsToAccount(MeterValueModel value) =>
+      value.id > 0 && value.status == 'active' &&
+      (value.accountId == null || value.accountId == widget.accountId) &&
+      _summary?.items.any((meter) => meter.id == value.meterId && meter.isActive &&
+          (meter.accounts.isEmpty || meter.accounts.any((a) => a.accountId == widget.accountId)) &&
+          meter.resources.any((r) => r.id == value.meterResourceId && r.resource == value.resource)) == true;
+
+  void _waitForConfirmation(MeterModel meter, MeterValueModel local) {
+    final commandId = local.localCommandId;
+    if (commandId == null || _watchers.containsKey(commandId)) return;
+    final actor = ref.read(outboxActorScopeProvider);
+    final owner = ref.read(offlineIdentityProvider);
+    final session = TenantService.sessionGeneration;
+    final account = widget.accountId;
+    final queue = ref.read(offlineOutboxRepositoryProvider);
+    setState(() => _pending[commandId] = (meter: meter.serialNumber, failed: false));
+    _watchers[commandId] = queue.watchMeterReading(
+      actor, commandId: commandId, temporaryId: local.id,
+    ).listen((event) {
+      if (!mounted || account != widget.accountId || !_pending.containsKey(commandId)) return;
+      final current = ref.read(outboxActorScopeProvider);
+      if (session != TenantService.sessionGeneration || ref.read(offlineIdentityProvider) != owner ||
+          actor.userId != current.userId || actor.organizationId != current.organizationId) {
+        setState(_clearReadings);
+        return;
+      }
+      if (event.status != null && event.status != OutboxStatus.synced) {
+        setState(() => _pending[commandId] = (
+          meter: meter.serialNumber, failed: event.status == OutboxStatus.failedNeedsReview,
+        ));
+        return;
+      }
       setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
-    try {
-      final service = ref.read(meterServiceProvider);
-      final summary = await service.getByAccount(widget.accountId);
-      if (!mounted || seq != _loadSeq) return;
-      setState(() {
-        _summary = summary;
-        _loading = false;
-        _error = null;
-        _hiddenOnUnsupported = false;
-      });
-      _notifySummary(summary);
-    } catch (e) {
-      if (!mounted || seq != _loadSeq) return;
-      // 403/404 не должны ломать рабочее место кассира (или старые мок-тесты).
-      if (e is DioException) {
-        final code = e.response?.statusCode;
-        if (code == 404 || code == 403) {
-          setState(() {
-            _summary = null;
-            _loading = false;
-            _error = null;
-            _hiddenOnUnsupported = true;
-          });
-          _notifySummary(null);
+        _pending.remove(commandId);
+        _watchers.remove(commandId);
+        final data = event.reading;
+        if (data == null) return;
+        final value = MeterValueModel.fromJson(data);
+        final requested = DateTime.tryParse(local.period ?? local.readingDate ?? '');
+        final accepted = DateTime.tryParse(value.period ?? value.readingDate ?? '');
+        if (requested == null || accepted == null || !DateUtils.isSameMonth(requested, accepted) ||
+            value.meterId != local.meterId || value.meterResourceId != local.meterResourceId ||
+            value.resource != local.resource || value.status != 'active' ||
+            data['is_active'] == false || !widget.canAddReadings) {
           return;
         }
-      }
-      if (silent && _summary != null) return;
-      setState(() {
-        _loading = false;
-        _error = extractMeterError(e).message;
+        _confirmed[commandId] = value;
       });
-    }
+      _load();
+    }, onError: (Object _) {
+      if (!mounted || account != widget.accountId) return;
+      setState(() => _pending[commandId] = (meter: meter.serialNumber, failed: true));
+    });
   }
 
   Future<void> _openReadingSheet(MeterModel meter) async {
+    final account = widget.accountId;
+    final session = TenantService.sessionGeneration;
+    final owner = ref.read(offlineIdentityProvider);
     final saved = await showMeterReadingSheet(
       context,
       meter: meter,
       source: 'cashier',
     );
-    if (saved != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Показание по ПУ № ${meter.serialNumber} сохранено '
-            '(${saved.formatValuesSummary(tariffCount: meter.tariffCount)})',
-          ),
-          backgroundColor: AppTheme.green(context),
-        ),
-      );
-      widget.onReadingSaved?.call(saved);
-      await _load(silent: true);
+    if (saved == null || !mounted || widget.accountId != account || !widget.canAddReadings ||
+        session != TenantService.sessionGeneration || ref.read(offlineIdentityProvider) != owner) {
+      return;
     }
+    if (saved.id < 0) {
+      _waitForConfirmation(meter, saved);
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Показание по ПУ № ${meter.serialNumber} сохранено '
+          '(${saved.formatValuesSummary(tariffCount: meter.tariffCount)})',
+        ),
+        backgroundColor: AppTheme.green(context),
+      ),
+    );
+    if (_belongsToAccount(saved)) widget.onReadingSaved?.call(saved);
+    _load();
   }
 
   Future<void> _openQuickCreate() async {
@@ -201,7 +248,7 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
           backgroundColor: AppTheme.green(context),
         ),
       );
-      await _load(silent: true);
+      _load();
     }
   }
 
@@ -217,7 +264,7 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
           backgroundColor: AppTheme.green(context),
         ),
       );
-      await _load(silent: true);
+      _load();
     }
   }
 
@@ -232,12 +279,18 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
           backgroundColor: AppTheme.green(context),
         ),
       );
-      await _load(silent: true);
+      _load();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_pending.isNotEmpty || _confirmed.isNotEmpty) {
+      ref.listen(offlineIdentityProvider, (_, _) => setState(_clearReadings));
+      ref.listen(tenantSessionProvider, (_, _) => setState(_clearReadings));
+      ref.listen(outboxActorScopeProvider.select((a) => (a.organizationId, a.userId)),
+          (_, _) => setState(_clearReadings));
+    }
     if (_hiddenOnUnsupported) {
       return const SizedBox.shrink();
     }
@@ -361,6 +414,32 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
             ),
           ),
 
+          for (final item in _pending.values)
+            Text(item.failed
+                ? 'ПУ № ${item.meter} · Проверьте отправку в центре синхронизации'
+                : 'ПУ № ${item.meter} · Ожидает отправки'),
+          for (final entry in _confirmed.entries)
+            if (widget.canAddReadings && widget.onReadingSaved != null &&
+                _belongsToAccount(entry.value) && widget.canPreviewReading?.call(entry.value) == true) ...[
+              Text(
+                'ПУ № ${items.firstWhere((m) => m.id == entry.value.meterId).serialNumber} · '
+                '${MeterUiHelper.resourceLabel(entry.value.resource!)} · показание принято',
+              ),
+              TextButton.icon(
+                key: ValueKey('cashier_check_reading_${entry.key}'),
+                icon: const Icon(Icons.calculate_outlined),
+                label: const Text('Проверить начисление'),
+                onPressed: () {
+                  final value = _confirmed[entry.key];
+                  if (value == null || !_belongsToAccount(value) ||
+                      widget.canPreviewReading?.call(value) != true) {
+                    return;
+                  }
+                  setState(() => _confirmed.remove(entry.key));
+                  widget.onReadingSaved?.call(value);
+                },
+              ),
+            ],
           if (_expanded) ...[
             Align(
               alignment: Alignment.centerLeft,

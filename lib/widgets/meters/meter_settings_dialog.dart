@@ -8,7 +8,6 @@ import '../../models/meter_models.dart';
 import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
 import '../../utils/meter_number.dart';
-import '../../utils/realtime_screen_mixin.dart';
 import '../live_conflict_guard.dart';
 import 'meter_help_sheet.dart';
 
@@ -27,9 +26,7 @@ class _MeterSettingsDialog extends ConsumerStatefulWidget {
       _MeterSettingsDialogState();
 }
 
-class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog>
-    with RealtimeScreenMixin<_MeterSettingsDialog> {
-  int _request = 0;
+class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
   bool _refreshing = false;
   late final LiveConflictController _conflict;
   final _scrollCtrl = ScrollController();
@@ -74,12 +71,20 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog>
       },
     )..addListener(() { if (mounted) setState(() {}); });
     _conflict.resetDirty();
-    subscribeRealtime(
-      const {'meter_settings'},
-      readsFromServer: true,
-      onEvents: (_) => _load(),
-    );
-    _load();
+    ref.listenManual(meterSettingsProvider, (_, next) {
+      if (!mounted) return;
+      setState(() {
+        _refreshing = next.isLoading;
+        if (_refreshing) return;
+        _loading = false;
+        final settings = next.asData?.value;
+        if (settings != null) {
+          _applySettings(settings);
+        } else if (next.hasError) {
+          _error = extractMeterError(next.error!).message;
+        }
+      });
+    }, fireImmediately: true);
   }
 
   Map<String, TextEditingController> get _editors => {
@@ -106,33 +111,18 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog>
     super.dispose();
   }
 
-  Future<void> _load() async {
-    final request = ++_request;
-    setState(() => _refreshing = true);
-    try {
-      final settings = await ref.read(meterServiceProvider).getSettings();
-      if (!mounted || request != _request) return;
-      _conflict.applySnapshot({
-        'verification_warn_days': settings.verificationWarnDays.toString(),
-        'spike_multiplier': settings.spikeMultiplier,
-        'spike_history_months': settings.spikeHistoryMonths.toString(),
-        'resident_window_start_day': settings.residentWindowStartDay.toString(),
-        'resident_window_end_day': settings.residentWindowEndDay.toString(),
-        'resident_submission_enabled': settings.residentSubmissionEnabled,
-        'block_resident_on_expired_verification': settings.blockResidentOnExpiredVerification,
-        ...settings.absLimits,
-      }, version: settings.updatedAt);
-      _error = null;
-    } catch (e) {
-      if (mounted && request == _request) _error = extractMeterError(e).message;
-    } finally {
-      if (mounted && request == _request) {
-        setState(() {
-          _refreshing = false;
-          _loading = false;
-        });
-      }
-    }
+  void _applySettings(MeterSettingsModel settings) {
+    _conflict.applySnapshot({
+      'verification_warn_days': settings.verificationWarnDays.toString(),
+      'spike_multiplier': settings.spikeMultiplier,
+      'spike_history_months': settings.spikeHistoryMonths.toString(),
+      'resident_window_start_day': settings.residentWindowStartDay.toString(),
+      'resident_window_end_day': settings.residentWindowEndDay.toString(),
+      'resident_submission_enabled': settings.residentSubmissionEnabled,
+      'block_resident_on_expired_verification': settings.blockResidentOnExpiredVerification,
+      ...settings.absLimits,
+    }, version: settings.updatedAt);
+    _error = null;
   }
 
   Future<void> _save() async {

@@ -269,6 +269,8 @@ class MeterUiHelper {
 
 class MeterValueModel {
   final int id;
+  final int? localCommandId;
+  final int? accountId;
   final int meterId;
   final int meterResourceId;
   final String? resource;
@@ -301,6 +303,8 @@ class MeterValueModel {
 
   const MeterValueModel({
     required this.id,
+    this.localCommandId,
+    this.accountId,
     required this.meterId,
     required this.meterResourceId,
     this.resource,
@@ -335,6 +339,8 @@ class MeterValueModel {
   factory MeterValueModel.fromJson(Map<String, dynamic> json) {
     return MeterValueModel(
       id: _asInt(json['id']) ?? 0,
+      localCommandId: _asInt(json['_local_command_id']),
+      accountId: _asInt(json['account_id']),
       meterId: _asInt(json['meter_id']) ?? 0,
       meterResourceId: _asInt(json['meter_resource_id']) ?? 0,
       resource: _asStr(json['resource']),

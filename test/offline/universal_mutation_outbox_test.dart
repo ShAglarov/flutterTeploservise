@@ -217,6 +217,42 @@ void main() {
     },
   );
 
+  test('Показание подтверждено до подписки — доступно по своей команде и владельцу', () async {
+    final local = await MeterService(dio).addValue(
+      101, meterResourceId: 1010, resource: 'cold_water', valueT1: '42', source: 'cashier',
+    );
+    final row = (await pending()).single;
+    expect(local.localCommandId, row.id);
+    expect(local.id, row.docId);
+    adapter.on('POST', '/api/v1/meters/101/values', (request) {
+      expect(request.data, isNot(contains('_local_command_id')));
+      return const FakeReply(201, {
+        'id': 42, 'meter_id': 101, 'meter_resource_id': 1010, 'status': 'active',
+      });
+    });
+    offline = false;
+    expect(await worker.syncNow(), 1);
+    Future<Map<String, dynamic>?> read(OutboxActorScope actor, int id) async =>
+        (await queue.watchMeterReading(actor, commandId: row.id, temporaryId: id).single).reading;
+    expect((await read(scope, local.id))?['id'], 42);
+    expect(await read(scope, local.id - 1), isNull);
+    expect(await read(const OutboxActorScope(organizationId: 7, userId: 8), local.id), isNull);
+    expect(await read(const OutboxActorScope(organizationId: 6, userId: 9), local.id), isNull);
+  });
+
+  for (final status in [null, 'cancelled']) {
+    test('Нет предложения при неподтверждённом статусе показания ($status)', () async {
+      final local = await MeterService(dio).addValue(101, valueT1: '101');
+      final row = (await pending()).single;
+      await queue.acceptMutation(row, {'id': 42, 'meter_id': 101, 'status': ?status});
+      final receipt = await queue.watchMeterReading(
+        scope, commandId: row.id, temporaryId: local.id,
+      ).single;
+      expect(receipt.status, OutboxStatus.synced);
+      expect(receipt.reading, isNull);
+    });
+  }
+
   test('account, meter, value and cashier wait for pending parents', () async {
     final meter = await dio.post(
       '/meters/',
