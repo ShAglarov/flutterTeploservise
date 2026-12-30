@@ -43,68 +43,92 @@ class _Employee extends StatelessWidget {
       padding: const EdgeInsets.all(14),
       children: [
         if (standalone) FinanceSyncBar(api: scope.api),
-        _Panel([
-          Text(_person(person), style: Theme.of(context).textTheme.titleLarge),
-          if (person['position'] != null) Text(person['position']),
-          if (purchases != null)
-            Text('Штат и ГПХ', style: Theme.of(context).textTheme.titleMedium),
-          if (cards.isEmpty)
-            const Text('Без настроенных условий')
-          else
-            _Totals({
-              'Осталось выплатить': _sum(cards, 'debt_cents'),
-              'Просрочено': _sum(cards, 'overdue_cents'),
-              'Подготовлено': _sum(cards, 'reserved_cents'),
-              'Доступно к выдаче': _sum(cards, 'available_cents'),
-              if (scope.report) ...{
-                'Начальный долг': _sum(cards, 'opening_cents'),
-                'Выплачено': _sum(cards, 'paid_cents'),
-              },
-              if (days.isNotEmpty)
-                'Ближайший срок ${_day(days.first)}': _sum(
-                  cards.where((c) => c['next_due_on'] == days.first),
-                  'next_due_cents',
-                ),
-            }),
-          if (purchases != null) ...[
-            const Divider(),
-            Text('Закупки', style: Theme.of(context).textTheme.titleMedium),
-            _Totals({
-              'Подотчёт': purchases['advance_cents'],
-              'К возмещению за покупки': purchases['reimbursement_cents'],
-            }),
-            const Text(
-              'Эти суммы учитываются отдельно от долга по штату и ГПХ.',
+        _Panel(
+          [
+            PayrollHeading(
+              Icons.person_outline_rounded,
+              _person(person),
+              large: true,
+              hint: person['position'],
             ),
-          ],
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
+            if (purchases != null)
+              Text(
+                'Штат и ГПХ',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            if (cards.isEmpty) ...[
+              const Text('Без настроенных условий'),
               if (scope.manage)
-                FilledButton.tonalIcon(
-                  onPressed: () => onVisit(_NewContract(data, person)),
-                  icon: const Icon(Icons.add),
-                  label: Text(
-                    cards.isEmpty ? 'Настроить оплату' : 'Новый договор',
-                  ),
+                const PayrollNote(
+                  'Выберите штат или ГПХ. До сохранения можно проверить даты и суммы первого расчёта.',
                 ),
-              if (cards.isNotEmpty) ...[
-                OutlinedButton(
-                  onPressed: () =>
-                      onVisit(PayrollPaymentsScreen(userId: userId)),
-                  child: const Text('Выплаты сотрудника'),
-                ),
-                if (scope.report)
-                  OutlinedButton(
-                    onPressed: () =>
-                        onVisit(_Report(data: data, userId: userId)),
-                    child: const Text('Персональный отчёт'),
+            ] else
+              _Totals({
+                'Осталось выплатить': _sum(cards, 'debt_cents'),
+                'Просрочено': _sum(cards, 'overdue_cents'),
+                'Подготовлено': _sum(cards, 'reserved_cents'),
+                'Доступно к выдаче': _sum(cards, 'available_cents'),
+                if (scope.report) ...{
+                  'Начальный долг': _sum(cards, 'opening_cents'),
+                  'Выплачено': _sum(cards, 'paid_cents'),
+                },
+                if (days.isNotEmpty)
+                  'Ближайший срок ${_day(days.first)}': _sum(
+                    cards.where((c) => c['next_due_on'] == days.first),
+                    'next_due_cents',
                   ),
-              ],
+              }),
+            if (purchases != null) ...[
+              const Divider(height: 1),
+              Text('Закупки', style: Theme.of(context).textTheme.titleMedium),
+              _Totals({
+                'Подотчёт': purchases['advance_cents'],
+                'К возмещению за покупки': purchases['reimbursement_cents'],
+              }),
+              const Text(
+                'Эти суммы учитываются отдельно от долга по штату и ГПХ.',
+              ),
             ],
-          ),
-        ], highlight: true),
+            if (scope.manage)
+              FilledButton.tonalIcon(
+                onPressed: () => onVisit(_NewContract(data, person)),
+                icon: const Icon(Icons.add_rounded),
+                label: Text(
+                  cards.isEmpty ? 'Настроить оплату' : 'Новый договор',
+                ),
+              ),
+            if (cards.isNotEmpty)
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final payments = PayrollAction(
+                    Icons.receipt_long_outlined,
+                    'Выплаты сотрудника',
+                    () => onVisit(PayrollPaymentsScreen(userId: userId)),
+                    hint: 'Статусы, документы и возвраты',
+                  );
+                  if (!scope.report) return payments;
+                  final report = PayrollAction(
+                    Icons.bar_chart_rounded,
+                    'Персональный отчёт',
+                    () => onVisit(_Report(data: data, userId: userId)),
+                    hint: 'Сверка за выбранные даты',
+                  );
+                  return constraints.maxWidth >=
+                          MediaQuery.textScalerOf(context).scale(14) * 40
+                      ? Row(
+                          spacing: 12,
+                          children: [
+                            Expanded(child: payments),
+                            Expanded(child: report),
+                          ],
+                        )
+                      : Column(spacing: 12, children: [payments, report]);
+                },
+              ),
+          ],
+          highlight: true,
+          spacing: 9,
+        ),
         for (final c in cards) _contract(context, c),
       ],
     );
@@ -126,7 +150,11 @@ class _Employee extends StatelessWidget {
           }.map((r) => r['month'] as String).toSet().toList()
           ..sort((a, b) => b.compareTo(a));
     return _Panel([
-      Text(_contractLabel(c), style: Theme.of(context).textTheme.titleLarge),
+      PayrollHeading(
+        Icons.description_outlined,
+        _contractLabel(c),
+        large: true,
+      ),
       if (scope.report) ...[
         Text(
           '${ended ? 'Завершён · ' : ''}${_day(c['starts_on'])} – ${c['ends_on'] == null ? 'бессрочно' : _day(c['ends_on'])}',
@@ -161,17 +189,28 @@ class _Employee extends StatelessWidget {
       }),
       if (scope.report) _Settlement(data, c, onVisit: onVisit),
       if (scope.prepare &&
-          (c['available_cents'] > 0 || c['allow_advance'] == true))
+          (c['available_cents'] > 0 || c['allow_advance'] == true)) ...[
         FilledButton.icon(
           onPressed: () => onVisit(
             PayrollPaymentsScreen(userId: userId, contractId: c['id']),
           ),
           icon: const Icon(Icons.payments_outlined),
-          label: const Text('Выплатить'),
+          label: Text(scope.pay ? 'Выплатить' : 'Подготовить выплату'),
+        ),
+        Text(
+          scope.pay
+              ? 'Сначала проверьте распределение. Факт выдачи подтверждается отдельно.'
+              : 'Вы подготовите ведомость. Исполнение подтвердит сотрудник с правом выдачи.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ] else if (scope.prepare && c['reserved_cents'] > 0)
+        const PayrollNote(
+          'Вся доступная сумма уже в ведомости. Проверьте её в выплатах сотрудника.',
         ),
       if (scope.manage)
         Wrap(
           spacing: 8,
+          runSpacing: 8,
           children: [
             for (final change in [
               if (!ended) _Change.terms,
@@ -184,13 +223,17 @@ class _Employee extends StatelessWidget {
                 _Change.opening,
               if (!ended && c['ends_on'] != data.today) _Change.end,
             ])
-              TextButton(
-                onPressed: () => onVisit(
-                  change == _Change.end
-                      ? _ReviewPage(data, c)
-                      : _changeForm(data, c, change),
+              Tooltip(
+                message: change.hint,
+                child: OutlinedButton.icon(
+                  onPressed: () => onVisit(
+                    change == _Change.end
+                        ? _ReviewPage(data, c)
+                        : _changeForm(data, c, change),
+                  ),
+                  icon: Icon(change.icon, size: 18),
+                  label: Text(change.title),
                 ),
-                child: Text(change.title),
               ),
           ],
         ),
@@ -198,6 +241,7 @@ class _Employee extends StatelessWidget {
         ExpansionTile(
           key: PageStorageKey('terms-${c['id']}'),
           tilePadding: EdgeInsets.zero,
+          leading: const Icon(Icons.history_rounded),
           title: const Text('История условий'),
           children: [
             for (final term in terms.reversed)
@@ -237,10 +281,25 @@ class _Employee extends StatelessWidget {
               ),
           ],
         ),
+        if (months.isNotEmpty)
+          PayrollHeading(
+            Icons.calendar_month_outlined,
+            'Начисления по месяцам',
+            hint: scope.manage
+                ? 'Откройте месяц для проверки сумм и оснований.'
+                : 'В каждом месяце видны расчёт и остаток.',
+          ),
+        for (final month in months)
+          _periodMonth(
+            c,
+            month,
+            periods.where((p) => p['month'] == month).toList(),
+            accruals.where((a) => a['month'] == month).toList(),
+          ),
         if (forecast.isNotEmpty) ...[
-          Text(
+          const PayrollHeading(
+            Icons.schedule_rounded,
             'Прогноз · в долг не включён',
-            style: Theme.of(context).textTheme.titleMedium,
           ),
           for (final item in forecast)
             ListTile(
@@ -261,13 +320,6 @@ class _Employee extends StatelessWidget {
             ),
         ] else if (months.isEmpty)
           const Text('Начислений пока нет'),
-        for (final month in months)
-          _periodMonth(
-            c,
-            month,
-            periods.where((p) => p['month'] == month).toList(),
-            accruals.where((a) => a['month'] == month).toList(),
-          ),
       ],
     ]);
   }
@@ -354,10 +406,11 @@ class _Employee extends StatelessWidget {
             'Поправка ${_day(change['occurred_on'])} · ${formatMoney(change['delta_cents'])} · ${change['basis']}',
           ),
         if (data.scope.manage && !advance)
-          TextButton(
+          OutlinedButton.icon(
             onPressed: () =>
                 onVisit(_changeForm(data, c, _Change.adjustments, accrual: a)),
-            child: const Text('Внести корректировку'),
+            icon: const Icon(Icons.edit_note_rounded),
+            label: const Text('Внести корректировку'),
           ),
       ],
     );
@@ -378,8 +431,8 @@ Widget _period(
   final documents = _rows(p['documents']);
   final free = documents.where((d) => !used.contains(d['id'])).toList();
   return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: 6,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 10,
     children: [
       Text(
         '${_parts[p['part']]} · ${_statuses[p['status']]}${p['automatic'] == true ? ' автоматически' : ''}',
@@ -411,16 +464,25 @@ Widget _period(
           label: Text(d['filename']),
         ),
       if (pending && data.scope.manage) ...[
+        if (act && free.isEmpty)
+          const PayrollNote(
+            'Приложите подписанный акт. После загрузки можно принять этап и начислить вознаграждение.',
+            icon: Icons.attach_file_rounded,
+          ),
         if (act) _Upload(data.scope.api, p['id'], onRefresh),
         if (!act || free.isNotEmpty)
-          FilledButton.tonal(
+          FilledButton.tonalIcon(
             onPressed: () => onVisit(_confirmation(data, c, p, accruals, free)),
-            child: Text(act ? 'Принять этап' : 'Подтвердить расчёт'),
+            icon: Icon(
+              act ? Icons.fact_check_outlined : Icons.calculate_outlined,
+            ),
+            label: Text(act ? 'Принять этап' : 'Подтвердить расчёт'),
           ),
         if (act)
-          TextButton(
+          OutlinedButton.icon(
             onPressed: () => onVisit(_decline(data, c, p)),
-            child: const Text('Отказаться от приёмки остатка'),
+            icon: const Icon(Icons.block_outlined, size: 18),
+            label: const Text('Отказаться от приёмки остатка'),
           ),
       ],
     ],

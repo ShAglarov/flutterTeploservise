@@ -11,7 +11,9 @@ import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
+import 'journal_ui.dart';
 import 'screens.dart' show JournalScreen;
 
 part 'accounts.dart';
@@ -197,6 +199,29 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
     String? hint,
     String? Function(String)? check,
   }) {
+    final help = switch (key) {
+      'amount' =>
+        'Введите сумму в рублях без знака минус. Для копеек используйте запятую, например 1250,50.',
+      'opening' =>
+        'Сверьте сумму на начало выбранного дня с актом или выпиской. Если денег не было, введите 0. Не прибавляйте операции, уже внесённые в журнал.',
+      'opening_document' =>
+        'Укажите название, номер и дату акта или выписки, по которым можно проверить сумму.',
+      'restricted' =>
+        'Это часть остатка, которую нельзя расходовать. Не включайте сюда резервы. Если ограничений нет, введите 0.',
+      'bank_account' =>
+        'Скопируйте номер счёта из банковской выписки. Проверьте последние четыре цифры и название банка.',
+      'document' =>
+        'Укажите номер и дату документа, например «Акт № 42 от 12.03.2026». Если платёж уже есть в выписке, сначала проверьте его в сверке с банком.',
+      'reason' =>
+        'Объясните, почему нужна эта запись и кто её согласовал. Так другим сотрудникам будет проще проверить историю.',
+      'description' =>
+        'Коротко укажите, за что перечислены деньги. Эта запись поможет найти операцию в журнале.',
+      'service_period' =>
+        'Укажите месяц или даты оказания услуги. Дата движения денег указывается отдельно.',
+      'incident_id' =>
+        'Возьмите номер из карточки инцидента. Если операция с ним не связана, оставьте поле пустым.',
+      _ => null,
+    };
     return TextFormField(
       key: ValueKey(key),
       initialValue: fields[key],
@@ -204,8 +229,16 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
       keyboardType: keyboard,
       maxLines: limit > 180 ? 3 : 1,
       decoration: InputDecoration(
-        border: const OutlineInputBorder(),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
         labelText: label,
+        suffixIcon: help == null ? null : JournalHelp(label, help),
+        hintText: switch (key) {
+          'amount' || 'uk' || 'rso' || 'opening' || 'restricted' => '0,00',
+          'occurred_time' => '14:30',
+          'name' => 'Например, «Центральный офис»',
+          'document' => 'Номер и дата',
+          _ => null,
+        },
         helperText: hint ?? (optional ? 'Необязательно' : null),
         helperMaxLines: 5,
         errorMaxLines: 4,
@@ -258,10 +291,12 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
         decoration: InputDecoration(
           labelText: label,
           contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-          border: const OutlineInputBorder(),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
           errorText: state.errorText,
         ),
         child: ExpansionTile(
+          shape: const Border(),
+          collapsedShape: const Border(),
           tilePadding: const EdgeInsets.symmetric(horizontal: 8),
           title: Text(
             choices[selected] ?? (optional ? 'Не выбрано' : 'Выберите'),
@@ -276,6 +311,9 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
             for (final item in choices.entries)
               ListTile(
                 selected: selected == item.key,
+                trailing: selected == item.key
+                    ? const Icon(Icons.check_rounded)
+                    : null,
                 title: Text(item.value),
                 onTap: () {
                   state.didChange(item.key);
@@ -320,7 +358,7 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
   void _review() {
     if (!sessionActive || _busy || _refreshing) return;
     FocusScope.of(context).unfocus();
-    if (!_form.currentState!.validate()) {
+    if (!validateJournalFields(_form.currentState!)) {
       setState(() => _error = 'Проверьте выделенные поля');
       return;
     }
@@ -422,8 +460,10 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
             padding: const EdgeInsets.only(bottom: 12),
             child: Semantics(
               liveRegion: true,
-              child: const Text(
+              child: const JournalNote(
                 'Данные могли измениться. Проверьте их перед подтверждением. Введённые значения сохранены в форме.',
+                icon: Icons.sync_rounded,
+                warning: true,
               ),
             ),
           ),
@@ -509,9 +549,22 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
               final content = pending == null
                   ? inputs()
                   : [
-                      Text(
-                        'Проверьте данные',
-                        style: Theme.of(context).textTheme.titleLarge,
+                      JournalHeading(
+                        _stored
+                            ? Icons.save_outlined
+                            : _unknown
+                            ? Icons.manage_search_rounded
+                            : Icons.fact_check_outlined,
+                        _stored
+                            ? 'Черновик сохранён'
+                            : _unknown
+                            ? 'Нет подтверждения'
+                            : 'Проверьте данные',
+                        hint: _stored
+                            ? 'Откройте очередь после подключения к сети.'
+                            : _unknown
+                            ? null
+                            : 'Сверьте данные перед подтверждением.',
                       ),
                       if (reviewIssue != null)
                         Text(
@@ -520,7 +573,36 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                             color: Theme.of(context).colorScheme.error,
                           ),
                         ),
-                      ...reviewLines(pending).map((line) => Text(line)),
+                      Card(
+                        margin: EdgeInsets.zero,
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final (index, line) in reviewLines(
+                                pending,
+                              ).indexed)
+                                if (line.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 4,
+                                    ),
+                                    child: Text(
+                                      line,
+                                      style: index == 0
+                                          ? Theme.of(
+                                              context,
+                                            ).textTheme.titleMedium?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            )
+                                          : null,
+                                    ),
+                                  ),
+                            ],
+                          ),
+                        ),
+                      ),
                       if (!_unknown && !_stored && offline)
                         Text(
                           queueable
@@ -536,7 +618,10 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                         OutlinedButton(
                           onPressed: () =>
                               Navigator.of(context).pushNamed('/finance/bank'),
-                          child: const Text('Сопоставить с выпиской'),
+                          child: const JournalLabel(
+                            Icons.fact_check_outlined,
+                            'Сопоставить с выпиской',
+                          ),
                         ),
                       if (_unknown) ...[
                         const Text(
@@ -567,53 +652,83 @@ abstract class _EditState<T extends ConsumerStatefulWidget>
                     ),
                     if (_busy || _refreshing) const LinearProgressIndicator(),
                     if (_allowed || pending != null)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (_error != null)
-                              Text(
-                                _error!,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                              ),
-                            if (pending != null && !_unknown && !_stored)
-                              OutlinedButton(
-                                onPressed: _busy ? null : _edit,
-                                child: const Text('Изменить'),
-                              ),
-                            if (_notFound)
-                              OutlinedButton(
-                                onPressed: _blocked(pending!, checkOnly: false)
-                                    ? null
-                                    : () => _submit(),
-                                child: const Text('Повторить запрос'),
-                              ),
-                            if (_stored)
-                              FilledButton(
-                                onPressed: () => Navigator.of(context).pop(),
-                                child: const Text('Готово'),
-                              )
-                            else if (!_bankConflict)
-                              FilledButton(
-                                onPressed: blocked
-                                    ? null
-                                    : pending == null
-                                    ? _review
-                                    : () => _submit(checkOnly: _unknown),
-                                child: Text(
-                                  pending == null
-                                      ? 'Проверить'
-                                      : _unknown
-                                      ? 'Проверить результат'
-                                      : offline && queueable
-                                      ? 'Сохранить на проверку'
-                                      : confirmLabel,
-                                ),
-                              ),
-                          ],
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: MediaQuery.sizeOf(context).height * .40,
+                        ),
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              spacing: 10,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (_error != null)
+                                  Text(
+                                    _error!,
+                                    style: TextStyle(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.error,
+                                    ),
+                                  ),
+                                if (pending != null && !_unknown && !_stored)
+                                  OutlinedButton(
+                                    onPressed: _busy ? null : _edit,
+                                    child: const JournalLabel(
+                                      Icons.edit_outlined,
+                                      'Изменить',
+                                    ),
+                                  ),
+                                if (_notFound)
+                                  OutlinedButton(
+                                    onPressed:
+                                        _blocked(pending!, checkOnly: false)
+                                        ? null
+                                        : () => _submit(),
+                                    child: const JournalLabel(
+                                      Icons.refresh_rounded,
+                                      'Повторить запрос',
+                                    ),
+                                  ),
+                                if (_stored)
+                                  FilledButton(
+                                    onPressed: () =>
+                                        Navigator.of(context).pop(),
+                                    child: const JournalLabel(
+                                      Icons.check_rounded,
+                                      'Готово',
+                                    ),
+                                  )
+                                else if (!_bankConflict)
+                                  FilledButton(
+                                    onPressed: blocked
+                                        ? null
+                                        : pending == null
+                                        ? _review
+                                        : () => _submit(checkOnly: _unknown),
+                                    child: JournalLabel(
+                                      pending == null
+                                          ? Icons.fact_check_outlined
+                                          : _unknown
+                                          ? Icons.manage_search_rounded
+                                          : offline && queueable
+                                          ? Icons.save_outlined
+                                          : Icons.check_rounded,
+                                      pending == null
+                                          ? 'Проверить'
+                                          : _unknown
+                                          ? 'Проверить результат'
+                                          : offline && queueable
+                                          ? 'Сохранить на проверку'
+                                          : confirmLabel,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                   ],
@@ -834,6 +949,13 @@ class _JournalFormState extends _EditState<JournalForm> {
     final accountNames = _names(_accounts);
     return [
       if (_linked) ...[
+        JournalHeading(
+          _correct ? Icons.undo_rounded : Icons.swap_horiz_rounded,
+          'Исходная операция',
+          hint: _action == 'confirm'
+              ? 'Проверьте поступление на счёт получателя по выписке или кассовому документу.'
+              : null,
+        ),
         Text('Операция № ${_entry['id']} · ${_day(_entry['occurred_on'])}'),
         Text(
           '${_entry['account_name']} · ${formatMoney(_entry['delta_cents'])}',
@@ -859,29 +981,45 @@ class _JournalFormState extends _EditState<JournalForm> {
           ),
       ] else ...[
         if (_action == 'expense') ...[
-          const Text(
+          const JournalNote(
             'Закупки и выплаты сотрудникам оформляйте в соответствующем разделе.',
           ),
           Wrap(
-            spacing: 8,
+            spacing: 10,
+            runSpacing: 10,
             children: [
               if (access.hasPermission('purchase.read') ||
                   access.hasPermission('purchase.create'))
                 OutlinedButton(
                   onPressed: () =>
                       Navigator.of(context).pushNamed('/finance/purchases'),
-                  child: const Text('Закупки'),
+                  child: const JournalLabel(
+                    Icons.shopping_bag_outlined,
+                    'Закупки',
+                  ),
                 ),
               if (access.hasPermission('payroll.read') ||
                   access.hasPermission('payroll.pay'))
                 OutlinedButton(
                   onPressed: () =>
                       Navigator.of(context).pushNamed('/finance/payroll'),
-                  child: const Text('Выплаты сотрудникам'),
+                  child: const JournalLabel(
+                    Icons.people_outline_rounded,
+                    'Выплаты сотрудникам',
+                  ),
                 ),
             ],
           ),
         ],
+        JournalHeading(
+          _isTransfer
+              ? Icons.swap_horiz_rounded
+              : Icons.account_balance_wallet_outlined,
+          _isTransfer ? 'Между своими счетами' : 'Счёт и сумма',
+          hint: _isTransfer
+              ? 'Если зачисление будет позже, включите «В пути».'
+              : null,
+        ),
         choice<int>(
           _isTransfer ? 'Откуда' : 'Касса или счёт',
           _source,
@@ -907,7 +1045,7 @@ class _JournalFormState extends _EditState<JournalForm> {
             value: _transit,
             title: const Text('В пути'),
             subtitle: const Text(
-              'До подтверждения зачисления деньги недоступны для выдачи',
+              'Подтвердите поступление в журнале через «Переводы в пути». До этого деньги недоступны для выдачи.',
             ),
             onChanged: (v) => setState(() => _transit = v),
           ),
@@ -935,6 +1073,9 @@ class _JournalFormState extends _EditState<JournalForm> {
               contentPadding: EdgeInsets.zero,
               value: _split,
               title: const Text('Распределить между УК и РСО'),
+              subtitle: _split
+                  ? const Text('Разделите всю сумму между двумя направлениями.')
+                  : null,
               onChanged: (v) => setState(() => _split = v),
             ),
           if (!_split)
@@ -951,6 +1092,13 @@ class _JournalFormState extends _EditState<JournalForm> {
           field('counterparty', _isIncome ? 'Плательщик' : 'Получатель'),
         ],
       ],
+      JournalHeading(
+        Icons.event_note_rounded,
+        'Дата и основание',
+        hint: _action == 'reverse'
+            ? 'Укажите дату исправления.'
+            : 'Укажите дату фактического движения денег.',
+      ),
       dateField(
         'occurred_on',
         'Дата факта',
@@ -978,6 +1126,11 @@ class _JournalFormState extends _EditState<JournalForm> {
           limit: 500,
         ),
       if (!_isTransfer && !_linked) ...[
+        const JournalHeading(
+          Icons.link_rounded,
+          'Связи с домом и договором',
+          hint: 'Заполните при наличии.',
+        ),
         if (_houses.isNotEmpty || _house != null)
           choice<int>(
             'Дом',

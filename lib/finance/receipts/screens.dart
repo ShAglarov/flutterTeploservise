@@ -11,13 +11,18 @@ import 'package:uuid/uuid.dart';
 import '../../models/permission_key.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../screens/cashier_detail/cashier_receipt_dialog.dart';
+import '../../screens/payment_documents_screen.dart';
 import '../../screens/sync_queue_screen.dart';
 import '../../services/permission_service.dart';
+import '../../utils/app_theme.dart';
 import '../../widgets/private_document_viewer.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
 import 'payment_sources.dart';
+import 'receipt_ui.dart';
 
+part 'presentation.dart';
 part 'shifts.dart';
 part 'payments.dart';
 part 'bank_proof.dart';
@@ -60,7 +65,7 @@ class CashShiftsScreen extends ConsumerWidget {
       return _ShiftList(api, key: ObjectKey(api));
     }
     if (permissions.hasPermission('finance.correct')) {
-      return _PaymentList(api, key: ObjectKey(api));
+      return _PaymentList(api, key: ObjectKey(api), showGuide: true);
     }
     return _unavailable();
   }
@@ -138,7 +143,9 @@ Future<bool> _confirm(
       api,
       AlertDialog(
         scrollable: true,
-        title: Text(label),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        actionsOverflowButtonSpacing: 8,
+        title: Text(label, style: Theme.of(context).textTheme.titleLarge),
         content: Text(summary),
         actions: [
           TextButton(
@@ -147,7 +154,7 @@ Future<bool> _confirm(
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('Подтвердить'),
+            child: const _ButtonLabel(Icons.check_rounded, 'Подтвердить'),
           ),
         ],
       ),
@@ -304,7 +311,8 @@ class _PageState extends State<_Page> with FinanceLiveState<_Page> {
     final sync = financeSyncFor(api);
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.title),
+        toolbarHeight: _toolbarHeight(context),
+        title: _pageTitle(context, widget.title),
         actions: [
           IconButton(
             onPressed: reload,
@@ -355,6 +363,8 @@ class _Warning extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      elevation: 0,
       color: colors.errorContainer,
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -362,7 +372,23 @@ class _Warning extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(message, style: TextStyle(color: colors.onErrorContainer)),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.error_outline,
+                  size: 20,
+                  color: colors.onErrorContainer,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    message,
+                    style: TextStyle(color: colors.onErrorContainer),
+                  ),
+                ),
+              ],
+            ),
             if (onRetry != null)
               TextButton(
                 onPressed: onRetry,
@@ -465,65 +491,19 @@ class _SubmitState extends State<_Submit> {
           'Оплата изменилась. Введённые данные сохранены на экране. Перед подтверждением заново откройте карточку.',
         ),
       if (offline)
-        const Text('Подтвердить действие можно после подключения к серверу.'),
+        const ReceiptHint(
+          'Подтвердить действие можно после подключения к серверу.',
+          icon: Icons.cloud_off_outlined,
+        ),
       if (error != null)
         _Warning(error!, onRetry: busy || offline ? null : widget.check),
       FilledButton(
         onPressed: !busy && !stale && !offline && widget.enabled ? _send : null,
-        child: Text(
+        child: _ButtonLabel(
+          busy ? Icons.hourglass_top_rounded : Icons.check_circle_outline,
           busy ? 'Проверяем…' : widget.label,
-          textAlign: TextAlign.center,
         ),
       ),
     ],
   );
 }
-
-Widget _amount(String label, int? cents, {bool bold = false}) => Padding(
-  padding: const EdgeInsets.symmetric(vertical: 4),
-  child: Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Expanded(child: Text(label)),
-      const SizedBox(width: 8),
-      Flexible(
-        child: Text(
-          cents == null ? 'Остаток не задан' : formatMoney(cents),
-          textAlign: TextAlign.end,
-          style: TextStyle(
-            fontWeight: bold ? FontWeight.bold : FontWeight.normal,
-          ),
-        ),
-      ),
-    ],
-  ),
-);
-
-Widget _heading(BuildContext context, String label) => Padding(
-  padding: const EdgeInsets.only(top: 14, bottom: 8),
-  child: Text(label, style: Theme.of(context).textTheme.titleMedium),
-);
-
-Widget _choices(
-  String label,
-  List<_Row> rows,
-  int? selected,
-  ValueChanged<int?> onChanged,
-) => Column(
-  crossAxisAlignment: CrossAxisAlignment.start,
-  children: [
-    Text(label),
-    Wrap(
-      spacing: 8,
-      runSpacing: 4,
-      children: [
-        for (final item in rows)
-          ChoiceChip(
-            label: Text('${item['name']}', maxLines: 3),
-            selected: item['id'] == selected,
-            onSelected: (active) => onChanged(active ? item['id'] : null),
-          ),
-      ],
-    ),
-  ],
-);

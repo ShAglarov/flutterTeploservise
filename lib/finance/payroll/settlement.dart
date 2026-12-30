@@ -37,9 +37,12 @@ class _Settlement extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 6,
       children: [
-        Text(
+        PayrollHeading(
+          Icons.fact_check_outlined,
           finalReview ? 'Окончательный расчёт' : 'Незавершённые выплаты и акты',
-          style: Theme.of(context).textTheme.titleMedium,
+          hint: payments.isEmpty && acts.isEmpty
+              ? null
+              : 'Откройте строку для проверки документа или статуса.',
         ),
         if (closing)
           _Totals({
@@ -186,7 +189,10 @@ class _ReviewPageState extends State<_ReviewPage>
           children: [
             FinanceSyncBar(api: api),
             _Panel([
-              Text('${_person(card)} · ${_contractLabel(card)}'),
+              PayrollHeading(
+                Icons.description_outlined,
+                '${_person(card)} · ${_contractLabel(card)}',
+              ),
               if (period != null)
                 _period(
                   data,

@@ -9,9 +9,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 
 import '../../services/permission_service.dart';
+import '../../utils/app_theme.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
 import 'payments.dart';
+import 'ui.dart';
 
 part 'directory.dart';
 part 'employee.dart';
@@ -100,6 +103,7 @@ class PayrollScreen extends ConsumerWidget {
       report: rights.read || rights.manage,
       export: rights.export,
       prepare: rights.manage || rights.pay,
+      pay: rights.pay,
     );
   }
 }
@@ -113,11 +117,12 @@ class _Workspace extends StatefulWidget {
     required this.report,
     required this.export,
     required this.prepare,
+    required this.pay,
   });
 
   final FinanceApi api;
   final int? userId;
-  final bool manage, report, export, prepare;
+  final bool manage, report, export, prepare, pay;
 
   @override
   State<_Workspace> createState() => _WorkspaceState();
@@ -148,13 +153,23 @@ class _WorkspaceState extends State<_Workspace> {
     child: ScaffoldMessenger(
       child: Navigator(
         key: _navigator,
-        onGenerateRoute: (_) => MaterialPageRoute<void>(
-          builder: (_) => _Directory(
-            scope: widget,
-            userId: widget.userId,
-            onExit: () => Navigator.of(context).maybePop(),
-          ),
-        ),
+        onGenerateRoute: (settings) {
+          // Keep the guide's analysis inside the same private session stack.
+          if (settings.name == FinanceInsightRequest.route) {
+            return Navigator.of(
+              context,
+              rootNavigator: true,
+            ).widget.onGenerateRoute?.call(settings);
+          }
+          return MaterialPageRoute<void>(
+            settings: settings,
+            builder: (_) => _Directory(
+              scope: widget,
+              userId: widget.userId,
+              onExit: () => Navigator.of(context).maybePop(),
+            ),
+          );
+        },
       ),
     ),
   );
@@ -219,19 +234,30 @@ Future<T?> _open<T>(BuildContext context, Widget page) =>
     Navigator.of(context).push<T>(MaterialPageRoute<T>(builder: (_) => page));
 
 class _Panel extends StatelessWidget {
-  const _Panel(this.children, {this.highlight = false});
+  const _Panel(this.children, {this.highlight = false, this.spacing = 12});
+  final double spacing;
   final List<Widget> children;
   final bool highlight;
 
   @override
   Widget build(BuildContext context) => Card(
     margin: const EdgeInsets.only(bottom: 12),
-    color: highlight ? Theme.of(context).colorScheme.primaryContainer : null,
+    elevation: 0,
+    color: Theme.of(context).colorScheme.surface,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
+      side: BorderSide(
+        color: highlight
+            ? AppTheme.accent(context).withAlpha(80)
+            : AppTheme.glassBorder(context),
+        width: AppTheme.cardBorderWidth,
+      ),
+    ),
     child: Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 8,
+        spacing: spacing,
         children: children,
       ),
     ),
@@ -247,7 +273,7 @@ class _Totals extends StatelessWidget {
     builder: (context, size) {
       final theme = Theme.of(context);
       final columns =
-          (size.maxWidth / (MediaQuery.textScalerOf(context).scale(16) * 11))
+          (size.maxWidth / (MediaQuery.textScalerOf(context).scale(14) * 9.5))
               .floor()
               .clamp(1, 4);
       return Wrap(
@@ -261,11 +287,18 @@ class _Totals extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(item.key, style: theme.textTheme.bodySmall),
+                    Text(
+                      item.key,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
                     Text(
                       formatMoney(item.value),
                       style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                         color: item.key == 'Просрочено' && item.value > 0
                             ? theme.colorScheme.error
                             : null,

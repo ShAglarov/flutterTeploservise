@@ -98,6 +98,64 @@ Widget _localQueue(
   ),
 );
 
+bool _mayAccept(PermissionSnapshot access) =>
+    access.hasPermission(PermissionKey.financeCashier) &&
+    access.hasPermission(PermissionKey.accountRead) &&
+    access.hasPermission(PermissionKey.accountCreate);
+
+class _ShiftTile extends StatelessWidget {
+  const _ShiftTile(this.shift, {required this.onTap, this.current = false});
+  final _Row shift;
+  final VoidCallback onTap;
+  final bool current;
+
+  @override
+  Widget build(BuildContext context) {
+    final pending = shift['pending_count'] ?? 0;
+    final receive = shift['can_receive'] == true;
+    final review = shift['needs_review'] == true || pending > 0;
+    final tone = review || receive
+        ? ReceiptTone.review
+        : shift['status'] == 'open'
+        ? ReceiptTone.cash
+        : ReceiptTone.info;
+    return _Panel(
+      tone: current ? tone : null,
+      onTap: onTap,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: ReceiptLabel(
+                '${shift['name']} · № ${shift['id']}',
+                tone: tone,
+                icon: receive
+                    ? Icons.move_to_inbox_outlined
+                    : review
+                    ? Icons.fact_check_outlined
+                    : Icons.point_of_sale_outlined,
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded),
+          ],
+        ),
+        Text(_status(shift), style: Theme.of(context).textTheme.titleSmall),
+        Text('${shift['cashier_name']} · ${_stamp(shift['opened_at'])}'),
+        _amount('По журналу', shift['expected_cents'], bold: true),
+        if ((shift['difference_cents'] ?? 0) != 0)
+          _delta(shift['difference_cents']),
+        if (pending > 0) Text('Оплат на проверке — $pending'),
+        if (receive)
+          const Text('Перед приёмкой пересчитайте наличные вместе с кассиром.')
+        else if (current)
+          const Text(
+            'Откройте карточку, чтобы проверить движения или закрыть смену.',
+          ),
+      ],
+    );
+  }
+}
+
 class _ShiftList extends ConsumerStatefulWidget {
   const _ShiftList(this.api, {super.key});
   final FinanceApi api;
@@ -141,16 +199,15 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
         final accounts = _rows(data['accounts']);
         final all = _rows(data['shifts']);
         final active = all.where((s) => s['status'] == 'open');
-        final own = active.any((s) => s['can_close'] == true);
-        final shifts = all
-            .where(
-              (s) =>
-                  !attention ||
-                  s['needs_review'] == true ||
-                  s['can_receive'] == true ||
-                  (s['pending_count'] ?? 0) > 0,
-            )
-            .toList();
+        final own = active.where((s) => s['can_close'] == true).firstOrNull;
+        final featured =
+            own ?? all.where((s) => s['can_receive'] == true).firstOrNull;
+        final shifts = all.where((shift) {
+          if (!attention) return shift != featured;
+          return shift['needs_review'] == true ||
+              shift['can_receive'] == true ||
+              (shift['pending_count'] ?? 0) > 0;
+        }).toList();
         final available = accounts
             .where(
               (a) =>
@@ -180,22 +237,95 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                 children: [
                   FinanceSyncBar(api: api),
                   if (paused) const _Warning(cashierPauseNotice),
-                  if (cashier && accounts.any((a) => a['opening_date'] == null))
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.calculate_outlined),
-                      label: const Text('Пересчёт наличных'),
-                      onPressed: paused
-                          ? null
-                          : () async {
-                              await Navigator.of(
-                                context,
-                              ).pushNamed('/finance/counts');
-                              if (mounted) reload();
+                  if (pending != 0) _localQueue(context, api, pending, reload),
+                  if (featured != null && !attention) ...[
+                    _heading(
+                      context,
+                      own == null ? 'Касса для приёмки' : 'Ваша смена',
+                    ),
+                    _ShiftTile(
+                      featured,
+                      current: !paused,
+                      onTap: () =>
+                          visit(_ShiftDetail(api, featured['id'], data)),
+                    ),
+                  ],
+                  FinanceGuide(
+                    topic: 'receipts',
+                    title: 'Как провести смену',
+                    hint: cashier
+                        ? 'В кассе учитываются только наличные.'
+                        : 'Для проверки откройте смену или чек.',
+                    steps: const [
+                      'Выберите точку и откройте смену. Если нет остатка, начните с пересчёта наличных.',
+                      'В «Платёжных документах» найдите лицевой счёт. Для наличных проверьте смену, для банка выберите счёт получателя.',
+                      'Для сдачи выручки откройте смену и выберите «Свой перевод».',
+                      'Перед закрытием проверьте очередь устройств и пересчитайте кассу. При расхождении укажите причину и проверяющего.',
+                    ],
+                  ),
+                  if (cashier &&
+                      own == null &&
+                      !paused &&
+                      (accounts.isEmpty ||
+                          accounts.any((a) => a['opening_date'] != null)))
+                    _Panel(
+                      spacing: 10,
+                      children: [
+                        const ReceiptLabel(
+                          'Новая смена',
+                          tone: ReceiptTone.cash,
+                          icon: Icons.point_of_sale_outlined,
+                        ),
+                        if (starting)
+                          const Text('Первая смена. $cashierStartNotice'),
+                        if (accounts.isEmpty)
+                          const Text(
+                            'Нет назначенных касс. Обратитесь к бухгалтеру.',
+                          ),
+                        if (available.isEmpty &&
+                            accounts.any((a) => a['opening_date'] != null))
+                          const Text(
+                            'Касса занята или ожидает подтверждения передачи.',
+                          ),
+                        if (available.isNotEmpty) ...[
+                          _choices(
+                            'Выберите точку приёма платежей',
+                            available,
+                            account,
+                            (id) => setState(() => account = id),
+                          ),
+                          _Submit(
+                            api,
+                            'Открыть смену',
+                            enabled: point != null,
+                            summary:
+                                'Касса «${point?['name']}». Приём наличных будет связан с этой точкой.'
+                                '${starting ? '\n\n$cashierStartNotice' : ''}',
+                            check: reload,
+                            submit: () async {
+                              final id = point!['id'] as int;
+                              final opened = await api.post(_shiftPath, {
+                                'account_id': id,
+                                'request_id': requests.putIfAbsent(
+                                  id,
+                                  () => const Uuid().v4(),
+                                ),
+                              });
+                              if (!mounted) return;
+                              account = null;
+                              requests.remove(id);
+                              attention = false;
+                              await visit(
+                                _ShiftDetail(api, opened['id'], data),
+                              );
                             },
+                          ),
+                        ],
+                      ],
                     ),
                   Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
+                    spacing: 10,
+                    runSpacing: 10,
                     children: [
                       OutlinedButton.icon(
                         icon: const Icon(Icons.receipt_long),
@@ -209,56 +339,29 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                       ),
                     ],
                   ),
-                  if (pending != 0) _localQueue(context, api, pending, reload),
-                  if (cashier && !own && !paused) ...[
-                    _heading(context, 'Новая смена'),
-                    if (starting)
-                      const Text('Первая смена. $cashierStartNotice'),
-                    if (accounts.isEmpty)
-                      const Text(
-                        'Нет назначенных касс. Обратитесь к бухгалтеру.',
-                      ),
+                  if (cashier &&
+                      accounts.any((a) => a['opening_date'] == null)) ...[
+                    _heading(context, 'Начальный остаток'),
                     for (final a in accounts.where(
                       (a) => a['opening_date'] == null,
                     ))
                       Text('${a['name']} · Остаток не задан'),
-                    if (available.isEmpty &&
-                        accounts.any((a) => a['opening_date'] != null))
-                      const Text(
-                        'Касса занята или ожидает подтверждения передачи.',
-                      ),
-                    if (available.isNotEmpty) ...[
-                      _choices(
-                        'Выберите точку приёма платежей',
-                        available,
-                        account,
-                        (id) => setState(() => account = id),
-                      ),
-                      _Submit(
-                        api,
-                        'Открыть смену',
-                        enabled: point != null,
-                        summary:
-                            'Касса «${point?['name']}». Приём наличных будет связан с этой точкой.'
-                            '${starting ? '\n\n$cashierStartNotice' : ''}',
-                        check: reload,
-                        submit: () async {
-                          final id = point!['id'] as int;
-                          final opened = await api.post(_shiftPath, {
-                            'account_id': id,
-                            'request_id': requests.putIfAbsent(
-                              id,
-                              () => const Uuid().v4(),
-                            ),
-                          });
-                          if (!mounted) return;
-                          account = null;
-                          requests.remove(id);
-                          attention = false;
-                          await visit(_ShiftDetail(api, opened['id'], data));
-                        },
-                      ),
-                    ],
+                    const ReceiptHint(
+                      'Пересчитайте наличные в этой точке до открытия первой смены.',
+                      icon: Icons.calculate_outlined,
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.calculate_outlined),
+                      label: const Text('Пересчёт наличных'),
+                      onPressed: paused
+                          ? null
+                          : () async {
+                              await Navigator.of(
+                                context,
+                              ).pushNamed('/finance/counts');
+                              if (mounted) reload();
+                            },
+                    ),
                   ],
                   _heading(context, 'История смен'),
                   Align(
@@ -269,28 +372,23 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
                       onSelected: (value) => setState(() => attention = value),
                     ),
                   ),
-                  if (shifts.isEmpty) const Text('Нет смен для отображения'),
+                  const SizedBox(height: 8),
+                  if (shifts.isEmpty)
+                    ReceiptHint(
+                      attention
+                          ? 'По этому фильтру смен нет. Снимите его, чтобы увидеть всю историю.'
+                          : featured != null
+                          ? 'Здесь появятся другие смены.'
+                          : 'Нет смен для отображения',
+                      icon: Icons.history_rounded,
+                    ),
                 ],
               );
             }
             final shift = shifts[i - 1];
-            return Card(
-              child: ListTile(
-                title: Text('${shift['name']} · № ${shift['id']}'),
-                subtitle: Text(
-                  [
-                    '${shift['cashier_name']} · ${_stamp(shift['opened_at'])}',
-                    _status(shift),
-                    'По журналу ${formatMoney(shift['expected_cents'])}',
-                    if ((shift['difference_cents'] ?? 0) != 0)
-                      _difference(shift['difference_cents']),
-                    if ((shift['pending_count'] ?? 0) > 0)
-                      'Оплат на проверке — ${shift['pending_count']}',
-                  ].join('\n'),
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => visit(_ShiftDetail(api, shift['id'], data)),
-              ),
+            return _ShiftTile(
+              shift,
+              onTap: () => visit(_ShiftDetail(api, shift['id'], data)),
             );
           },
         );
@@ -344,48 +442,42 @@ class _ShiftDetail extends ConsumerWidget {
           padding: const EdgeInsets.all(16),
           children: [
             FinanceSyncBar(api: api),
-            Text(
-              shift['name'],
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            Text('${shift['cashier_name']} · ${_status(shift)}'),
             if (paused) const _Warning(cashierPauseNotice),
-            Text('Начало ${_stamp(shift['opened_at'])}'),
-            if (shift['closed_at'] != null)
-              Text('Конец ${_stamp(shift['closed_at'])}'),
-            _heading(context, 'Наличные'),
-            for (final field in const {
-              'opening_cents': 'На начало смены',
-              'income_cents': 'Поступило',
-              'expense_cents': 'Выдано',
-              'refund_income_cents': 'Возвраты плательщикам',
-              'refund_expense_cents': 'Возвраты расходов',
-              'transfer_in_cents': 'Переводы в кассу',
-              'transfer_out_cents': 'Переводы из кассы',
-            }.entries)
-              _amount(field.value, shift[field.key]),
-            if ((shift['correction_cents'] ?? 0) != 0)
-              _amount('Исправления без выдачи', shift['correction_cents']),
-            if ((shift['in_transit_cents'] ?? 0) > 0)
-              _amount(
-                shift['status'] == 'open'
-                    ? 'Из них в пути'
-                    : 'Из них в пути на момент закрытия',
-                shift['in_transit_cents'],
+            _Panel(
+              tone: ReceiptTone.cash,
+              children: [
+                ReceiptLabel(
+                  shift['name'],
+                  tone: ReceiptTone.cash,
+                  icon: Icons.point_of_sale_outlined,
+                ),
+                Text('${shift['cashier_name']} · ${_status(shift)}'),
+                Text('Начало ${_stamp(shift['opened_at'])}'),
+                if (shift['closed_at'] != null)
+                  Text('Конец ${_stamp(shift['closed_at'])}'),
+                const Divider(),
+                const Text('Наличные по журналу'),
+                _total(context, shift['expected_cents']),
+                if (shift['counted_cents'] != null) ...[
+                  _amount('По пересчёту', shift['counted_cents'], bold: true),
+                  _delta(shift['difference_cents']),
+                ],
+              ],
+            ),
+            if (pending > 0)
+              ReceiptHint(
+                'Оплат на проверке — $pending. Откройте «Оплаты смены», чтобы увидеть их.',
+                tone: ReceiptTone.review,
+                icon: Icons.fact_check_outlined,
               ),
-            const Divider(),
-            _amount('По журналу', shift['expected_cents'], bold: true),
-            if (shift['counted_cents'] != null) ...[
-              _amount('По пересчёту', shift['counted_cents'], bold: true),
-              Text(_difference(shift['difference_cents'])),
-            ],
-            if (pending > 0) _Warning('Оплат на проверке — $pending'),
             if ((shift['late_count'] ?? 0) > 0)
               Text(
                 'Поздних оплат — ${shift['late_count']}. Подписанный итог сохранён.',
               ),
-            if (shift['devices'] != null) Text(shift['devices']),
-            if (shift['comment'] != null) Text(shift['comment']),
+            if (shift['devices'] != null)
+              ReceiptHint(shift['devices'], icon: Icons.devices_rounded),
+            if (shift['comment'] != null)
+              ReceiptHint(shift['comment'], icon: Icons.chat_bubble_outline),
             if (shift['reviewer_name'] != null)
               Text('Проверяет ${shift['reviewer_name']}'),
             if (shift['decision'] != null)
@@ -396,76 +488,170 @@ class _ShiftDetail extends ConsumerWidget {
               Text(
                 '${shift['received_at'] == null ? 'Передача ожидает подтверждения' : 'Касса принята ${_stamp(shift['received_at'])}'} · ${shift['receiver_name']}',
               ),
-            if (shift['has_document'] == true && filename != null)
-              OutlinedButton.icon(
-                onPressed: () => _open(
-                  context,
-                  api,
-                  PrivateDocumentViewerScreen(
-                    title: 'Документ смены № $id',
-                    filename: filename,
-                    mimeType: switch (filename.split('.').last.toLowerCase()) {
-                      'pdf' => 'application/pdf',
-                      'png' => 'image/png',
-                      _ => 'image/jpeg',
-                    },
-                    loadBytes: () => api.bytes('$_shiftPath/$id/document'),
-                  ),
-                ),
-                icon: const Icon(Icons.attach_file),
-                label: Text(filename),
-              ),
-            OutlinedButton.icon(
-              onPressed: () =>
-                  openPage(_PaymentList(api, shiftId: id, review: pending > 0)),
-              icon: const Icon(Icons.receipt_long),
-              label: const Text('Оплаты смены'),
-            ),
-            if (shift['status'] == 'open' &&
-                !paused &&
-                mayRead &&
-                permissions.hasPermission('finance.post'))
-              OutlinedButton.icon(
-                onPressed: () async {
-                  await Navigator.of(context).pushNamed(
-                    '/finance/journal',
-                    arguments: shift['account_id'],
-                  );
-                  if (context.mounted) reload();
-                },
-                icon: const Icon(Icons.swap_horiz),
-                label: const Text('Сдать выручку через «Свой перевод»'),
-              ),
-            for (final action in _Action.values)
-              if (!paused && shift['can_${action.name}'] == true)
-                FilledButton(
-                  onPressed: () => openPage(
-                    _ShiftForm(
+            Column(
+              spacing: 10,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (shift['has_document'] == true && filename != null)
+                  OutlinedButton.icon(
+                    onPressed: () => _open(
+                      context,
                       api,
-                      shift,
-                      action,
-                      cashiers: _rows(cashiers),
-                      reviewers: _rows(directory['reviewers']),
+                      PrivateDocumentViewerScreen(
+                        title: 'Документ смены № $id',
+                        filename: filename,
+                        mimeType: switch (filename
+                            .split('.')
+                            .last
+                            .toLowerCase()) {
+                          'pdf' => 'application/pdf',
+                          'png' => 'image/png',
+                          _ => 'image/jpeg',
+                        },
+                        loadBytes: () => api.bytes('$_shiftPath/$id/document'),
+                      ),
                     ),
+                    icon: const Icon(Icons.attach_file),
+                    label: Text(filename),
                   ),
-                  child: Text(action.label),
+                if (shift['status'] == 'open' &&
+                    shift['can_close'] == true &&
+                    !paused &&
+                    _mayAccept(permissions)) ...[
+                  FilledButton.icon(
+                    onPressed: () => openPage(
+                      Consumer(
+                        builder: (_, ref, _) =>
+                            _mayAccept(ref.watch(permissionStateProvider))
+                            ? const PaymentDocumentsScreen()
+                            : _unavailable(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.person_search_outlined),
+                    label: const Text('Принять оплату'),
+                  ),
+                  const Text(
+                    'Откройте платёжный документ жильца. Для наличных проверьте смену, для банка выберите счёт.',
+                  ),
+                ],
+                OutlinedButton.icon(
+                  onPressed: () => openPage(
+                    _PaymentList(api, shiftId: id, review: pending > 0),
+                  ),
+                  icon: const Icon(Icons.receipt_long),
+                  label: const Text('Оплаты смены'),
                 ),
+                if (shift['status'] == 'open' &&
+                    !paused &&
+                    mayRead &&
+                    permissions.hasPermission('finance.post')) ...[
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Navigator.of(context).pushNamed(
+                        '/finance/journal',
+                        arguments: shift['account_id'],
+                      );
+                      if (context.mounted) reload();
+                    },
+                    icon: const Icon(Icons.swap_horiz),
+                    label: const Text('Сдать выручку через «Свой перевод»'),
+                  ),
+                  const Text(
+                    'В журнале выберите «Свой перевод». Проверьте кассу, укажите получателя и сумму.',
+                  ),
+                ],
+                for (final action in _Action.values)
+                  if (!paused && shift['can_${action.name}'] == true)
+                    FilledButton(
+                      onPressed: () => openPage(
+                        _ShiftForm(
+                          api,
+                          shift,
+                          action,
+                          cashiers: _rows(cashiers),
+                          reviewers: _rows(directory['reviewers']),
+                        ),
+                      ),
+                      child: _ButtonLabel(action.icon, action.label),
+                    ),
+              ],
+            ),
+            _heading(context, 'Наличные'),
+            _Panel(
+              spacing: 2,
+              children: [
+                _amount(
+                  'На начало смены',
+                  shift['opening_cents'],
+                  icon: Icons.wallet_outlined,
+                ),
+                _amount(
+                  'Поступило',
+                  shift['income_cents'],
+                  icon: Icons.south_west_rounded,
+                  tone: ReceiptTone.cash,
+                ),
+                _amount(
+                  'Выдано',
+                  shift['expense_cents'],
+                  icon: Icons.north_east_rounded,
+                  tone: ReceiptTone.review,
+                ),
+                for (final field in const {
+                  'refund_income_cents': 'Возвраты плательщикам',
+                  'refund_expense_cents': 'Возвраты расходов',
+                  'transfer_in_cents': 'Переводы в кассу',
+                  'transfer_out_cents': 'Переводы из кассы',
+                  'correction_cents': 'Исправления без выдачи',
+                }.entries)
+                  if ((shift[field.key] ?? 0) != 0)
+                    _amount(
+                      field.value,
+                      shift[field.key],
+                      icon: field.key.startsWith('transfer')
+                          ? Icons.swap_horiz
+                          : Icons.undo_rounded,
+                    ),
+                if ((shift['in_transit_cents'] ?? 0) > 0)
+                  _amount(
+                    shift['status'] == 'open'
+                        ? 'Из них в пути'
+                        : 'Из них в пути на момент закрытия',
+                    shift['in_transit_cents'],
+                    icon: Icons.schedule_outlined,
+                  ),
+              ],
+            ),
             _heading(context, 'Движения кассы'),
-            if (_rows(shift['entries']).isEmpty) const Text('Движений нет'),
+            if (_rows(shift['entries']).isEmpty)
+              const ReceiptHint(
+                'Движений нет. Здесь появятся приходы, выдачи и переводы.',
+                icon: Icons.receipt_long_outlined,
+              ),
             for (final entry in _rows(shift['entries']))
-              InkWell(
+              _Panel(
                 onTap: mayRead
                     ? () => Navigator.of(
                         context,
                       ).pushNamed('/finance/entry', arguments: entry['id'])
                     : null,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: _amount(
+                children: [
+                  _amount(
                     '${_kind(entry['kind'])} № ${entry['id']}\n${_stamp(entry['occurred_on'])}',
                     entry['delta_cents'],
+                    icon: (entry['delta_cents'] ?? 0) < 0
+                        ? Icons.north_east_rounded
+                        : Icons.south_west_rounded,
+                    tone: (entry['delta_cents'] ?? 0) < 0
+                        ? ReceiptTone.review
+                        : ReceiptTone.cash,
                   ),
-                ),
+                  if (mayRead)
+                    Text(
+                      'Открыть в журнале',
+                      style: TextStyle(color: ReceiptTone.info.ink(context)),
+                    ),
+                ],
               ),
           ],
         );
@@ -488,6 +674,12 @@ enum _Action {
   close('Закрыть смену'),
   receive('Принять кассу'),
   review('Подтвердить сверку');
+
+  IconData get icon => switch (this) {
+    close => Icons.lock_outline,
+    receive => Icons.move_to_inbox_outlined,
+    review => Icons.fact_check_outlined,
+  };
 
   const _Action(this.label);
   final String label;
@@ -797,267 +989,301 @@ class _ShiftFormState extends ConsumerState<_ShiftForm>
         ? 'Закрыть с передачей на сверку'
         : widget.action.label;
     final form = Scaffold(
-      appBar: AppBar(title: Text(widget.action.label)),
+      appBar: AppBar(
+        toolbarHeight: _toolbarHeight(context),
+        title: _pageTitle(context, widget.action.label),
+      ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 700),
-            child: Column(
-              children: [
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      FinanceSyncBar(api: api),
-                      if (checking) const LinearProgressIndicator(),
-                      if (liveError != null)
-                        _Warning(liveError!, onRetry: _refresh),
-                      if (!permitted)
-                        const _Warning(
-                          'Смена или полномочия изменились. Это действие больше недоступно.',
-                        )
-                      else if (changed) ...[
-                        const _Warning(
-                          'Смена изменилась. Сверьте новые суммы и ответственных. Введённые данные сохранены в форме.',
-                        ),
-                        TextButton(
-                          onPressed: checking || liveError != null
-                              ? null
-                              : () => setState(() => changed = false),
-                          child: const Text('Новые данные проверены'),
-                        ),
-                      ],
-                      if (sync != null) ...[
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            if (draft != null)
-                              TextButton(
-                                onPressed: saving ? null : _restore,
-                                child: const Text('Восстановить черновик'),
-                              ),
-                            TextButton(
-                              onPressed: saving
-                                  ? null
-                                  : () => _draftOperation(_ShiftDraft.save),
-                              child: const Text('Сохранить черновик'),
-                            ),
-                            if (draft != null)
-                              TextButton(
-                                onPressed: saving
-                                    ? null
-                                    : () => _draftOperation(_ShiftDraft.delete),
-                                child: const Text('Удалить черновик'),
-                              ),
-                          ],
-                        ),
-                        if (draftNotice != null) Text(draftNotice!),
-                        if (draftError != null) _Warning(draftError!),
-                        if (close && (document != null || missingDocument))
-                          const Text(
-                            'Документ не сохраняется в черновике. При восстановлении выберите его заново.',
+            child: LayoutBuilder(
+              builder: (context, box) => Column(
+                children: [
+                  Expanded(
+                    child: _Fields(
+                      children: [
+                        FinanceSyncBar(api: api),
+                        if (checking) const LinearProgressIndicator(),
+                        if (liveError != null)
+                          _Warning(liveError!, onRetry: _refresh),
+                        if (!permitted)
+                          const _Warning(
+                            'Смена или полномочия изменились. Это действие больше недоступно.',
+                          )
+                        else if (changed) ...[
+                          const _Warning(
+                            'Смена изменилась. Сверьте новые суммы и ответственных. Введённые данные сохранены в форме.',
                           ),
-                      ],
-                      Text(
-                        '${shift['name']} · № ${shift['id']}',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      _amount(
-                        close ? 'По журналу' : 'По пересчёту при закрытии',
-                        expected,
-                        bold: true,
-                      ),
-                      if (close && (shift['in_transit_cents'] ?? 0) > 0)
-                        _amount(
-                          'Из переводов в пути',
-                          shift['in_transit_cents'],
-                        ),
-                      if (close || receive) ...[
-                        TextField(
-                          key: const ValueKey('counted'),
-                          controller: countedInput,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
+                          TextButton(
+                            onPressed: checking || liveError != null
+                                ? null
+                                : () => setState(() => changed = false),
+                            child: const Text('Новые данные проверены'),
                           ),
-                          decoration: InputDecoration(
-                            labelText: 'Фактически в кассе, ₽',
-                            hintText: '0,00',
-                            errorText: counted.isNotEmpty && actual == null
-                                ? 'Введите сумму с точностью до копейки'
+                        ],
+                        if (sync != null) ...[
+                          _DraftActions(
+                            busy: saving,
+                            restore: draft != null ? _restore : null,
+                            save: () => _draftOperation(_ShiftDraft.save),
+                            delete: draft != null
+                                ? () => _draftOperation(_ShiftDraft.delete)
                                 : null,
                           ),
-                          onChanged: (_) => setState(() {}),
-                        ),
-                        if (difference != null)
-                          _heading(context, _difference(difference)),
-                        if (receive && difference != null && difference != 0)
-                          const _Warning(
-                            'Суммы различаются. Сверьте пересчёт с передающим кассиром.',
-                          ),
-                      ],
-                      if (close) ...[
-                        if (pending != 0) _localQueue(context, api, pending),
-                        if (shift['pending_count'] > 0)
-                          _Warning(
-                            'Оплат на проверке — ${shift['pending_count']}',
-                          ),
-                        TextField(
-                          controller: devicesInput,
-                          maxLength: 900,
-                          maxLines: null,
-                          decoration: const InputDecoration(
-                            labelText: 'Не синхронизированы другие устройства',
-                            hintText: 'Укажите их, если есть',
-                          ),
-                          onChanged: (_) => setState(() {}),
-                        ),
-                        if (review) ...[
-                          const _Warning(
-                            'Потребуется отдельная сверка. Разница не меняет остаток кассы.',
-                          ),
-                          if (reviewerOptions.isEmpty)
+                          if (draftNotice != null) Text(draftNotice!),
+                          if (draftError != null) _Warning(draftError!),
+                          if (close && (document != null || missingDocument))
                             const Text(
-                              'Нет доступных проверяющих. Обратитесь к бухгалтеру.',
-                            )
-                          else
-                            _choices(
-                              'Назначьте проверяющего',
-                              reviewerOptions,
-                              reviewer,
-                              (id) => setState(() => reviewer = id),
+                              'Документ не сохраняется в черновике. При восстановлении выберите его заново.',
                             ),
                         ],
-                      ],
-                      if (!receive)
-                        TextField(
-                          maxLines: null,
-                          controller: commentInput,
-                          maxLength: 2000,
-                          decoration: InputDecoration(
-                            labelText: close
-                                ? review
-                                      ? 'Причина расхождения или задержки'
-                                      : 'Пояснение'
-                                : 'Решение по сверке',
-                          ),
-                          onChanged: (_) => setState(() {}),
-                        ),
-                      if (close) ...[
-                        const Text(
-                          'Документ пересчёта · PDF, JPG или PNG до 5 МБ',
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _attach,
-                          icon: const Icon(Icons.attach_file),
-                          label: Text(document?.name ?? 'Приложить документ'),
-                        ),
-                        if (fileError != null) _Warning(fileError!),
-                        if (missingDocument)
-                          const _Warning(
-                            'Выберите документ заново или уберите его из формы.',
-                          ),
-                        if (fileError != null ||
-                            document != null ||
-                            missingDocument)
-                          TextButton(
-                            onPressed: () => setState(() {
-                              document = null;
-                              missingDocument = false;
-                              fileError = null;
-                            }),
-                            child: const Text('Убрать файл'),
-                          ),
-                        if (receivers.isNotEmpty)
-                          _choices(
-                            'Передать кассу следующему сотруднику (по желанию)',
-                            receivers,
-                            receiver,
-                            (id) => setState(() => receiver = id),
-                          ),
-                      ],
-                      if (widget.action == _Action.review) ...[
-                        _amount('По журналу', shift['expected_cents']),
-                        Text(_difference(shift['difference_cents'])),
-                        if (shift['comment'] != null) Text(shift['comment']),
-                        const Text(
-                          'Сверка сохраняет решение. Подписанный итог остаётся прежним.',
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: _Submit(
-                    api,
-                    label,
-                    enabled:
-                        ready &&
-                        permitted &&
-                        !checking &&
-                        !changed &&
-                        !saving &&
-                        liveError == null,
-                    summary: [
-                      '${shift['name']} · смена № ${shift['id']}',
-                      if (actual != null) 'Пересчитано ${formatMoney(actual)}',
-                      if (difference != null) _difference(difference),
-                      if (review && reviewer != null)
-                        'Проверяет ${reviewerOptions.firstWhere((r) => r['id'] == reviewer)['name']}',
-                      if (receiver != null)
-                        'Принимает ${receivers.firstWhere((r) => r['id'] == receiver)['name']}',
-                      if (note.isNotEmpty) note,
-                      if (comment.trim().isNotEmpty) comment.trim(),
-                    ].join('\n'),
-                    check: () => Navigator.pop(context),
-                    verify: _refresh,
-                    submit: () async {
-                      if (!current ||
-                          checking ||
-                          changed ||
-                          !permitted ||
-                          liveError != null) {
-                        return;
-                      }
-                      await api.post(
-                        '$_shiftPath/${shift['id']}/${widget.action.name}',
-                        {
-                          'version': shift['version'],
-                          'counted_cents': ?actual,
-                          if (close) ...{
-                            'expected_cents': expected,
-                            'last_entry_id': shift['last_entry_id'],
-                            'pending_count': shift['pending_count'],
-                            if (comment.trim().isNotEmpty)
-                              'comment': comment.trim(),
-                            if (review) 'reviewer_id': reviewer,
-                            if (receiver != null) 'receiver_id': receiver,
-                            if (note.isNotEmpty) 'devices': note,
-                            if (document != null) ...{
-                              'document_name': document!.name,
-                              'document_base64': base64Encode(document!.bytes!),
-                            },
-                          },
-                          if (widget.action == _Action.review)
-                            'decision': comment.trim(),
-                        },
-                      );
-                      if (!current) return;
-                      if (draft != null) {
-                        await _draftOperation(_ShiftDraft.delete);
-                        if (context.mounted && draftError != null) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Операция проведена. $draftError'),
+                        _Panel(
+                          tone: ReceiptTone.cash,
+                          children: [
+                            ReceiptLabel(
+                              '${shift['name']} · № ${shift['id']}',
+                              tone: ReceiptTone.cash,
+                              icon: widget.action.icon,
                             ),
-                          );
-                        }
-                      }
-                      if (context.mounted) Navigator.pop(context);
-                    },
+                            _amount(
+                              close
+                                  ? 'По журналу'
+                                  : 'По пересчёту при закрытии',
+                              expected,
+                              bold: true,
+                            ),
+                            if (close && (shift['in_transit_cents'] ?? 0) > 0)
+                              _amount(
+                                'Из переводов в пути',
+                                shift['in_transit_cents'],
+                              ),
+                            if (widget.action == _Action.review) ...[
+                              _amount('По журналу', shift['expected_cents']),
+                              _delta(shift['difference_cents']),
+                              if (shift['comment'] != null)
+                                Text(shift['comment']),
+                              if (shift['devices'] != null)
+                                Text(shift['devices']),
+                              const Text(
+                                'Сверка сохраняет решение. Подписанный итог остаётся прежним.',
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (close || receive) ...[
+                          Text(
+                            close
+                                ? 'Пересчитайте наличные в кассе. Не включайте банк и уже сданную выручку.'
+                                : 'Пересчитайте деньги вместе с кассиром. Для приёмки суммы должны совпасть.',
+                          ),
+                          TextField(
+                            key: const ValueKey('counted'),
+                            controller: countedInput,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: InputDecoration(
+                              labelText: 'Наличные, ₽',
+                              hintText: '0,00',
+                              errorMaxLines: 5,
+                              errorText: counted.isNotEmpty && actual == null
+                                  ? 'Введите сумму с точностью до копейки'
+                                  : null,
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                          if (difference != null) _delta(difference),
+                          if (receive && difference != null && difference != 0)
+                            const _Warning(
+                              'Суммы различаются. Сверьте пересчёт с передающим кассиром.',
+                            ),
+                        ],
+                        if (close) ...[
+                          if (pending != 0) _localQueue(context, api, pending),
+                          if (shift['pending_count'] > 0)
+                            _Warning(
+                              'Оплат на проверке — ${shift['pending_count']}',
+                            ),
+                          const Text(
+                            'Если на других устройствах остались неотправленные чеки, укажите эти устройства.',
+                          ),
+                          TextField(
+                            controller: devicesInput,
+                            maxLength: 900,
+                            maxLines: null,
+                            decoration: const InputDecoration(
+                              labelText: 'Устройства',
+                              hintText: 'Например, планшет № 2',
+                              hintMaxLines: 3,
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                          if (review) ...[
+                            const ReceiptHint(
+                              'Для сверки выберите проверяющего и укажите причину. Разница не меняет остаток кассы.',
+                              icon: Icons.fact_check_outlined,
+                              tone: ReceiptTone.review,
+                            ),
+                            if (reviewerOptions.isEmpty)
+                              const Text(
+                                'Нет доступных проверяющих. Обратитесь к бухгалтеру.',
+                              )
+                            else
+                              _choices(
+                                'Назначьте проверяющего',
+                                reviewerOptions,
+                                reviewer,
+                                (id) => setState(() => reviewer = id),
+                              ),
+                          ],
+                        ],
+                        if (!receive)
+                          TextField(
+                            maxLines: null,
+                            controller: commentInput,
+                            maxLength: 2000,
+                            decoration: InputDecoration(
+                              labelText: close
+                                  ? review
+                                        ? 'Причина'
+                                        : 'Пояснение'
+                                  : 'Решение',
+                              hintText: close
+                                  ? review
+                                        ? 'Что не совпало или задержалось?'
+                                        : 'По желанию'
+                                  : 'Что проверили и чем объясняется разница?',
+                              hintMaxLines: 4,
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        if (close) ...[
+                          const Text(
+                            'Акт пересчёта по желанию · PDF, JPG или PNG до 5 МБ',
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _attach,
+                            icon: const Icon(Icons.attach_file),
+                            label: Text(document?.name ?? 'Приложить документ'),
+                          ),
+                          if (fileError != null) _Warning(fileError!),
+                          if (missingDocument)
+                            const _Warning(
+                              'Выберите документ заново или уберите его из формы.',
+                            ),
+                          if (fileError != null ||
+                              document != null ||
+                              missingDocument)
+                            TextButton.icon(
+                              icon: const Icon(Icons.delete_outline),
+                              onPressed: () => setState(() {
+                                document = null;
+                                missingDocument = false;
+                                fileError = null;
+                              }),
+                              label: const Text('Убрать файл'),
+                            ),
+                          if (receivers.isNotEmpty) ...[
+                            const Divider(),
+                            _choices(
+                              'Передать кассу следующему сотруднику (по желанию)',
+                              receivers,
+                              receiver,
+                              (id) => setState(() => receiver = id),
+                            ),
+                            if (receiver != null)
+                              const ReceiptHint(
+                                'Следующий кассир должен пересчитать деньги и подтвердить приёмку. До этого касса будет занята.',
+                                icon: Icons.move_to_inbox_outlined,
+                              ),
+                          ],
+                        ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: box.maxHeight * .42),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      padding: const EdgeInsets.all(12),
+                      child: _Submit(
+                        api,
+                        label,
+                        enabled:
+                            ready &&
+                            permitted &&
+                            !checking &&
+                            !changed &&
+                            !saving &&
+                            liveError == null,
+                        summary: [
+                          '${shift['name']} · смена № ${shift['id']}',
+                          if (actual != null)
+                            'Пересчитано ${formatMoney(actual)}',
+                          if (difference != null) _difference(difference),
+                          if (review && reviewer != null)
+                            'Проверяет ${reviewerOptions.firstWhere((r) => r['id'] == reviewer)['name']}',
+                          if (receiver != null)
+                            'Принимает ${receivers.firstWhere((r) => r['id'] == receiver)['name']}',
+                          if (note.isNotEmpty) note,
+                          if (comment.trim().isNotEmpty) comment.trim(),
+                        ].join('\n'),
+                        check: () => Navigator.pop(context),
+                        verify: _refresh,
+                        submit: () async {
+                          if (!current ||
+                              checking ||
+                              changed ||
+                              !permitted ||
+                              liveError != null) {
+                            return;
+                          }
+                          await api.post(
+                            '$_shiftPath/${shift['id']}/${widget.action.name}',
+                            {
+                              'version': shift['version'],
+                              'counted_cents': ?actual,
+                              if (close) ...{
+                                'expected_cents': expected,
+                                'last_entry_id': shift['last_entry_id'],
+                                'pending_count': shift['pending_count'],
+                                if (comment.trim().isNotEmpty)
+                                  'comment': comment.trim(),
+                                if (review) 'reviewer_id': reviewer,
+                                if (receiver != null) 'receiver_id': receiver,
+                                if (note.isNotEmpty) 'devices': note,
+                                if (document != null) ...{
+                                  'document_name': document!.name,
+                                  'document_base64': base64Encode(
+                                    document!.bytes!,
+                                  ),
+                                },
+                              },
+                              if (widget.action == _Action.review)
+                                'decision': comment.trim(),
+                            },
+                          );
+                          if (!current) return;
+                          if (draft != null) {
+                            await _draftOperation(_ShiftDraft.delete);
+                            if (context.mounted && draftError != null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Операция проведена. $draftError',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                          if (context.mounted) Navigator.pop(context);
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

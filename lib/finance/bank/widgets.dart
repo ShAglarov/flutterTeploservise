@@ -15,21 +15,98 @@ String _iso(DateTime value) => value.toIso8601String().substring(0, 10);
 String _input(int cents) =>
     formatMoney(cents.abs()).split('\u00a0₽').first.replaceAll('\u00a0', '');
 
+/// Keeps a button's label readable even when the action wraps on iPhone.
+class _Label extends StatelessWidget {
+  const _Label(this.icon, this.text);
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    spacing: 7,
+    children: [
+      Icon(icon, size: 19),
+      Flexible(child: Text(text)),
+    ],
+  );
+}
+
+class _Cue extends StatelessWidget {
+  const _Cue(
+    this.text, {
+    this.icon = Icons.info_outline_rounded,
+    this.warning = false,
+  });
+  final String text;
+  final IconData icon;
+  final bool warning;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = warning
+        ? AppTheme.orange(context)
+        : theme.colorScheme.primary;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        color: accent.withAlpha(theme.brightness == Brightness.dark ? 30 : 17),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(11),
+        child: Row(
+          spacing: 9,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              warning ? Icons.warning_amber_rounded : icon,
+              size: 20,
+              color: accent,
+            ),
+            Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _Section extends StatelessWidget {
-  const _Section(this.title, this.children, {this.tint});
+  const _Section(this.title, this.children, {this.tint, this.icon});
   final String title;
   final List<Widget> children;
   final Color? tint;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) => IosGlassCard(
     tintColor: tint,
+    padding: const EdgeInsets.all(14),
     margin: const EdgeInsets.only(bottom: 12),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 10,
       children: [
-        Text(title, style: Theme.of(context).textTheme.titleMedium),
+        Row(
+          spacing: 8,
+          children: [
+            if (icon != null)
+              Icon(
+                icon,
+                size: 21,
+                color: tint ?? Theme.of(context).colorScheme.primary,
+              ),
+            Expanded(
+              child: Text(
+                title,
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
         ...children,
       ],
     ),
@@ -48,8 +125,19 @@ class _Fact extends StatelessWidget {
     spacing: 12,
     runSpacing: 4,
     children: [
-      Text(name, style: Theme.of(context).textTheme.bodySmall),
-      Text(value, textAlign: TextAlign.end),
+      Text(
+        name,
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+      Text(
+        value,
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
     ],
   );
 }
@@ -108,6 +196,7 @@ class _Money extends StatelessWidget {
     this.onChanged, {
     this.initial,
     this.initialText,
+    this.help,
     this.onRawChanged,
     this.optional = false,
     this.allowZero = false,
@@ -116,14 +205,20 @@ class _Money extends StatelessWidget {
   final String label;
   final ValueChanged<int?> onChanged;
   final int? initial;
-  final String? initialText;
+  final String? initialText, help;
   final ValueChanged<String>? onRawChanged;
   final bool optional, allowZero;
 
   @override
   Widget build(BuildContext context) => TextFormField(
     initialValue: initialText ?? (initial == null ? '' : _input(initial!)),
-    decoration: InputDecoration(labelText: label, suffixText: '₽'),
+    decoration: InputDecoration(
+      labelText: label,
+      suffixText: '₽',
+      helperText: help,
+      helperMaxLines: 5,
+      errorMaxLines: 4,
+    ),
     keyboardType: const TextInputType.numberWithOptions(decimal: true),
     onChanged: (value) {
       onRawChanged?.call(value);
@@ -148,6 +243,7 @@ class _Field extends StatelessWidget {
     this.label,
     this.onChanged, {
     this.initial,
+    this.help,
     this.optional = false,
     this.trim = true,
     this.max = 160,
@@ -155,7 +251,7 @@ class _Field extends StatelessWidget {
   });
   final String label;
   final ValueChanged<String> onChanged;
-  final String? initial;
+  final String? initial, help;
   final bool optional, trim;
   final int max;
 
@@ -167,7 +263,9 @@ class _Field extends StatelessWidget {
     decoration: InputDecoration(
       labelText: label,
       counterText: '',
-      errorMaxLines: 3,
+      helperText: help,
+      helperMaxLines: 5,
+      errorMaxLines: 5,
     ),
     validator: (v) => !optional && (v == null || v.trim().isEmpty)
         ? 'Заполните поле «$label»'
@@ -194,6 +292,7 @@ class _Choice<T> extends StatelessWidget {
     initialValue: value,
     decoration: InputDecoration(labelText: label),
     isExpanded: true,
+    itemHeight: null,
     items: [
       for (final item in options.entries)
         DropdownMenuItem(
@@ -245,9 +344,24 @@ class _RowCard extends StatelessWidget {
     final amount = row['amount_cents'] as int;
     final remaining = row['remaining_cents'] as int;
     final conflict = row['status'] == 'conflict';
+    final (statusIcon, accent) = switch (row['status']) {
+      'matched' => (
+        Icons.check_circle_outline_rounded,
+        AppTheme.green(context),
+      ),
+      'ignored' => (Icons.block_rounded, theme.colorScheme.onSurfaceVariant),
+      'conflict' => (Icons.warning_amber_rounded, AppTheme.orange(context)),
+      _ => (Icons.schedule_rounded, theme.colorScheme.primary),
+    };
+    final waiting =
+        row['status'] == 'pending' &&
+        row['entry_id'] != null &&
+        remaining != 0 &&
+        remaining != (row['share_cents'] ?? amount);
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 10),
       onTap: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       tintColor: selected
           ? theme.colorScheme.primary
           : conflict
@@ -257,19 +371,40 @@ class _RowCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 4,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            spacing: 8,
+          Row(
+            spacing: 6,
             children: [
-              Text(
-                '${_sources[row['source']]} № ${row['id']} · ${_date(row['occurred_on'])}',
-                style: theme.textTheme.bodySmall,
+              Icon(
+                switch (row['source']) {
+                  'xls' => Icons.table_rows_outlined,
+                  'cashier' => Icons.receipt_long_outlined,
+                  _ => Icons.account_balance_outlined,
+                },
+                size: 17,
+                color: theme.colorScheme.onSurfaceVariant,
               ),
-              Text(
-                '${amount > 0 ? '+' : ''}${formatMoney(amount)}',
-                style: theme.textTheme.titleMedium,
+              Expanded(
+                child: Text(
+                  '${_sources[row['source']]} № ${row['id']} · ${_date(row['occurred_on'])}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ),
+              if (onTap != null)
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
             ],
+          ),
+          Text(
+            '${amount > 0 ? '+' : ''}${formatMoney(amount)}',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+              fontWeight: FontWeight.w600,
+            ),
           ),
           if (row['share_cents'] is int && row['share_cents'] != amount)
             _Fact('Доля на этом счёте', formatMoney(row['share_cents'])),
@@ -292,18 +427,22 @@ class _RowCard extends StatelessWidget {
                 'ЛС ${details['account_number']}',
             ].join(' · '),
           ),
-          Text(
-            [
-              _statuses[row['status']]!,
-              if (remaining != 0 && remaining != amount)
-                'Осталось ${formatMoney(remaining)}',
-              if (row['entry_id'] != null) 'Журнал № ${row['entry_id']}',
-            ].join(' • '),
-            style: theme.textTheme.labelLarge?.copyWith(
-              color: conflict
-                  ? theme.colorScheme.error
-                  : theme.colorScheme.primary,
-            ),
+          Row(
+            spacing: 6,
+            children: [
+              Icon(statusIcon, color: accent, size: 18),
+              Expanded(
+                child: Text(
+                  [
+                    waiting ? 'Сверено частично' : _statuses[row['status']]!,
+                    if (remaining != 0 && remaining != amount)
+                      'Осталось ${formatMoney(remaining)}',
+                    if (row['entry_id'] != null) 'Журнал № ${row['entry_id']}',
+                  ].join(' • '),
+                  style: theme.textTheme.labelLarge,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -350,10 +489,12 @@ class _Editor<T> extends ConsumerStatefulWidget {
     required this.children,
     required this.submit,
     this.validate,
+    this.effect,
     this.draft,
     this.localOnly = false,
   });
   final String title, action;
+  final String? effect;
   final List<Widget> children;
   final Future<T> Function() submit;
   final String? Function()? validate;
@@ -514,14 +655,20 @@ class _EditorState<T> extends ConsumerState<_Editor<T>>
                       absorbing: busy,
                       child: Form(
                         key: _form,
+                        onChanged: () {
+                          if (error != null && !busy) {
+                            setState(() => error = null);
+                          }
+                        },
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           spacing: 14,
                           children: [
                             FinanceSyncBar(api: api),
                             if (changed)
-                              const Text(
+                              const _Cue(
                                 'Данные могли измениться. Сверьте сведения перед подтверждением.',
+                                warning: true,
                               ),
                             if (!widget.localOnly && financeIsOffline(api))
                               const Text(
@@ -531,18 +678,28 @@ class _EditorState<T> extends ConsumerState<_Editor<T>>
                                 financeSyncFor(api) != null)
                               Wrap(
                                 spacing: 8,
+                                runSpacing: 8,
                                 children: [
                                   OutlinedButton(
                                     onPressed: () => _draftAction('save'),
-                                    child: const Text('Сохранить черновик'),
+                                    child: const _Label(
+                                      Icons.save_outlined,
+                                      'Сохранить черновик',
+                                    ),
                                   ),
                                   TextButton(
                                     onPressed: () => _draftAction('restore'),
-                                    child: const Text('Восстановить черновик'),
+                                    child: const _Label(
+                                      Icons.restore_rounded,
+                                      'Восстановить черновик',
+                                    ),
                                   ),
                                   TextButton(
                                     onPressed: () => _draftAction('delete'),
-                                    child: const Text('Удалить черновик'),
+                                    child: const _Label(
+                                      Icons.delete_outline_rounded,
+                                      'Удалить черновик',
+                                    ),
                                   ),
                                 ],
                               ),
@@ -560,13 +717,32 @@ class _EditorState<T> extends ConsumerState<_Editor<T>>
                   ),
                 ),
                 if (busy) const LinearProgressIndicator(),
-                if (error != null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(
-                      error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                if (error != null || widget.effect != null)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight:
+                          (MediaQuery.sizeOf(context).height -
+                              MediaQuery.viewInsetsOf(context).bottom) *
+                          .16,
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 4,
+                      ),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          error ?? widget.effect!,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(
+                                color: error != null
+                                    ? Theme.of(context).colorScheme.error
+                                    : null,
+                              ),
+                        ),
                       ),
                     ),
                   ),
@@ -576,7 +752,12 @@ class _EditorState<T> extends ConsumerState<_Editor<T>>
                     onPressed: busy || !widget.localOnly && _unavailable(api)
                         ? null
                         : _submit,
-                    child: Text(widget.action),
+                    child: _Label(
+                      widget.localOnly
+                          ? Icons.tune_rounded
+                          : Icons.check_rounded,
+                      widget.action,
+                    ),
                   ),
                 ),
               ],
@@ -611,8 +792,13 @@ class _ReasonState extends State<_Reason> {
       return true;
     },
     children: [
-      Text(widget.description),
-      _Field('Основание', (s) => reason = s, max: 500),
+      _Cue(widget.description, icon: Icons.fact_check_outlined),
+      _Field(
+        'Основание',
+        (s) => reason = s,
+        max: 500,
+        help: 'Укажите, что проверили и на какой документ опираетесь.',
+      ),
     ],
   );
 }
@@ -665,6 +851,7 @@ class _FiltersState extends State<_Filters> {
           ),
         Wrap(
           spacing: 8,
+          runSpacing: 8,
           children: [
             ActionChip(
               label: const Text('Сегодня'),
@@ -709,6 +896,117 @@ class _FiltersState extends State<_Filters> {
           (s) => _period(query['date_from'], s),
         ),
       ],
+    );
+  }
+}
+
+/// Keep every bank section discoverable without horizontal scrolling. Under a
+/// keyboard or large type, a single labeled menu leaves the list usable.
+class _BankSections extends StatelessWidget {
+  const _BankSections(this.tabs);
+  final TabController tabs;
+  static const labels = [
+    'Операции',
+    'Версии реестров',
+    'Расхождения',
+    'Сверка дня',
+  ];
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final ink = dark ? const Color(0xff99cdff) : const Color(0xff065bac);
+    return ListenableBuilder(
+      listenable: tabs,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, box) {
+          final height =
+              MediaQuery.sizeOf(context).height -
+              MediaQuery.viewInsetsOf(context).bottom;
+          final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          if (height < 540 || box.maxWidth < 280 || scale > 1.32) {
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: PopupMenuButton<int>(
+                tooltip: 'Разделы банка',
+                initialValue: tabs.index,
+                onSelected: (index) => tabs.animateTo(index),
+                itemBuilder: (_) => [
+                  for (final (i, label) in labels.indexed)
+                    CheckedPopupMenuItem(
+                      value: i,
+                      checked: i == tabs.index,
+                      child: Text(label),
+                    ),
+                ],
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          labels[tabs.index],
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: ink,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(Icons.expand_circle_down_outlined, color: ink),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+          final columns = box.maxWidth >= 740 * scale ? 4 : 2;
+          final width = (box.maxWidth - 8 * (columns - 1)) / columns;
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final (i, label) in labels.indexed)
+                  SizedBox(
+                    width: width,
+                    child: Semantics(
+                      selected: i == tabs.index,
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          backgroundColor: i == tabs.index
+                              ? const Color(0xff0764c7)
+                              : ink.withAlpha(24),
+                          foregroundColor: i == tabs.index ? Colors.white : ink,
+                          minimumSize: const Size(44, 46),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 7,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                        ),
+                        onPressed: () => tabs.animateTo(i),
+                        child: Text(
+                          label,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }

@@ -13,9 +13,11 @@ import '../../providers/incident_providers.dart';
 import '../../services/permission_service.dart';
 import '../../services/secure_storage_service.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
 import 'control_recipient.dart';
 import 'documents.dart';
+import 'presentation.dart';
 
 part 'actions.dart';
 part 'act_template.dart';
@@ -95,34 +97,53 @@ class PurchaseSettingsScreen extends StatelessWidget {
                 padding: const EdgeInsets.all(12),
                 children: [
                   FinanceSyncBar(api: session.api),
-                  ListTile(
-                    leading: const Icon(Icons.assignment_ind_outlined),
-                    title: const Text('Директор и замещение'),
-                    subtitle: const Text(
-                      'Получатель заявлений, предел полномочий, резервирование денег',
+                  for (final (icon, title, hint, page) in [
+                    (
+                      Icons.assignment_ind_outlined,
+                      'Директор и замещение',
+                      'Назначьте получателя заявлений и выберите, когда резервировать деньги.',
+                      _Settings(session),
                     ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => _open<_Json>(inner, _Settings(session)),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.description_outlined),
-                    title: const Text('Форма внутреннего акта'),
-                    subtitle: const Text(
-                      'Название, основание и подписи для печати',
+                    (
+                      Icons.description_outlined,
+                      'Форма внутреннего акта',
+                      'Подготовьте название и подписи. Проверьте образец для печати.',
+                      _ActTemplate(session),
                     ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => _open<_Json>(inner, _ActTemplate(session)),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.inventory_2_outlined),
-                    title: const Text('Каталог товаров'),
-                    subtitle: const Text(
-                      'Поиск и добавление позиций для сметы',
+                    (
+                      Icons.inventory_2_outlined,
+                      'Каталог товаров',
+                      'Найдите позицию по модели или добавьте новый товар для смет.',
+                      _Catalog(session, choose: false),
                     ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () =>
-                        _open<_Json>(inner, _Catalog(session, choose: false)),
-                  ),
+                  ])
+                    Card(
+                      clipBehavior: Clip.antiAlias,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: InkWell(
+                        onTap: () => _open<_Json>(inner, page),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 8,
+                            children: [
+                              PurchaseHeading(
+                                title,
+                                icon: icon,
+                                trailing: const Icon(
+                                  Icons.chevron_right_rounded,
+                                ),
+                              ),
+                              Text(
+                                hint,
+                                style: Theme.of(inner).textTheme.bodyMedium,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -196,15 +217,25 @@ class _PurchaseWorkspaceState extends ConsumerState<_PurchaseWorkspace>
           onPopWithResult: (_) => _navigator.currentState?.maybePop(),
           child: Navigator(
             key: _navigator,
-            onGenerateRoute: (settings) => MaterialPageRoute<void>(
-              settings: settings,
-              builder: (inner) {
-                final back = BackButton(
-                  onPressed: () => Navigator.of(context).maybePop(),
-                );
-                return widget.root(inner, session, back);
-              },
-            ),
+            onGenerateRoute: (settings) {
+              // The guide uses the nearest navigator. Resolve Pulse AI through
+              // the app's route factory while keeping it in this session.
+              if (settings.name == FinanceInsightRequest.route) {
+                return Navigator.of(
+                  context,
+                  rootNavigator: true,
+                ).widget.onGenerateRoute?.call(settings);
+              }
+              return MaterialPageRoute<void>(
+                settings: settings,
+                builder: (inner) {
+                  final back = BackButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  );
+                  return widget.root(inner, session, back);
+                },
+              );
+            },
           ),
         );
       },

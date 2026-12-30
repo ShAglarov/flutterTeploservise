@@ -237,9 +237,11 @@ class _DraftState extends State<_Draft> {
           const Text(
             'Данные ведомости изменились. Вернитесь к составу и проверьте распределение заново.',
           ),
-        Text(
+        const PayrollHeading(
+          Icons.fact_check_outlined,
           'Проверьте распределение',
-          style: Theme.of(context).textTheme.titleLarge,
+          large: true,
+          hint: 'Сверьте получателей, периоды и остаток источника.',
         ),
         Text(_sourceName(rows.first)),
         Text('Итого ${formatMoney(total)} · строк ${rows.length}'),
@@ -263,18 +265,24 @@ class _DraftState extends State<_Draft> {
               ),
             ),
           ),
-        const Text(
+        const PayrollNote(
           'Подготовка закрепит суммы за ведомостью. Каждую фактическую выдачу нужно подтвердить отдельно.',
         ),
         FilledButton(
           onPressed: _online(widget.api) && !_changed
               ? () => widget.submit(_paymentsPath, _confirmed!)
               : null,
-          child: const Text('Подготовить ведомость'),
+          child: const PayrollButtonLabel(
+            Icons.receipt_long_outlined,
+            'Подготовить ведомость',
+          ),
         ),
         OutlinedButton(
           onPressed: () => setState(() => _preview = null),
-          child: const Text('Изменить состав'),
+          child: const PayrollButtonLabel(
+            Icons.edit_outlined,
+            'Изменить состав',
+          ),
         ),
       ],
     );
@@ -318,148 +326,206 @@ class _DraftState extends State<_Draft> {
       final needsReason =
           _period.isNotEmpty || selected.any((line) => line.advance);
       final cash = _source?['kind'] == 'cash';
-      final canReview =
-          _online(widget.api) &&
-          _source != null &&
-          (!cash || _cashier != null) &&
-          _basis.trim().isNotEmpty &&
-          (!needsReason || _reason.trim().isNotEmpty) &&
-          selected.isNotEmpty &&
-          selected.length <= 500 &&
-          selected.every(
-            (line) => (!line.advance || line.canAdvance) && line.valid(_period),
-          );
+      String? missingStep() {
+        if (!_online(widget.api)) return 'Для проверки нужна связь с сервером.';
+        if (_source == null) return 'Выберите источник выплаты.';
+        if (cash && _cashier == null) return 'Выберите кассира для выдачи.';
+        if (_basis.trim().isEmpty) return 'Укажите основание ведомости.';
+        if (needsReason && _reason.trim().isEmpty) {
+          return 'Заполните причину выбора месяца или разрешение на предоплату.';
+        }
+        if (selected.isEmpty) return 'Выберите договор для выплаты.';
+        if (selected.length > 500) return 'В ведомости может быть до 500 строк';
+        if (selected.any(
+          (l) => l.advance && !l.canAdvance || !l.valid(_period),
+        )) {
+          return 'Проверьте суммы и периоды в выбранных строках.';
+        }
+        return null;
+      }
+
+      final step = missingStep();
       final total = selected.fold<int>(0, (v, line) => v + line.cents(_period));
       return AbsorbPointer(
         absorbing: _busy,
-        child: Column(
-          children: [
-            Expanded(
-              child: _List(
-                key: const ValueKey('draft'),
-                api: widget.api,
-                children: [
-                  if (_changed)
-                    const Text(
-                      'Данные ведомости изменились. Ввод сохранён. Проверьте состав и доступные остатки.',
-                    ),
-                  if (_totals != null) Text(_totals!),
-                  if (widget.retry != null)
-                    Text(
-                      'Повтор выплаты № ${widget.retry!['id']}. Проверьте статус, период и текущий остаток.',
-                    ),
-                  _Choice(
-                    label: 'Источник',
-                    rows: _accounts,
-                    value: _source?['id'],
-                    onChange: (id) => setState(() {
-                      _source = _accounts.singleWhere((a) => a['id'] == id);
-                      _cashier = null;
-                    }),
-                  ),
-                  if (cash) ...[
-                    if ((_source!['cashiers'] as List).isEmpty)
-                      const Text(
-                        'К этой кассе не назначен кассир с правом выдачи',
-                      )
-                    else
-                      _Choice(
-                        label: 'Кассир',
-                        rows: _rows(_source!['cashiers']),
-                        value: _cashier,
-                        onChange: (id) => setState(() => _cashier = id),
+        child: LayoutBuilder(
+          builder: (context, size) => Column(
+            children: [
+              Expanded(
+                child: _List(
+                  key: const ValueKey('draft'),
+                  api: widget.api,
+                  children: [
+                    if (_changed)
+                      const PayrollNote(
+                        warning: true,
+                        'Данные ведомости изменились. Ввод сохранён. Проверьте состав и доступные остатки.',
                       ),
-                  ],
-                  _input(
-                    'Основание ведомости',
-                    _basis,
-                    (v) => setState(() => _basis = v),
-                  ),
-                  DropdownButtonFormField<String>(
-                    initialValue: _period,
-                    isExpanded: true,
-                    itemHeight: null,
-                    decoration: const InputDecoration(labelText: 'Погашение'),
-                    items: [
-                      const DropdownMenuItem(
-                        value: '',
-                        child: Text('Сначала старые обязательства'),
+                    if (_totals != null) Text(_totals!),
+                    if (widget.retry != null)
+                      Text(
+                        'Повтор выплаты № ${widget.retry!['id']}. Проверьте статус, период и текущий остаток.',
                       ),
-                      for (final month in months)
-                        DropdownMenuItem(
-                          value: month,
-                          child: Text('Только ${_date(month)}'),
+                    const PayrollHeading(
+                      Icons.account_balance_wallet_outlined,
+                      'Откуда выплатить',
+                      hint:
+                          'Выберите счёт или кассу. Для наличных назначьте кассира.',
+                    ),
+                    _Choice(
+                      label: 'Источник',
+                      rows: _accounts,
+                      value: _source?['id'],
+                      onChange: (id) => setState(() {
+                        _source = _accounts.singleWhere((a) => a['id'] == id);
+                        _cashier = null;
+                      }),
+                    ),
+                    if (cash) ...[
+                      if ((_source!['cashiers'] as List).isEmpty)
+                        const Text(
+                          'К этой кассе не назначен кассир с правом выдачи',
+                        )
+                      else
+                        _Choice(
+                          label: 'Кассир',
+                          rows: _rows(_source!['cashiers']),
+                          value: _cashier,
+                          onChange: (id) => setState(() => _cashier = id),
                         ),
                     ],
-                    onChanged: (v) => setState(() => _period = v!),
-                  ),
-                  if (needsReason)
                     _input(
-                      'Причина выбора месяца или разрешение на предоплату',
-                      _reason,
-                      (v) => setState(() => _reason = v),
+                      'Основание ведомости',
+                      _basis,
+                      (v) => setState(() => _basis = v),
+                      hint:
+                          'Укажите документ или основание, например «Табель № 12».',
                     ),
-                  if (_lines.length > 1) ...[
-                    TextFormField(
-                      initialValue: _query,
-                      decoration: const InputDecoration(
-                        labelText: 'Найти по имени или договору',
-                        prefixIcon: Icon(Icons.search),
+                    DropdownButtonFormField<String>(
+                      initialValue: _period,
+                      isExpanded: true,
+                      itemHeight: null,
+                      decoration: payrollField(
+                        'Погашение',
+                        hint:
+                            'По умолчанию сначала погашаются ранние долги. Для выплаты за один месяц выберите его в списке.',
                       ),
-                      onChanged: (v) =>
-                          setState(() => _query = v.trim().toLowerCase()),
-                    ),
-                    Wrap(
-                      children: [
-                        TextButton(
-                          onPressed: () => setState(() {
-                            for (final line in visible) {
-                              if (line.limit(_period) > 0) line.selected = true;
-                            }
-                          }),
-                          child: const Text('Выбрать с долгом'),
+                      items: [
+                        const DropdownMenuItem(
+                          value: '',
+                          child: Text('Сначала старые обязательства'),
                         ),
-                        TextButton(
-                          onPressed: () => setState(() {
-                            for (final line in _lines) {
-                              line.selected = false;
-                            }
-                          }),
-                          child: const Text('Снять выбор'),
-                        ),
+                        for (final month in months)
+                          DropdownMenuItem(
+                            value: month,
+                            child: Text('Только ${_date(month)}'),
+                          ),
                       ],
+                      onChanged: (v) => setState(() => _period = v!),
                     ),
-                  ],
-                  for (final line in visible) _contractCard(line),
-                ],
-              ),
-            ),
-            if (_busy) const LinearProgressIndicator(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_error != null)
-                    Text(
-                      _error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                    if (needsReason)
+                      _input(
+                        'Причина выбора месяца или разрешение на предоплату',
+                        _reason,
+                        (v) => setState(() => _reason = v),
+                        hint:
+                            'Укажите причину выбора месяца или разрешение на предоплату.',
                       ),
+                    const PayrollHeading(
+                      Icons.people_outline_rounded,
+                      'Кому и сколько',
+                      hint:
+                          'Отметьте договор и выберите весь остаток или часть суммы.',
                     ),
-                  if (selected.length > 500)
-                    const Text('В ведомости может быть до 500 строк'),
-                  Text('Выбрано ${selected.length} · ${formatMoney(total)}'),
-                  FilledButton(
-                    onPressed: canReview && !_busy
-                        ? () => _review(selected)
-                        : null,
-                    child: const Text('Проверить распределение'),
-                  ),
-                ],
+                    if (_lines.length > 1) ...[
+                      TextFormField(
+                        initialValue: _query,
+                        decoration: payrollField(
+                          'Найти по имени или договору',
+                          icon: Icons.search,
+                        ),
+                        onChanged: (v) =>
+                            setState(() => _query = v.trim().toLowerCase()),
+                      ),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          OutlinedButton(
+                            onPressed: () => setState(() {
+                              for (final line in visible) {
+                                if (line.limit(_period) > 0) {
+                                  line.selected = true;
+                                }
+                              }
+                            }),
+                            child: const PayrollButtonLabel(
+                              Icons.done_all_rounded,
+                              'Выбрать с долгом',
+                            ),
+                          ),
+                          OutlinedButton(
+                            onPressed: () => setState(() {
+                              for (final line in _lines) {
+                                line.selected = false;
+                              }
+                            }),
+                            child: const PayrollButtonLabel(
+                              Icons.deselect_rounded,
+                              'Снять выбор',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (visible.isEmpty)
+                      const PayrollNote(
+                        'Нет подходящих договоров. Проверьте имя и номер договора.',
+                      ),
+                    for (final line in visible) _contractCard(line),
+                  ],
+                ),
               ),
-            ),
-          ],
+              if (_busy) const LinearProgressIndicator(),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: size.maxHeight * 0.45),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 5,
+                    children: [
+                      if (_error != null)
+                        Text(
+                          _error!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      if (step != null && _error == null)
+                        Text(
+                          step,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      Text(
+                        'Выбрано ${selected.length} · ${formatMoney(total)}',
+                      ),
+                      FilledButton(
+                        onPressed: step == null && !_busy
+                            ? () => _review(selected)
+                            : null,
+                        child: const PayrollButtonLabel(
+                          Icons.fact_check_outlined,
+                          'Проверить распределение',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       );
     },
@@ -471,10 +537,13 @@ class _DraftState extends State<_Draft> {
     final invalid = line.selected && !line.valid(_period);
     return Card(
       key: ValueKey(c['id']),
+      margin: EdgeInsets.zero,
+      elevation: 0,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
           children: [
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
@@ -510,10 +579,12 @@ class _DraftState extends State<_Draft> {
                   'Месяц предоплаты ГГГГ-ММ',
                   line.month,
                   (v) => setState(() => line.month = v.trim()),
+                  hint: 'Год и месяц по договору, например 2026-04.',
                 )
               else
                 Wrap(
-                  spacing: 8,
+                  spacing: 10,
+                  runSpacing: 10,
                   children: [
                     ChoiceChip(
                       label: const Text('Весь остаток'),
@@ -554,6 +625,7 @@ Widget _input(
   String value,
   ValueChanged<String> changed, {
   bool number = false,
+  String? hint,
 }) => TextFormField(
   key: ValueKey(label),
   initialValue: value,
@@ -562,7 +634,7 @@ Widget _input(
       ? const TextInputType.numberWithOptions(decimal: true)
       : TextInputType.text,
   maxLength: number ? 22 : 500,
-  decoration: InputDecoration(labelText: label, counterText: ''),
+  decoration: payrollField(label, hint: hint),
 );
 
 class _Choice extends StatelessWidget {
@@ -581,15 +653,13 @@ class _Choice extends StatelessWidget {
     key: ValueKey((label, value)),
     initialValue: value,
     isExpanded: true,
-    decoration: InputDecoration(labelText: label),
+    itemHeight: null,
+    decoration: payrollField(label),
     items: [
       for (final r in rows)
         DropdownMenuItem<int>(
           value: r['id'],
-          child: Text(
-            '${r['name']} · № ${r['id']}',
-            overflow: TextOverflow.ellipsis,
-          ),
+          child: Text('${r['name']} · № ${r['id']}'),
         ),
     ],
     onChanged: (id) => onChange(id!),

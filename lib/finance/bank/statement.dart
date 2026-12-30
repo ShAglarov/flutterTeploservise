@@ -159,16 +159,14 @@ class _StatementState extends State<_Statement> {
         widget.upload && file == null ? 'Выберите выписку CSV' : null,
     submit: _save,
     children: [
+      const _Cue(
+        'После добавления проверьте совпадения в «Операциях». Новое движение появится в журнале только после подтверждения.',
+        icon: Icons.fact_check_outlined,
+      ),
       _Choice<int>('Расчётный счёт', accounts, accountId, (v) => accountId = v),
       if (widget.upload) ...[
-        const _Notice(
-          'Для импорта нужна сеть. CSV не сохраняется в черновиках. При обрыве связи загрузка автоматически не повторяется.',
-        ),
         const Text(
-          'Выберите CSV до 5 МБ и 5 000 операций в кодировке UTF-8 или Windows-1251. Для списаний поставьте минус перед суммой. Столбец ЛС необязателен.',
-        ),
-        const SelectableText(
-          'Дата;Номер;Сумма;Контрагент;Назначение;ЛС\n12.05.2026;00015;-150,00;Банк;Комиссия;',
+          'Выберите выписку для одного счёта. До 5 МБ и 5 000 строк, UTF-8 или Windows-1251.',
         ),
         OutlinedButton.icon(
           onPressed: _pick,
@@ -180,6 +178,23 @@ class _StatementState extends State<_Statement> {
             fileError!,
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('Пример файла CSV'),
+          children: const [
+            Text(
+              'Для списаний укажите минус перед суммой. Столбец ЛС необязателен.',
+            ),
+            SizedBox(height: 8),
+            SelectableText(
+              'Дата;Номер;Сумма;Контрагент;Назначение;ЛС\n12.05.2026;00015;-150,00;Банк;Комиссия;',
+            ),
+          ],
+        ),
+        const _Cue(
+          'Для импорта нужна сеть. Файл не попадёт в черновики. При обрыве связи загрузка автоматически не повторится.',
+          icon: Icons.wifi_rounded,
+        ),
       ] else ...[
         _Day(
           'Дата исполнения',
@@ -196,6 +211,7 @@ class _StatementState extends State<_Statement> {
         _Money(
           'Сумма по выписке',
           (v) => amount = v,
+          help: 'Введите без минуса. Вид движения задаёт знак.',
           initialText: amountText,
           onRawChanged: (v) => amountText = v,
         ),
@@ -203,6 +219,7 @@ class _StatementState extends State<_Statement> {
           'Номер операции банка',
           (s) => reference = s,
           initial: reference,
+          help: 'Скопируйте номер из выписки вместе с ведущими нулями.',
           trim: false,
           max: 120,
         ),
@@ -210,6 +227,8 @@ class _StatementState extends State<_Statement> {
           'Контрагент',
           (s) => payer = s,
           initial: payer,
+          help:
+              'Для поступления укажите отправителя, для списания — получателя.',
           trim: false,
           max: 255,
         ),
@@ -229,9 +248,6 @@ class _StatementState extends State<_Statement> {
           optional: true,
         ),
       ],
-      const Text(
-        'Совпадения с проведёнными движениями проверяются автоматически. Для новых движений потребуется подтверждение.',
-      ),
     ],
   );
 }
@@ -323,7 +339,9 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
     final a = widget.account;
     if (a == null) {
       return const Center(
-        child: _Notice('Выберите расчётный счёт для сверки дня'),
+        child: SingleChildScrollView(
+          child: _Notice('Выберите расчётный счёт для сверки дня'),
+        ),
       );
     }
     if (a['opening_date'] == null) {
@@ -349,6 +367,16 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (data['pending_count'] > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _Cue(
+                        ids.isNotEmpty || entries.isNotEmpty
+                            ? 'Не все операции сверены. Откройте «Проверить расхождения» и сравните строки с журналом.'
+                            : 'Не все операции сверены. Откройте «Операции» и выберите этот день в фильтрах.',
+                        warning: true,
+                      ),
+                    ),
                   _Section('По журналу', [
                     _Fact('На начало', formatMoney(data['opening_cents'])),
                     _Fact('На конец', formatMoney(data['closing_cents'])),
@@ -391,7 +419,7 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
                             ),
                         ],
                       ),
-                  ]),
+                  ], icon: Icons.menu_book_rounded),
                   if (check != null)
                     _Section(
                       check['status'] == 'matched'
@@ -418,8 +446,15 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
                             check['closing_cents'] - data['closing_cents'],
                           ),
                         ),
+                        if (check['status'] != 'matched')
+                          const Text(
+                            'Проверьте начало дня по предыдущей выписке. Затем сверьте поступления, списания и комиссии.',
+                          ),
                         Text(check['reason']),
                       ],
+                      icon: check['status'] == 'matched'
+                          ? Icons.task_alt_rounded
+                          : Icons.warning_amber_rounded,
                       tint: check['status'] == 'matched'
                           ? AppTheme.green(context)
                           : AppTheme.orange(context),
@@ -429,7 +464,10 @@ class _DayCheckState extends State<_DayCheck> with FinanceLiveState<_DayCheck> {
                   if (widget.session.reconcile && a['active'] == true)
                     FilledButton(
                       onPressed: () => _save(data),
-                      child: const Text('Сверить по выписке'),
+                      child: const _Label(
+                        Icons.fact_check_outlined,
+                        'Сверить по выписке',
+                      ),
                     ),
                 ],
               );
@@ -511,6 +549,9 @@ class _CheckFormState extends State<_CheckForm> {
           widget.account['name'],
           style: Theme.of(context).textTheme.titleMedium,
         ),
+        const _Cue(
+          'Перенесите входящий и исходящий остатки из выписки за этот день. Сохранение сверки не меняет остаток счёта.',
+        ),
         _Money(
           'По выписке на начало',
           (v) => setState(() => opening = v),
@@ -551,11 +592,27 @@ class _CheckFormState extends State<_CheckForm> {
                 ),
               ),
             Text('Ожидают сверки — ${journal['pending_count']}'),
-          ]),
+            if (opening != null && closing != null)
+              if (opening != journal['opening_cents'] ||
+                  closing != journal['closing_cents'] ||
+                  closing! - opening! != journal['statement_cents'] ||
+                  journal['pending_count'] > 0)
+                const _Cue(
+                  'Есть расхождения. Укажите причину и проверьте несверенные операции.',
+                  warning: true,
+                )
+              else
+                const _Label(
+                  Icons.check_circle_outline,
+                  'Остатки и оборот совпадают',
+                ),
+          ], icon: Icons.compare_arrows_rounded),
         ),
         _Field(
           'Основание и пояснение разницы',
           (s) => reason = s,
+          help:
+              'Укажите дату и номер выписки, при расхождении — что нужно проверить.',
           initial: reason,
           trim: false,
           max: 500,

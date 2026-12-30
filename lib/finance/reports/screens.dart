@@ -7,14 +7,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/permission_service.dart';
+import '../../utils/app_theme.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
 
 part 'analytics.dart';
 part 'data.dart';
 part 'filters.dart';
 part 'preferences.dart';
+part 'presentation.dart';
 part 'operations.dart';
 part 'purchases.dart';
 part 'reconciliation.dart';
@@ -116,8 +119,8 @@ class _ReportPage extends ConsumerStatefulWidget {
 }
 
 class _ReportPageState extends ConsumerState<_ReportPage>
-    with SingleTickerProviderStateMixin, FinanceLiveState<_ReportPage> {
-  late final TabController _tabs;
+    with FinanceLiveState<_ReportPage> {
+  late _View _view = widget.details ? _View.entries : _View.chart;
   final _scroll = ScrollController(keepScrollOffset: false);
   _Report? _report;
   String? _error;
@@ -156,18 +159,12 @@ class _ReportPageState extends ConsumerState<_ReportPage>
   void initState() {
     super.initState();
     _sync?.addListener(_invalidateOffline);
-    _tabs = TabController(
-      vsync: this,
-      length: _View.values.length,
-      initialIndex: widget.details ? _View.entries.index : 0,
-    )..addListener(_changeTab);
     _load(widget.initial, restoring: !widget.details);
   }
 
   @override
   void dispose() {
     _sync?.removeListener(_invalidateOffline);
-    _tabs.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -176,12 +173,51 @@ class _ReportPageState extends ConsumerState<_ReportPage>
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
-  void _changeTab() {
-    if (_tabs.indexIsChanging) {
-      _top();
-      setState(() {});
+  void _changeTab(_View view) {
+    _top();
+    setState(() => _view = view);
+  }
+
+  Future<void> _selectReport() async {
+    final report = _report;
+    if (report == null || !_allowed()) return;
+    final choice = await showModalBottomSheet<_Destination>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 620),
+      builder: (_) => _Scoped(widget.api, _ReportPicker(report)),
+    );
+    if (!mounted || !_allowed() || choice == null || _report == null) return;
+    final rights = ref.read(permissionStateProvider);
+    switch (choice) {
+      case _Destination.annual:
+        Navigator.pushNamed(context, '/finance/year');
+      case _Destination.purchases:
+        if (_PurchaseReport.canRead(rights)) {
+          _showPurchases(context, widget.api, _report!);
+        }
+      case _Destination.payroll:
+        if (_canReadPayroll(rights)) {
+          Navigator.pushNamed(context, '/finance/payroll');
+        }
+      case _Destination.reconciliation:
+        _changeTab(_View.balances);
+      case _Destination.day ||
+          _Destination.house ||
+          _Destination.source ||
+          _Destination.category:
+        _dimension = choice == _Destination.house ? 'house_id' : choice.name;
+        _changeTab(_View.chart);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final anchor = _breakdown.currentContext;
+          if (mounted && anchor != null) Scrollable.ensureVisible(anchor);
+        });
     }
   }
+
+  final _breakdown = GlobalKey();
 
   bool _allowed([String? permission]) {
     if (!mounted || !identical(ref.read(financeApiProvider), widget.api)) {
@@ -452,13 +488,79 @@ class _ReportPageState extends ConsumerState<_ReportPage>
   Widget _exportMenu() {
     Widget menu() => PopupMenuButton<String>(
       tooltip: 'Выгрузить отчёт',
-      icon: const Icon(Icons.file_download_outlined),
       enabled: !_busy && _canExport,
       onSelected: _export,
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'xlsx', child: Text('XLSX · Все операции')),
-        PopupMenuItem(value: 'pdf', child: Text('PDF · Сводка')),
+      position: PopupMenuPosition.under,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      itemBuilder: (_) => [
+        PopupMenuItem<String>(
+          enabled: false,
+          child: Text(
+            'Период · ${_report!.period}',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+        ),
+        for (final (key, label, help, icon) in const [
+          (
+            'xlsx',
+            'XLSX · Все операции',
+            'Все страницы с текущими фильтрами',
+            Icons.table_chart_outlined,
+          ),
+          (
+            'pdf',
+            'PDF · Сводка',
+            'Итоги и сверка для печати',
+            Icons.picture_as_pdf_outlined,
+          ),
+        ])
+          PopupMenuItem<String>(
+            value: key,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  _Badge(icon),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          label,
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        Text(
+                          help,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
       ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Icon(
+              Icons.ios_share_rounded,
+              size: 21,
+              color: _canExport
+                  ? _accent(context)
+                  : Theme.of(context).disabledColor,
+            ),
+            if (MediaQuery.sizeOf(context).width >
+                MediaQuery.textScalerOf(context).scale(460)) ...[
+              const SizedBox(width: 6),
+              Text('Выгрузить', style: Theme.of(context).textTheme.labelLarge),
+            ],
+          ],
+        ),
+      ),
     );
     if (_sync == null) return menu();
     return ListenableBuilder(listenable: _sync, builder: (_, _) => menu());
@@ -490,8 +592,7 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         'exclude_payroll': true,
     };
     if (mapEquals(filters, report.query)) {
-      _tabs.animateTo(_View.entries.index);
-      _top();
+      _changeTab(_View.entries);
       return;
     }
     Navigator.of(context).push(
@@ -511,25 +612,50 @@ class _ReportPageState extends ConsumerState<_ReportPage>
     _catchUp();
     final report = _report;
     final rights = ref.watch(permissionStateProvider);
-    final view = _View.values[_tabs.index];
+    final view = _view;
     final split =
         view == _View.entries &&
         MediaQuery.sizeOf(context).width >=
             MediaQuery.textScalerOf(context).scale(1024);
     return Scaffold(
       appBar: AppBar(
-        title: const FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text('Движение денег'),
-        ),
+        centerTitle: false,
+        titleSpacing: 10,
+        title: report == null
+            ? const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('Движение денег'),
+              )
+            : Tooltip(
+                message: 'Выбрать отчёт',
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    foregroundColor: Theme.of(context).colorScheme.onSurface,
+                  ),
+                  onPressed: _selectReport,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Движение денег',
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.expand_circle_down_outlined,
+                          color: _accent(context),
+                          size: 20,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
         actions: [
-          IconButton(
-            tooltip: 'Годовые отчёты',
-            onPressed: _busy
-                ? null
-                : () => Navigator.pushNamed(context, '/finance/year'),
-            icon: const Icon(Icons.calendar_month_outlined),
-          ),
           IconButton(
             tooltip: 'Обновить отчёт',
             onPressed: _busy ? null : _refresh,
@@ -540,15 +666,10 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         ],
         bottom: report == null
             ? null
-            : TabBar(
-                controller: _tabs,
-                isScrollable: true,
-                tabAlignment: TabAlignment.center,
-                tabs: const [
-                  Tab(text: 'Аналитика'),
-                  Tab(text: 'Операции'),
-                  Tab(text: 'Сверка'),
-                ],
+            : _Views(
+                view,
+                _changeTab,
+                max(64, MediaQuery.textScalerOf(context).scale(21) + 36),
               ),
       ),
       body: SafeArea(
@@ -569,6 +690,26 @@ class _ReportPageState extends ConsumerState<_ReportPage>
                             SliverToBoxAdapter(
                               child: FinanceSyncBar(api: widget.api),
                             ),
+                            if (report != null &&
+                                rights.hasPermission('finance.export') &&
+                                _sync != null)
+                              SliverToBoxAdapter(
+                                child: ListenableBuilder(
+                                  listenable: _sync,
+                                  builder: (context, _) =>
+                                      _canExport || _busy || _error != null
+                                      ? const SizedBox.shrink()
+                                      : const Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: 16,
+                                          ),
+                                          child: _Hint(
+                                            'Для выгрузки подключитесь к сети и обновите отчёт.',
+                                            icon: Icons.cloud_off_outlined,
+                                          ),
+                                        ),
+                                ),
+                              ),
                             if (_preferenceError case final message?)
                               SliverToBoxAdapter(
                                 child: _Panel(children: [Text(message)]),
@@ -615,9 +756,35 @@ class _ReportPageState extends ConsumerState<_ReportPage>
                                   edit: () => _edit(report),
                                 ),
                               ),
+                              if (view == _View.chart && !widget.details)
+                                SliverToBoxAdapter(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      14,
+                                      6,
+                                      14,
+                                      0,
+                                    ),
+                                    child: FinanceGuide(
+                                      topic: 'reports',
+                                      title: 'Как проверить сумму',
+                                      hint:
+                                          'Нажмите на итог, чтобы увидеть операции.',
+                                      from: DateTime.parse(report.start),
+                                      to: DateTime.parse(report.end),
+                                      steps: const [
+                                        'Нажмите на название отчёта вверху, чтобы выбрать другой отчёт.',
+                                        'Выберите период. В «Поиске и фильтрах» укажите дом, счёт или номер документа.',
+                                        'Нажмите на сумму или название группы. Откроются операции, из которых сложился итог.',
+                                        'В разделе «Сверка» проверьте остатки и строки банка с расхождениями.',
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               if (view == _View.chart)
                                 _Analytics(
                                   report,
+                                  anchor: _breakdown,
                                   dimension: _dimension,
                                   drill: _drill,
                                   choose: (value) =>
@@ -674,32 +841,4 @@ class _ReportPageState extends ConsumerState<_ReportPage>
       ),
     );
   }
-}
-
-class _Panel extends StatelessWidget {
-  const _Panel({required this.children, this.title});
-  final String? title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (title != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Text(
-                title!,
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-          ...children,
-        ],
-      ),
-    ),
-  );
 }

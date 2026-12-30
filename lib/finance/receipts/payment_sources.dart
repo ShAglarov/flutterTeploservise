@@ -9,6 +9,7 @@ import '../../services/tenant_service.dart';
 import '../../utils/money_format.dart' show formatDateRu;
 import '../finance_api.dart';
 import '../finance_sync.dart';
+import 'receipt_ui.dart';
 
 // У документа и чека могут быть одинаковые номера в разных организациях.
 final cashierSessionProvider = Provider.autoDispose(
@@ -341,7 +342,21 @@ class _PaymentSourcePickerState extends ConsumerState<PaymentSourcePicker>
       padding: const EdgeInsets.only(top: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
         children: [
+          ReceiptLabel(
+            current != null
+                ? 'Перенос оплаты'
+                : bank
+                ? 'Безналичная оплата'
+                : 'Наличные',
+            tone: current != null
+                ? ReceiptTone.info
+                : bank
+                ? ReceiptTone.bank
+                : ReceiptTone.cash,
+            icon: current != null ? Icons.swap_horiz : null,
+          ),
           if (data?.firstPayment == true)
             const Text(
               'Это первый приём через новый модуль. $cashierStartNotice',
@@ -353,6 +368,7 @@ class _PaymentSourcePickerState extends ConsumerState<PaymentSourcePicker>
                 key: ValueKey(('allocation', current?.id)),
                 initialValue: current?.id ?? 0,
                 isExpanded: true,
+                itemHeight: null,
                 decoration: const InputDecoration(
                   labelText: 'Перенос без нового приёма',
                   border: OutlineInputBorder(),
@@ -402,13 +418,14 @@ class _PaymentSourcePickerState extends ConsumerState<PaymentSourcePicker>
             Text(
               bank
                   ? 'Нет доступного счёта. Платёж поступит на сверку.'
-                  : 'Нет открытой смены. До сверки сумма не попадёт в остаток кассы.',
+                  : 'Нет открытой смены. Откройте её в «Кассовых сменах». Без смены сумма попадёт в кассу только после сверки.',
             )
           else
             DropdownButtonFormField<int>(
               key: ValueKey((bank, selected)),
               initialValue: options.containsKey(selected) ? selected : null,
               isExpanded: true,
+              itemHeight: null,
               decoration: InputDecoration(
                 labelText: bank ? 'Счёт получателя' : 'Касса и смена',
                 border: const OutlineInputBorder(),
@@ -459,11 +476,12 @@ class _PaymentSourcePickerState extends ConsumerState<PaymentSourcePicker>
               child: const Text('Выбор проверен'),
             ),
           ],
-          if (bank && options.isNotEmpty)
-            const Text(
-              'Зачисление подтвердит бухгалтер по выписке. Наличные не изменятся. '
-              'Чтобы приложить подтверждение, после оплаты откройте «Чек» → «Карточка оплаты».',
-              style: TextStyle(fontSize: 12),
+          if (bank)
+            const ReceiptHint(
+              'Бухгалтер сверит оплату с выпиской. Наличные не изменятся. '
+              'Для подтверждения откройте «Чек» → «Карточка оплаты».',
+              icon: Icons.account_balance_outlined,
+              tone: ReceiptTone.bank,
             ),
           if (current == null &&
               today != null &&
@@ -475,6 +493,8 @@ class _PaymentSourcePickerState extends ConsumerState<PaymentSourcePicker>
           if (!offline)
             Wrap(
               alignment: WrapAlignment.spaceBetween,
+              spacing: 10,
+              runSpacing: 8,
               children: [
                 TextButton.icon(
                   onPressed: busy
@@ -499,8 +519,8 @@ class _PaymentSourcePickerState extends ConsumerState<PaymentSourcePicker>
                   icon: const Icon(Icons.point_of_sale_outlined),
                   label: const Text('Кассовые смены'),
                 ),
-                IconButton(
-                  tooltip: 'Обновить источники',
+                TextButton.icon(
+                  label: const Text('Обновить'),
                   onPressed: busy || result.isLoading
                       ? null
                       : () => ref.invalidate(paymentSourcesProvider),

@@ -67,7 +67,8 @@ class _Accrual {
 
 class _House {
   _House(_Json json)
-    : label = json['label'],
+    : id = json['house_id'],
+      label = json['label'],
       totals = _Flow(json['totals']),
       directions = _groups(json['directions']),
       services = _groups(json['services']),
@@ -78,6 +79,7 @@ class _House {
       maintenance = _Flow(json['receipt_maintenance']),
       accrued = json['accrued_cents'];
 
+  final int? id;
   final String label;
   final _Flow totals;
   final List<_Group> directions, services;
@@ -116,6 +118,7 @@ class _Report {
       added = json['reconciliation']['added_cents'],
       closing = json['reconciliation']['closing_cents'],
       difference = json['reconciliation']['difference_cents'],
+      mismatches = json['reconciliation']['mismatches'],
       directions = _groups(json['directions']),
       months = (json['months'] as List).cast<_Json>().map(_Month.new).toList(),
       categories = _groups(json['categories']),
@@ -128,7 +131,9 @@ class _Report {
   final int org, year, lastYear;
   final String name, snapshot, period, updated, requisites, accrualNote;
   final _Flow totals;
-  final int? accrued, opening, added, closing, difference;
+  final int? accrued, opening, added, closing, difference, mismatches;
+  bool get hasMismatch =>
+      (mismatches ?? 0) > 0 || (difference != null && difference != 0);
   final bool complete, hasMovements;
   final List<String> warnings;
   final List<_Group> directions, categories;

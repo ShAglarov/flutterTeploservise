@@ -169,6 +169,7 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
       access.hasPermission('finance.close') ||
       (widget is PeriodsScreen && access.hasPermission('finance.reopen'));
 
+  Widget? guide(PermissionSnapshot access) => null;
   Widget? action(PermissionSnapshot access) => null;
   Widget row(_Row data, _Records all, PermissionSnapshot access);
 
@@ -217,13 +218,18 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
     super.dispose();
   }
 
-  Future<void> open<R>(Widget screen, {String? success}) async {
+  Future<void> open<R>(Widget screen, {String? success}) => _visit(
+    () => Navigator.of(
+      context,
+    ).push<R>(MaterialPageRoute<R>(builder: (_) => screen)),
+    success,
+  );
+
+  Future<void> _visit<R>(Future<R?> Function() push, [String? success]) async {
     if (!_canRead) return;
     _inChild = true;
     try {
-      final result = await Navigator.of(
-        context,
-      ).push<R>(MaterialPageRoute<R>(builder: (_) => screen));
+      final result = await push();
       if (!mounted) return;
       _notice = result == null ? null : success;
     } finally {
@@ -284,7 +290,14 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           FinanceSyncBar(api: _api),
-                          ?mainAction,
+                          if (data != null) ...[
+                            ?guide(access),
+                            if (mainAction != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: mainAction,
+                              ),
+                          ],
                           if (_notice != null)
                             Padding(
                               padding: const EdgeInsets.symmetric(vertical: 12),
@@ -300,7 +313,10 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
                           else if (rows.isEmpty)
                             Padding(
                               padding: const EdgeInsets.all(24),
-                              child: Text(empty),
+                              child: JournalHeading(
+                                Icons.inbox_outlined,
+                                empty,
+                              ),
                             ),
                         ],
                       );
@@ -370,6 +386,43 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
   }
 
   @override
+  Widget guide(PermissionSnapshot access) {
+    final manage = access.hasPermission('finance.manage');
+    if (_cashierOnly) {
+      return const FinanceGuide(
+        topic: 'accounts',
+        showAi: false,
+        title: 'Как передать пересчёт',
+        hint: 'Откройте назначенную кассу и укажите сумму по акту.',
+        steps: [
+          'Пересчитайте наличные на выбранную дату. Если денег нет, укажите ноль.',
+          'Запишите номер акта и сохраните пересчёт.',
+          'Другой сотрудник проверит и подтвердит начальный остаток.',
+        ],
+      );
+    }
+    return FinanceGuide(
+      topic: 'accounts',
+      title: manage ? 'С чего начать учёт' : 'Как проверить остаток',
+      hint: manage
+          ? 'Создайте счёт и откройте его для подтверждения остатка.'
+          : 'Откройте счёт, чтобы увидеть доступную сумму и ограничения.',
+      steps: [
+        if (manage) ...[
+          'Добавьте кассу или счёт. Назовите его так, чтобы сотрудники легко нашли нужный.',
+          'Для кассы назначьте кассира. Начальный пересчёт подтверждает другой сотрудник.',
+          'Для расчётного и специального счёта прикрепите выписку и проверьте дату начала учёта.',
+        ] else
+          'Раскройте карточку. Свободный остаток учитывает ограничения и резервы.',
+        if (access.hasPermission('finance.read'))
+          'Нажмите «Операции» для просмотра журнала по этому счёту.'
+        else if (!manage)
+          'Сверьте дату начала учёта с датой закрываемого периода.',
+      ],
+    );
+  }
+
+  @override
   Widget? action(PermissionSnapshot access) =>
       access.hasPermission('finance.manage')
       ? FilledButton.icon(
@@ -403,6 +456,12 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
         manager &&
         (kind != 'cash' || counted && data['can_confirm_count'] == true) &&
         (!_needsStatement(kind) || proof != null);
+    final showBank =
+        active &&
+        opened &&
+        _needsStatement(kind) &&
+        (access.hasPermission('finance.read') ||
+            access.hasPermission('finance.reconcile'));
     final bank = details['bank_account'] as String? ?? '';
     final suffix = bank.isEmpty || data['name'].endsWith(_shortNumber(bank))
         ? ''
@@ -418,10 +477,31 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
           _ => null,
         },
       ),
-      child: Text(label),
+      child: JournalLabel(switch (action) {
+        'count' => Icons.calculate_outlined,
+        'opening' => Icons.check_circle_outline_rounded,
+        'archive' => Icons.archive_outlined,
+        'restore' => Icons.unarchive_outlined,
+        _ => Icons.tune_rounded,
+      }, label),
     );
     return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
+        shape: const Border(),
+        collapsedShape: const Border(),
+        leading: JournalIcon(
+          !active
+              ? Icons.archive_outlined
+              : switch (kind) {
+                  'cash' => Icons.point_of_sale_rounded,
+                  'bank' => Icons.account_balance_rounded,
+                  'special' => Icons.lock_outline_rounded,
+                  'advance' => Icons.person_outline_rounded,
+                  _ => Icons.swap_horiz_rounded,
+                },
+        ),
         key: PageStorageKey('account-${data['id']}'),
         title: Text("${data['name']}$suffix"),
         subtitle: Text(
@@ -442,26 +522,48 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
             ),
           if (preparing && (mayCount || manager)) ...[
             if (kind == 'cash' && counted && !mayOpen)
-              const Text(
+              const JournalNote(
                 'Ждём подтверждения другим сотрудником. Повторный пересчёт заменит предыдущий.',
               )
             else if (!mayOpen)
-              Text(_nextStep(kind))
+              JournalNote(_nextStep(kind))
             else
-              const Text(
+              const JournalNote(
                 'Проверьте документы и подтвердите начальный остаток.',
               ),
             const SizedBox(height: 8),
           ],
+          if (showBank)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: JournalNote(
+                'В разделе сверки выберите этот счёт, чтобы проверить операции по выписке.',
+                icon: Icons.fact_check_outlined,
+              ),
+            ),
           Wrap(
-            spacing: 8,
-            runSpacing: 4,
+            spacing: 10,
+            runSpacing: 10,
             children: [
               if (access.hasPermission('finance.read'))
                 FilledButton.tonal(
                   onPressed: () =>
                       open<void>(JournalScreen(accountId: data['id'])),
-                  child: const Text('Операции'),
+                  child: const JournalLabel(
+                    Icons.receipt_long_rounded,
+                    'Операции',
+                  ),
+                ),
+              if (showBank)
+                OutlinedButton(
+                  onPressed: () => _visit<void>(
+                    () =>
+                        Navigator.of(context).pushNamed<void>('/finance/bank'),
+                  ),
+                  child: const JournalLabel(
+                    Icons.fact_check_outlined,
+                    'Сверка с банком',
+                  ),
                 ),
               if (mayCount)
                 edit(
@@ -494,7 +596,10 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
                 if (active) edit('update', 'Настройки'),
                 OutlinedButton(
                   onPressed: () => open<void>(_History(data['id'])),
-                  child: const Text('История изменений'),
+                  child: const JournalLabel(
+                    Icons.history_rounded,
+                    'История изменений',
+                  ),
                 ),
                 if (active)
                   edit('archive', 'В архив')
@@ -527,6 +632,14 @@ class _HistoryState extends _DirectoryState<_History> {
   String get path => '/journal/accounts/${widget.id}/history';
   @override
   String get empty => 'Нет записей о настройках';
+  @override
+  Widget guide(PermissionSnapshot access) => const Padding(
+    padding: EdgeInsets.only(bottom: 12),
+    child: JournalNote(
+      'Откройте изменение, чтобы сравнить настройки до и после него.',
+      icon: Icons.history_rounded,
+    ),
+  );
 
   @override
   Widget row(_Row data, _Records all, PermissionSnapshot access) {
@@ -539,7 +652,9 @@ class _HistoryState extends _DirectoryState<_History> {
       _ => 'Изменены настройки',
     };
     return Card(
+      margin: const EdgeInsets.only(bottom: 10),
       child: ExpansionTile(
+        leading: const JournalIcon(Icons.history_rounded),
         key: PageStorageKey('history-${widget.id}-${data['id']}'),
         title: Text(action),
         subtitle: Text(
@@ -731,7 +846,10 @@ class _AccountEditState extends _EditState<_AccountEdit> {
           Text('Номер счёта · ${value('bank_account')}'),
           TextButton(
             onPressed: () => setState(_detachRequisites),
-            child: const Text('Изменить реквизиты'),
+            child: const JournalLabel(
+              Icons.edit_outlined,
+              'Изменить реквизиты',
+            ),
           ),
         ],
       ],
@@ -763,9 +881,14 @@ class _AccountEditState extends _EditState<_AccountEdit> {
           ),
       ExpansionTile(
         tilePadding: EdgeInsets.zero,
+        leading: const JournalIcon(Icons.people_outline_rounded),
         title: Text(_kind == 'cash' ? 'Назначить кассиров' : 'Ответственные'),
         subtitle: Text(_assignees(_staff, _assigneeIds.toList())),
         children: [
+          if (_kind == 'cash')
+            const JournalNote(
+              'Отметьте сотрудников, которые работают с этой кассой. Для пересчёта им также нужны права кассира.',
+            ),
           if (_staff.isEmpty) const Text('Нет действующих сотрудников'),
           for (final id in {..._staff.keys, ..._assigneeIds})
             CheckboxListTile(
@@ -782,7 +905,8 @@ class _AccountEditState extends _EditState<_AccountEdit> {
         ],
       ),
     ],
-    if (_create) Text(_nextStep(_kind)),
+    if (_create)
+      JournalNote(_nextStep(_kind), icon: Icons.arrow_forward_rounded),
     if (_withAmount) ...[
       if (_acceptCount) ...[
         Text(
@@ -901,6 +1025,16 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
   @override
   String get empty => 'Закрытых периодов пока нет';
   @override
+  Widget guide(PermissionSnapshot access) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: JournalNote(
+      access.hasPermission('finance.close')
+          ? 'Сначала сверьте операции. После закрытия добавить запись за эти даты можно только при повторном открытии.'
+          : 'Откройте период, чтобы увидеть итог по каждому счёту и основание закрытия.',
+      icon: Icons.event_available_rounded,
+    ),
+  );
+  @override
   Widget? action(PermissionSnapshot access) =>
       access.hasPermission('finance.close')
       ? FilledButton.icon(
@@ -915,7 +1049,11 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
     final details = data['details'];
     final latest = all.where((d) => d['active'] == true).firstOrNull;
     return Card(
+      margin: const EdgeInsets.only(bottom: 10),
       child: ExpansionTile(
+        leading: JournalIcon(
+          active ? Icons.lock_outline_rounded : Icons.lock_open_rounded,
+        ),
         key: PageStorageKey('period-${data['id']}'),
         title: Text('${_day(details['from'])} — ${_day(data['through'])}'),
         subtitle: Text(
@@ -964,14 +1102,20 @@ class _PeriodsState extends _DirectoryState<PeriodsScreen> {
                     },
                   ),
                 ),
-                child: const Text('Посмотреть операции'),
+                child: const JournalLabel(
+                  Icons.receipt_long_outlined,
+                  'Посмотреть операции',
+                ),
               ),
           ],
           if (latest?['id'] == data['id'] &&
               access.hasPermission('finance.reopen'))
             OutlinedButton(
               onPressed: () => open<int>(_PeriodEdit(data)),
-              child: const Text('Открыть повторно'),
+              child: const JournalLabel(
+                Icons.lock_open_rounded,
+                'Открыть повторно',
+              ),
             ),
         ],
       ),
@@ -1125,10 +1269,16 @@ class _ProofUploadState extends _EditState<_ProofUpload> {
   @override
   List<Widget> inputs() => [
     Text(widget.account['name'], style: Theme.of(context).textTheme.titleLarge),
-    const Text(
+    const JournalNote(
       'Выберите одну копию. Поддерживаются PDF, PNG и JPEG до 5 МБ. После подтверждения её нельзя заменить.',
+      icon: Icons.attach_file_rounded,
     ),
-    if (_name != null) Text(_name!),
+    if (_name != null)
+      JournalHeading(
+        Icons.description_outlined,
+        _name!,
+        hint: 'Перед подтверждением проверьте, что выбрали нужный документ.',
+      ),
     OutlinedButton.icon(
       onPressed: _busy ? null : _select,
       icon: const Icon(Icons.attach_file),

@@ -96,6 +96,7 @@ class _ActTemplateState extends State<_ActTemplate>
               ),
               Wrap(
                 spacing: 8,
+                runSpacing: 8,
                 children: [
                   for (final item in _choices)
                     ChoiceChip(
@@ -131,7 +132,7 @@ class _ActTemplateState extends State<_ActTemplate>
                 helper:
                     'Должность, например «Главный инженер». Можно оставить пустым.',
               ),
-            ]),
+            ], icon: Icons.edit_note_outlined),
             _Section('Образец для печати', [
               if (_basis.trim().isNotEmpty)
                 Text(_basis.trim(), textAlign: TextAlign.end),
@@ -147,7 +148,7 @@ class _ActTemplateState extends State<_ActTemplate>
               ),
               if (_signer.trim().isNotEmpty)
                 Text('${_signer.trim()} __________'),
-            ]),
+            ], icon: Icons.print_outlined),
           ],
           'Сохранить форму',
           _changed ? null : _save,

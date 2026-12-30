@@ -104,22 +104,39 @@ class _NewContractState extends State<_NewContract>
       fields: (e) {
         final staff = e.value('kind') == 'staff';
         return [
-          Text(_person(person), style: Theme.of(context).textTheme.titleLarge),
-          Text(
-            'Организация № ${result[2]['organization_id']} · ${result[2]['timezone']}',
+          PayrollHeading(
+            Icons.person_outline_rounded,
+            _person(person),
+            large: true,
+            hint:
+                'Организация № ${result[2]['organization_id']} · ${result[2]['timezone']}',
+          ),
+          const PayrollHeading(
+            Icons.description_outlined,
+            'Договор и даты',
+            hint:
+                'Штат оплачивается по частям. Для ГПХ выберите календарь или приёмку по акту.',
           ),
           e.choice('kind', 'Вид договора', {'staff': 'Штат', 'gph': 'ГПХ'}),
-          e.input('number', 'Номер договора'),
+          e.input(
+            'number',
+            'Номер договора',
+            hint: 'Как в подписанном документе',
+          ),
           e.date('starts_on', 'Начало договора'),
           e.date('ends_on', 'Окончание договора', optional: true),
           e.date('tracking_from', 'Начало учёта'),
-          const Text(
-            'Входящий долг по месяцам можно внести после сохранения договора.',
+          const PayrollNote(
+            'С даты начала учёта программа считает выплаты. Старый долг внесите отдельно после сохранения.',
           ),
+          const PayrollHeading(Icons.badge_outlined, 'Место работы и доступ'),
           e.choice('direction', 'Направление', _directions),
           e.input('workplace', 'Место работы или подразделение'),
           if (!staff) e.input('subject', 'Предмет договора'),
           e.choice<int>('accountant_id', 'Ответственный бухгалтер', eligible),
+          const Text(
+            'Выбранный бухгалтер получит доступ к договору и расчётам сотрудника.',
+          ),
           e.choice<int>('account_id', 'Предпочтительный источник', {
             0: 'Выбрать при выплате',
             for (final row in _rows(result[1]))
@@ -219,19 +236,43 @@ List<Widget> _termFields(
   bool staff, {
   bool creating = false,
 }) => [
+  const PayrollHeading(
+    Icons.account_balance_wallet_outlined,
+    'Суммы за месяц',
+    hint: 'Сверяйте значения с расчётным документом. Все суммы в рублях.',
+  ),
   e.input(
     'gross_cents',
     staff ? 'Оклад за месяц' : 'Вознаграждение за месяц',
     cash: true,
+    hint: 'До удержаний',
   ),
   e.toggle('fixed', 'Сумма к выдаче подтверждена внешним расчётом'),
   if (e.values['fixed'] == true) ...[
     e.input('net_cents', 'К выплате за полный месяц', cash: true),
-    if (staff) e.input('first_cents', 'Первая часть к выдаче', cash: true),
+    if (staff)
+      e.input(
+        'first_cents',
+        'Первая часть к выдаче',
+        cash: true,
+        hint: 'Входит в сумму за полный месяц',
+      ),
   ] else
     const Text('До подтверждения суммы бухгалтером это только прогноз.'),
-  e.input('source', 'Основание или источник подтверждения'),
+  e.input(
+    'source',
+    'Основание или источник подтверждения',
+    hint: staff
+        ? 'Например, номер расчётной ведомости'
+        : 'Например, пункт договора об оплате',
+  ),
   if (staff) ...[
+    const PayrollHeading(
+      Icons.date_range_rounded,
+      'График выплат',
+      hint:
+          'Укажите числа месяца. Отдельно задайте границу первой части и день её выплаты.',
+    ),
     e.input('first_end_day', 'Последний день первой части', min: 1, max: 27),
     e.input('first_pay_day', 'День первой выплаты', min: 1, max: 31),
     e.input(
@@ -240,12 +281,17 @@ List<Widget> _termFields(
       min: 1,
       max: 15,
     ),
-    const Text(
+    const PayrollNote(
       'Суббота и воскресенье считаются выходными. Срок выплаты переносится на предыдущий рабочий день.',
     ),
     _calendarDays(e, 'holidays', 'Праздничные и нерабочие дни'),
     _calendarDays(e, 'workdays', 'Дополнительные рабочие дни'),
   ] else ...[
+    const PayrollHeading(
+      Icons.event_available_outlined,
+      'Когда начислять',
+      hint: 'По акту начисление появится после приёмки каждого этапа.',
+    ),
     e.choice('mode', 'Основание выплаты', {
       'calendar': 'По календарю',
       'act': 'Подписанный акт',
@@ -274,6 +320,7 @@ Widget _calendarDays(_EditorState e, String field, String label) {
   final days = e.values[field] as List<String>;
   return Wrap(
     spacing: 6,
+    runSpacing: 8,
     children: [
       OutlinedButton.icon(
         icon: const Icon(Icons.add),
@@ -333,14 +380,35 @@ _Row _terms(_EditorState e, bool staff) {
 }
 
 enum _Change {
-  terms('Изменить условия'),
-  exceptions('Отклонение или пауза'),
-  opening('Внести начальный долг'),
-  end('Завершить договор'),
-  adjustments('Корректировка начисления');
+  terms(
+    'Изменить условия',
+    Icons.edit_calendar_outlined,
+    'Выберите дату начала новых условий. История расчётов сохранится.',
+  ),
+  exceptions(
+    'Отклонение или пауза',
+    Icons.pause_circle_outline_rounded,
+    'Пауза останавливает расчёт за выбранные дни. Для ручной проверки выберите «Запросить расчёт».',
+  ),
+  opening(
+    'Внести начальный долг',
+    Icons.history_rounded,
+    'Перенесите остаток за один месяц до начала учёта. Укажите исходный срок и документ.',
+  ),
+  end(
+    'Завершить договор',
+    Icons.event_busy_outlined,
+    'Сверьте остаток и открытые выплаты. После последнего дня новые периоды не создаются.',
+  ),
+  adjustments(
+    'Корректировка начисления',
+    Icons.edit_note_rounded,
+    'Выберите увеличение или уменьшение. Введите только разницу и укажите документ.',
+  );
 
-  const _Change(this.title);
-  final String title;
+  const _Change(this.title, this.icon, this.hint);
+  final String title, hint;
+  final IconData icon;
 }
 
 Widget _changeForm(
@@ -381,7 +449,11 @@ Widget _changeForm(
       ...?draft,
     },
     fields: (e) => [
-      Text('${_person(c)} · ${_contractLabel(c)}'),
+      PayrollHeading(
+        command.icon,
+        '${_person(c)} · ${_contractLabel(c)}',
+        hint: command.hint,
+      ),
       if (command == _Change.terms) ...[
         e.date('effective_on', 'Действуют с'),
         const Text('Смена условий внутри месяца потребует проверки расчёта.'),

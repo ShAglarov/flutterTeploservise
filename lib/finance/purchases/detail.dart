@@ -29,6 +29,25 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
   bool _busy = false;
   bool _pending = false;
   final _scroll = ScrollController();
+  final _decisionKey = GlobalKey();
+  final _confirmKey = GlobalKey();
+  final _estimateKey = GlobalKey();
+  final _statementKey = GlobalKey();
+  final _documentsKey = GlobalKey();
+  final _actionsKey = GlobalKey();
+
+  void _jump(GlobalKey key) {
+    final target = key.currentContext;
+    if (target == null) return;
+    Scrollable.ensureVisible(
+      target,
+      alignment: .03,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   @override
   void initState() {
@@ -248,15 +267,111 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
         .where((event) => (event['reason'] ?? '') != '')
         .firstOrNull;
     final readIncident = session.rights.hasPermission('incident.read');
+    final documents =
+        session.can('purchase.documents') && p['documents'] != null;
+    final uploadedAct =
+        documents &&
+        _rows(
+          p['documents'],
+        ).any((doc) => doc['current'] == true && doc['kind'] == 'act');
+    final canSubmit =
+        actions.contains('submit') &&
+        p['setup_error'] == null &&
+        p['preview'] != null;
+    // Section links only scroll. Every decision stays behind its own form.
+    final next = switch (p['status']) {
+      _
+          when actions.contains('edit') &&
+              (p['status'] == 'returned' || !canSubmit) =>
+        (
+          _estimateKey,
+          'К смете',
+          'Сверьте позиции и обоснование перед отправкой.',
+        ),
+      _ when canSubmit => (
+        _statementKey,
+        'Проверить заявление',
+        'Проверьте адресата и приложения. Кнопка отправки находится в разделе «Действия».',
+      ),
+      _ when actions.contains('approve') => (
+        _estimateKey,
+        'Сверить смету',
+        'Проверьте сумму и заявление, затем выберите решение в разделе «Действия».',
+      ),
+      _ when decision.isNotEmpty && actions.contains('issue') => (
+        _decisionKey,
+        'К выдаче',
+        'Сверьте исполнителя и лимит. При выдаче укажите сумму и номер документа.',
+      ),
+      _
+          when decision.isNotEmpty &&
+              (actions.contains('settle') || actions.contains('change')) =>
+        (
+          _decisionKey,
+          'К расчётам',
+          actions.contains('change')
+              ? 'Проверьте остаток у сотрудника и подтвердите возврат в кассу.'
+              : 'Сверьте сумму и документ об оплате. Проведённый банковский расход можно связать с закупкой.',
+        ),
+      _ when canBuy => (
+        _confirmKey,
+        'К покупке',
+        'Включите «Куплено», чтобы сверить цены и чек до подтверждения.',
+      ),
+      'approved'
+          when !bought &&
+              p['has_act'] != true &&
+              documents &&
+              (p['upload_kinds'] as List? ?? const []).contains('act') =>
+        (
+          _documentsKey,
+          'К подписанному акту',
+          uploadedAct
+              ? 'Откройте все файлы акта и проверьте подписи перед подтверждением.'
+              : 'Загрузите подписанную копию и откройте все листы для проверки.',
+        ),
+      _ when bought && actions.contains('refund') => (
+        _confirmKey,
+        'К возврату',
+        'Проверьте поступление денег от поставщика перед подтверждением.',
+      ),
+      _ when p['setup_error'] != null => (
+        _statementKey,
+        'К заявлению',
+        'Проверьте, что мешает отправить заявление.',
+      ),
+      _ => null,
+    };
     void perform(String code) => _apply(_Operation(session, p, code));
     Widget action(String code, {bool primary = false}) {
       final label = code == 'settle' && p['status'] == 'reimbursement'
           ? 'Подтвердить возмещение'
           : _actionLabels[code]!;
+      final icon = switch (code) {
+        'approve' => Icons.assignment_turned_in_outlined,
+        'submit' => Icons.send_outlined,
+        'return' || 'revise' => Icons.edit_note_outlined,
+        'cancel' || 'revoke' || 'reject' => Icons.block_rounded,
+        'delegate' || 'control' => Icons.person_outline,
+        'report' => Icons.flag_outlined,
+        'exchange' => Icons.swap_horiz_rounded,
+        'resolve' => Icons.task_alt_rounded,
+        'refund' || 'refund_request' => Icons.undo_rounded,
+        _ => Icons.payments_outlined,
+      };
+      final child = PurchaseButtonLabel(icon, label);
       if (primary) {
-        return FilledButton(onPressed: () => perform(code), child: Text(label));
+        return FilledButton(onPressed: () => perform(code), child: child);
       }
-      return OutlinedButton(onPressed: () => perform(code), child: Text(label));
+      return OutlinedButton(
+        style: const {'cancel', 'revoke', 'reject'}.contains(code)
+            ? OutlinedButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              )
+            : null,
+        onPressed: () => perform(code),
+        child: child,
+      );
     }
 
     return [
@@ -265,7 +380,38 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
           '${p['status_label']} · ${formatMoney(bought ? amount : p['total_cents'])}',
           style: Theme.of(context).textTheme.titleLarge,
         ),
-        Text('${p['address']} · ${p['object_name']}'),
+        Text(
+          [
+            p['address'],
+            p['object_name'],
+          ].whereType<String>().where((s) => s.isNotEmpty).join(' · '),
+        ),
+        if (next != null) ...[
+          _Hint(next.$3, icon: Icons.near_me_outlined),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => _jump(next.$1),
+                icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                label: Text(next.$2),
+              ),
+              if (canSubmit || actions.contains('approve'))
+                OutlinedButton.icon(
+                  onPressed: () => _jump(_actionsKey),
+                  icon: const Icon(Icons.touch_app_outlined, size: 18),
+                  label: const Text('К действиям'),
+                ),
+            ],
+          ),
+        ],
+        if (documents && next?.$1 != _documentsKey)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.folder_outlined),
+            onPressed: () => _jump(_documentsKey),
+            label: const Text('К документам'),
+          ),
         if (p['manual_object'] == true)
           const Text('Объект указан вручную. Уточните по реестру.'),
         Text(
@@ -340,97 +486,113 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
               if (actions.contains(code)) action(code),
           ],
           icon: Icons.assignment_turned_in_outlined,
+          key: _decisionKey,
         ),
-      _Section('Подтверждение', [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Куплено'),
-          subtitle: Text(
-            bought
-                ? '${formatMoney(amount)} · ${_day(actual['occurred_on'])} ${actual['time'] ?? ''}'
-                : p['blocked'] ??
-                      'Проверьте фактический состав и способ оплаты',
+      _Section(
+        'Подтверждение',
+        [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Куплено'),
+            subtitle: Text(
+              bought
+                  ? '${formatMoney(amount)} · ${_day(actual['occurred_on'])} ${actual['time'] ?? ''}'
+                  : p['blocked'] ??
+                        'Проверьте фактический состав и способ оплаты',
+            ),
+            value: bought,
+            onChanged: canBuy ? (_) => perform('buy') : null,
           ),
-          value: bought,
-          onChanged: canBuy ? (_) => perform('buy') : null,
-        ),
-        if (p['has_act'] == true) const Text('Подписанный акт проверен'),
-        if (bought) ...[
-          Text('${actual['supplier']} · ${actual['reference']}'),
-          for (final line in _rows(actual['items']))
-            Text('${_lineName(line)} · ${_lineText(line)}'),
-          if (savings > 0) Text('Экономия ${formatMoney(savings)}'),
-          if (savings < 0) Text('Сверх сметы ${formatMoney(-savings)}'),
-          if (actual['settlement'] case final _Json settlement)
-            Text(
-              'Оплата · ${_day(settlement['occurred_on'])} · ${settlement['reference']}',
-            ),
-          if (actions.contains('read_entry'))
-            FilledButton.tonal(
-              onPressed: () => _openExternal('/finance/entry', p['entry_id']),
-              child: Text('Открыть расход № ${p['entry_id']}'),
-            ),
-          if ((p['pending_refund_cents'] ?? 0) > 0)
-            _Hint('Ожидаем возврат ${formatMoney(p['pending_refund_cents'])}'),
-          if (refund > 0) ...[
-            Text(
-              'Возвращено ${formatMoney(refund)} · чистый расход ${formatMoney(amount - refund)}',
-            ),
-            for (final row in _rows(actual['refunds']))
+          if (p['has_act'] == true) const Text('Подписанный акт проверен'),
+          if (bought) ...[
+            Text('${actual['supplier']} · ${actual['reference']}'),
+            for (final line in _rows(actual['items']))
+              Text('${_lineName(line)} · ${_lineText(line)}'),
+            if (savings > 0) Text('Экономия ${formatMoney(savings)}'),
+            if (savings < 0) Text('Сверх сметы ${formatMoney(-savings)}'),
+            if (actual['settlement'] case final _Json settlement)
               Text(
-                '${_day(row['occurred_on'])} · ${formatMoney(row['amount_cents'])} · ${row['reference']} · ${row['reason']}',
+                'Оплата · ${_day(settlement['occurred_on'])} · ${settlement['reference']}',
+              ),
+            if (actions.contains('read_entry'))
+              FilledButton.tonal(
+                onPressed: () => _openExternal('/finance/entry', p['entry_id']),
+                child: Text('Открыть расход № ${p['entry_id']}'),
+              ),
+            if ((p['pending_refund_cents'] ?? 0) > 0)
+              _Hint(
+                'Ожидаем возврат ${formatMoney(p['pending_refund_cents'])}',
+              ),
+            if (refund > 0) ...[
+              Text(
+                'Возвращено ${formatMoney(refund)} · чистый расход ${formatMoney(amount - refund)}',
+              ),
+              for (final row in _rows(actual['refunds']))
+                Text(
+                  '${_day(row['occurred_on'])} · ${formatMoney(row['amount_cents'])} · ${row['reference']} · ${row['reason']}',
+                ),
+            ],
+            for (final code in [
+              'report',
+              'resolve',
+              'refund_request',
+              'refund',
+              'exchange',
+            ])
+              if (actions.contains(code)) action(code),
+            if (p['status'] == 'purchased' &&
+                session.can('purchase.create') &&
+                readIncident)
+              OutlinedButton(
+                onPressed: () => _extra(p),
+                child: const Text('Создать заявку на доплату'),
               ),
           ],
-          for (final code in [
-            'report',
-            'resolve',
-            'refund_request',
-            'refund',
-            'exchange',
-          ])
-            if (actions.contains(code)) action(code),
-          if (p['status'] == 'purchased' &&
-              session.can('purchase.create') &&
-              readIncident)
-            OutlinedButton(
-              onPressed: () => _extra(p),
-              child: const Text('Создать заявку на доплату'),
+          if (actions.contains('revise')) action('revise'),
+        ],
+        key: _confirmKey,
+        icon: Icons.receipt_long_outlined,
+      ),
+      _Section(
+        'Смета · ${formatMoney(p['total_cents'])}',
+        [
+          Text(
+            '${p['supplier']}${p['offer_until'] == null ? '' : ' · предложение до ${_day(p['offer_until'])}'}',
+          ),
+          Text('Направление · ${_directions[p['direction']]}'),
+          for (final row in _rows(p['allocations']))
+            Text(
+              'Дом № ${row['house_id']} · ${row['percent']}% · ${formatMoney(row['amount_cents'])}',
+            ),
+          for (final (index, line) in items.indexed) ...[
+            const Divider(),
+            Text(
+              _lineName(line),
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            Text(_lineText(line)),
+            if (line['kind'] == 'item' &&
+                line['catalog_id'] == null &&
+                p['matches']?['$index'] == null)
+              if (actions.contains('match'))
+                TextButton(
+                  onPressed: () => _match(p, index),
+                  child: const Text('Связать с каталогом'),
+                )
+              else
+                const Text('Временная позиция'),
+          ],
+          if (actions.contains('edit'))
+            OutlinedButton.icon(
+              onPressed: () =>
+                  _apply(_Editor(session, p['incident_id'], purchase: p)),
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('Исправить смету и обоснование'),
             ),
         ],
-        if (actions.contains('revise')) action('revise'),
-      ], icon: Icons.receipt_long_outlined),
-      _Section('Смета · ${formatMoney(p['total_cents'])}', [
-        Text(
-          '${p['supplier']}${p['offer_until'] == null ? '' : ' · предложение до ${_day(p['offer_until'])}'}',
-        ),
-        Text('Направление · ${_directions[p['direction']]}'),
-        for (final row in _rows(p['allocations']))
-          Text(
-            'Дом № ${row['house_id']} · ${row['percent']}% · ${formatMoney(row['amount_cents'])}',
-          ),
-        for (final (index, line) in items.indexed) ...[
-          const Divider(),
-          Text(_lineName(line), style: Theme.of(context).textTheme.titleSmall),
-          Text(_lineText(line)),
-          if (line['kind'] == 'item' &&
-              line['catalog_id'] == null &&
-              p['matches']?['$index'] == null)
-            if (actions.contains('match'))
-              TextButton(
-                onPressed: () => _match(p, index),
-                child: const Text('Связать с каталогом'),
-              )
-            else
-              const Text('Временная позиция'),
-        ],
-        if (actions.contains('edit'))
-          OutlinedButton.icon(
-            onPressed: () =>
-                _apply(_Editor(session, p['incident_id'], purchase: p)),
-            icon: const Icon(Icons.edit_outlined),
-            label: const Text('Исправить смету и обоснование'),
-          ),
-      ], icon: Icons.calculate_outlined),
+        key: _estimateKey,
+        icon: Icons.calculate_outlined,
+      ),
       _Section(
         p['preview'] != null ? 'Предпросмотр заявления' : 'Заявление',
         [
@@ -459,12 +621,16 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
           ],
         ],
         icon: Icons.description_outlined,
+        key: _statementKey,
       ),
       if (session.can('purchase.documents'))
-        PurchaseDocuments(
-          key: ValueKey('documents-${p['id']}'),
-          purchase: p,
-          onChanged: _afterDocuments,
+        KeyedSubtree(
+          key: _documentsKey,
+          child: PurchaseDocuments(
+            key: ValueKey('documents-${p['id']}'),
+            purchase: p,
+            onChanged: _afterDocuments,
+          ),
         )
       else if (p['status'] == 'approved' && p['has_act'] != true ||
           actions.contains('edit') ||
@@ -495,23 +661,25 @@ class _DetailState extends State<_Detail> with FinanceLiveState<_Detail> {
           'control',
         ].contains,
       ))
-        _Section('Действия', [
-          if (actions.contains('submit') &&
-              p['setup_error'] == null &&
-              p['preview'] != null)
-            action('submit', primary: true),
-          if (actions.contains('approve')) action('approve', primary: true),
-          if (actions.contains('approve')) const Divider(),
-          for (final code in [
-            'return',
-            'reject',
-            'revoke',
-            'cancel',
-            'delegate',
-            'control',
-          ])
-            if (actions.contains(code)) action(code),
-        ]),
+        _Section(
+          'Действия',
+          [
+            if (canSubmit) action('submit', primary: true),
+            if (actions.contains('approve')) action('approve', primary: true),
+            if (actions.contains('approve')) const Divider(),
+            for (final code in [
+              'return',
+              'reject',
+              'revoke',
+              'cancel',
+              'delegate',
+              'control',
+            ])
+              if (actions.contains(code)) action(code),
+          ],
+          key: _actionsKey,
+          icon: Icons.touch_app_outlined,
+        ),
       if (history.isNotEmpty)
         _Section('История и редакции', [
           for (final event in history) ...[

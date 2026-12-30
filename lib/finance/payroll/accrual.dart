@@ -197,6 +197,52 @@ class _DocumentState extends State<_Document>
   }
 }
 
+/// Display the same integer amounts that the confirmation will submit.
+/// A missing gross figure means a net-only calculation, never a zero salary.
+Widget _calculationPreview(_EditorState e, int first, bool finalPart) {
+  final net = e.money('net_cents');
+  if (net == null) return const SizedBox.shrink();
+  final gross = e.money('gross_cents');
+  final count = e.number('deductions');
+  var total = 0;
+  for (var i = 0; i < count; i++) {
+    final amount = e.money('amount_$i');
+    if (amount == null || amount == 0) {
+      return PayrollNote('Заполните сумму удержания № ${i + 1}.');
+    }
+    total += amount;
+  }
+  if (net < first) {
+    return const PayrollNote(
+      'Итог месяца меньше первой части. Проверьте сумму за весь месяц.',
+      warning: true,
+    );
+  }
+  if (gross == null && (count > 0 || e.value('gross_cents').isNotEmpty)) {
+    return const PayrollNote(
+      'Для сверки удержаний укажите сумму до удержаний.',
+      warning: true,
+    );
+  }
+  final difference = gross == null ? 0 : gross - total - net;
+  if (difference != 0) {
+    return PayrollNote(
+      'Расхождение ${formatMoney(difference.abs())}. Проверьте начисление, удержания и сумму к выплате.',
+      icon: Icons.error_outline_rounded,
+      warning: true,
+    );
+  }
+  return _Panel([
+    const PayrollHeading(Icons.calculate_outlined, 'Сверка сумм'),
+    _Totals({
+      'До удержаний': ?gross,
+      if (count > 0) 'Всего удержаний': total,
+      if (finalPart) 'Учтено за первую часть': first,
+      'К начислению сейчас': net - first,
+    }),
+  ], highlight: true);
+}
+
 Widget _confirmation(
   _Data data,
   _Row c,
@@ -224,9 +270,11 @@ Widget _confirmation(
       'deductions': 0,
     },
     fields: (e) => [
-      Text('${_person(c)} · ${_contractLabel(c)}'),
-      Text(
-        '${_parts[p['part']]} · ${_day(p['starts_on'])} – ${_day(p['ends_on'])}',
+      PayrollHeading(
+        Icons.person_outline_rounded,
+        '${_person(c)} · ${_contractLabel(c)}',
+        hint:
+            '${_parts[p['part']]} · ${_day(p['starts_on'])} – ${_day(p['ends_on'])}',
       ),
       Text(p['reason']),
       if (closed)
@@ -234,11 +282,16 @@ Widget _confirmation(
           'Укажите основание в открытом периоде. Исходный месяц останется прежним.',
         ),
       if (act) ...[
+        const PayrollHeading(
+          Icons.fact_check_outlined,
+          'Проверка акта',
+          hint: 'Откройте копию и сверьте этап, стороны и подписи.',
+        ),
         Text('Ожидает приёмки ${formatMoney(p['remaining_cents'])}'),
         e.choice<int>('document_id', 'Подписанный акт', {
           for (final doc in docs) doc['id']: doc['filename'],
         }),
-        OutlinedButton(
+        OutlinedButton.icon(
           onPressed: () => _open<void>(
             e.context,
             _Document(
@@ -246,26 +299,39 @@ Widget _confirmation(
               docs.firstWhere((d) => d['id'] == e.values['document_id']),
             ),
           ),
-          child: const Text('Открыть акт'),
+          icon: const Icon(Icons.description_outlined),
+          label: const Text('Открыть акт'),
         ),
         e.input('stage', 'Этап работ'),
         e.input('parties', 'Стороны договора'),
-        e.input('result', 'Принятый результат'),
+        e.input(
+          'result',
+          'Принятый результат',
+          hint: 'Какая работа выполнена на этом этапе',
+        ),
         e.toggle(
           'signed',
           'Проверены подписи, номер договора, период и сумма акта',
         ),
       ],
+      const PayrollHeading(Icons.event_note_outlined, 'Основание начисления'),
       e.date('accrued_on', act ? 'Дата приёмки' : 'Дата основания'),
       if (!act) Text('Исходный срок выплаты ${_day(p['due_on'])}'),
-      if (finalPart)
-        Text(
-          'Первая часть ${formatMoney(first)} уже начислена. Укажите итог за весь месяц, включая первую часть.',
-        ),
       e.input(
         'basis',
         act ? 'Реквизиты акта' : 'Расчётная ведомость или табель',
+        hint: 'Укажите дату и номер документа',
       ),
+      const PayrollHeading(
+        Icons.account_balance_wallet_outlined,
+        'Расчёт в рублях',
+        hint:
+            'Введите сумму к выдаче по документу. Начисление создаёт долг, деньги выдаются отдельно.',
+      ),
+      if (finalPart)
+        PayrollNote(
+          'Первая часть ${formatMoney(first)} уже начислена. Укажите итог за весь месяц, включая первую часть.',
+        ),
       e.input(
         'net_cents',
         finalPart ? 'К выплате за весь месяц' : 'К выплате',
@@ -279,20 +345,34 @@ Widget _confirmation(
         optional: true,
         hint: 'Оставьте пустым, если подтверждена только сумма к выдаче',
       ),
+      const PayrollHeading(
+        Icons.remove_circle_outline_rounded,
+        'Удержания',
+        hint:
+            'Если есть удержания, укажите сумму до вычета и добавьте по строке на каждый вид.',
+      ),
       for (var i = 0; i < e.number('deductions'); i++) ...[
         e.input('type_$i', 'Вид удержания ${i + 1}'),
         e.input('amount_$i', 'Сумма удержания ${i + 1}', cash: true),
       ],
       if (e.number('deductions') < 100)
-        OutlinedButton(
+        OutlinedButton.icon(
           onPressed: () => e.change('deductions', e.number('deductions') + 1),
-          child: const Text('Добавить удержание'),
+          icon: const Icon(Icons.add_rounded),
+          label: const Text('Добавить удержание'),
         ),
       if (e.number('deductions') > 0)
-        TextButton(
-          onPressed: () => e.change('deductions', e.number('deductions') - 1),
-          child: const Text('Убрать последнее удержание'),
+        TextButton.icon(
+          onPressed: () {
+            final index = e.number('deductions') - 1;
+            e.values.remove('type_$index');
+            e.values.remove('amount_$index');
+            e.change('deductions', index);
+          },
+          icon: const Icon(Icons.remove_circle_outline_rounded),
+          label: const Text('Убрать последнее удержание'),
         ),
+      _calculationPreview(e, first, finalPart),
     ],
     submit: (e) async {
       final net = e.money('net_cents')!;
@@ -333,7 +413,13 @@ Widget _confirmation(
             Text(
               'Итог месяца ${formatMoney(net)} · уже учтено ${formatMoney(first)}',
             ),
-          Text('Начислить ${formatMoney(net - first)}'),
+          if (gross != null) Text('До удержаний ${formatMoney(gross)}'),
+          for (final item in deductions.entries)
+            Text('Удержано · ${item.key} · ${formatMoney(item.value)}'),
+          Text(
+            'Начислить ${formatMoney(net - first)}',
+            style: Theme.of(e.context).textTheme.titleMedium,
+          ),
           if (act) ...[
             Text('Этап ${e.value('stage')} · ${e.value('result')}'),
             Text(
@@ -378,12 +464,19 @@ Widget _decline(_Data data, _Row c, _Row p) => _Editor(
   today: data.today,
   initial: const {},
   fields: (e) => [
-    Text('${_person(c)} · ${_contractLabel(c)} · ${_month(p['month'])}'),
+    PayrollHeading(
+      Icons.block_outlined,
+      '${_person(c)} · ${_contractLabel(c)} · ${_month(p['month'])}',
+    ),
     Text('Не принято ${formatMoney(p['remaining_cents'])}'),
-    const Text(
+    const PayrollNote(
       'Принятые этапы и долг сохранятся. Возврат предоплаты оформляется отдельно.',
     ),
-    e.input('reason', 'Основание отказа'),
+    e.input(
+      'reason',
+      'Основание отказа',
+      hint: 'Укажите, почему не приняли оставшуюся часть работ.',
+    ),
   ],
   submit: (e) async {
     final ok = await _ask(

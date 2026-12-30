@@ -497,6 +497,31 @@ class IncidentAiReplyService {
     return response.data!;
   }
 
+  static const _financePath = '/ai-reports/finance';
+
+  Options _privateFinance(Options options) => options
+    ..followRedirects = false
+    ..extra = {
+      ...?options.extra,
+      httpOnlyExtraKey: true,
+      skipAuthReplayExtraKey: true,
+    };
+
+  Future<AiReportResult> analyzeFinance({
+    required String snapshot,
+    required CancelToken cancelToken,
+    required void Function(IncidentAiVerificationFrame?) onVerification,
+  }) async {
+    final result = await _postAi(
+      _financePath,
+      endpoint: 'generate',
+      data: {'snapshot': snapshot},
+      cancelToken: cancelToken,
+      onVerification: onVerification,
+    );
+    return AiReportResult.fromJson(result);
+  }
+
   Future<AiReportPreview> previewReport(
     String kind,
     Map<String, dynamic> selection,
@@ -521,7 +546,9 @@ class IncidentAiReplyService {
     final response = await _dio.post<Map<String, dynamic>>(
       planQuery ? '/ai-reports/query/plan' : '/ai-reports/$kind/preview',
       data: selection,
-      options: planQuery || search
+      options: kind == 'finance'
+          ? _privateFinance(_options())
+          : planQuery || search
           ? (_options()..receiveTimeout = const Duration(seconds: 165))
           : _options(),
       cancelToken: token,
@@ -757,6 +784,7 @@ class IncidentAiReplyService {
         verificationId: verification?.id,
         requestId: requestId,
       );
+      if (path == _financePath) _privateFinance(options);
       if (endpoint == 'ai/brief') {
         options.receiveTimeout = const Duration(seconds: 165);
         options.followRedirects = false;
@@ -960,7 +988,9 @@ class _GoogleVerification {
       final response = await _api._dio.post<Map<String, dynamic>>(
         '$_path/ai-verification',
         data: {'request_id': id, ...action},
-        options: _api._options()..receiveTimeout = const Duration(seconds: 4),
+        options: (_path == IncidentAiReplyService._financePath
+            ? _api._privateFinance(_api._options())
+            : _api._options())..receiveTimeout = const Duration(seconds: 4),
         cancelToken: _cancel,
       );
       if (!_active) return stop();

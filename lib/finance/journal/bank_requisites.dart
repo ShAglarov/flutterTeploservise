@@ -51,17 +51,26 @@ class _BankRequisitesState extends State<_BankRequisites>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_loadError != null)
-          Text(financeError(_loadError!))
+          JournalNote(financeError(_loadError!), warning: true)
         else if (rows != null) ...[
           if (rows.isEmpty)
-            const Text(
+            const JournalNote(
               'В реквизитах УК нет заполненных банковских счетов. Введите данные вручную.',
             )
           else
-            const Text('Выберите реквизиты УК для заполнения полей банка.'),
+            const JournalHeading(
+              Icons.account_balance_outlined,
+              'Счета УК',
+              hint: 'Выберите счёт по последним четырём цифрам.',
+            ),
           for (final item in rows)
             ListTile(
               contentPadding: EdgeInsets.zero,
+              trailing: Icon(
+                item['exists'] == true
+                    ? Icons.check_rounded
+                    : Icons.chevron_right_rounded,
+              ),
               title: Text(
                 '${item['bank_name']} · ${_shortNumber(item['bank_account'])}',
               ),
@@ -76,6 +85,7 @@ class _BankRequisitesState extends State<_BankRequisites>
               onTap: item['exists'] == true ? null : () => widget.choose(item),
             ),
         ],
+        if (rows != null || _loadError != null) const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: _request,
           icon: const Icon(Icons.account_balance_outlined),

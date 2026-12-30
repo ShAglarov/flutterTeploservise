@@ -10,6 +10,7 @@ import '../../services/tenant_service.dart';
 import '../finance_api.dart';
 import '../finance_sync.dart';
 import 'control_recipient.dart';
+import 'presentation.dart';
 import 'screens.dart';
 
 typedef _Order = Map<String, dynamic>;
@@ -256,32 +257,30 @@ class _OrdersCardState extends State<_OrdersCard>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.shopping_bag_outlined),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      widget.closed ? 'Закупки в архиве инцидента' : 'Закупки',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: _reload,
-                    icon: const Icon(Icons.refresh),
-                    tooltip: 'Обновить закупки',
-                  ),
-                ],
+              PurchaseHeading(
+                widget.closed ? 'Закупки в архиве инцидента' : 'Закупки',
+                icon: Icons.shopping_bag_outlined,
+                trailing: IconButton(
+                  onPressed: _reload,
+                  icon: const Icon(Icons.refresh),
+                  tooltip: 'Обновить закупки',
+                ),
               ),
               FinanceSyncBar(api: widget.api),
-              if (_error != null) Text(financeError(_error!)),
+              if (_error != null)
+                PurchaseNote(financeError(_error!), warning: true),
               if (_error == null) ...[
                 if (widget.incidentId < 0)
                   const Text(
                     'Черновик можно подготовить до синхронизации инцидента.',
                   )
-                else if (rows.isEmpty && widget.canCreate)
+                else if (rows.isEmpty && widget.canCreate) ...[
                   const Text('Для ремонта требуется оборудование?'),
+                  Text(
+                    'Добавьте смету к этому инциденту.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
                 for (final p in rows)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
@@ -291,23 +290,27 @@ class _OrdersCardState extends State<_OrdersCard>
                     onTap: () => _open(purchaseId: p['id'] as int),
                   ),
               ],
-              if (widget.canCreate && (_error == null || snapshot))
-                TextButton.icon(
+              if (widget.canCreate && (_error == null || snapshot)) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
                   onPressed: () => _open(create: true),
                   icon: const Icon(Icons.add),
                   label: const Text('Добавить закупку'),
                 ),
+              ],
               if (hasPurchase &&
                   !snapshot &&
                   !widget.closed &&
                   widget.onComplete != null) ...[
-                const Divider(),
+                const Divider(height: 24),
                 const Text(
                   'Завершайте инцидент после монтажа и проверки результата.',
                 ),
-                OutlinedButton(
+                const SizedBox(height: 10),
+                FilledButton(
                   onPressed: widget.onComplete,
-                  child: Text(
+                  child: PurchaseButtonLabel(
+                    Icons.task_alt_rounded,
                     rows.any(_pending)
                         ? 'Проверить поручения'
                         : 'Завершить инцидент',
@@ -388,6 +391,9 @@ Future<bool> _emergency(BuildContext context, String title) async {
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
+      scrollable: true,
+      actionsOverflowButtonSpacing: 8,
+      insetPadding: const EdgeInsets.all(16),
       title: Text(title),
       content: const Text(
         'Для обычного завершения проверьте все поручения при подключении к сети. '
@@ -399,7 +405,10 @@ Future<bool> _emergency(BuildContext context, String title) async {
           onPressed: () => Navigator.pop(context, false),
           child: const Text('Продолжить работы'),
         ),
-        TextButton(
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.error,
+          ),
           onPressed: () => Navigator.pop(context, true),
           child: const Text('Завершить аварийно'),
         ),
@@ -677,6 +686,7 @@ class _CompletionState extends ConsumerState<_Completion>
       listenable: sync,
       builder: (context, _) => sync.denied
           ? AlertDialog(
+              scrollable: true,
               content: FinanceSyncBar(api: widget.api),
               actions: [
                 TextButton(
@@ -694,10 +704,13 @@ class _CompletionState extends ConsumerState<_Completion>
       canPop: !_sending,
       child: AlertDialog(
         scrollable: true,
+        actionsOverflowButtonSpacing: 8,
+        insetPadding: const EdgeInsets.all(16),
         title: Text('Завершение инцидента № ${widget.incidentId}'),
         content: SizedBox(
           width: 440,
           child: Column(
+            spacing: 8,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (offline)
@@ -708,8 +721,16 @@ class _CompletionState extends ConsumerState<_Completion>
                 const Text(
                   'Есть нерешённые вопросы вне вашего доступа. Обратитесь к ответственному сотруднику.',
                 ),
+              if (!_state.blocked && !offline && _state.orders.any(_pending))
+                const PurchaseNote(
+                  'Выберите решение для каждого открытого поручения. Итог работ можно заполнить ниже.',
+                  icon: Icons.checklist_rounded,
+                ),
               for (final p in _state.orders) ...[
-                Text('Закупка № ${p['id']} · ${p['title']}'),
+                Text(
+                  'Закупка № ${p['id']} · ${p['title']}',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
                 Text(
                   p['control_id'] != null ? _controller(p) : p['status_label'],
                 ),
@@ -734,7 +755,7 @@ class _CompletionState extends ConsumerState<_Completion>
                     labelText: 'Итог работ',
                     helperText:
                         'Сохранится в истории закупок. В ответ жильцу не попадёт.',
-                    helperMaxLines: 3,
+                    helperMaxLines: 8,
                   ),
                 ),
               if (_error != null)
@@ -759,7 +780,10 @@ class _CompletionState extends ConsumerState<_Completion>
             child: const Text('Продолжить работы'),
           ),
           if (_blocked || offline)
-            TextButton(
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
               onPressed: _sending
                   ? null
                   : () async {
@@ -793,27 +817,29 @@ class _CompletionState extends ConsumerState<_Completion>
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 10,
       children: [
-        Wrap(
-          children: [
-            for (final key in choices)
-              TextButton(
-                onPressed:
-                    _sending ||
-                        offline ||
-                        (_selected == p['id'] && _action == key)
-                    ? null
-                    : () => setState(() {
-                        _selected = p['id'];
-                        _action = key;
-                        _controlId = null;
-                        _reason.clear();
-                        _error = null;
-                      }),
-                child: Text(_actions[key]!),
-              ),
-          ],
-        ),
+        for (final key in choices)
+          OutlinedButton(
+            onPressed:
+                _sending || offline || (_selected == p['id'] && _action == key)
+                ? null
+                : () => setState(() {
+                    _selected = p['id'];
+                    _action = key;
+                    _controlId = null;
+                    _reason.clear();
+                    _error = null;
+                  }),
+            child: PurchaseButtonLabel(
+              _selected == p['id'] && _action == key
+                  ? Icons.check_circle_outline
+                  : key == 'control'
+                  ? Icons.person_outline
+                  : Icons.block_outlined,
+              _actions[key]!,
+            ),
+          ),
         if (_selected == p['id']) ...[
           if (_action == 'control')
             ControlRecipient(
@@ -827,9 +853,15 @@ class _CompletionState extends ConsumerState<_Completion>
             controller: _reason,
             enabled: !_sending,
             maxLength: 500,
-            decoration: const InputDecoration(labelText: 'Причина решения'),
+            decoration: InputDecoration(
+              labelText: 'Причина решения',
+              helperText: _action == 'control'
+                  ? 'Укажите, что осталось проверить после завершения работ.'
+                  : 'Объясните, почему работы по заявке прекращаются.',
+              helperMaxLines: 8,
+            ),
           ),
-          OutlinedButton(
+          FilledButton(
             onPressed: _sending || offline ? null : () => _save(p),
             child: Text('Подтвердить «${_actions[_action]}»'),
           ),

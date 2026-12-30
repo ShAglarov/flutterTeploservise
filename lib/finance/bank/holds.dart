@@ -66,21 +66,28 @@ class _Hold extends StatelessWidget {
           ),
         Wrap(
           spacing: 8,
+          runSpacing: 8,
           children: [
             if (canEdit) ...[
               FilledButton.tonal(
                 onPressed: () => _edit(false),
-                child: const Text('Распределить'),
+                child: const _Label(
+                  Icons.account_tree_outlined,
+                  'Распределить',
+                ),
               ),
               OutlinedButton(
                 onPressed: () => _edit(true),
-                child: const Text('Снять резерв'),
+                child: const _Label(Icons.lock_open_rounded, 'Снять резерв'),
               ),
             ],
             if (session.read)
               TextButton(
                 onPressed: () => onEntry(id),
-                child: const Text('Открыть в журнале'),
+                child: const _Label(
+                  Icons.menu_book_rounded,
+                  'Открыть в журнале',
+                ),
               ),
           ],
         ),
@@ -123,6 +130,7 @@ class _Hold extends StatelessWidget {
             ],
           ),
       ],
+      icon: cents > 0 ? Icons.lock_outline_rounded : Icons.lock_open_rounded,
       tint: cents > 0 ? AppTheme.orange(context) : null,
     );
   }
@@ -217,6 +225,9 @@ class _AllocateState extends State<_Allocate> {
       action: widget.release
           ? 'Подтвердить снятие'
           : 'Подтвердить распределение',
+      effect: amount != null && amount! > 0 && amount! <= limit
+          ? 'Станет доступно ещё ${formatMoney(amount!)}'
+          : null,
       draft: widget.release ? null : _draft,
       submit: _save,
       validate: () {
@@ -235,7 +246,7 @@ class _AllocateState extends State<_Allocate> {
                 ? 'Деньги станут доступны без назначения статьи. Поясните, почему ограничение можно снять.'
                 : 'Уточните, за что поступили деньги. Можно распределить часть суммы, а остаток оставить до выяснения.',
           ),
-          const Text(
+          const _Cue(
             'Остаток по журналу не изменится. Решение запишется сегодняшним числом по времени организации.',
           ),
         ]),
@@ -249,6 +260,7 @@ class _AllocateState extends State<_Allocate> {
           _Field(
             'Уточнённая статья',
             (v) => category = v,
+            help: 'Укажите услугу, за которую поступили деньги.',
             initial: category,
             trim: false,
             max: 200,
@@ -271,6 +283,7 @@ class _AllocateState extends State<_Allocate> {
         _Field(
           'Основание решения',
           (v) => reason = v,
+          help: 'Например, реквизиты письма об уточнении платежа.',
           initial: reason,
           trim: false,
           max: 500,
@@ -360,6 +373,9 @@ class _ExcludeState extends State<_Exclude> {
   Widget build(BuildContext context) => _Editor<bool>(
     title: 'Платёж другому получателю',
     action: 'Подтвердить исключение',
+    effect: split && amount != null && amount! > 0 && amount! <= remaining
+        ? 'Исключить ${formatMoney(amount!)} без зачисления'
+        : 'Без зачисления на счёт УК',
     draft: _draft,
     validate: () => split && amount! > remaining
         ? 'Сумма превышает несверенный остаток'
@@ -387,6 +403,7 @@ class _ExcludeState extends State<_Exclude> {
         _Money(
           'Сумма другому получателю',
           (v) => setState(() => amount = v),
+          help: 'Если часть поступила в УК, уменьшите сумму исключения.',
           initialText: amountText,
           onRawChanged: (v) => amountText = v,
         ),
@@ -406,6 +423,7 @@ class _ExcludeState extends State<_Exclude> {
       _Field(
         'Основание исключения',
         (v) => reason = v,
+        help: 'Укажите документ, по которому проверили получателя.',
         initial: reason,
         trim: false,
         max: 500,

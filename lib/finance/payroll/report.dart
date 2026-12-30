@@ -114,17 +114,25 @@ class _ReportState extends State<_Report>
               spacing: 10,
               children: [
                 FinanceSyncBar(api: _api),
+                const PayrollHeading(
+                  Icons.date_range_rounded,
+                  'Период сверки',
+                  hint:
+                      'Задайте начало и конец периода. Под итогами показан расчёт по каждому договору.',
+                ),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    OutlinedButton(
+                    OutlinedButton.icon(
                       onPressed: _saving ? null : () => _select(true),
-                      child: Text('С ${_day(_from)}'),
+                      icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                      label: Text('С ${_day(_from)}'),
                     ),
-                    OutlinedButton(
+                    OutlinedButton.icon(
                       onPressed: _saving ? null : () => _select(false),
-                      child: Text('По ${_day(_to)}'),
+                      icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                      label: Text('По ${_day(_to)}'),
                     ),
                     if (widget.data.scope.export)
                       _withSync(

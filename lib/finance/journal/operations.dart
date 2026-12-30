@@ -243,6 +243,9 @@ class _OperationsState extends _ReadState<_Operations> {
 
   Widget operations(_Data page, bool desktop, bool split) {
     final items = _rows(page['items']);
+    final canPost = ref
+        .read(permissionStateProvider)
+        .hasPermission('finance.post');
     final total = page['total'] as int;
     final excluded = page['payroll_excluded'] == true;
     final summaryOnly = !excluded && page['totals']['payroll_cents'] is int;
@@ -261,16 +264,34 @@ class _OperationsState extends _ReadState<_Operations> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   FinanceSyncBar(api: api),
+                  FinanceGuide(
+                    topic: 'journal',
+                    from: DateTime.tryParse(
+                      page['from_date'] ?? query['from_date'] ?? '',
+                    ),
+                    to: DateTime.tryParse(
+                      page['to_date'] ?? query['to_date'] ?? '',
+                    ),
+                    title: 'Как найти операцию',
+                    hint: 'Ищите по номеру или документу в фильтрах.',
+                    steps: [
+                      'Укажите документ или дату в разделе «Фильтры и поиск». Нажмите «Применить».',
+                      'Откройте строку, чтобы сверить сумму, основание и остаток после операции.',
+                      if (canPost)
+                        'Кнопка «+» добавляет поступление, расход или перевод. После обрыва связи проверьте результат по номеру запроса.',
+                      'Под списком — итоги по всем страницам с выбранными фильтрами.',
+                    ],
+                  ),
                   if (loading) const LinearProgressIndicator(),
                   if (error != null) _Failure(error!, refresh),
                   Wrap(
                     spacing: 8,
-                    runSpacing: 4,
+                    runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       FilledButton.tonalIcon(
                         onPressed: filter,
-                        icon: const Icon(Icons.tune),
+                        icon: const Icon(Icons.manage_search_rounded),
                         label: const Text('Фильтры и поиск'),
                       ),
                       Text(
@@ -282,13 +303,28 @@ class _OperationsState extends _ReadState<_Operations> {
                       if (query.isNotEmpty)
                         TextButton(
                           onPressed: () => apply({}),
-                          child: const Text('Сбросить'),
+                          child: const JournalLabel(
+                            Icons.clear_rounded,
+                            'Сбросить',
+                          ),
+                        )
+                      else
+                        OutlinedButton(
+                          onPressed: () => apply({
+                            'movement': 'transfer',
+                            'status': 'pending',
+                          }),
+                          child: const JournalLabel(
+                            Icons.swap_horiz_rounded,
+                            'Переводы в пути',
+                          ),
                         ),
                     ],
                   ),
+                  if (query.isNotEmpty) const SizedBox(height: 8),
                   Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       if (query['from_date'] != null ||
                           query['to_date'] != null)
@@ -335,15 +371,29 @@ class _OperationsState extends _ReadState<_Operations> {
               ),
             ),
           if (items.isEmpty && !summaryOnly)
-            const SliverToBoxAdapter(
+            SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: Text('Операций по этим условиям нет')),
+                padding: const EdgeInsets.all(24),
+                child: query.isNotEmpty
+                    ? const JournalHeading(
+                        Icons.search_off_rounded,
+                        'Операций по этим условиям нет',
+                        hint:
+                            'Проверьте даты и счёт или уберите часть фильтров.',
+                      )
+                    : JournalHeading(
+                        Icons.receipt_long_outlined,
+                        'В журнале пока нет операций',
+                        hint: canPost
+                            ? 'Подтвердите начальный остаток счёта и добавьте первую операцию кнопкой «+».'
+                            : 'Здесь появятся проведённые операции организации.',
+                      ),
               ),
             ),
           SliverList.separated(
             itemCount: items.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
+            separatorBuilder: (_, _) =>
+                desktop ? const Divider(height: 1) : const SizedBox(height: 8),
             itemBuilder: (_, i) {
               final row = items[i];
               void select() {
@@ -377,7 +427,11 @@ class _OperationsState extends _ReadState<_Operations> {
                           child: _Columns(row: row),
                         ),
                       )
-                    : _CompactEntry(row, select),
+                    : Card(
+                        clipBehavior: Clip.antiAlias,
+                        margin: const EdgeInsets.symmetric(horizontal: 12),
+                        child: _CompactEntry(row, select),
+                      ),
               );
             },
           ),
@@ -427,35 +481,42 @@ class _Totals extends StatelessWidget {
   final int count;
   final bool summaryOnly;
   @override
-  Widget build(
-    BuildContext context,
-  ) => _Section(summaryOnly ? 'Общий итог' : 'Вся выборка · $count', [
-    if (summaryOnly)
+  Widget build(BuildContext context) => _Section(
+    summaryOnly ? 'Общий итог' : 'Вся выборка · $count',
+    [
+      if (summaryOnly)
+        _Field(
+          _payrollCategory,
+          formatMoney(values['payroll_cents']),
+          emphasize: true,
+        ),
+      _Field('Вход с переводами', formatMoney(values['in_cents'])),
+      _Field('Выход с переводами', formatMoney(values['out_cents'])),
+      if (values['transfer_in_cents'] case final int amount)
+        _Field('Входящие переводы', formatMoney(amount)),
+      if (values['transfer_out_cents'] case final int amount)
+        _Field('Исходящие переводы', formatMoney(amount)),
+      const Divider(),
+      if (values['gross_income_cents'] case final int amount)
+        _Field('Поступило до возвратов', formatMoney(amount)),
+      if (values['gross_expense_cents'] case final int amount)
+        _Field('Потрачено до возвратов', formatMoney(amount)),
       _Field(
-        _payrollCategory,
-        formatMoney(values['payroll_cents']),
-        emphasize: true,
+        'Доходы за вычетом возвратов',
+        formatMoney(values['income_cents']),
       ),
-    _Field('Вход с переводами', formatMoney(values['in_cents'])),
-    _Field('Выход с переводами', formatMoney(values['out_cents'])),
-    if (values['transfer_in_cents'] case final int amount)
-      _Field('Входящие переводы', formatMoney(amount)),
-    if (values['transfer_out_cents'] case final int amount)
-      _Field('Исходящие переводы', formatMoney(amount)),
-    const Divider(),
-    if (values['gross_income_cents'] case final int amount)
-      _Field('Поступило до возвратов', formatMoney(amount)),
-    if (values['gross_expense_cents'] case final int amount)
-      _Field('Потрачено до возвратов', formatMoney(amount)),
-    _Field('Доходы за вычетом возвратов', formatMoney(values['income_cents'])),
-    _Field(
-      'Расходы за вычетом возвратов',
-      formatMoney(values['expense_cents']),
-    ),
-    _Field('Возврат поступлений', formatMoney(values['refund_income_cents'])),
-    _Field('Возврат расходов', formatMoney(values['refund_expense_cents'])),
-    _Field('Изменение', formatMoney(values['change_cents']), emphasize: true),
-  ]);
+      _Field(
+        'Расходы за вычетом возвратов',
+        formatMoney(values['expense_cents']),
+      ),
+      _Field('Возврат поступлений', formatMoney(values['refund_income_cents'])),
+      _Field('Возврат расходов', formatMoney(values['refund_expense_cents'])),
+      _Field('Изменение', formatMoney(values['change_cents']), emphasize: true),
+    ],
+    icon: Icons.calculate_outlined,
+    help:
+        'Итоги рассчитаны по всем страницам с текущими фильтрами. Вход и выход учитывают свои переводы. Доходы и расходы показаны с учётом возвратов.',
+  );
 }
 
 String _category(_Data row) =>
@@ -535,7 +596,14 @@ class _Columns extends StatelessWidget {
                       ? TextAlign.right
                       : TextAlign.left,
                   style: TextStyle(
-                    fontWeight: r == null ? FontWeight.bold : null,
+                    fontWeight: r == null || i == 3 || i == 4
+                        ? FontWeight.w600
+                        : null,
+                    color:
+                        r != null &&
+                            ((amounts > 0 && i == 3) || (amounts < 0 && i == 4))
+                        ? movementColor(context, amounts)
+                        : null,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -554,22 +622,63 @@ class _CompactEntry extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final amount = _amount(row);
+    final transfer = row['kind'] == 'transfer';
+    final tint = transfer
+        ? theme.colorScheme.primary
+        : movementColor(context, amount);
     return InkWell(
       onTap: select,
+      borderRadius: BorderRadius.circular(14),
       child: Padding(
-        padding: const EdgeInsets.all(10),
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              spacing: 10,
+            Row(
               children: [
-                Text(_category(row), style: theme.textTheme.titleSmall),
-                Text(_signed(_amount(row)), style: theme.textTheme.titleMedium),
+                JournalIcon(
+                  transfer
+                      ? Icons.swap_horiz_rounded
+                      : amount > 0
+                      ? Icons.south_west_rounded
+                      : Icons.north_east_rounded,
+                  tint: tint,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: [
+                      Text(_category(row), style: theme.textTheme.titleSmall),
+                      Text(
+                        _signed(amount),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: tint,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ],
             ),
-            Text('${_stamp(row)} · ${row['account_name']} · ${_status(row)}'),
+            const SizedBox(height: 6),
+            Text(
+              '${_stamp(row)} · ${row['account_name']} · ${_status(row)}',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 3),
             Text(
               _basis(row),
               maxLines: 2,
