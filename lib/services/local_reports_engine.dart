@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart' show Variable;
 import '../utils/tariff_rates.dart';
 import 'offline_cache_store.dart';
+import 'report_turnover.dart';
 import 'local_incident_reports.dart';
 import '../utils/directory_search.dart';
 
@@ -13,9 +14,8 @@ typedef _Row = Map<String, dynamic>;
 typedef _Query = Map<String, String>;
 
 int _int(Object? v) => int.tryParse('$v') ?? 0;
-int _cents(Object? v) => ((num.tryParse('$v') ?? 0) * 100).round();
-int _sum(Iterable<_Row> rows, String field) =>
-    rows.fold(0, (a, r) => a + _cents(r[field]));
+int _cents(Object? v) => reportCents(v);
+int _sum(Iterable<_Row> rows, String field) => sumReportCents(rows, field);
 double _pct(int part, int total) =>
     total <= 0 ? 0 : (part * 1000 / total).round() / 10;
 String _date(Object? v) =>
@@ -79,15 +79,7 @@ abstract final class LocalReportsEngine {
     'benefit_summary',
     ..._paymentReports,
   };
-  static const _services = {
-    'heating': 'Отопление',
-    'hot_water': 'Горячая вода',
-    'maintenance': 'Содержание',
-    'waste': 'ТБО',
-    'odn_electricity': 'ОДН электричество',
-    'odn_water': 'ОДН вода',
-    'extra': 'Дополнительные услуги',
-  };
+  static const _services = turnoverServices;
   static const _buckets = {
     'paying_partial': 'Гасят частями',
     '1_2': '1–2 мес. без оплаты',
@@ -304,7 +296,7 @@ abstract final class LocalReportsEngine {
       return [
         for (final e in periods.entries)
           <String, dynamic>{
-            ..._totals(_interval(e.value)),
+            ..._totals(accountTurnover(e.value)),
             'period': e.key,
             'period_label': _month(e.key),
             'count': e.value.length,
@@ -345,6 +337,7 @@ abstract final class LocalReportsEngine {
                 q['receipt_status'] != r['receipt_status']) ||
             (q['overpaid_only'] == 'true' && _cents(r['total_debt_end']) >= 0),
       );
+      final receiptTotals = _totals(accountTurnover(data));
       data.sort(
         (a, b) =>
             (_cents(a['total_debt_end']) - _cents(b['total_debt_end'])) *
@@ -353,20 +346,29 @@ abstract final class LocalReportsEngine {
       return <String, dynamic>{
         'items': _page(data, q),
         'total_matched': data.length,
-        'totals': _totals(_interval(data)),
+        'totals': receiptTotals,
         'status_counts': counts,
         'is_open_period': isOpen,
       };
     }
-    final rows = _interval(data);
+    final withServices = type == 'turnover' || type == 'by-services';
+    final rows = accountTurnover(data, includeServices: withServices);
     final totals = _totals(rows)
       ..addAll({'count': data.length, 'docs_count': data.length});
-    if (type == 'turnover' || type == 'by-services') {
+    if (withServices) {
       final services = <String, _Row>{};
       for (final entry in _services.entries) {
         final key = entry.key;
-        final amounts = _interval(data, service: key);
-        final summary = _totals(amounts);
+        final summary = _totals([
+          for (final row in rows)
+            {
+              'total_debt_start': row['debt_${key}_start'],
+              'total_debt_end': row['debt_${key}_end'],
+              'total_charged': row['charged_$key'],
+              'total_paid': row['paid_$key'],
+              'total_recalc': row['recalc_$key'],
+            },
+        ]);
         if ([
           'charged',
           'recalc',
@@ -382,22 +384,9 @@ abstract final class LocalReportsEngine {
             'label': entry.value,
           };
         }
-        for (var i = 0; i < rows.length; i++) {
-          final a = amounts[i];
-          rows[i].addAll({
-            'charged_$key': a['total_charged'],
-            'paid_$key': a['total_paid'],
-            'recalc_$key': a['total_recalc'],
-            'debt_${key}_start': a['total_debt_start'],
-            'debt_${key}_end': a['total_debt_end'],
-          });
-        }
       }
       if (type == 'by-services') return services.values.toList();
-      rows.sort(
-        (a, b) =>
-            _cents(b['total_debt_end']).compareTo(_cents(a['total_debt_end'])),
-      );
+      rows.sort(compareTurnoverDebt);
       return <String, dynamic>{
         'period': to,
         'total_matched': rows.length,
@@ -471,45 +460,6 @@ abstract final class LocalReportsEngine {
       return totals;
     }
     return _debt(type, q, docs, to, isOpen);
-  }
-
-  static List<_Row> _interval(List<_Row> data, {String? service}) {
-    final rows = <_Row>[];
-    for (final history in _group(data, 'account_id').values) {
-      final start = _cents(
-        history.first[service == null
-            ? 'total_debt_start'
-            : 'debt_${service}_start'],
-      );
-      final end = _cents(
-        history.last[service == null
-            ? 'total_debt_end'
-            : 'debt_${service}_end'],
-      );
-      final charged = _sum(
-        history,
-        service == null ? 'total_charged' : 'charged_$service',
-      );
-      final paid = _sum(
-        history,
-        service == null ? 'total_paid' : 'paid_$service',
-      );
-      final recalc = _sum(
-        history,
-        service == null ? 'total_recalc' : 'recalc_$service',
-      );
-      rows.add({
-        if (service == null) ...history.last,
-        'months_count': history.length,
-        'total_debt_start': start / 100,
-        'total_debt_end': end / 100,
-        'total_charged': charged / 100,
-        'total_paid': paid / 100,
-        'total_recalc': recalc / 100,
-        'balance_adjustment': (end - start - charged - recalc + paid) / 100,
-      });
-    }
-    return rows;
   }
 
   static _Row _totals(List<_Row> rows) {

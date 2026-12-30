@@ -1,6 +1,7 @@
 /// Утилиты форматирования для конструктора отчётов.
 library;
 
+import '../../services/report_turnover.dart';
 import '../../utils/directory_search.dart';
 
 /// Форматирует период: "2025-01-01" → "Янв 2025".
@@ -105,18 +106,6 @@ String receiptStatusLabel(String status) {
   };
 }
 
-const List<String> _kStandardServiceKeys = [
-  'heating',
-  'hot_water',
-  'maintenance',
-  'waste',
-  'odn_electricity',
-  'odn_water',
-  'extra',
-];
-
-double _round2(double v) => double.parse(v.toStringAsFixed(2));
-
 /// Сворачивает хронологический список платёжных документов за диапазон месяцев
 /// в одну оборотную строку на каждый лицевой счёт:
 /// - `debt_start` из первого периода диапазона;
@@ -124,118 +113,11 @@ double _round2(double v) => double.parse(v.toStringAsFixed(2));
 /// - `debt_end` и `id` из последнего периода диапазона;
 /// - `balance_adjustment = debt_end - (debt_start + charged + recalc - paid)`.
 List<Map<String, dynamic>> aggregateTurnoverDocsRange(List<Map<String, dynamic>> docsAsc) {
-  if (docsAsc.isEmpty) return const [];
-
-  final byAccount = <String, List<Map<String, dynamic>>>{};
-  for (final doc in docsAsc) {
-    final accKey = (doc['account_id'] ?? doc['account_number'] ?? doc['id'] ?? '').toString();
-    byAccount.putIfAbsent(accKey, () => <Map<String, dynamic>>[]).add(doc);
-  }
-
-  final out = <Map<String, dynamic>>[];
-  for (final accDocs in byAccount.values) {
-    accDocs.sort((a, b) {
-      final pa = a['period_date']?.toString() ?? a['period']?.toString() ?? '';
-      final pb = b['period_date']?.toString() ?? b['period']?.toString() ?? '';
-      final cmp = pa.compareTo(pb);
-      if (cmp != 0) return cmp;
-      final ia = (a['id'] as num?)?.toInt() ?? 0;
-      final ib = (b['id'] as num?)?.toInt() ?? 0;
-      return ia.compareTo(ib);
-    });
-
-    final first = accDocs.first;
-    final last = accDocs.last;
-    final agg = <String, dynamic>{
-      'id': last['id'],
-      'account_id': last['account_id'] ?? first['account_id'],
-      'account_number': last['account_number'] ?? first['account_number'] ?? '',
-      'fio': last['fio'] ?? first['fio'] ?? '',
-      'address': last['address'] ?? first['address'] ?? '',
-      'location_name': last['location_name'] ?? first['location_name'] ?? '',
-      'period_date': last['period_date'] ?? last['period'],
-      'months_count': accDocs.length,
-    };
-
-    final ds = (first['total_debt_start'] as num?)?.toDouble() ?? 0.0;
-    final de = (last['total_debt_end'] as num?)?.toDouble() ?? 0.0;
-    double ch = 0.0, rc = 0.0, pd = 0.0;
-    for (final d in accDocs) {
-      ch += (d['total_charged'] as num?)?.toDouble() ?? 0.0;
-      rc += (d['total_recalc'] as num?)?.toDouble() ?? 0.0;
-      pd += (d['total_paid'] as num?)?.toDouble() ?? 0.0;
-    }
-    agg['total_debt_start'] = _round2(ds);
-    agg['total_charged'] = _round2(ch);
-    agg['total_recalc'] = _round2(rc);
-    agg['total_paid'] = _round2(pd);
-    agg['total_debt_end'] = _round2(de);
-    agg['balance_adjustment'] = _round2(de - (ds + ch + rc - pd));
-
-    for (final svc in _kStandardServiceKeys) {
-      final sDs = (first['debt_${svc}_start'] as num?)?.toDouble() ?? 0.0;
-      final sDe = (last['debt_${svc}_end'] as num?)?.toDouble() ?? 0.0;
-      double sCh = 0.0, sRc = 0.0, sPd = 0.0;
-      for (final d in accDocs) {
-        sCh += (d['charged_$svc'] as num?)?.toDouble() ?? 0.0;
-        sRc += (d['recalc_$svc'] as num?)?.toDouble() ?? 0.0;
-        sPd += (d['paid_$svc'] as num?)?.toDouble() ?? 0.0;
-      }
-      agg['debt_${svc}_start'] = _round2(sDs);
-      agg['charged_$svc'] = _round2(sCh);
-      agg['recalc_$svc'] = _round2(sRc);
-      agg['paid_$svc'] = _round2(sPd);
-      agg['debt_${svc}_end'] = _round2(sDe);
-    }
-
-    // Агрегируем extra_charges, если они присутствуют на документах
-    final extraByCode = <String, Map<String, dynamic>>{};
-    for (final d in accDocs) {
-      final list = (d['extra_charges'] as List?)?.whereType<Map>() ?? const [];
-      for (final ec in list) {
-        final name = ec['name']?.toString() ?? ec['service_name']?.toString() ?? 'Доп. услуга';
-        final code = ec['code']?.toString();
-        final entry = extraByCode.putIfAbsent(code == null || code.isEmpty ? name : code, () => {
-          'code': ?code,
-          'name': name,
-          'debt_start': 0.0,
-          'charged': 0.0,
-          'recalc': 0.0,
-          'paid': 0.0,
-          'debt_end': 0.0,
-        });
-        entry['charged'] = (entry['charged'] as double) + ((ec['charged'] as num?)?.toDouble() ?? 0.0);
-        entry['recalc'] = (entry['recalc'] as double) + ((ec['recalc'] as num?)?.toDouble() ?? 0.0);
-        entry['paid'] = (entry['paid'] as double) + ((ec['paid'] as num?)?.toDouble() ?? 0.0);
-        if (identical(d, first)) {
-          entry['debt_start'] = (entry['debt_start'] as double) + ((ec['debt_start'] as num?)?.toDouble() ?? 0.0);
-        }
-        if (identical(d, last)) {
-          entry['debt_end'] = (entry['debt_end'] as double) + ((ec['debt_end'] as num?)?.toDouble() ?? 0.0);
-        }
-      }
-    }
-    if (extraByCode.isNotEmpty) {
-      agg['extra_charges'] = extraByCode.values.map((e) => {
-        'name': e['name'],
-        'code': ?e['code'],
-        'debt_start': _round2(e['debt_start'] as double),
-        'charged': _round2(e['charged'] as double),
-        'recalc': _round2(e['recalc'] as double),
-        'paid': _round2(e['paid'] as double),
-        'debt_end': _round2(e['debt_end'] as double),
-      }).toList();
-    }
-
-    out.add(agg);
-  }
-
-  out.sort((a, b) {
-    final da = (a['total_debt_end'] as num?)?.toDouble() ?? 0.0;
-    final db = (b['total_debt_end'] as num?)?.toDouble() ?? 0.0;
-    return db.compareTo(da);
-  });
-  return out;
+  return accountTurnover(
+    docsAsc,
+    includeServices: true,
+    keepDocumentFields: false,
+  )..sort(compareTurnoverDebt);
 }
 
 /// Фильтрует список документов по поисковому запросу.
