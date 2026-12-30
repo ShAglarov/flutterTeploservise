@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
@@ -16,6 +17,8 @@ import '../finance_guide.dart';
 import '../finance_sync.dart';
 
 part 'conflicts.dart';
+part 'bundles.dart';
+part 'bundle_views.dart';
 part 'drafts.dart';
 part 'editor.dart';
 part 'data.dart';

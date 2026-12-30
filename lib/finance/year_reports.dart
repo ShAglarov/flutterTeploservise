@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../utils/app_theme.dart';
+import 'annual/screens.dart';
 import 'finance_guide.dart';
 
 /// Public routes always re-check the live finance permissions before opening a form.
@@ -42,7 +43,18 @@ class YearReports extends StatelessWidget {
           button: true,
           child: InkWell(
             key: ValueKey('year-$path'),
-            onTap: () => Navigator.pushNamed(context, '/finance/$path'),
+            onTap: () {
+              if (path == 'bundles') {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => const AnnualBundleScreen(),
+                  ),
+                );
+              } else {
+                Navigator.pushNamed(context, '/finance/$path');
+              }
+            },
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -120,6 +132,14 @@ class YearReports extends StatelessWidget {
                       'Проверьте итоговые суммы перед выгрузкой. Документы нужно подписать и разместить отдельно.',
                     ],
                     showAi: false,
+                  ),
+                  report(
+                    'bundles',
+                    Icons.folder_copy_outlined,
+                    AppTheme.green(context),
+                    'Общий комплект за год',
+                    'Версии, изменения и выгрузка',
+                    'Соберите бухгалтерскую форму, ФХД и отчёты домов. Сверьте закрытие декабря перед выпуском.',
                   ),
                   Text('По организации', style: theme.textTheme.titleLarge),
                   const SizedBox(height: 12),
