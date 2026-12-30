@@ -42,6 +42,24 @@ class RunnerTests: XCTestCase {
     XCTAssertNil(push.authorizedToken)
   }
 
+  func testConfirmedPaymentNeedsSingleRecipientAndMatchingTicket() {
+    let audience = PushAudience(user: 3, organization: 10)
+    let ticket = String(repeating: "a", count: 32)
+    var data: [String: Any] = [
+      "type": "finance_payment_confirmed", "organization_id": 10, "recipient_ids": [3],
+      "ticket": ticket, "event_id": "payment-" + ticket,
+    ]
+    XCTAssertTrue(audience.accepts(data))
+    data["organization_id"] = 11
+    XCTAssertFalse(audience.accepts(data))
+    data["organization_id"] = 10
+    data["recipient_ids"] = [3, 4]
+    XCTAssertFalse(audience.accepts(data))
+    data["recipient_ids"] = [3]
+    data["ticket"] = "wrong"
+    XCTAssertFalse(audience.accepts(data))
+  }
+
   func testIncidentAlertsOnlyForCurrentAccount() {
     let audience = PushAudience(user: 3, organization: 10)
     var data: [String: Any] = ["incident_id": 25, "organization_id": 10, "action_user_id": 4]

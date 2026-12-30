@@ -11,6 +11,7 @@ import '../utils/app_logger.dart';
 import 'background_process_gate.dart';
 import 'incident_push_navigation.dart';
 import 'mobile_push_service.dart';
+import 'payment_push.dart';
 import 'permission_service.dart';
 import 'wns_push_service.dart';
 
@@ -85,6 +86,7 @@ class WindowsNotificationService {
     required Future<PermissionSnapshot> Function() permissions,
     required void Function(Map<String, dynamic>) onOpen,
     bool Function()? isForeground,
+    bool Function()? hasUk,
   }) {
     stop();
     final lifetime = Object();
@@ -131,6 +133,32 @@ class WindowsNotificationService {
               recipients.length != 1 ||
               recipients.first is! int ||
               recipients.first != user) {
+            return;
+          }
+          if (data['type'] == paymentPushType) {
+            final envelope = paymentPushEnvelope(
+              data,
+              user: user,
+              organization: org,
+            );
+            if (envelope == null || hasUk == null) return;
+            final event = envelope['event_id'] as String;
+            if (_events.contains(event)) return;
+            final access = await permissions();
+            if (!valid() ||
+                !gate.isBackgroundWorkAllowed ||
+                !paymentAudience(access, hasUk: hasUk()) ||
+                !_events.add(event)) {
+              return;
+            }
+            if (_events.length > 512) _events.remove(_events.first);
+            if (_isForeground?.call() == true) {
+              _presentBanner(paymentPushTitle, paymentPushBody, () {
+                if (valid()) onOpen(envelope);
+              });
+            } else {
+              await _show(paymentPushTitle, paymentPushBody, envelope);
+            }
             return;
           }
           final event = switch (data) {

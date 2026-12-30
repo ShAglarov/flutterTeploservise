@@ -23,6 +23,10 @@ import 'screens/incident_chat_screen.dart';
 import 'screens/incident_detail_screen.dart';
 import 'screens/qr_payments/sber_connection_screen.dart';
 import 'services/incident_push_navigation.dart';
+import 'services/payment_push.dart';
+import 'services/base_api_service.dart' show dioProvider;
+import 'finance/receipts/screens.dart' show CashReceiptScreen, CashShiftsScreen;
+import 'screens/payment_documents_screen.dart' show PaymentDocumentsScreen;
 import 'services/sber_connection_service.dart';
 import 'providers/auth_providers.dart';
 import 'services/server_manager.dart';
@@ -587,7 +591,48 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     try {
       final reminder = payload['type'] == financeReminderType;
       final Route<void> route;
-      if (payload['type'] == sberReminderType) {
+      bool Function()? paymentStillAllowed;
+      if (payload['type'] == paymentPushType) {
+        final function = ref.read(currentOrganizationFunctionProvider);
+        final dio = ref.read(dioProvider);
+        final generation = TenantService.sessionGeneration;
+        bool active() => current() && generation == TenantService.sessionGeneration &&
+            !ref.read(isOfflineProvider) && function == ref.read(currentOrganizationFunctionProvider) &&
+            identical(dio, ref.read(dioProvider));
+        final target = await checkedPaymentDestination(
+          payload,
+          user: identity.user!,
+          organization: identity.org,
+          hasUk: function.hasUk,
+          current: active,
+          refresh: () => ref.read(permissionStateProvider.notifier).loadFromServer(),
+          rights: () => lastPermissionLoadError == null
+              ? ref.read(permissionStateProvider) : const PermissionSnapshot(),
+          dio: dio,
+        );
+        if (target == null || !active()) return;
+        paymentStillAllowed = () => active() &&
+            paymentDestinationAllowed(target, ref.read(permissionStateProvider), hasUk: function.hasUk);
+        route = MaterialPageRoute<void>(
+          settings: RouteSettings(name: '/confirmed-payment', arguments: target),
+          builder: (_) => Consumer(builder: (_, view, _) {
+            final rights = view.watch(permissionStateProvider);
+            if (view.watch(tenantSessionProvider) != generation ||
+                view.watch(offlineIdentityProvider) != identity ||
+                view.watch(currentOrganizationFunctionProvider) != function ||
+                view.watch(isOfflineProvider) ||
+                !paymentDestinationAllowed(target, rights, hasUk: function.hasUk)) {
+              return Scaffold(
+                appBar: AppBar(title: const Text('Касса')),
+                body: const Center(child: Text('Проверьте подключение, организацию и права доступа.')),
+              );
+            }
+            if (!target.cashier) return const PaymentDocumentsScreen();
+            final id = target.paymentId;
+            return id == null ? const CashShiftsScreen() : CashReceiptScreen(paymentId: id);
+          }),
+        );
+      } else if (payload['type'] == sberReminderType) {
         if (identity.org == null || ref.read(isOfflineProvider)) return;
         await ref.read(permissionStateProvider.notifier).loadFromServer();
         if (!current() ||
@@ -649,7 +694,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         );
       }
       if (_mapKey.currentContext == null) await WidgetsBinding.instance.endOfFrame;
-      if (!current()) return;
+      if (!current() || paymentStillAllowed?.call() == false) return;
       final context = _mapKey.currentContext;
       if (context == null || !context.mounted) return;
       final navigator = Navigator.of(context, rootNavigator: true);
@@ -713,6 +758,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         final windows = ref.read(windowsNotificationServiceProvider);
         _windowsNotifications = windows;
         windows.start(
+          hasUk: () => ref.read(currentOrganizationFunctionProvider).hasUk,
           isForeground: () =>
               WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
           session: (user: identity.user!, organization: identity.org, generation: epoch),

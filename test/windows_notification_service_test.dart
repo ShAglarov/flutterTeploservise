@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/payment_push.dart';
 import 'package:teploservice_flutter/services/realtime_transport.dart'
     show httpOnlyExtraKey;
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
@@ -72,9 +73,10 @@ void main() {
         profile: profile,
         current: () => active,
         isForeground: () => foreground,
+        hasUk: () => true,
         gate: gate,
         messages: messages.stream,
-        permissions: permissions,
+        permissions: () => permissions(),
         onOpen: opens.add,
       );
 
@@ -121,6 +123,64 @@ void main() {
     messenger.setMockMethodCallHandler(_wns, null);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  const ticket = '0123456789abcdef0123456789abcdef';
+  Map<String, dynamic> payment() => _event({
+    'type': paymentPushType,
+    'ticket': ticket,
+    'event_id': 'payment-$ticket',
+    'amount': 100,
+  });
+
+  testWidgets('Оплата в Windows не раскрывает данные и не дублирует тост', (
+    tester,
+  ) async {
+    start();
+    messages.add(payment());
+    await tester.pump();
+    expect(shown(), isEmpty);
+    permissions = () async => const PermissionSnapshot(
+      isLoaded: true,
+      permissions: {'finance.cashier': true},
+    );
+    messages.add(payment());
+    messages.add(payment());
+    await tester.pump();
+    expect(shown().single['title'], paymentPushTitle);
+    expect(shown().single['body'], paymentPushBody);
+    expect(shown().single.toString(), isNot(contains(ticket)));
+    final id = shown().single['id'] as String;
+    await callback('activated', id);
+    await callback('activated', id);
+    expect(opens.single, {
+      'type': paymentPushType,
+      'ticket': ticket,
+      'event_id': 'payment-$ticket',
+      'organization_id': 17,
+      'recipient_ids': [8],
+    });
+    service.stop();
+  });
+
+  testWidgets(
+    'Платёжный баннер администратора очищает текст и не открывает старый сеанс',
+    (tester) async {
+      foreground = true;
+      permissions = () async =>
+          const PermissionSnapshot(isLoaded: true, isAdmin: true);
+      start();
+      messages.add(payment());
+      await tester.pump();
+      final banner = service.banner.value!;
+      expect(banner.body, paymentPushBody);
+      expect(banner.title, paymentPushTitle);
+      expect(shown(), isEmpty);
+      active = false;
+      banner.open!();
+      expect(opens, isEmpty);
+      service.stop();
+    },
+  );
 
   testWidgets(
     'В активном окне WhatsApp даёт один баннер, в фоне один системный тост',
