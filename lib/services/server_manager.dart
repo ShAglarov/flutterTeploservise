@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'server_reachability_service.dart' show probeVpnServer;
+import 'secure_storage_service.dart';
 
 /// Опциональный override URL API через `--dart-define=API_BASE_URL=http://127.0.0.1:8000/api/v1`
 /// для локальной разработки и отладки без изменения сохранённого списка серверов.
@@ -150,10 +151,22 @@ class ServerManagerState {
 }
 
 
+class ServerStorageException implements Exception {
+  const ServerStorageException([this.choices = const []]);
+  final List<ServerEntry> choices;
+  static const message =
+      'Не удалось сохранить выбор сервера. Проверьте доступ к хранилищу и выберите сервер ещё раз.';
+}
+
 class ServerManagerNotifier extends ChangeNotifier {
   final Future<String?> Function(String key) _read;
   final Future<void> Function(String key, String value) _write;
   final Future<void> Function() _onServerSwitch;
+  final bool _persistent;
+  Future<void> _pending = Future.value();
+  bool _saving = false;
+  bool _uncertain = false;
+  bool get canSignIn => !_saving && !_uncertain;
 
   static const _serversKey = 'ServerManager_Servers';
   static const _activeIdKey = 'ServerManager_ActiveServerId';
@@ -172,7 +185,40 @@ class ServerManagerNotifier extends ChangeNotifier {
     required Future<void> Function() onServerSwitch,
   })  : _read = read,
         _write = write,
-        _onServerSwitch = onServerSwitch;
+        _onServerSwitch = onServerSwitch,
+        _persistent = false;
+
+  ServerManagerNotifier.persisted({
+    required Future<void> Function() onServerSwitch,
+  })  : _read = SecureStorageService.readServerSetting,
+        _write = SecureStorageService.writeServerSetting,
+        _onServerSwitch = onServerSwitch,
+        _persistent = true;
+
+  // Переключение, редактирование и удаление могут прийти с разных экранов.
+  // Считаем следующий адрес только после подтверждения предыдущей операции.
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final result = _pending.then((_) async {
+      _saving = true;
+      try {
+        return await action();
+      } on ServerStorageException {
+        rethrow;
+      } catch (error) {
+        debugPrint('Ошибка настроек серверов: ${error.runtimeType}');
+        throw const ServerStorageException();
+      } finally {
+        _saving = false;
+      }
+    });
+    _pending = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<void> _resetSession() async {
+    await _onServerSwitch();
+    if (_persistent) await SecureStorageService.verifySignedOut();
+  }
 
   void _updateState(ServerManagerState newState) {
     _state = newState;
@@ -181,114 +227,134 @@ class ServerManagerNotifier extends ChangeNotifier {
   }
 
   /// Инициализация: загрузка серверов из хранилища + миграция
-  Future<void> init() async {
+  Future<void> init({ServerEntry? recovery}) => _serialize(() async {
     final migrationDone = await _read(_migrationKey);
     final serversJson = await _read(_serversKey);
-    final activeId = await _read(_activeIdKey);
+    var activeId = await _read(_activeIdKey);
+    if (serversJson == null && (migrationDone == 'true' || activeId != null)) {
+      throw const ServerStorageException();
+    }
 
-    List<ServerEntry> servers = [];
-    if (serversJson != null && serversJson.isNotEmpty) {
-      try {
-        final list = jsonDecode(serversJson) as List;
-        servers =
-            list.map((e) => ServerEntry.fromJson(e as Map<String, dynamic>)).toList();
-      } catch (e) {
-        debugPrint('🖥️ [ServerManager] Ошибка загрузки серверов: $e');
+    var servers = serversJson == null
+        ? <ServerEntry>[]
+        : (jsonDecode(serversJson) as List)
+            .map((e) => ServerEntry.fromJson(e as Map<String, dynamic>))
+            .toList();
+    final defaultServer = ServerEntry(
+      id: 'default-teploservis05',
+      name: 'Единый оператор',
+      url: 'https://standart.teploservis05.ru/api/v1',
+    );
+    final emptyList = servers.isEmpty;
+    final firstRun = migrationDone != 'true' && emptyList;
+    if (firstRun) servers = [defaultServer];
+    if (servers.isEmpty) {
+      activeId = null;
+    } else if (activeId == null && servers.length == 1) {
+      activeId = servers.single.id;
+    }
+
+    final active = servers.where((s) => s.id == activeId).singleOrNull;
+    final known = servers.isEmpty || active != null;
+    final trusted = known && (!_persistent ||
+        await SecureStorageService.bindLegacyTokens(active?.url));
+    if (!trusted) {
+      // Не угадываем адрес после оборванной смены или удаления сервера.
+      // До явного выбора не меняем на диске ни ключи, ни настройки.
+      final choices = servers.isEmpty ? [defaultServer] : servers;
+      if (recovery == null ||
+          choices.where((s) => s.id == recovery.id && s.url == recovery.url).length != 1) {
+        throw ServerStorageException(choices);
       }
+      if (_persistent) {
+        await SecureStorageService().clearAuthData();
+        await SecureStorageService.verifySignedOut();
+      }
+      if (servers.isEmpty) servers = choices;
+      activeId = recovery.id;
     }
 
-    // Миграция: при первом запуске создаём дефолтный сервер
-    if (migrationDone != 'true' && servers.isEmpty) {
-      final defaultServer = ServerEntry(
-        id: 'default-teploservis05',
-        name: 'Единый оператор',
-        url: 'https://standart.teploservis05.ru/api/v1',
-      );
-      servers = [defaultServer];
+    if (firstRun || (!trusted && emptyList)) {
       await _saveServers(servers);
-      await _write(_activeIdKey, defaultServer.id);
-      await _write(_migrationKey, 'true');
-      debugPrint('🖥️ [ServerManager] Миграция: создан дефолтный сервер');
-    } else if (migrationDone != 'true') {
-      await _write(_migrationKey, 'true');
+    }
+    if (firstRun || !trusted) await _write(_activeIdKey, activeId!);
+    if (migrationDone != 'true') await _write(_migrationKey, 'true');
+    _updateState(ServerManagerState(servers: servers, activeServerId: activeId));
+  });
+
+  Future<void> _commit(ServerManagerState next) async {
+    final oldId = _state.activeServer?.id;
+    final id = next.activeServer?.id;
+    final changed = _uncertain || oldId != id;
+    final listChanged = _uncertain || !identical(next.servers, _state.servers);
+    // Даже при прерывании после первой записи прежний клиент не должен
+    // увидеть новый адрес вместе с ключами предыдущего сервера.
+    if (next.currentBaseUrl != _state.currentBaseUrl || (changed && oldId != null)) {
+      await _resetSession();
     }
 
-    _updateState(ServerManagerState(
-      servers: servers,
-      activeServerId: activeId,
-    ));
+    // При добавлении сначала нужен адрес для нового ID. При удалении
+    // сначала выбираем один из адресов, уже существующих в обоих списках.
+    final listFirst = id == null || !_state.servers.any((s) => s.id == id);
+    try {
+      if (listChanged && listFirst) await _saveServers(next.servers);
+      if (changed) await _write(_activeIdKey, id ?? '');
+      if (listChanged && !listFirst) await _saveServers(next.servers);
+    } catch (_) {
+      // Запись могла состояться, а проверочное чтение — нет. Пока откат
+      // не подтверждён, нельзя выдавать новые токены для адреса из памяти.
+      _uncertain = true;
+      try {
+        if (listChanged) await _saveServers(_state.servers);
+        if (changed) await _write(_activeIdKey, oldId ?? '');
+        _uncertain = false;
+      } catch (_) {
+        // Повторный выбор перепишет и проверит обе настройки.
+      }
+      rethrow;
+    }
+    _uncertain = false;
+    _updateState(next);
   }
 
-  /// Добавить новый сервер
-  Future<ServerEntry> addServer(String name, String url) async {
+  Future<ServerEntry> addServer(String name, String url, {bool select = false}) =>
+      _serialize(() async {
     final entry = ServerEntry(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
       name: name,
       url: url,
     );
-
-    final updated = [..._state.servers, entry];
-    await _saveServers(updated);
-
-    // Если это первый сервер, автоматически выбираем
-    String? activeId = _state.activeServerId;
-    if (updated.length == 1) {
-      if (entry.url != _state.currentBaseUrl) await _onServerSwitch();
-      activeId = entry.id;
-      await _write(_activeIdKey, activeId);
-    }
-
-    _updateState(_state.copyWith(servers: updated, activeServerId: activeId));
-    debugPrint('🖥️ [ServerManager] Добавлен сервер: $name (${entry.url})');
+    await _commit(ServerManagerState(
+      servers: [..._state.servers, entry],
+      activeServerId: select ? entry.id : _state.activeServer?.id ?? entry.id,
+    ));
     return entry;
-  }
+  });
 
-  /// Удалить сервер
-  Future<void> deleteServer(String id) async {
+  Future<void> deleteServer(String id) => _serialize(() async {
     final updated = _state.servers.where((s) => s.id != id).toList();
-    await _saveServers(updated);
+    if (updated.length == _state.servers.length) return;
+    final activeId = _state.activeServer?.id;
+    await _commit(ServerManagerState(
+      servers: updated,
+      activeServerId: activeId == id ? updated.firstOrNull?.id : activeId,
+    ));
+  });
 
-    String? newActiveId = _state.activeServerId;
-    if (_state.activeServer?.id == id) {
-      newActiveId = updated.isNotEmpty ? updated.first.id : null;
-      if (newActiveId != null) {
-        await _write(_activeIdKey, newActiveId);
-      }
-      await _onServerSwitch();
+  Future<void> selectServer(String id) => _serialize(() async {
+    if ((!_uncertain && _state.activeServer?.id == id) ||
+        !_state.servers.any((s) => s.id == id)) {
+      return;
     }
+    await _commit(_state.copyWith(activeServerId: id));
+  });
 
-    _updateState(ServerManagerState(servers: updated, activeServerId: newActiveId));
-    debugPrint('🖥️ [ServerManager] Удалён сервер (ID: $id)');
-  }
-
-  /// Выбрать активный сервер
-  Future<void> selectServer(String id) async {
-    if (_state.activeServer?.id == id || !_state.servers.any((s) => s.id == id)) return;
-
-    await _onServerSwitch();
-    await _write(_activeIdKey, id);
-    _updateState(_state.copyWith(activeServerId: id));
-
-    final server = _state.activeServer;
-    debugPrint(
-        '🖥️ [ServerManager] Переключен на: ${server?.name} (${server?.url})');
-  }
-
-  /// Обновить данные сервера
-  Future<void> updateServer(String id, {String? name, String? url}) async {
+  Future<void> updateServer(String id, {String? name, String? url}) => _serialize(() async {
     final updated = _state.servers.map((s) {
-      if (s.id == id) {
-        return s.copyWith(name: name, url: url);
-      }
-      return s;
+      return s.id == id ? s.copyWith(name: name, url: url) : s;
     }).toList();
-
-    final next = _state.copyWith(servers: updated);
-    if (next.currentBaseUrl != _state.currentBaseUrl) await _onServerSwitch();
-    await _saveServers(updated);
-    _updateState(next);
-    debugPrint('🖥️ [ServerManager] Обновлён сервер (ID: $id)');
-  }
+    await _commit(_state.copyWith(servers: updated));
+  });
 
   /// Проверить соединение с сервером
   static Future<(bool success, String message)> checkConnection(

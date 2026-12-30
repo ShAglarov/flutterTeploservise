@@ -168,8 +168,12 @@ class ServerListScreen extends ConsumerWidget {
                                   .confirmOrganizationSwitch(context, ref);
                               if (!allowed || !context.mounted) return;
                             }
-                            await ref.read(serverManagerProvider).selectServer(server.id);
-                            if (context.mounted) Navigator.pop(context);
+                            try {
+                              await ref.read(serverManagerProvider).selectServer(server.id);
+                              if (context.mounted) Navigator.pop(context);
+                            } on ServerStorageException {
+                              if (context.mounted) _storageError(context);
+                            }
                           },
                           onDelete: () => _confirmDelete(context, ref, server),
                           onEdit: () => _openEditServer(context, server),
@@ -338,8 +342,12 @@ class ServerListScreen extends ConsumerWidget {
                 ),
               ),
               onPressed: () async {
-                await ref.read(serverManagerProvider).deleteServer(server.id);
-                if (ctx.mounted) Navigator.pop(ctx);
+                try {
+                  await ref.read(serverManagerProvider).deleteServer(server.id);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } on ServerStorageException {
+                  if (ctx.mounted) _storageError(ctx);
+                }
               },
               child: const Text('Удалить'),
             ),
@@ -348,6 +356,18 @@ class ServerListScreen extends ConsumerWidget {
       },
     );
   }
+}
+
+void _storageError(BuildContext context) {
+  showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      content: const Text(ServerStorageException.message),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
+      ],
+    ),
+  );
 }
 
 class _ServerTile extends StatelessWidget {

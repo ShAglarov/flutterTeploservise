@@ -89,15 +89,23 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
 
     final notifier = ref.read(serverManagerProvider);
 
-    if (_isEditing) {
-      await notifier.updateServer(
-        widget.editingServer!.id,
-        name: name,
-        url: url,
-      );
-    } else {
-      final server = await notifier.addServer(name, url);
-      await notifier.selectServer(server.id);
+    try {
+      if (_isEditing) {
+        await notifier.updateServer(
+          widget.editingServer!.id,
+          name: name,
+          url: url,
+        );
+      } else {
+        await notifier.addServer(name, url, select: true);
+      }
+    } on ServerStorageException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text(ServerStorageException.message)),
+        );
+      }
+      return;
     }
 
     if (mounted) Navigator.pop(context);

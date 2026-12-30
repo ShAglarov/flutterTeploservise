@@ -866,7 +866,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
       return;
     }
     if (serverState.activeServerId != cred.serverId) {
-      await serverManager.selectServer(cred.serverId);
+      try {
+        await serverManager.selectServer(cred.serverId);
+      } on ServerStorageException {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text(ServerStorageException.message)),
+          );
+        }
+        return;
+      }
     }
     if (!mounted) return;
     final disabled = !cred.matches(serverManager.state) ||

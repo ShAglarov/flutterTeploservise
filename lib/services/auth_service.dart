@@ -45,12 +45,10 @@ class AuthService {
       logDebug('✅ [AuthService] Login successful for: $username');
       final loginResponse = APILoginResponse.fromJson(response.data);
       
-      await _storage.saveAccessToken(loginResponse.accessToken);
-      if (loginResponse.refreshToken?.trim().isNotEmpty == true) {
-        await _storage.saveRefreshToken(loginResponse.refreshToken!);
-      } else {
-        await _storage.deleteRefreshToken();
-      }
+      await _storage.saveLoginTokens(
+        loginResponse.accessToken,
+        loginResponse.refreshToken,
+      );
 
       // MULTI-TENANCY: запоминаем организацию и её функцию ДО первых запросов и до
       // открытия локальной БД — её имя файла зависит от тенанта.
