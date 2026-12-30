@@ -1,18 +1,23 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/models/location_directory.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/map_tile_provider.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/user_presence_provider.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/map_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
+import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
@@ -21,6 +26,7 @@ import 'package:teploservice_flutter/screens/incident_form_screen.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/widgets/paged_incident_houses.dart';
 
 class _FakeMapData extends MapData {
   final MapDataState _initial;
@@ -28,6 +34,10 @@ class _FakeMapData extends MapData {
 
   @override
   MapDataState build() => _initial;
+
+  void replaceHouses(List<SavedLocationResponse> rows) {
+    state = state.copyWith(locations: rows);
+  }
 }
 
 class _NoopUnreadCounts extends UnreadCountsNotifier {
@@ -49,6 +59,8 @@ class _NoopUsersPresence extends UsersNotifier {
 }
 
 class _NoopScheduleManager extends Fake implements IncidentScheduleManager {}
+
+class _LocalHouses extends Fake implements SyncRepository {}
 
 Future<ProviderContainer> _openMap(
   WidgetTester t,
@@ -128,7 +140,12 @@ Future<ProviderContainer> _openMap(
   );
 }
 
-Future<(ProviderContainer, IncidentResponse)> _openForm(WidgetTester t) async {
+Future<(ProviderContainer, IncidentResponse)> _openForm(
+  WidgetTester t, {
+  MapDataState? map,
+  OrganizationFunction? mode,
+  Dio? directory,
+}) async {
   final incident = IncidentResponse(
     id: 1,
     title: 'Порыв',
@@ -141,7 +158,15 @@ Future<(ProviderContainer, IncidentResponse)> _openForm(WidgetTester t) async {
   await t.pumpWidget(
     ProviderScope(
       overrides: [
-        mapDataProvider.overrideWith(() => _FakeMapData(MapDataState())),
+        mapDataProvider.overrideWith(() => _FakeMapData(map ?? MapDataState())),
+        if (mode != null)
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
+        if (directory != null) ...[
+          dioProvider.overrideWithValue(directory),
+          locationServiceProvider.overrideWithValue(
+            LocationService(directory, _LocalHouses()),
+          ),
+        ],
         usersProvider.overrideWithValue(const AsyncData([])),
       ],
       child: MaterialApp(navigatorKey: nav, home: const Scaffold()),
@@ -186,6 +211,187 @@ Future<void> _tap(WidgetTester t, Finder target) async {
 }
 
 void main() {
+  testWidgets('Форма — Мира 2, тип и УК ограничивают выбор и снятие всех', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(840, 1200);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final houses = [
+      for (final (id, number, company, kind) in const [
+        (1, '2А', 'Север', 'MKD'),
+        (2, '12', 'Север', 'MKD'),
+        (3, '12, кв. 2', 'Север', 'MKD'),
+        (4, '2Б', 'Юг', 'MKD'),
+        (5, '2В', 'Север', 'ZHD'),
+        (6, '2', 'Север', 'MKD'),
+        (7, '12, корпус 2', 'Север', 'MKD'),
+      ])
+        SavedLocationResponse(
+          id: id,
+          name: 'ул. Мира, д. $number',
+          managementCompanyName: company,
+          gisHouseKind: kind,
+          latitude: 42,
+          longitude: 47,
+          createdAt: '2026-01-01',
+        ),
+    ];
+    final (container, inc) = await _openForm(
+      t,
+      map: MapDataState(locations: houses),
+      mode: OrganizationFunction.uk,
+    );
+    final form = incidentFormControllerProvider(inc);
+    container.read(form.notifier).toggleHouse(2);
+    await t.pumpAndSettle();
+    await _tap(t, find.text('Выбрать дома'));
+    Finder inSheet(Finder finder) =>
+        find.descendant(of: find.byType(IncidentHouseSheet), matching: finder);
+    Iterable<String?> visible() => t
+        .widgetList<SwitchListTile>(inSheet(find.byType(SwitchListTile)))
+        .map((row) => (row.title as Text).semanticsLabel);
+    await t.enterText(inSheet(find.byType(TextField)), 'Мира 2');
+    await t.pumpAndSettle();
+    expect(visible(), [
+      'ул. Мира, д. 2',
+      'ул. Мира, д. 2А',
+      'ул. Мира, д. 2Б',
+      'ул. Мира, д. 2В',
+    ]);
+    await _tap(t, inSheet(find.text('МКД')));
+    await _tap(t, inSheet(find.text('Север')));
+    expect(visible(), ['ул. Мира, д. 2', 'ул. Мира, д. 2А']);
+    await _tap(t, inSheet(find.text('Выбрать все')));
+    expect(container.read(form).affectedHouseIds, {1, 2, 6});
+    await _tap(t, inSheet(find.text('Снять все')));
+    expect(container.read(form).affectedHouseIds, {2});
+
+    // Удалённый во время поиска дом не должен вернуться в массовый выбор.
+    final map = container.read(mapDataProvider.notifier) as _FakeMapData;
+    map.replaceHouses(houses.skip(1).toList());
+    await t.pumpAndSettle();
+    expect(visible(), ['ул. Мира, д. 2']);
+    await _tap(t, inSheet(find.text('Выбрать все')));
+    expect(container.read(form).affectedHouseIds, {2, 6});
+    await _tap(t, inSheet(find.byTooltip('Очистить')));
+    expect(visible(), [
+      'ул. Мира, д. 12',
+      'ул. Мира, д. 12, кв. 2',
+      'ул. Мира, д. 2',
+      'ул. Мира, д. 12, корпус 2',
+    ]);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(container.read(form).affectedHouseIds, {2, 6});
+  });
+
+  testWidgets('Форма — область РСО и смена организации при открытом выборе', (
+    t,
+  ) async {
+    final (container, inc) = await _openForm(
+      t,
+      mode: OrganizationFunction.rso,
+      map: MapDataState(
+        locations: [
+          for (final (id, boiler) in const [(1, 7), (2, null), (3, null)])
+            SavedLocationResponse(
+              id: id,
+              name: 'Мира, $id',
+              latitude: 42,
+              longitude: 47,
+              boilerHouseId: boiler,
+              createdAt: '2026-01-01',
+            ),
+        ],
+      ),
+    );
+    final form = incidentFormControllerProvider(inc);
+    container.read(form.notifier).toggleHouse(3);
+    await t.pumpAndSettle();
+    await _tap(t, find.text('Выбрать дома'));
+    expect(find.text('Мира, 1'), findsOneWidget);
+    expect(find.text('Мира, 2'), findsNothing);
+    expect(find.text('Мира, 3'), findsOneWidget);
+    await _tap(t, find.text('Выбрать все'));
+    expect(container.read(form).affectedHouseIds, {1, 3});
+    container.read(currentOrganizationProvider.notifier).set(345);
+    await t.pumpAndSettle();
+    expect(find.byType(IncidentHouseSheet), findsNothing);
+    expect(find.text('Мира, 1'), findsNothing);
+    await _tap(t, find.text('Данные изменились. Закрыть выбор домов'));
+    expect(find.byType(IncidentFormScreen), findsOneWidget);
+  });
+
+  testWidgets('Форма — страница домов и массовый выбор передают одни фильтры', (
+    t,
+  ) async {
+    final calls = <Map<String, dynamic>>[];
+    final dio = Dio();
+    addTearDown(dio.close);
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (r, handler) {
+          final q = r.queryParameters;
+          if (r.path == '/locations/') calls.add(q);
+          handler.resolve(
+            Response(
+              requestOptions: r,
+              data: r.path == '/locations/count'
+                  ? {'house_kind_counts': {'MKD': 5, 'ZHD': 2}}
+                  : [
+                      if (r.path == '/locations/' &&
+                          q['q'] == 'Мира 2' &&
+                          q['gis_house_kind'] == 'MKD')
+                        for (final (id, number) in const [(6, '2'), (1, '2А')])
+                          {
+                            'id': id,
+                            'name': 'Мира, $number',
+                            'boiler_house_id': 7,
+                            'gis_house_kind': 'MKD',
+                            'latitude': 0,
+                            'longitude': 0,
+                            'created_at': '2026-01-01',
+                          },
+                    ],
+            ),
+          );
+        },
+      ),
+    );
+    final (container, inc) = await _openForm(
+      t,
+      map: MapDataState(directory: const LocationDirectory(6000, {7: 6000})),
+      mode: OrganizationFunction.rso,
+      directory: dio,
+    );
+    await _tap(t, find.text('Выбрать дома'));
+    expect(find.byType(PagedIncidentHouses), findsOneWidget);
+    await _tap(t, find.text('МКД'));
+    calls.clear();
+    await t.enterText(find.byType(TextField).last, ' Мира 2 ');
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 350));
+    await t.pumpAndSettle();
+    expect(find.text('Мира, 2'), findsOneWidget);
+    expect(find.text('Мира, 2А'), findsOneWidget);
+    await _tap(t, find.text('Выбрать / снять все'));
+    expect(calls, hasLength(2));
+    expect(calls.first['compact'], isTrue);
+    expect(calls.last['directory'], isTrue);
+    for (final call in calls) {
+      expect(call['q'], 'Мира 2');
+      expect(call['gis_house_kind'], 'MKD');
+      expect(call['assigned_only'], isTrue);
+      expect(call['off_balance'], 'exclude');
+      expect(call.containsKey('after_id'), isFalse);
+    }
+    expect(container.read(incidentFormControllerProvider(inc)).affectedHouseIds, {
+      1,
+      6,
+    });
+  });
+
   testWidgets('Форма — возврат к исходной аудитории снимает предупреждение', (
     t,
   ) async {

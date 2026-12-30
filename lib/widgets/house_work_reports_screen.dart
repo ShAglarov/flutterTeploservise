@@ -11,6 +11,7 @@ import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_work_values.dart';
+import '../utils/house_work_catalog.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 import 'live_conflict_guard.dart';
@@ -84,25 +85,6 @@ class _ReportItem {
           (factVolume != null && factVolume!.isNotEmpty));
 }
 
-/// Узел каталога работ.
-class _CatalogNode {
-  final String code;
-  final String title;
-  final String uuid;
-  final bool isParent;
-  final int depth;
-  final List<_CatalogNode> children;
-
-  _CatalogNode({
-    required this.code,
-    required this.title,
-    required this.uuid,
-    required this.isParent,
-    required this.depth,
-    List<_CatalogNode>? children,
-  }) : children = children ?? [];
-}
-
 class HouseWorkReportsScreen extends ConsumerStatefulWidget {
   final int locationId;
   final String houseName;
@@ -123,8 +105,7 @@ class _HouseWorkReportsScreenState
     with RealtimeScreenMixin<HouseWorkReportsScreen> {
   List<_ReportItem> _items = [];
   Map<String, dynamic>? _templatePlan;
-  List<_CatalogNode> _catalogRoots = [];
-  Map<String, _CatalogNode> _catalogFlat = {};
+  HouseWorkCatalog _catalog = const HouseWorkCatalog.empty();
   bool _loading = true;
   bool _saving = false;
   bool _dirty = false;
@@ -236,19 +217,17 @@ class _HouseWorkReportsScreenState
       ]);
       if (!mounted || request != _request) return;
       final reportData = responses[0].data as Map<String, dynamic>;
-      final catalogData = responses[1].data as Map<String, dynamic>;
 
       final items = (reportData['items'] as List)
           .map((e) => _ReportItem.fromJson(e as Map<String, dynamic>))
           .toList();
 
-      final catalogItems =
-          (catalogData['items'] as List).cast<Map<String, dynamic>>();
-
-      _templatePlan = (reportData['template_plan'] as Map?)?.cast<String, dynamic>();
-      _buildTree(_templatePlan == null
-          ? catalogItems
-          : catalogItems.where((row) => _templatePlan!.containsKey(row['u'])).toList());
+      final template = (reportData['template_plan'] as Map?)?.cast<String, dynamic>();
+      _catalog = HouseWorkCatalog.fromResponse(
+        responses[1].data,
+        allowedUuids: template?.keys.toSet(),
+      );
+      _templatePlan = template;
 
       if (_dirty) {
         final version = reportData['updated_at']?.toString();
@@ -280,42 +259,6 @@ class _HouseWorkReportsScreenState
         if (!silent || _items.isEmpty) _error = _errorText(e);
       });
     }
-  }
-
-  void _buildTree(List<Map<String, dynamic>> items) {
-    final flat = <String, _CatalogNode>{};
-    final roots = <_CatalogNode>[];
-
-    for (final item in items) {
-      final code = item['c'] as String;
-      final title = item['t'] as String;
-      final uuid = item['u'] as String;
-      final isParent = item['p'] == true;
-
-      final depth = '.'.allMatches(code).length;
-
-      final node = _CatalogNode(
-        code: code,
-        title: title,
-        uuid: uuid,
-        isParent: isParent,
-        depth: depth,
-      );
-      flat[code] = node;
-
-      final parts = code.split('.').where((s) => s.isNotEmpty).toList();
-      if (parts.length > 1) {
-        final parentCode = '${parts.sublist(0, parts.length - 1).join('.')}.';
-        final parent = flat[parentCode];
-        if (parent != null) {
-          parent.children.add(node);
-          continue;
-        }
-      }
-      roots.add(node);
-    }
-    _catalogRoots = roots;
-    _catalogFlat = flat;
   }
 
   Set<String> get _selectedUuids => _items.map((w) => w.workUuid).toSet();
@@ -1274,8 +1217,7 @@ class _HouseWorkReportsScreenState
         ),
       ),
       builder: (_) => _CatalogPickerSheet(
-        roots: _catalogRoots,
-        flat: _catalogFlat,
+        catalog: _catalog,
         selected: _selectedUuids,
         onToggle: _toggleWork,
       ),
@@ -1877,14 +1819,12 @@ class _PeriodYearGridState extends State<_PeriodYearGrid> {
 // ─────────────── Catalog picker bottom sheet ───────────────
 
 class _CatalogPickerSheet extends StatefulWidget {
-  final List<_CatalogNode> roots;
-  final Map<String, _CatalogNode> flat;
+  final HouseWorkCatalog catalog;
   final Set<String> selected;
   final void Function(String uuid, String code, String title) onToggle;
 
   const _CatalogPickerSheet({
-    required this.roots,
-    required this.flat,
+    required this.catalog,
     required this.selected,
     required this.onToggle,
   });
@@ -1911,32 +1851,6 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
     super.dispose();
   }
 
-  List<_CatalogNode> get _filtered {
-    if (_query.isEmpty) return widget.roots;
-    final q = _query.toLowerCase();
-    return _filterNodes(widget.roots, q);
-  }
-
-  List<_CatalogNode> _filterNodes(List<_CatalogNode> nodes, String q) {
-    final result = <_CatalogNode>[];
-    for (final n in nodes) {
-      final matches = n.code.toLowerCase().contains(q) ||
-          n.title.toLowerCase().contains(q);
-      final childMatches = _filterNodes(n.children, q);
-      if (matches || childMatches.isNotEmpty) {
-        result.add(_CatalogNode(
-          code: n.code,
-          title: n.title,
-          uuid: n.uuid,
-          isParent: n.isParent,
-          depth: n.depth,
-          children: childMatches.isNotEmpty ? childMatches : n.children,
-        ));
-      }
-    }
-    return result;
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -1950,7 +1864,7 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
     final usableH = screenSize.height - keyboardInset;
     final compactVertical = usableH < 380;
     final wideHeader = screenSize.width >= 520;
-    final nodes = _filtered;
+    final nodes = widget.catalog.search(_query);
 
     return DraggableScrollableSheet(
       expand: false,
@@ -2081,7 +1995,7 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
                     hintText: 'Поиск работ...',
                     hintColor: hintColor,
                     height: compactVertical ? 40 : 44,
-                    onChanged: (v) => setState(() => _query = v),
+                    onChanged: (v) => setState(() => _query = v.trim()),
                   ),
                 ),
                 Expanded(
@@ -2213,7 +2127,7 @@ class _CatalogPickerSheetState extends State<_CatalogPickerSheet> {
     );
   }
 
-  Widget _buildNode(_CatalogNode node, int indent) {
+  Widget _buildNode(HouseWorkNode node, int indent) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final secondary =

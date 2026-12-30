@@ -2223,40 +2223,24 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   ) {
     final mapData = ref.read(mapDataProvider);
     final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
-    if (mapData.directory != null) {
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        builder: (_) => PagedIncidentHouses(
-          incident: widget.initialIncident,
-          boilerHouseId: hasRso ? state.boilerHouseId : null,
-          assignedOnly: hasRso && state.boilerHouseId == null,
-          boilerAddresses: {
-            if (hasRso) for (final bh in mapData.boilerHouses) bh.id: bh.address,
-          },
-        ),
-      );
-      return;
-    }
-    final boilerHouseById = {
-      if (hasRso)
-        for (final bh in mapData.boilerHouses) bh.id: bh.address,
-    };
-    final baseHouses = !hasRso
-        ? mapData.locations.toList()
-        : (state.boilerHouseId != null
-            ? mapData.locations
-                .where((loc) => loc.boilerHouseId == state.boilerHouseId)
-                .toList()
-            : mapData.locations
-                .where(
-                  (loc) =>
-                      (loc.boilerHouseId != null && loc.boilerHouseId! > 0) ||
-                      state.affectedHouseIds.contains(loc.id),
-                )
-                .toList());
+    final session = TenantService.sessionGeneration;
+    final organization = ref.read(currentOrganizationProvider);
+    final form = incidentFormControllerProvider(widget.initialIncident);
 
-    if (baseHouses.isEmpty) {
+    Iterable<SavedLocationResponse> eligibleHouses(
+      List<SavedLocationResponse> locations,
+      IncidentFormState incident,
+    ) {
+      if (!hasRso) return locations;
+      final boiler = incident.boilerHouseId;
+      return locations.where((house) => boiler != null
+          ? house.boilerHouseId == boiler
+          : (house.boilerHouseId ?? 0) > 0 ||
+              incident.affectedHouseIds.contains(house.id));
+    }
+
+    if (mapData.directory == null &&
+        eligibleHouses(mapData.locations, state).isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -2271,18 +2255,10 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
       return;
     }
 
-    final mcNames = <String>{
-      for (final h in baseHouses)
-        if ((h.managementCompanyName ?? '').trim().isNotEmpty)
-          h.managementCompanyName!.trim(),
-    }.toList()
-      ..sort();
-
     final searchCtrl = TextEditingController();
     var searchQuery = '';
     String? selectedMc;
     HouseBuildingKind? kind;
-    final kinds = houseKindsOf(baseHouses);
 
     showModalBottomSheet(
       context: context,
@@ -2291,12 +2267,53 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (sheetCtx, setSheetState) {
-            return Consumer(
-              builder: (context, modalRef, child) {
-                final modalState = modalRef.watch(incidentFormControllerProvider(widget.initialIncident));
+      builder: (_) => Consumer(
+        builder: (context, modalRef, child) {
+          if (modalRef.watch(tenantSessionProvider) != session ||
+              modalRef.watch(currentOrganizationProvider) != organization ||
+              modalRef.watch(currentOrganizationFunctionProvider).hasRso != hasRso ||
+              modalRef.watch(form.notifier) != controller) {
+            return SafeArea(
+              child: TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Данные изменились. Закрыть выбор домов'),
+              ),
+            );
+          }
+          final modalState = modalRef.watch(form);
+          final (locations, boilers, paged) = modalRef.watch(
+            mapDataProvider.select((data) => (
+              data.locations,
+              data.boilerHouses,
+              data.directory != null,
+            )),
+          );
+          final boilerHouseById = {
+            if (hasRso) for (final bh in boilers) bh.id: bh.address,
+          };
+          final boilerId = hasRso ? modalState.boilerHouseId : null;
+          if (paged) {
+            return PagedIncidentHouses(
+              key: ValueKey(boilerId),
+              incident: widget.initialIncident,
+              boilerHouseId: boilerId,
+              assignedOnly: hasRso && boilerId == null,
+              boilerAddresses: boilerHouseById,
+            );
+          }
+
+          // Следим за справочником и в открытом окне. При вводе запроса
+          // переиспользуем список типов и УК, пока состав домов не изменился.
+          final baseHouses = eligibleHouses(locations, modalState).toList();
+          final kinds = houseKindsOf(baseHouses);
+          final mcNames = <String>{
+            if (selectedMc != null) selectedMc!,
+            for (final h in baseHouses)
+              if ((h.managementCompanyName ?? '').trim().isNotEmpty)
+                h.managementCompanyName!.trim(),
+          }.toList()..sort();
+          return StatefulBuilder(
+            builder: (sheetCtx, setSheetState) {
                 final filteredHouses = AddressSearchQuery(searchQuery).houses(
                   baseHouses.where((h) =>
                       (kind == null || resolveHouseBuildingKind(h) == kind) &&
@@ -2309,7 +2326,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   controls: Column(
                       children: [
                         IosSheetHeader(
-                          title: state.boilerHouseId == null
+                          title: modalState.boilerHouseId == null
                               ? 'Выбор домов (по котельным)'
                               : 'Выбор домов',
                           subtitle:
@@ -2324,7 +2341,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                   : () {
                                       final visibleIds =
                                           filteredHouses.map((h) => h.id).toList();
-                                      controller.toggleAllHouses(visibleIds);
+                                      if (TenantService.sessionGeneration == session) {
+                                        controller.toggleAllHouses(visibleIds);
+                                      }
                                     },
                               label: allSelected ? 'Снять все' : 'Выбрать все',
                             ),
@@ -2403,7 +2422,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                     final mc =
                                         (house.managementCompanyName ?? '').trim();
                                     final bhAddr = hasRso &&
-                                            state.boilerHouseId == null &&
+                                            modalState.boilerHouseId == null &&
                                             house.boilerHouseId != null
                                         ? (boilerHouseById[house.boilerHouseId!] ?? '')
                                             .trim()
@@ -2434,16 +2453,19 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                             )
                                           : null,
                                       value: isSelected,
-                                      onChanged: (_) => controller.toggleHouse(house.id),
+                                      onChanged: (_) {
+                                        if (TenantService.sessionGeneration == session) {
+                                          controller.toggleHouse(house.id);
+                                        }
+                                      },
                                     );
                                   },
                                 ),
                 );
-              },
-            );
-          },
-        );
-      },
+            },
+          );
+        },
+      ),
     ).whenComplete(searchCtrl.dispose);
   }
 

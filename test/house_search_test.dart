@@ -28,7 +28,7 @@ import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
-import 'package:teploservice_flutter/utils/address_search_helper.dart';
+import 'package:teploservice_flutter/utils/directory_search.dart';
 
 class _FakeMapData extends MapData {
   final MapDataState _initial;
@@ -118,21 +118,39 @@ class _DirectoryPages extends Fake implements LocationService {
 }
 
 void main() {
-  group('AddressSearchHelper.matchesHouse', () {
+  group('AddressSearchQuery.houses', () {
+    bool matchesHouse(
+      String query, {
+      required String name,
+      String? managementCompany,
+      String? cadastralNumber,
+    }) {
+      final house = SavedLocationResponse(
+        id: 1,
+        name: name,
+        latitude: 0,
+        longitude: 0,
+        managementCompanyName: managementCompany,
+        cadastralNumber: cadastralNumber,
+        createdAt: '',
+      );
+      return AddressSearchQuery(query).houses([house]).isNotEmpty;
+    }
+
     test('пустой запрос подходит всем — показываем полный список', () {
       expect(
-        AddressSearchHelper.matchesHouse('', name: 'ул. Айвазовского, д. 2А'),
+        matchesHouse('', name: 'ул. Айвазовского, д. 2А'),
         isTrue,
       );
       expect(
-        AddressSearchHelper.matchesHouse('   ', name: 'ул. Перова, 29б'),
+        matchesHouse('   ', name: 'ул. Перова, 29б'),
         isTrue,
       );
     });
 
     test('находит по части названия улицы', () {
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           'айваз',
           name: 'ул. Айвазовского, д. 2А',
         ),
@@ -142,7 +160,7 @@ void main() {
 
     test('сокращения адреса не мешают: «Айвазовского 2» = «ул. …, д. 2А»', () {
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           'Айвазовского 2',
           name: 'ул. Айвазовского, д. 2А',
         ),
@@ -152,7 +170,7 @@ void main() {
 
     test('порядок слов не важен', () {
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           '29б Перова',
           name: 'ул. Перова, д. 29б',
         ),
@@ -162,7 +180,7 @@ void main() {
 
     test('чужой дом не находится', () {
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           'Юсупова',
           name: 'ул. Айвазовского, д. 2А',
         ),
@@ -174,7 +192,7 @@ void main() {
       // Именно на этом ломался старый поиск: в списке котельной
       // оставались оба дома.
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           'Перова 297',
           name: 'пр-кт Али-Гаджи Акушинского, д. 299',
         ),
@@ -184,7 +202,7 @@ void main() {
 
     test('находит по управляющей компании', () {
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           'теплосерв',
           name: 'ул. Айвазовского, д. 2А',
           managementCompany: 'УК Теплосервис',
@@ -197,7 +215,7 @@ void main() {
       // Нормализация выбросила бы двоеточия, поэтому кадастровый
       // сверяется простой подстрокой.
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           '05:40:000041:1718',
           name: 'ул. Айвазовского, д. 2А',
           cadastralNumber: '05:40:000041:1718',
@@ -205,7 +223,7 @@ void main() {
         isTrue,
       );
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           '000041:1718',
           name: 'ул. Айвазовского, д. 2А',
           cadastralNumber: '05:40:000041:1718',
@@ -216,7 +234,7 @@ void main() {
 
     test('регистр не важен', () {
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           'АЙВАЗОВСКОГО',
           name: 'ул. айвазовского, д. 2А',
         ),
@@ -226,7 +244,7 @@ void main() {
 
     test('пустые УК и кадастровый не ломают поиск', () {
       expect(
-        AddressSearchHelper.matchesHouse(
+        matchesHouse(
           'что-то',
           name: 'ул. Айвазовского, д. 2А',
           managementCompany: null,
@@ -239,32 +257,30 @@ void main() {
     test(
       'не вырезает буквы д/г/ул/пер внутри слов и снимает пр-кт и слитное д.19б',
       () {
+        for (final (query, address) in const [
+          ('даганова 19б', 'Даганова, д.19б'),
+          ('даганова 19а', 'ул Даганова, д. 19А'),
+          ('али гаджи акушинского 150а', 'пр-кт Али-Гаджи Акушинского, д. 150А'),
+          ('гагарина 11а', 'ул. Гагарина, д. 11а'),
+          ('булача 5', 'ул. Булача, 5'),
+        ]) {
+          expect(matchesHouse(query, name: address), isTrue, reason: query);
+          expect(
+            matchesHouse('$query 777', name: address),
+            isFalse,
+            reason: query,
+          );
+        }
+        expect(matchesHouse('Даганова 19А', name: 'Даганова, д.19б'), isFalse);
         expect(
-          AddressSearchHelper.normalize('Даганова, д.19б'),
-          'даганова 19б',
-        );
-        expect(
-          AddressSearchHelper.normalize('ул Даганова, д. 19А'),
-          'даганова 19а',
-        );
-        expect(
-          AddressSearchHelper.normalize('пр-кт Али-Гаджи Акушинского, д. 150А'),
-          'али гаджи акушинского 150а',
-        );
-        expect(
-          AddressSearchHelper.normalize('ул. Гагарина, д. 11а'),
-          'гагарина 11а',
-        );
-        expect(AddressSearchHelper.normalize('ул. Булача, 5'), 'булача 5');
-        expect(
-          AddressSearchHelper.matchesHouse(
+          matchesHouse(
             'Акушинского 150А',
             name: 'пр-кт Али-Гаджи Акушинского, д. 150А',
           ),
           isTrue,
         );
         expect(
-          AddressSearchHelper.matchesHouse(
+          matchesHouse(
             'Даганова 19б',
             name: 'Даганова, д.19б',
           ),

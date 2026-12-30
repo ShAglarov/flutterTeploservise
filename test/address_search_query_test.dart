@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:teploservice_flutter/utils/address_search_helper.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/utils/directory_search.dart';
 
 void main() {
   test('нумерованные улицы, города и инициалы не смешиваются с домом', () {
@@ -110,6 +111,36 @@ void main() {
       AddressSearchQuery('').ranked(near, (s) => s, limit: 2),
       near.take(2),
     );
+  });
+
+  test('Поиск домов в форме различает номер, суффикс, корпус и квартиру', () {
+    final houses = [
+      for (final (id, number) in const [
+        (1, '12'),
+        (2, '12, кв. 2'),
+        (3, '12, корп. 2'),
+        (4, '2А'),
+        (5, '2'),
+      ])
+        SavedLocationResponse(
+          id: id,
+          name: 'ул. Мира, д. $number',
+          latitude: 0,
+          longitude: 0,
+          boilerHouseId: 7,
+          managementCompanyName: 'Север',
+          createdAt: '',
+        ),
+    ];
+    Iterable<int> ids(String query) => AddressSearchQuery(query)
+        .houses(houses, boilers: {7: 'Школьная'})
+        .map((h) => h.id);
+    expect(ids('Мира 2'), [5, 4]);
+    expect(ids('Мира 2А'), [4]);
+    expect(ids('Мира 12 корпус 2'), [3]);
+    expect(ids('Школьная'), [1, 2, 3, 4, 5]);
+    expect(ids('Север'), [1, 2, 3, 4, 5]);
+    expect(ids(''), [1, 2, 3, 4, 5]);
   });
 
   test('литера, дробь, корпус, строение и квартира сверяются раздельно', () {
