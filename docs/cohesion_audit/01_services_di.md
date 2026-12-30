@@ -194,7 +194,7 @@
 
 ## Потребители
 
-В 382 файлах зафиксированы 1 593 пары «файл — имя». Из них 1 591 относится к именам объявленных провайдеров, ещё две к `_subscriptions` в `lib/management_registry/management_registry_screen.dart:247` и `lib/management_registry/registry_monitor.dart:19`. Число после имени указывает строку первого обращения в файле. Использован первый аргумент вызовов `read`, `watch`, `listen`, `listenManual`, `invalidate`, `refresh`, `exists` и `listenSelf` в синтаксическом дереве, включая семейства и доступ через `.notifier`, `.future`, `.select`. Исключены сгенерированные тела. Передача через переменную или обратный вызов не разворачивается.
+В 382 файлах зафиксированы 1 594 пары «файл — имя». Из них 1 592 относятся к именам объявленных провайдеров, ещё две — к `_subscriptions` в `lib/management_registry/management_registry_screen.dart:247` и `lib/management_registry/registry_monitor.dart:19`. Число после имени указывает строку первого вызова в файле. Для многострочного аргумента это строка метода. Например, в `lib/services/qr_payments_service.dart:23` начинается `ref.watch`, а имя `permissionStateProvider` находится в `lib/services/qr_payments_service.dart:24` и по этой строке указано в [индексе токенов](01_state_refs.md). Использован первый аргумент вызовов `read`, `watch`, `listen`, `listenManual`, `invalidate`, `refresh`, `exists` и `listenSelf` в синтаксическом дереве, включая семейства и доступ через `.notifier`, `.future`, `.select`. Исключены сгенерированные тела. Передача через переменную или обратный вызов не разворачивается.
 
 ### `lib/database`
 
@@ -496,7 +496,7 @@
 | `lib/services/outbox_sync_service.dart` | `offlineOutboxRepositoryProvider:41`, `dioProvider:42`, `outboxActorScopeProvider:43`, `isOfflineProvider:44`, `serverReachabilityProvider:45`, `syncRepositoryProvider:46`, `canEditOfflineProvider:47`, `permissionStateProvider:49`, `outboxSyncServiceProvider:62` |
 | `lib/services/permission_service.dart` | `dioProvider:19`, `permissionServiceProvider:125`, `offlineAuthVaultProvider:183` |
 | `lib/services/pulse_review_service.dart` | `dioProvider:11`, `currentOrganizationProvider:12` |
-| `lib/services/qr_payments_service.dart` | `currentOrganizationProvider:20`, `tenantSessionProvider:21`, `currentOrganizationFunctionProvider:22`, `dioProvider:37` |
+| `lib/services/qr_payments_service.dart` | `currentOrganizationProvider:20`, `tenantSessionProvider:21`, `currentOrganizationFunctionProvider:22`, `permissionStateProvider:23`, `dioProvider:37` |
 | `lib/services/realtime_service.dart` | `secureStorageServiceProvider:24`, `deviceIdServiceProvider:25`, `tokenRefreshCoordinatorProvider:26`, `backgroundProcessGateProvider:27`, `realtimeTransportProvider:31`, `serverReachabilityProvider:34` |
 | `lib/services/receipt_reconcile_service.dart` | `dioProvider:9` |
 | `lib/services/registry_access_service.dart` | `offlineIdentityProvider:27`, `dioProvider:28`, `registryAccessServiceProvider:35` |
