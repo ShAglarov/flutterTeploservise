@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
@@ -22,6 +23,8 @@ part 'operations.dart';
 part 'purchases.dart';
 part 'reconciliation.dart';
 part 'trend.dart';
+part 'rso_page.dart';
+part 'rso_editor.dart';
 
 bool _canReadPayroll(PermissionSnapshot rights) => const [
   'payroll.read',

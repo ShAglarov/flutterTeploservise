@@ -497,12 +497,14 @@ class _Pick extends StatefulWidget {
   const _Pick(
     this.title, {
     this.hint,
+    this.allLabel = 'Все',
     required this.options,
     required this.selected,
     required this.change,
   });
   final String title;
   final String? hint;
+  final String allLabel;
   final Map<Object, String> options;
   final Object? selected;
   final ValueChanged<Object?> change;
@@ -530,7 +532,7 @@ class _PickState extends State<_Pick> {
     Widget tile(int index) {
       final option = index == 0 ? null : choices[index - 1];
       return ListTile(
-        title: Text(option?.value ?? 'Все'),
+        title: Text(option?.value ?? widget.allLabel),
         selected: option?.key == selected,
         trailing: option?.key == selected
             ? Icon(Icons.check_circle_rounded, color: _accent(context))
@@ -574,7 +576,7 @@ class _PickState extends State<_Pick> {
         title: Text(widget.title),
         subtitle: Text(
           selected == null
-              ? 'Все'
+              ? widget.allLabel
               : widget.options[selected] ?? selected.toString(),
         ),
         onExpansionChanged: (open) {
