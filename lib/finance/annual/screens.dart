@@ -800,7 +800,9 @@ class _ArchiveState extends ConsumerState<_Archive>
           );
         } else {
           final saved = await FilePicker.saveFile(
-            dialogTitle: 'Сохранить комплект',
+            dialogTitle: ext == 'xlsx'
+                ? 'Сохранить копию для Excel'
+                : 'Сохранить комплект PDF',
             fileName: name,
             type: FileType.custom,
             allowedExtensions: [ext],
@@ -812,7 +814,11 @@ class _ArchiveState extends ConsumerState<_Archive>
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                kIsWeb ? 'Файл передан браузеру.' : 'Файл сохранён.',
+                kIsWeb
+                    ? 'Файл передан браузеру.'
+                    : ext == 'xlsx'
+                    ? 'Копия сохранена. Откройте её в Excel для редактирования.'
+                    : 'Файл сохранён.',
               ),
             ),
           );
