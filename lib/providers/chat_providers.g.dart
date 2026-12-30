@@ -50,7 +50,7 @@ final class IncidentChatProvider
   }
 }
 
-String _$incidentChatHash() => r'd64da23b59dead6ebcbb1e5bc6c668d221aa188d';
+String _$incidentChatHash() => r'a9bee6e8fcdf1ba324bcccb737c37c64bdaad304';
 
 final class IncidentChatFamily extends $Family
     with

@@ -118,7 +118,7 @@ final class SingleIncidentProvider
   }
 }
 
-String _$singleIncidentHash() => r'0355ccef0c43dfb744a08e5378b8a852a6bdbc43';
+String _$singleIncidentHash() => r'cb5e39a381dc30c16bd39288f98520a0dbe54588';
 
 final class SingleIncidentFamily extends $Family
     with $FunctionalFamilyOverride<Stream<IncidentResponse?>, int> {
@@ -131,8 +131,8 @@ final class SingleIncidentFamily extends $Family
         isAutoDispose: true,
       );
 
-  SingleIncidentProvider call(int id) =>
-      SingleIncidentProvider._(argument: id, from: this);
+  SingleIncidentProvider call(int originalId) =>
+      SingleIncidentProvider._(argument: originalId, from: this);
 
   @override
   String toString() => r'singleIncidentProvider';

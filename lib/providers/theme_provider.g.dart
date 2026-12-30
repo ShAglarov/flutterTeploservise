@@ -153,4 +153,4 @@ final class IsDarkModeProvider extends $FunctionalProvider<bool, bool, bool>
   }
 }
 
-String _$isDarkModeHash() => r'ecebcc7fc7ec953a3f79e2a329b3ed3f6b1287d6';
+String _$isDarkModeHash() => r'01006d690d6d6ee49392a5a4777c7ddea16afe72';
