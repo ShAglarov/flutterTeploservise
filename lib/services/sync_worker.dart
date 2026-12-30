@@ -528,6 +528,13 @@ class SyncWorker {
       return _Outcome.rejected;
     }
 
+    if (status == 422 && change.entityType == 'incident_comment' &&
+        change.actionType == 'create') {
+      await _repository.rejectCommentText(change,
+          attemptedAt: attemptAt, error: humanizeError(e));
+      _showToast('Ошибка синхронизации ($label): ${humanizeError(e)}');
+      return _Outcome.rejected;
+    }
     if (isPermanentError(e) || e is UnsupportedError || e is FormatException ||
         newRetryCount >= maxServerErrorRetries) {
       await _repository.updatePendingStatus(change.id, 'failed',
@@ -910,6 +917,11 @@ class SyncWorker {
       throw _CommentNotSent(denied: _canSend && _commentAllowed(author, payload) == false);
     });
     if (_commentAllowed(author, payload) != true) throw const _DependencyNotReady();
+    if (real.id <= 0 || real.incidentId != incidentId ||
+        real.clientMessageId != _idemKey) {
+      // A 2xx for another message must not consume this text or its key.
+      throw const FormatException('Получено подтверждение другого сообщения');
+    }
     if (tempId != null) {
       await _repository.replaceOfflineComment(tempId, real);
     } else {

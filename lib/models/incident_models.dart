@@ -1119,6 +1119,10 @@ class IncidentComment {
   @JsonKey(includeFromJson: false, includeToJson: false)
   final int? localPendingChangeId;
 
+  /// Исправить тело можно только после явного отказа валидации.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool canCorrectLocalText;
+
   String? get localCommandKey => localOutboxId?.toString() ??
       (localPendingChangeId == null ? null : 'change_$localPendingChangeId');
 
@@ -1150,6 +1154,7 @@ class IncidentComment {
     this.localOutboxStatus,
     this.localOutboxId,
     this.localPendingChangeId,
+    this.canCorrectLocalText = false,
     this.localOutboxError,
     this.localAttachmentPath,
   });

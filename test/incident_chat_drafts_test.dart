@@ -138,6 +138,11 @@ void main() {
     expect(card.text, 'Начало\nНовый ввод');
     expect(card.attachment, same(file));
     expect(card.sending, isFalse);
+    final reopened = ChatDraftController(scopeFor(42), book: book);
+    addTearDown(reopened.dispose);
+    expect(reopened.text, card.text);
+    expect(reopened.attachment, same(file));
+    expect(reopened.sending, isFalse);
   });
 
   test('Поздний ответ после повторного входа не удаляет новую версию с тем же текстом', () async {

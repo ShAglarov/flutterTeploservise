@@ -59,9 +59,11 @@ class CommentService {
       },
       options: offlineWriteOptions(idempotencyKey: effectiveKey),
     );
-    return IncidentComment.fromJson(
-      Map<String, dynamic>.from(response.data as Map),
-    );
+    // Older servers omit the client key. Preserve a supplied key verbatim
+    // so the queue can reject a response for a different operation.
+    final data = Map<String, dynamic>.from(response.data as Map);
+    data['client_message_id'] ??= clientMessageId;
+    return IncidentComment.fromJson(data);
   }
 
   /// Отправляет сообщение в чат инцидента вместе с вложением.

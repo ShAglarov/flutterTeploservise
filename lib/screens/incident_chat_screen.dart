@@ -1536,6 +1536,8 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody>
                             runSpacing: 6,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
+                              if (comment.canCorrectLocalText)
+                                CorrectChatTextButton(comment),
                               FilledButton.icon(
                                 key: Key('chat_retry_${comment.localCommandKey}'),
                                 onPressed: () => changeQueuedMessage(

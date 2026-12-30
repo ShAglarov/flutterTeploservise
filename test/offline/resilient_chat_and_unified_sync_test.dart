@@ -340,6 +340,7 @@ void main() {
       expect(finalMsgs, hasLength(2));
       expect(finalMsgs.map((m) => m.id).toList(), [901, 902]);
       expect(finalMsgs.every((m) => !m.isPendingLocal), isTrue);
+      expect(finalMsgs.any((m) => m.isFailedLocal || m.canCorrectLocalText), isFalse);
       expect(finalMsgs[1].attachmentUrl, '/api/v1/incidents/77/comments/902/attachment');
       // Ручное чтение и переход pending → syncing не меняют вид ленты.
       final snapshots = emissions.map((messages) =>
@@ -772,6 +773,10 @@ void main() {
         expect(submitted, 0);
         await tester.pumpAndSettle();
         expect((await syncRepo.getPendingChangeById(original.id))!.syncStatus, 'failed');
+        final refused = container.read(chat).requireValue.single;
+        expect(refused.clientMessageId, key);
+        expect(refused.canCorrectLocalText, isTrue);
+        expect(find.text('Исправить'), findsOneWidget);
         expect(find.byKey(const Key('chat_pending_clock_icon')), findsNothing);
         expect(find.byKey(const Key('chat_failed_error_icon')), findsOneWidget);
         expect(find.text('Повторить'), findsOneWidget);
@@ -782,6 +787,7 @@ void main() {
         expect(find.text('Уточнение'), findsOneWidget);
         expect(find.text('Повторить'), findsOneWidget);
         expect(find.byKey(const Key('chat_card_failed_error_icon')), findsOneWidget);
+        expect(find.text('Исправить'), findsOneWidget);
         await tester.ensureVisible(find.text('Повторить'));
         await tester.tap(find.text('Повторить'));
         await tester.pumpAndSettle();
@@ -790,6 +796,8 @@ void main() {
             .map((r) => r.headers['Idempotency-Key']), [key, key]);
         expect(await outboxRepo.getUnsyncedForOrganization(10, userId: 7), isEmpty);
         expect((await syncRepo.commentsForIncident(55).get()).single.id, 77);
+        expect((await syncRepo.commentsForIncident(55).get()).single.clientMessageId, key);
+        expect(find.text('Исправить'), findsNothing);
         expect(find.text('Повторить'), findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
@@ -884,6 +892,7 @@ void main() {
       final notifier = container.read(chat.notifier);
       final failed = (await container.read(chat.future)).singleWhere((c) => c.id == temp);
       expect(failed.localPendingChangeId, change.id);
+      expect(failed.canCorrectLocalText, isFalse);
       expect(failed.localOutboxId, isNull);
       final wrongChat = incidentChatProvider(56);
       container.listen(wrongChat, (_, _) {});

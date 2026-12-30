@@ -98,11 +98,7 @@ class IncidentChat extends _$IncidentChat {
             if (!active()) return;
             final delivery = <int, ChatDelivery>{
               for (final entry in changes.entries)
-                entry.key: (
-                  changeId: entry.value.id,
-                  status: entry.value.syncStatus == 'syncing' ? 'pending' : entry.value.syncStatus,
-                  error: entry.value.lastError,
-                ),
+                entry.key: SyncRepository.chatDelivery(entry.value),
             };
             final rows = await syncRepo.commentRowsForIncident(incidentId).get();
             if (!active()) return;
@@ -152,7 +148,9 @@ class IncidentChat extends _$IncidentChat {
         unawaited(readLocal());
       }
     });
-    ref.onResume(readLocal);
+    // Riverpod запрещает чтение прав внутри onResume. Проверяем их после
+    // возобновления подписки, до первого обращения к локальным данным.
+    ref.onResume(() => scheduleMicrotask(readLocal));
     ref.onDispose(() {
       _readLocal = null;
       reconnectSub.cancel();
@@ -172,6 +170,21 @@ class IncidentChat extends _$IncidentChat {
     required List<IncidentComment> serverComments,
     required List<OfflineOutboxDb> pendingOutbox,
   }) {
+    // WS может принести подтверждение до HTTP. Не прячем сообщение
+    // другого автора с таким же ключом и не сравниваем по тексту.
+    if (serverComments.any((c) => c.localPendingChangeId != null)) {
+      final confirmed = {
+        for (final c in serverComments)
+          if (c.id > 0 && c.clientMessageId?.isNotEmpty == true)
+            (c.incidentId, c.userId, c.clientMessageId),
+      };
+      serverComments = [
+        for (final c in serverComments)
+          if (c.localPendingChangeId == null ||
+              !confirmed.contains((c.incidentId, c.userId, c.clientMessageId)))
+            c,
+      ];
+    }
     if (pendingOutbox.isEmpty) return serverComments;
 
     final deliveredClientIds = <String>{
@@ -538,7 +551,14 @@ class IncidentChat extends _$IncidentChat {
     }
   }
 
-  Future<void> _changeLocalText(int temp, int? id, {required bool retry}) async {
+  Future<void> correctRejectedText(IncidentComment comment, String text) =>
+      _changeLocalText(comment.id, comment.localPendingChangeId,
+          retry: true, correction: (comment, text));
+
+  Future<void> _changeLocalText(int temp, int? id, {
+    required bool retry,
+    (IncidentComment, String)? correction,
+  }) async {
     final allowed = _commandGuard(retry: retry);
     if (!allowed() || temp >= 0 || retry && id == null) {
       throw StateError('Действие с сообщением недоступно');
@@ -548,12 +568,19 @@ class IncidentChat extends _$IncidentChat {
     final changed = await repo.transaction(() async {
       final parent = await repo.resolveIncidentId(incidentId);
       final change = (await repo.pendingChatChanges(parent))[temp];
-      if (change == null || id != null && id != change.id) return false;
+      if (change == null || id != null && id != change.id) {
+        if (correction != null) throw StateError('Сообщение уже изменилось');
+        return false;
+      }
       final data = SyncRepository.decodePayload(change);
       if ((data['user_id'] ?? actor.userId) != actor.userId ||
           (data['organization_id'] ?? actor.organizationId) != actor.organizationId ||
           await repo.localCommentAuthor(temp) != actor.userId || !allowed()) {
         throw StateError('Нет доступа к сообщению');
+      }
+      if (correction != null) {
+        await repo.correctCommentText(correction.$1, correction.$2, allowed: allowed);
+        return true;
       }
       return retry ? repo.retryPendingChange(change.id) : repo.cancelPendingChange(change);
     });

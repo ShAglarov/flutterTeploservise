@@ -1005,8 +1005,12 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
                       if (comment.isFailedLocal && canDelete && comment.localCommandKey != null) ...[
                         const SizedBox(height: 4),
                         Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 10,
                           runSpacing: 6,
                           children: [
+                            if (comment.canCorrectLocalText)
+                              CorrectChatTextButton(comment),
                             InkWell(
                               onTap: () => changeQueuedMessage(
                                   context, ref, comment, retry: true,
@@ -1020,7 +1024,6 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 10),
                             InkWell(
                               onTap: () => changeQueuedMessage(
                                   context, ref, comment, retry: false,

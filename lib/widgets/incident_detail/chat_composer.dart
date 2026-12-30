@@ -4,8 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../database/offline_identity.dart';
 import '../../models/incident_models.dart';
 import '../../providers/chat_providers.dart';
+import '../../providers/incident_access.dart';
+import '../../providers/offline_edit_permission.dart';
 import '../../repositories/sync_repository.dart';
 import '../../services/offline_blob_store.dart';
+import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/chat_resilience.dart';
@@ -104,5 +107,97 @@ Future<void> changeQueuedMessage(
         backgroundColor: AppTheme.red(context),
       ),
     );
+  }
+}
+
+/// Правка отклонённой команды не занимает поле нового сообщения.
+class CorrectChatTextButton extends ConsumerWidget {
+  const CorrectChatTextButton(this.comment, {super.key});
+  final IncidentComment comment;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!ref.watch(writeAccessProvider)) return const SizedBox.shrink();
+    return TextButton.icon(
+      onPressed: () => _edit(context, ref),
+      icon: const Icon(Icons.edit_outlined, size: 16),
+      label: const Text('Исправить'),
+    );
+  }
+
+  Future<void> _edit(BuildContext context, WidgetRef ref) async {
+    final session = TenantService.sessionGeneration;
+    final owner = ref.read(offlineIdentityProvider);
+    var revoked = false;
+    String corrected = comment.text;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialog) => Consumer(
+        builder: (_, scope, _) {
+          // Отзыв аннулирует конкретную правку, даже если доступ вернулся
+          // до следующего кадра. Новое разрешение требует нового открытия.
+          scope.listen(permissionStateProvider, (_, next) {
+            if (!next.canPostIncidentComment) revoked = true;
+          });
+          final allowed = scope.watch(tenantSessionProvider) == session &&
+              scope.watch(offlineIdentityProvider) == owner &&
+              scope.watch(permissionStateProvider).canPostIncidentComment &&
+              scope.watch(writeAccessProvider);
+          if (!allowed || revoked) {
+            revoked = true;
+            corrected = '';
+            return AlertDialog(
+              title: const Text('Исправление недоступно'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog),
+                  child: const Text('Закрыть'),
+                ),
+              ],
+            );
+          }
+          return StatefulBuilder(
+            builder: (_, update) => AlertDialog(
+              scrollable: true,
+              title: const Text('Исправить сообщение'),
+              content: TextFormField(
+                autofocus: true,
+                initialValue: corrected,
+                minLines: 2,
+                maxLines: 6,
+                decoration: const InputDecoration(labelText: 'Текст сообщения'),
+                onChanged: (value) => update(() => corrected = value.trim()),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(
+                  onPressed: corrected.isEmpty || corrected == comment.text.trim()
+                      ? null
+                      : () => Navigator.pop(dialog, corrected),
+                  child: const Text('Отправить исправление'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    if (result == null || revoked || !context.mounted ||
+        session != TenantService.sessionGeneration ||
+        ref.read(offlineIdentityProvider) != owner) {
+      return;
+    }
+    try {
+      await ref.read(incidentChatProvider(comment.incidentId).notifier)
+          .correctRejectedText(comment, result);
+    } catch (error) {
+      if (!context.mounted || session != TenantService.sessionGeneration) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ErrorMessageMapper.map(error))),
+      );
+    }
   }
 }
