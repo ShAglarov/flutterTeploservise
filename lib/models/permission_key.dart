@@ -157,6 +157,49 @@ class PermissionKey {
     payrollRead, payrollManage, payrollPay, payrollExport,
   };
 
+  // Подотчёт доступен также РСО. Не даёт доступа к финансам УК.
+  static const advanceCreate = 'advance.create';
+  static const advanceBuy = 'advance.buy';
+  static const advanceApprove = 'advance.approve';
+  static const advanceCash = 'advance.cash';
+  static const advanceAccount = 'advance.account';
+  static const advanceBank = 'advance.bank';
+  static const advanceRead = 'advance.read';
+  static const advanceMaterial = 'advance.material';
+  static const advanceRecords = 'advance.records';
+  static const advanceExport = 'advance.export';
+  static const advanceManage = 'advance.manage';
+
+  static const advanceKeys = <String>{
+    advanceCreate, advanceBuy, advanceApprove, advanceCash, advanceAccount,
+    advanceBank, advanceRead, advanceMaterial, advanceRecords, advanceExport,
+    advanceManage,
+  };
+  static const financialAssignments = <String>{...financeKeys, ...advanceKeys};
+
+  /// Совместимость с матрицами УК до появления отдельного раздела.
+  /// Явный запрет действует даже при наличии старых прав на закупки.
+  static Set<String> effectiveAdvanceRights(
+    Map<String, bool> permissions,
+    String organizationFunction,
+  ) {
+    if (!const {'uk', 'both', 'rso'}.contains(organizationFunction)) return {};
+    const legacy = {
+      advanceCreate: [purchaseCreate],
+      advanceBuy: [purchaseBuy],
+      advanceApprove: [purchaseApprove],
+      advanceManage: [financeManage],
+      advanceCash: [financeCashier, financePost],
+    };
+    return {
+      for (final key in advanceKeys)
+        if (permissions[key] ??
+            (organizationFunction != 'rso' &&
+                legacy[key]?.every((k) => permissions[k] == true) == true))
+          key,
+    };
+  }
+
   // ─── Пользователи ───
   static const userRead = 'user.read';
   static const userCreate = 'user.create';
@@ -196,6 +239,7 @@ class PermissionKey {
     heatingNetworkRead, heatingNetworkWrite,
     equipmentRead, equipmentWrite, equipmentDelete,
     ...financeKeys,
+    ...advanceKeys,
     managementCompanyRead, managementCompanyCreate, managementCompanyUpdate,
     managementCompanyDelete, managementCompanyImport, managementCompanyExport,
     pulseSearchRead, pulseSearchContacts, pulseSearchDocuments,
