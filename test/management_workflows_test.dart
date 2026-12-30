@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/screens/archives_screen.dart';
 import 'package:teploservice_flutter/screens/billing_screen.dart';
 import 'package:teploservice_flutter/screens/receipt_generation_screen.dart';
@@ -36,7 +38,9 @@ class _Api {
             return;
           }
           final data = await reply(r);
-          if (data is DioExceptionType) {
+          if (data is DioException) {
+            h.reject(data);
+          } else if (data is DioExceptionType) {
             h.reject(DioException(requestOptions: r, type: data));
           } else {
             h.resolve(Response(requestOptions: r, data: data, statusCode: 200));
@@ -72,6 +76,11 @@ class _Api {
         overrides: [
           dioProvider.overrideWithValue(dio),
           isOfflineProvider.overrideWithValue(false),
+          if (page is BillingScreen)
+            permissionStateProvider.overrideWithBuild((_, _) => const PermissionSnapshot(
+              isLoaded: true,
+              permissions: {PermissionKey.accountRead: true, PermissionKey.accountCreate: true},
+            )),
         ],
         child: MaterialApp(home: page),
       ),
@@ -440,9 +449,54 @@ void main() {
     expect(post.data['preview_revision'], revision);
   });
 
+  for (final code in [404, 405, null, 200]) {
+    testWidgets('Начисление требует новой сверки после сбоя summary ($code)', (t) async {
+      const path = '/tariffs/mass-charge/summary';
+      if (code != null) {
+        api.routes[path] = (r) => code == 200
+            ? {'requires_review': false, 'total_exact': '12', 'prior_total_exact': '0'}
+            : DioException(
+                requestOptions: r,
+                type: DioExceptionType.badResponse,
+                response: Response(requestOptions: r, statusCode: code),
+              );
+      }
+      await api.start(t, const BillingScreen());
+      await _tap(t, find.textContaining('Запустить начисление'));
+      expect(find.text('Начислить'), findsNothing);
+      expect(find.text('Повторить сверку'), findsOneWidget);
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+
+      final revision = 'b' * 64;
+      api.routes[path] = (_) => {
+        'prior_total_exact': '0.00',
+        'total_exact': '12.00',
+        'charges_made': 1,
+        'requires_review': false,
+        'revision': revision,
+      };
+      api.routes['/tariffs/mass-charge'] = (_) => {'charged': 1};
+      await _tap(t, find.text('Повторить сверку'));
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+      await _tap(t, find.text('Начислить'));
+      expect(api.requests.singleWhere((r) => r.method == 'POST').data['preview_revision'], revision);
+    });
+  }
+
   testWidgets(
     'Начисление в одном доме можно отменить без записи и подтвердить с верным домом',
     (t) async {
+      final revision = 'c' * 64;
+      api.routes['/tariffs/mass-charge/summary'] = (r) {
+        expect(r.queryParameters['location_id'], 42);
+        return {
+          'prior_total_exact': '85.00',
+          'total_exact': '200.35',
+          'charges_made': 2,
+          'requires_review': false,
+          'revision': revision,
+        };
+      };
       api.routes['/tariffs/mass-charge'] = (_) => {
         'charged': 2,
         'total_amount': 200.35,
@@ -458,6 +512,7 @@ void main() {
       final post = api.requests.singleWhere((r) => r.method == 'POST');
       expect(post.path, '/tariffs/mass-charge');
       expect(post.data['location_id'], 42);
+      expect(post.data['preview_revision'], revision);
     },
   );
 }

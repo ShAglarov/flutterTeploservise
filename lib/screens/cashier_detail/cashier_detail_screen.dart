@@ -17,6 +17,7 @@ import '../../widgets/charge_breakdown.dart';
 import '../charge_preview_screen.dart';
 import '../../providers/cashier_outbox_provider.dart';
 import '../../providers/connectivity_provider.dart';
+import '../../providers/meter_providers.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../services/cashier_service.dart';
 import '../../services/file_export_helper.dart';
@@ -369,7 +370,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   Future<void> _loadXlsDetails() async {
     final request = _detailsRequest;
     final accountId = _details?.accountId;
-    if (accountId == null) return;
+    if (accountId == null || accountId <= 0) return;
     try {
       final rows = await ref.read(cashierServiceProvider).getXlsDetails(accountId);
       if (mounted && request == _detailsRequest) setState(() => _xlsDetails = rows);
@@ -888,6 +889,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     final effectiveDetails = _isLoading || _error != null || _deletedRemotely
         ? null
         : _details?.withPendingOutbox(outbox.pending);
+    final rawAccount = effectiveDetails?.accountId;
+    final meterAccount = !canReadMeters || rawAccount == null || rawAccount == 0
+        ? null
+        : rawAccount > 0 ? rawAccount : ref.watch(meterAccountIdProvider(rawAccount)).asData?.value;
     final offlineMutedColor = Theme.of(context).colorScheme.onSurface.withAlpha(90);
 
     return LayoutBuilder(builder: (context, constraints) {
@@ -963,7 +968,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                     canUpdate: canUpdate,
                     canReadLegal: canReadLegal,
                     canReadReconcile: canReadReconcile,
-                    canReadMeters: canReadMeters,
+                    meterAccount: meterAccount,
                     canWriteMeters: canWriteMeters,
                     canAddMeterReadings: canAddMeterReadings,
                   ),
@@ -1445,7 +1450,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canUpdate,
     required bool canReadLegal,
     required bool canReadReconcile,
-    required bool canReadMeters,
+    required int? meterAccount,
     required bool canWriteMeters,
     required bool canAddMeterReadings,
   }) {
@@ -1483,26 +1488,46 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       service: service, pending: pendingOps.isNotEmpty,
     );
 
-    Future<void> previewAfterReading(MeterValueModel value) async {
-      final month = DateTime.tryParse(value.period ?? value.readingDate ?? '');
-      final docMonth = DateTime.tryParse(effectiveDetails.periodDate ?? '');
-      final accountId = effectiveDetails.accountId;
-      final resource = value.resource;
-      if (value.id <= 0 || value.status != 'active' ||
-          resource == null || !MeterUiHelper.resourceCodes.contains(resource) ||
-          month == null || docMonth == null || month.year != docMonth.year ||
-          month.month != docMonth.month || accountId == null ||
-          _refreshRequired || outbox.needsCheck || ref.read(isOfflineProvider) ||
-          !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
-        return;
+    bool canPreviewReading(MeterValueModel value) {
+      if (!mounted || ref.read(cashierSessionProvider) != _session ||
+          _details?.id != effectiveDetails.id || _details?.accountId != effectiveDetails.accountId ||
+          _deletedRemotely || _isLoading || _error != null || _servedFromCache ||
+          _refreshRequired || _refreshFailed || effectiveDetails.isOffBalance ||
+          effectiveDetails.raw['is_closed'] == true || ref.read(isOfflineProvider) ||
+          meterAccount == null || meterAccount <= 0 ||
+          value.accountId != null && value.accountId != meterAccount ||
+          value.id <= 0 || value.status != 'active' ||
+          !MeterUiHelper.resourceCodes.contains(value.resource)) {
+        return false;
       }
+      final permissions = ref.read(permissionStateProvider);
+      if (!permissions.hasPermission(PermissionKey.accountRead) ||
+          !permissions.hasPermission(PermissionKey.accountCreate) ||
+          !permissions.hasPermission(PermissionKey.meterRead) ||
+          !permissions.hasPermission(PermissionKey.meterReadings)) {
+        return false;
+      }
+      final current = projectCashierDetails(ref, _details!, watch: false);
+      if (current.visible.isNotEmpty || current.needsCheck) return false;
+      final month = DateTime.tryParse(value.period ?? value.readingDate ?? '');
+      final docMonth = DateTime.tryParse(_details?.periodDate ?? '');
+      return month != null && docMonth != null && DateUtils.isSameMonth(month, docMonth);
+    }
+
+    Future<void> previewAfterReading(MeterValueModel value) async {
+      if (!canPreviewReading(value) || ModalRoute.isCurrentOf(context) != true) return;
+      final month = DateTime.parse(value.period ?? value.readingDate!);
+      final resource = value.resource!;
       final result = await Navigator.of(context).push<BillingRow>(MaterialPageRoute(
         builder: (_) => ChargePreviewScreen(
-          selection: billingSelection(month: month, accountId: accountId, resource: resource),
-          scope: 'ЛС ${effectiveDetails.accountNumber ?? accountId} · ${MeterUiHelper.resourceLabel(resource)}',
+          selection: billingSelection(month: month, accountId: meterAccount!, resource: resource),
+          scope: 'ЛС ${effectiveDetails.accountNumber ?? meterAccount} · ${MeterUiHelper.resourceLabel(resource)}',
         ),
       ));
-      if (mounted && result != null) _refreshAfterSuccess();
+      if (mounted && result != null && ref.read(cashierSessionProvider) == _session &&
+          _details?.id == effectiveDetails.id) {
+        _refreshAfterSuccess();
+      }
     }
 
     void handleServiceTap(CashierServiceRow row) {
@@ -1539,11 +1564,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               ? _previewDecisionFile
               : null,
           metersSummaryListenable:
-              (canReadMeters && effectiveDetails.accountId != null)
+              (meterAccount != null)
                   ? _metersChipNotifier
                   : null,
           onOpenMeters:
-              (canReadMeters && effectiveDetails.accountId != null)
+              (meterAccount != null)
                   ? _scrollToMetersCard
                   : null,
           onEditPhone: (ref
@@ -1557,15 +1582,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     Widget buildMetersCard({required bool initiallyExpanded}) =>
         CashierMetersCard(
           key: _metersCardKey,
-          accountId: effectiveDetails.accountId!,
+          accountId: meterAccount!,
           accountNumber: effectiveDetails.accountNumber,
           canWrite: canWriteMeters,
           canAddReadings: canAddMeterReadings,
           initiallyExpanded: initiallyExpanded,
           expandTrigger: _metersExpandTrigger,
-          onReadingSaved: canCreate && pendingOps.isEmpty && !effectiveDetails.isOffBalance &&
-                  !_servedFromCache && effectiveDetails.raw['is_closed'] != true
-              ? previewAfterReading : null,
+          canPreviewReading: canPreviewReading,
+          onReadingSaved: previewAfterReading,
           onSummaryChanged: (summary) {
             if (_metersChipNotifier.value != summary) {
               _metersChipNotifier.value = summary;
@@ -1842,7 +1866,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   onConflictReload: _refreshAfterOperation,
                   onOpenReceipt: _openReceiptDialog,
                 ),
-                if (canReadMeters && effectiveDetails.accountId != null) ...[
+                if (meterAccount != null) ...[
                   const SizedBox(height: 12),
                   buildMetersCard(initiallyExpanded: true),
                 ],
@@ -1918,7 +1942,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             const SizedBox(height: 12),
             buildServicesTable(isolateScroll: false),
             const SizedBox(height: 12),
-            if (canReadMeters && effectiveDetails.accountId != null) ...[
+            if (meterAccount != null) ...[
               buildMetersCard(initiallyExpanded: false),
               const SizedBox(height: 12),
             ],

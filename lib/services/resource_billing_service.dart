@@ -8,6 +8,9 @@ import 'tenant_service.dart';
 
 typedef BillingRow = Map<String, dynamic>;
 
+bool _validRevision(Object? value) =>
+    value is String && value.length == 64 && !value.contains(RegExp(r'\s'));
+
 const basicBillingServices = {
   'heating': 'Отопление',
   'hot_water': 'Горячая вода',
@@ -102,7 +105,7 @@ class ChargePreview {
       session == TenantService.sessionGeneration;
 
   bool get canApply =>
-      revision.length == 64 &&
+      _validRevision(revision) &&
       data['house_required'] != true &&
       readyOnly == (data['ready_only'] == true) &&
       errors.isEmpty &&
@@ -154,7 +157,7 @@ class ResourceBillingService {
         result.extra[offlineCacheExtraKey] == true ||
         raw is! Map ||
         raw['requires_review'] is! bool ||
-        raw['revision'] is! String ||
+        !_validRevision(raw['revision']) ||
         MeterNumber.tryParse(
               raw['prior_total_exact']?.toString(),
               maxInt: 30,
@@ -176,8 +179,9 @@ class ResourceBillingService {
       options: Options(sendTimeout: _timeout, receiveTimeout: _timeout),
     );
     if (session != TenantService.sessionGeneration ||
+        result.extra[offlineCacheExtraKey] == true ||
         result.data is! Map ||
-        result.data['revision'] is! String ||
+        !_validRevision(result.data['revision']) ||
         (result.data['ready_only'] == true) !=
             (selection['ready_only'] == true) ||
         (selection['ready_only'] == true &&
@@ -198,6 +202,9 @@ class ResourceBillingService {
   }
 
   Future<BillingRow> apply(BillingRow command) async {
+    if (!_validRevision(command['preview_revision'])) {
+      throw const FormatException('Повторите сверку начисления');
+    }
     final result = await dio.post(
       '/tariffs/mass-charge',
       data: command,

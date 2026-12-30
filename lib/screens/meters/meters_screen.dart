@@ -56,7 +56,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   final ScrollController _kpiScrollCtrl = ScrollController();
   Timer? _searchDebounce;
 
-  MeterStatsModel _stats = const MeterStatsModel();
   List<MeterModel> _items = const [];
   int _total = 0;
   bool _loading = true;
@@ -76,7 +75,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   ListRevalidation? _listRead;
   int _localDelta = 0;
   int _loadSeq = 0;
-  int _statsSeq = 0;
   bool _refreshing = false;
 
   @override
@@ -94,17 +92,12 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       }
     });
 
-    _loadStats();
     _load(reset: true);
 
     subscribeRealtime(
       const {'meter', 'meter_value', 'meter_settings', 'meter_gis_batch', 'saved_location', 'account'},
       readsFromServer: true,
       onEvents: (events) {
-        if (events.any((e) => e.matchesEntity('meter') || e.matchesEntity('meter_value') ||
-            e.matchesEntity('meter_settings') || e.matchesEntity('meter_gis_batch'))) {
-          _loadStats();
-        }
         final onlyMeterEvents = !_refreshing && events.isNotEmpty &&
             events.every((e) => e.entityType == 'meter' && !e.isBulkReload);
         if (onlyMeterEvents && _tabController.index < 2) {
@@ -183,14 +176,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       if (!hay.contains(needle) && !search.matches(m.locationName ?? '')) return false;
     }
     return true;
-  }
-
-  Future<void> _loadStats() async {
-    final request = ++_statsSeq;
-    try {
-      final stats = await ref.read(meterServiceProvider).getStats();
-      if (mounted && request == _statsSeq) setState(() => _stats = stats);
-    } catch (_) {}
   }
 
   Future<void> _load({bool reset = false, bool silent = false}) async {
@@ -297,7 +282,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
           backgroundColor: AppTheme.green(context),
         ),
       );
-      _loadStats();
+      ref.invalidate(meterStatsProvider);
       _load(reset: true, silent: true);
     }
   }
@@ -324,7 +309,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     )
         .then((_) {
       if (mounted) {
-        _loadStats();
+        ref.invalidate(meterStatsProvider);
         _load(reset: true, silent: true);
       }
     });
@@ -332,6 +317,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
 
   @override
   Widget build(BuildContext context) {
+    final stats = ref.watch(meterStatsProvider).value ?? const MeterStatsModel();
     final perms = ref.watch(permissionStateProvider);
     final canWrite = perms.hasPermission(PermissionKey.meterWrite);
     final canReadings = perms.hasPermission(PermissionKey.meterReadings);
@@ -453,19 +439,19 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
           tabs: [
             Tab(
               key: const Key('meters_tab_ipu'),
-              text: compactBar ? 'ИПУ' : 'ИПУ (${_stats.ipuActive})',
+              text: compactBar ? 'ИПУ' : 'ИПУ (${stats.ipuActive})',
             ),
             Tab(
               key: const Key('meters_tab_odpu'),
-              text: compactBar ? 'ОДПУ' : 'ОДПУ (${_stats.odpuActive})',
+              text: compactBar ? 'ОДПУ' : 'ОДПУ (${stats.odpuActive})',
             ),
             Tab(
               key: const Key('meters_tab_verification'),
-              text: compactBar ? 'Поверка' : 'Поверка (${_stats.verificationDue})',
+              text: compactBar ? 'Поверка' : 'Поверка (${stats.verificationDue})',
             ),
             Tab(
               key: const Key('meters_tab_gis'),
-              text: compactBar ? 'ГИС' : 'ГИС: действия (${_stats.gisNeedsAction})',
+              text: compactBar ? 'ГИС' : 'ГИС: действия (${stats.gisNeedsAction})',
             ),
           ],
         ),
@@ -474,7 +460,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         child: IosAdaptiveBody(
           child: Column(
             children: [
-              if (!shortHeight && (!_selectionMode || showGuide)) _buildKpiStrip(),
+              if (!shortHeight && (!_selectionMode || showGuide)) _buildKpiStrip(stats),
               if (!compactBar && showGuide)
                 _buildTabGuideHint()
               else if (compactBar && showGuide)
@@ -483,10 +469,10 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                   child: Row(children: [
                     Expanded(child: Text(
                       switch (_tabController.index) {
-                        0 => 'Индивидуальные счётчики (ИПУ) · ${_stats.ipuActive}',
-                        1 => 'Общедомовые счётчики (ОДПУ) · ${_stats.odpuActive}',
-                        2 => 'Требуют поверки · ${_stats.verificationDue}',
-                        _ => 'Требуют действий в ГИС · ${_stats.gisNeedsAction}',
+                        0 => 'Индивидуальные счётчики (ИПУ) · ${stats.ipuActive}',
+                        1 => 'Общедомовые счётчики (ОДПУ) · ${stats.odpuActive}',
+                        2 => 'Требуют поверки · ${stats.verificationDue}',
+                        _ => 'Требуют действий в ГИС · ${stats.gisNeedsAction}',
                       },
                       style: const TextStyle(fontSize: 12),
                     )),
@@ -532,7 +518,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                               ))
                             : RefreshIndicator(
                                 onRefresh: () async {
-                                  await _loadStats();
+                                  ref.invalidate(meterStatsProvider);
                                   await _load(reset: true);
                                 },
                                 child: ListView.separated(
@@ -580,7 +566,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     );
   }
 
-  Widget _buildKpiStrip() {
+  Widget _buildKpiStrip(MeterStatsModel stats) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final compact = MediaQuery.sizeOf(context).width < 420;
@@ -658,34 +644,34 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         ),
         child: Row(
           children: [
-            tile('Всего', _stats.total, accent, () => _tabController.animateTo(0)),
+            tile('Всего', stats.total, accent, () => _tabController.animateTo(0)),
             SizedBox(width: gap),
-            tile('Активных', _stats.active, green, () => _tabController.animateTo(0)),
+            tile('Активных', stats.active, green, () => _tabController.animateTo(0)),
             SizedBox(width: gap),
             tile(
               'Истекает',
-              _stats.verificationExpiring,
+              stats.verificationExpiring,
               orange,
               () => _tabController.animateTo(2),
             ),
             SizedBox(width: gap),
             tile(
               'Просрочено',
-              _stats.verificationExpired,
+              stats.verificationExpired,
               red,
               () => _tabController.animateTo(2),
             ),
             SizedBox(width: gap),
             tile(
               'Без № ГИС',
-              _stats.withoutGisNumber,
+              stats.withoutGisNumber,
               AppTheme.systemIndigo,
               () => _tabController.animateTo(3),
             ),
             SizedBox(width: gap),
             tile(
               'Ошибки ГИС',
-              _stats.gisError + _stats.gisArchivePending,
+              stats.gisError + stats.gisArchivePending,
               red,
               () => _tabController.animateTo(3),
             ),

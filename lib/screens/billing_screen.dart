@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
 import '../services/month_readiness.dart';
+import '../services/permission_service.dart';
 import '../services/resource_billing_service.dart';
 import '../services/tenant_service.dart';
 import 'accountant_help_screen.dart';
@@ -98,6 +100,22 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   _PreviewSummary? _preview;
   String? _readingsChangedFor;
   int _catalogRequest = 0;
+  int _selectionVersion = 0;
+  bool _retryCharge = false;
+
+  bool _mayCharge(PermissionSnapshot permissions) =>
+      permissions.hasPermission(PermissionKey.accountRead) &&
+      permissions.hasPermission(PermissionKey.accountCreate);
+
+  bool get _canCharge => _mayCharge(ref.read(permissionStateProvider));
+
+  // Даже возврат к прежним параметрам не восстанавливает старую ревизию.
+  void _discardPreview({bool retry = false}) {
+    _selectionVersion++;
+    _preview = null;
+    _retryCharge = retry;
+    _readingsChangedFor = null;
+  }
 
   BillingRow get _selection => billingSelection(
         month: _selectedDate, locationId: _selectedLocationId,
@@ -117,7 +135,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
       if (!mounted || request != _catalogRequest || session != TenantService.sessionGeneration) return;
       setState(() {
         serviceLabels = {...basicBillingServices, ...extra};
-        _selectedServices.removeWhere((s) => !serviceLabels.containsKey(s));
+        if (_selectedServices.any((s) => !serviceLabels.containsKey(s))) {
+          _discardPreview();
+          _selectedServices.removeWhere((s) => !serviceLabels.containsKey(s));
+        }
       });
     } catch (_) {
       // Список встроенных услуг доступен и без справочника доп. услуг.
@@ -126,12 +147,21 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
 
   Future<void> _openPreview() async {
     final selection = _selection;
+    final session = TenantService.sessionGeneration;
+    setState(_discardPreview);
     final result = await Navigator.of(context).push<BillingRow>(MaterialPageRoute(
       builder: (_) => ChargePreviewScreen(
         scope: _selectedLocationName,
         selection: selection,
+        onInvalidated: () {
+          if (mounted && _preview?.command != null) {
+            setState(() => _discardPreview(retry: true));
+          }
+        },
         onLoaded: (preview) {
-          if (mounted && !preview.readyOnly) {
+          if (mounted && !preview.readyOnly && preview.session == session &&
+              session == TenantService.sessionGeneration &&
+              jsonEncode(preview.selection) == jsonEncode(_selection)) {
             setState(() {
               _preview = (
                 scope: jsonEncode(preview.selection),
@@ -141,12 +171,13 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                 command: preview.canApply ? preview.toCommand() : null,
               );
               _readingsChangedFor = null;
+              _retryCharge = false;
             });
           }
         },
       ),
     ));
-    if (result == null || !mounted) return;
+    if (result == null || !mounted || session != TenantService.sessionGeneration) return;
     setState(() {
       _result = result;
       _error = null;
@@ -187,7 +218,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                 e.locationId == _selectedLocationId) &&
             (period == null || period.toString().startsWith(billingDate(_selectedDate).substring(0, 7)));
       },
-      onEvents: (_) => setState(() => _readingsChangedFor = jsonEncode(_selection)),
+      onEvents: (_) => setState(() {
+        _discardPreview();
+        _readingsChangedFor = jsonEncode(_selection);
+      }),
     );
     subscribeRealtime(
       const {
@@ -201,6 +235,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
       },
       readsFromServer: true,
       onEvents: (events) {
+        setState(_discardPreview);
         if (events.any((e) => e.entityType == 'extra_service' || e.isSystemReload)) {
           _loadServiceLabels();
         }
@@ -215,6 +250,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   void _changeHouse(int? id, String label) {
     if (id == _selectedLocationId) return;
     setState(() {
+      _discardPreview();
       _selectedLocationId = id;
       _selectedLocationName = label;
       _isDeleteMode = false;
@@ -316,8 +352,12 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
       return;
     }
 
+    if (_checkingCharge || _isCharging || !_canCharge) return;
     if (ref.read(isOfflineProvider)) return _planOffline(closing: false);
-    if (_checkingCharge) return;
+    final version = _selectionVersion;
+    bool current() => mounted && session == TenantService.sessionGeneration &&
+        version == _selectionVersion && jsonEncode(selection) == jsonEncode(_selection) &&
+        _canCharge && !ref.read(isOfflineProvider);
     final preview = _currentPreview;
     if (preview != null && (preview.command == null || preview.session != session) ||
         _readingsChangedFor == jsonEncode(selection)) {
@@ -326,32 +366,30 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     var change = preview?.chargeChange;
     var command = preview?.command;
     if (preview == null) {
-      setState(() => _checkingCharge = true);
-      ChargePreview? summary;
-      Object? failure;
+      setState(() {
+        _checkingCharge = true;
+        _retryCharge = false;
+        _error = null;
+      });
       try {
-        summary = await ResourceBillingService(ref.read(dioProvider)).summary(selection);
-      } catch (e) {
-        failure = e;
-      } finally {
-        if (mounted) setState(() => _checkingCharge = false);
-      }
-      if (!mounted || ModalRoute.isCurrentOf(context) != true ||
-          session != TenantService.sessionGeneration || jsonEncode(selection) != jsonEncode(_selection)) {
-        return;
-      }
-      if (summary != null) {
+        final summary = await ResourceBillingService(ref.read(dioProvider)).summary(selection);
+        if (!mounted || !current() || ModalRoute.isCurrentOf(context) != true) return;
         if (!summary.canApply) return _openPreview();
         change = summary.chargeChange;
         command = summary.toCommand();
-      } else if (failure is! DioException ||
-          (failure.type != DioExceptionType.connectionError &&
-              !const {404, 405}.contains(failure.response?.statusCode))) {
-        setState(() => _error = ErrorMessageMapper.map(failure ?? const FormatException()));
+      } catch (e) {
+        if (current()) {
+          setState(() {
+            _discardPreview(retry: true);
+            _error = ErrorMessageMapper.map(e);
+          });
+        }
         return;
+      } finally {
+        if (mounted) setState(() => _checkingCharge = false);
       }
     }
-    if (!mounted) return;
+    if (!mounted || command == null || !current()) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -389,7 +427,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
               _copyPrevious ? 'Копия прошлого месяца' : 'Расчёт по тарифам',
             ),
             const SizedBox(height: 8),
-            Text(change ?? 'Сверка сумм недоступна. Начисление пройдёт без сравнения.'),
+            if (change != null) Text(change),
             const SizedBox(height: 14),
             _warningBox(
               ctx,
@@ -414,30 +452,34 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
       ),
     );
     if (confirmed != true || !mounted) return;
-
+    if (!current() || ModalRoute.isCurrentOf(context) != true) {
+      setState(() => _discardPreview(retry: true));
+      return;
+    }
     setState(() {
       _isCharging = true;
       _result = null;
       _error = null;
     });
-
     try {
-      if (session != TenantService.sessionGeneration || jsonEncode(selection) != jsonEncode(_selection)) {
-        throw const FormatException();
-      }
-      final result = await ResourceBillingService(ref.read(dioProvider))
-          .apply(command ?? selection);
-      if (mounted) {
+      final result = await ResourceBillingService(ref.read(dioProvider)).apply(command);
+      if (mounted && session == TenantService.sessionGeneration) {
         setState(() {
           _result = result;
-          _preview = null;
+          _discardPreview();
         });
         _loadRecentPeriods();
       }
     } catch (e) {
-      if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
+      if (mounted && session == TenantService.sessionGeneration) {
+        setState(() {
+          _discardPreview(retry: true);
+          _error = ErrorMessageMapper.map(e);
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _isCharging = false);
     }
-    if (mounted) setState(() => _isCharging = false);
   }
 
   Future<void> _undoMassCharge() async {
@@ -966,8 +1008,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
           final firstDt =
               DateTime.tryParse(_recentPeriods.first['period'].toString());
           if (firstDt != null) {
-            setState(() =>
-                _selectedDate = DateTime(firstDt.year, firstDt.month, 1));
+            setState(() {
+              _discardPreview();
+              _selectedDate = DateTime(firstDt.year, firstDt.month, 1);
+            });
           }
         }
       }
@@ -1265,6 +1309,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                       _isDeletingPeriods ||
                       _isUndoingBackfill;
                   final offline = ref.watch(isOfflineProvider);
+                  final mayCharge = ref.watch(permissionStateProvider.select(_mayCharge));
                   final selectedInfo = _selectedPeriodInfo;
                   final isSelectedClosed = selectedInfo?['is_closed'] == true;
                   final isSelectedBackfillOnly =
@@ -1293,6 +1338,14 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
 
                   return <Widget>[
                     if (!offline) ...[
+                      if (_retryCharge) ...[
+                        const Text('Нужна новая сверка. Проверьте суммы перед начислением.'),
+                        TextButton.icon(
+                          onPressed: busy || !mayCharge ? null : _runMassCharge,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Повторить сверку'),
+                        ),
+                      ],
                       IosGlassCard(
                         padding: const EdgeInsets.all(12),
                         child: Column(
@@ -1359,7 +1412,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                           padding: const EdgeInsets.symmetric(
                               horizontal: 16, vertical: 12),
                         ),
-                        onPressed: busy ? null : _runMassCharge,
+                        onPressed: busy || !mayCharge ? null : _runMassCharge,
                         icon: _isCharging || _checkingCharge
                             ? const SizedBox(
                                 width: 18,
@@ -1710,7 +1763,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
               ),
               secondary: compactModeTile ? null : modeIcon,
               value: _copyPrevious,
-              onChanged: (v) => setState(() => _copyPrevious = v),
+              onChanged: (v) => setState(() {
+                _discardPreview();
+                _copyPrevious = v;
+              }),
               contentPadding: EdgeInsets.symmetric(
                 horizontal: 12,
                 vertical: compactModeTile ? 4 : 2,
@@ -1750,6 +1806,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
             ),
             value: _selectAll,
             onChanged: (v) => setState(() {
+              _discardPreview();
               _selectAll = v;
               if (v) _selectedServices.clear();
             }),
@@ -1771,6 +1828,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                 value: isChecked,
                 onChanged: (v) {
                   setState(() {
+                    _discardPreview();
                     if (v) {
                       _selectedServices.add(entry.key);
                     } else {
@@ -2238,6 +2296,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     );
     if (picked != null && mounted) {
       setState(() {
+        _discardPreview();
         _selectedDate = picked;
         _error = null;
       });
@@ -2614,6 +2673,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
             }
             if (dt != null) {
               setState(() {
+                _discardPreview();
                 _selectedDate = DateTime(dt.year, dt.month, 1);
                 _error = null;
               });

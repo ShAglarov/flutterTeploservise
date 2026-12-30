@@ -23,11 +23,13 @@ class ChargePreviewScreen extends ConsumerStatefulWidget {
   final BillingRow selection;
   final String scope;
   final ValueChanged<ChargePreview>? onLoaded;
+  final VoidCallback? onInvalidated;
   const ChargePreviewScreen({
     super.key,
     required this.selection,
     required this.scope,
     this.onLoaded,
+    this.onInvalidated,
   });
 
   @override
@@ -63,7 +65,10 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
           e.locationId == null ||
           e.locationId == widget.selection['location_id'],
       onEvents: (_) {
-        if (!_saving && _preview != null) setState(() => _stale = true);
+        if (!_saving && (_preview != null || _loading)) {
+          setState(() => _stale = true);
+          widget.onInvalidated?.call();
+        }
       },
     );
     _load();
@@ -74,6 +79,7 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
     if (readyOnly && (_stale || _preview?.canPreviewReady != true)) return;
     final selection = {...widget.selection, if (readyOnly) 'ready_only': true};
     final priorRevision = _preview?.revision;
+    if (_preview?.canApply == true) widget.onInvalidated?.call();
     setState(() {
       _loading = true;
       _error = null;
@@ -91,7 +97,7 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
       _preview = result;
       // Частичный расчёт подтверждается только здесь и никогда не становится
       // подготовленной командой обычного запуска в BillingScreen.
-      if (!result.readyOnly) widget.onLoaded?.call(result);
+      if (!result.readyOnly && !_stale) widget.onLoaded?.call(result);
     } catch (e) {
       if (mounted) _error = ErrorMessageMapper.map(e);
     } finally {
@@ -101,7 +107,12 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
 
   Future<void> _apply() async {
     final preview = _preview;
-    if (preview == null || !preview.canApply || _stale || _saving) return;
+    final rights = ref.read(permissionStateProvider);
+    if (preview == null || !preview.canApply || _stale || _saving ||
+        ref.read(isOfflineProvider) || !rights.hasPermission(PermissionKey.accountRead) ||
+        !rights.hasPermission(PermissionKey.accountCreate)) {
+      return;
+    }
     setState(() => _saving = true);
     try {
       final result = await ResourceBillingService(
@@ -110,6 +121,7 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
       if (mounted) Navigator.pop(context, result);
     } catch (e) {
       if (!mounted) return;
+      widget.onInvalidated?.call();
       setState(() {
         _error = ErrorMessageMapper.map(e);
         _stale = true;
@@ -342,9 +354,9 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
   @override
   Widget build(BuildContext context) {
     final preview = _preview;
-    final canCreate = ref
-        .watch(permissionStateProvider)
-        .hasPermission(PermissionKey.accountCreate);
+    final rights = ref.watch(permissionStateProvider);
+    final canCreate = rights.hasPermission(PermissionKey.accountRead) &&
+        rights.hasPermission(PermissionKey.accountCreate);
     final offline = ref.watch(isOfflineProvider);
     final house = preview?.data['location_id'];
     final resource = widget.selection['resource'];

@@ -19,6 +19,10 @@ class _Permissions extends PermissionStateNotifier {
   final bool writable;
   _Permissions(this.writable);
 
+  void revokeCharge() {
+    state = state.copyWith(permissions: {...state.permissions, PermissionKey.accountCreate: false});
+  }
+
   @override
   PermissionSnapshot build() => PermissionSnapshot(
     isLoaded: true,
@@ -227,6 +231,73 @@ void main() {
       expect(find.text('Начисление завершено'), findsOneWidget);
     },
   );
+
+  test('Без ревизии запрос массового начисления не доходит до HTTP', () async {
+    final dio = fakeDio(api);
+    addTearDown(dio.close);
+    for (final invalid in [null, '', ' ' * 64, 'short']) {
+      await expectLater(ResourceBillingService(dio).apply({
+        'period_date': '2026-03-01',
+        'preview_revision': ?invalid,
+      }), throwsFormatException);
+    }
+    expect(api.requests, isEmpty);
+  });
+
+  testWidgets('Отзыв права во время подтверждения не отправляет начисление', (t) async {
+    api.on('GET', '$endpoint/mass-charge/summary', (_) => const FakeReply(200, {
+      'prior_total_exact': '12', 'total_exact': '22', 'revision': revision,
+      'charges_made': 1, 'requires_review': false,
+    }));
+    await start(t, const BillingScreen());
+    final container = ProviderScope.containerOf(t.element(find.byType(BillingScreen)));
+    await tap(t, find.textContaining('Запустить начисление'));
+    final rights = container.read(permissionStateProvider.notifier) as _Permissions;
+    rights.revokeCharge();
+    await t.pumpAndSettle();
+    await tap(t, find.text('Начислить'));
+    expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+  });
+
+  for (final invalidation in ['смена режима', '409 в предпросмотре', '409 в запуске']) {
+    testWidgets('Сохранённая ревизия сбрасывается — $invalidation', (t) async {
+      final next = 'f' * 64;
+      api.on('GET', '$endpoint/mass-charge/summary', (_) => FakeReply(200, {
+        'prior_total_exact': '12', 'total_exact': '22', 'revision': next,
+        'charges_made': 1, 'requires_review': false,
+      }));
+      api.on('POST', '$endpoint/mass-charge', (request) =>
+          request.data['preview_revision'] == next
+              ? const FakeReply(200, {'charged': 1})
+              : const FakeReply(409, {'detail': 'Данные изменились'}));
+      await start(t, const BillingScreen());
+      await tap(t, find.text('Предпросмотр расчёта'));
+      if (invalidation == '409 в предпросмотре') {
+        await tap(t, find.text('Подтвердить начисление'));
+        expect(find.text('Данные изменились'), findsOneWidget);
+      }
+      await t.pageBack();
+      await t.pumpAndSettle();
+      if (invalidation == 'смена режима') {
+        await tap(t, find.text('По тарифам'));
+        await tap(t, find.text('Как прошлый месяц'));
+      } else if (invalidation == '409 в запуске') {
+        await tap(t, find.textContaining('Запустить начисление'));
+        expect(api.calls.where((c) => c.endsWith('/summary')), isEmpty);
+        await tap(t, find.text('Начислить'));
+        expect(find.text('Повторить сверку'), findsOneWidget);
+      }
+      final writes = api.requests.where((r) => r.path == '/tariffs/mass-charge');
+      final before = invalidation.startsWith('409') ? 1 : 0;
+      expect(writes, hasLength(before));
+      await tap(t, find.textContaining('Запустить начисление'));
+      expect(api.calls.where((c) => c.endsWith('/summary')), hasLength(1));
+      expect(writes, hasLength(before));
+      await tap(t, find.text('Начислить'));
+      expect(writes, hasLength(before + 1));
+      expect(writes.last.data['preview_revision'], next);
+    });
+  }
 
   testWidgets(
     'Касса не применяет изменённый снимок и сохраняет ограничение ЛС',

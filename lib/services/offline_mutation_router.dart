@@ -945,6 +945,10 @@ class OfflineMutationInterceptor extends Interceptor {
           ? '/incidents/${route.fields['incident_id']}/attachments'
           : '/${endpoint.split('/')[1]}',
     );
+    // Только локальный ответ кассе. Не передавать ID строки очереди в API.
+    if (collection == OfflineCollections.meterValue && create) {
+      return {...projection, '_local_command_id': saved.id};
+    }
     return projection;
   }
 }
