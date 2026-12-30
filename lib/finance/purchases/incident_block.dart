@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/connectivity_provider.dart';
+import '../../models/permission_key.dart';
 import '../../providers/incident_providers.dart';
 import '../../services/permission_service.dart';
 import '../../services/tenant_service.dart';
@@ -87,9 +88,34 @@ class IncidentPurchaseBlock extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final rights = ref.watch(permissionStateProvider);
-    if (!_hasAccess(rights) ||
-        !ref.watch(currentOrganizationFunctionProvider).hasUk) {
-      return const SizedBox.shrink();
+    final mode = ref.watch(currentOrganizationFunctionProvider);
+    final request =
+        !closed &&
+        incidentId > 0 &&
+        rights.hasPermission('incident.read') &&
+        PermissionKey.effectiveAdvanceRights(
+          rights.permissions,
+          mode.apiValue,
+        ).contains('advance.create');
+    final advance = request
+        ? Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: OutlinedButton.icon(
+              onPressed: () =>
+                  Navigator.of(context, rootNavigator: true).pushNamed(
+                    '/finance/advances',
+                    arguments: {
+                      'incident_id': incidentId,
+                      'section': 'purchases',
+                    },
+                  ),
+              icon: const Icon(Icons.request_quote_outlined),
+              label: const Text('Запросить деньги'),
+            ),
+          )
+        : const SizedBox.shrink();
+    if (!_hasAccess(rights) || !mode.hasUk) {
+      return advance;
     }
     final api = ref.watch(financeApiProvider);
     final sync = financeSyncFor(api);
@@ -123,7 +149,7 @@ class IncidentPurchaseBlock extends ConsumerWidget {
         ),
       );
     }
-    return _OrdersCard(
+    final card = _OrdersCard(
       key: ValueKey((api, incidentId, rights, localUuid)),
       offline: offline,
       refreshToken: refreshToken,
@@ -132,6 +158,11 @@ class IncidentPurchaseBlock extends ConsumerWidget {
       closed: closed,
       canCreate: canCreate,
       onComplete: onComplete,
+    );
+    if (!request) return card;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [card, advance],
     );
   }
 }
