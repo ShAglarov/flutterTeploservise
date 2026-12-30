@@ -3,6 +3,8 @@ import 'user_role.dart';
 
 part 'api_models.g.dart';
 
+/// Единый профиль для /users/me и локального кэша. Роль сохраняется с
+/// серверным кодом, включая SITE_MANAGER и OBSERVER.
 @JsonSerializable()
 class APIUserResponse {
   final int id;

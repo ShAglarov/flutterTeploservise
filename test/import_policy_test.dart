@@ -479,6 +479,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(current.modeFor('accounts', 'account_number'), FieldUpdateMode.skip);
       expect(current.modeFor('accounts', 'jku_identifier'), FieldUpdateMode.skip);
+      final sent = ImportUpdatePolicy.fromJson(current.toJson());
+      expect(sent.modeFor('accounts', 'fio').apiValue, 'overwrite');
+      expect(sent.modeFor('accounts', 'jku_identifier').apiValue, 'skip');
+      expect(sent.presetId, isNull);
 
       // 4) Сохранение пользовательского профиля через диалог
       await tester.ensureVisible(find.byKey(const ValueKey('policy_save_profile_btn')));

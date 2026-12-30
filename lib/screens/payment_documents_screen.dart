@@ -476,6 +476,34 @@ class PaymentDocumentsScreen extends ConsumerStatefulWidget {
     this.openCourtOrder = false,
   });
 
+  /// Строки приходят только из items. Сводка импорта и предупреждения
+  /// относятся к другой операции. При пагинации сервер считает все строки,
+  /// включая повторы, а экран сохраняет дополнительные поля каждой записи.
+  static ({
+    List<Map<String, dynamic>> rows,
+    Set<int> ids,
+    int consumed,
+    int? total,
+  })? parsePage(Object? body, {Set<int> loaded = const {}}) {
+    if (body is! Map) return null;
+    final items = body['items'];
+    if (items is! List) return null;
+    final rows = <Map<String, dynamic>>[];
+    final ids = <int>{};
+    for (final item in items) {
+      if (item is! Map) continue;
+      final id = (item['id'] as num?)?.toInt();
+      if (id != null && (loaded.contains(id) || !ids.add(id))) continue;
+      rows.add(Map<String, dynamic>.from(item));
+    }
+    return (
+      rows: rows,
+      ids: ids,
+      consumed: items.length,
+      total: (body['total'] as num?)?.toInt(),
+    );
+  }
+
   @override
   ConsumerState<PaymentDocumentsScreen> createState() => _PaymentDocumentsScreenState();
 }
@@ -1064,20 +1092,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
       if (!mounted || requestId != _loadRequestId) return;
 
-      if (response.statusCode == 200 &&
-          response.data is Map &&
-          (response.data as Map)['items'] is List) {
-        final data = Map<String, dynamic>.from(response.data as Map);
-        final rawItems = data['items'] as List;
-        final docs = <Map<String, dynamic>>[];
-        final seenIds = <int>{};
-        for (final raw in rawItems) {
-          if (raw is! Map) continue;
-          final map = Map<String, dynamic>.from(raw);
-          final id = (map['id'] as num?)?.toInt();
-          if (id != null && !seenIds.add(id)) continue;
-          docs.add(map);
-        }
+      final page = response.statusCode == 200
+          ? PaymentDocumentsScreen.parsePage(response.data)
+          : null;
+      if (page != null) {
+        final docs = page.rows;
         final fromCache = response.extra[offlineCacheExtraKey] == true;
         final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
         if (fromCache && docs.isEmpty && _documents.isNotEmpty && !_hasActiveFilters()) {
@@ -1087,13 +1106,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             _isLoading = false;
           });
         } else {
-          final total = (data['total'] as num?)?.toInt() ?? docs.length;
-          final consumed = rawItems.length;
+          final total = page.total ?? docs.length;
+          final consumed = page.consumed;
           setState(() {
             _documents = docs;
             _loadedDocIds
               ..clear()
-              ..addAll(seenIds);
+              ..addAll(page.ids);
             _totalCount = total;
             _nextSkip = consumed;
             _hasMore = consumed > 0 && consumed < total;
@@ -1167,27 +1186,19 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
       if (!mounted || requestId != _loadRequestId) return;
 
-      if (response.statusCode == 200 &&
-          response.data is Map &&
-          (response.data as Map)['items'] is List) {
-        final data = Map<String, dynamic>.from(response.data as Map);
-        final rawItems = data['items'] as List;
-        final appended = <Map<String, dynamic>>[];
-        for (final raw in rawItems) {
-          if (raw is! Map) continue;
-          final map = Map<String, dynamic>.from(raw);
-          final id = (map['id'] as num?)?.toInt();
-          if (id != null && !_loadedDocIds.add(id)) continue;
-          appended.add(map);
-        }
-
-        final nextSkip = skip + rawItems.length;
-        final total = (data['total'] as num?)?.toInt() ?? (_documents.length + appended.length);
+      final page = response.statusCode == 200
+          ? PaymentDocumentsScreen.parsePage(response.data, loaded: _loadedDocIds)
+          : null;
+      if (page != null) {
+        final appended = page.rows;
+        final nextSkip = skip + page.consumed;
+        final total = page.total ?? (_documents.length + appended.length);
         final emptyStreak = appended.isEmpty ? _consecutiveEmptyAppends + 1 : 0;
-        final hasMore = rawItems.isNotEmpty && nextSkip < total && emptyStreak < 2;
+        final hasMore = page.consumed > 0 && nextSkip < total && emptyStreak < 2;
 
         setState(() {
           if (appended.isNotEmpty) {
+            _loadedDocIds.addAll(page.ids);
             _documents = [..._documents, ...appended];
           }
           _nextSkip = nextSkip;

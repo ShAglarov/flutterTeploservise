@@ -130,6 +130,9 @@ void main() {
       });
       expect(user.organizationFunction, 'rso');
       expect(user.organizationName, 'УК Комфорт');
+      final manager = APIUserResponse.fromJson({...user.toJson(), 'role': 'SITE_MANAGER'});
+      expect(manager.toJson()['role'], 'SITE_MANAGER');
+      expect(manager.organizationFunction, 'rso');
     });
   });
 
