@@ -283,6 +283,28 @@ void main() {
                     'debt_heating_end': 350,
                   }, parentId: 1),
                 ]);
+                // _warmExact сохраняет эти справочники как ответы HTTP без параметров.
+                for (final (path, body) in const [
+                  (
+                    '/receipts/templates',
+                    '[{"key":"standard","label":"Подробная"}]',
+                  ),
+                  (
+                    '/benefits/categories',
+                    '[{"code":"veteran","label":"Ветеран"}]',
+                  ),
+                ]) {
+                  final request = RequestOptions(
+                    baseUrl: dio.options.baseUrl,
+                    path: path,
+                  );
+                  await store.putHttp(
+                    OfflineCacheInterceptor.cacheKey(request),
+                    OfflineCacheInterceptor.normalizePath(request),
+                    body,
+                    200,
+                  );
+                }
                 await store.putHttp(
                   OfflineCacheInterceptor.cacheKey(
                     RequestOptions(
