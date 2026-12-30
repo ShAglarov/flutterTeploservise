@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
@@ -23,6 +24,7 @@ part 'forms.dart';
 part 'contract.dart';
 part 'accrual.dart';
 part 'report.dart';
+part 'obligations.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -80,6 +82,8 @@ class PayrollScreen extends ConsumerWidget {
       pay: can('payroll.pay'),
       export: can('payroll.export'),
       cashier: can('finance.cashier'),
+      journal: can('finance.read'),
+      reconcile: can('finance.reconcile'),
     );
     final hasCards = rights.read || rights.manage || rights.pay;
     if (!hasCards && !rights.cashier) {

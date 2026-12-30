@@ -187,7 +187,15 @@ class _Employee extends StatelessWidget {
             'К ${_day(c['next_due_on'])}': c['next_due_cents'],
         },
       }),
-      if (scope.report) _Settlement(data, c, onVisit: onVisit),
+      if (scope.report) ...[
+        PayrollAction(
+          Icons.account_balance_outlined,
+          'Удержания и взносы',
+          () => onVisit(_Register(scope, c)),
+          hint: 'Потребность по ведомости, сроки и платежи организации',
+        ),
+        _Settlement(data, c, onVisit: onVisit),
+      ],
       if (scope.prepare &&
           (c['available_cents'] > 0 || c['allow_advance'] == true)) ...[
         FilledButton.icon(

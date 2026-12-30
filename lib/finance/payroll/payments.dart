@@ -106,6 +106,9 @@ class PayrollPaymentsScreen extends ConsumerWidget {
         prepare,
         has('payroll.pay'),
         has('finance.cashier'),
+        has('payroll.read'),
+        has('finance.read'),
+        has('payroll.manage'),
       )),
       api: api,
       scope: this,
@@ -117,6 +120,7 @@ class PayrollPaymentsScreen extends ConsumerWidget {
       canPay: has('payroll.pay') && !readOnly,
       cashier: has('finance.cashier') && !readOnly,
       journal: has('finance.read'),
+      register: has('payroll.read') || has('payroll.manage'),
       reconcile: has('finance.reconcile'),
     );
   }
@@ -133,6 +137,7 @@ class _Desk extends StatefulWidget {
     required this.canPay,
     required this.cashier,
     required this.journal,
+    required this.register,
     required this.reconcile,
   });
   final FinanceApi api;
@@ -140,6 +145,7 @@ class _Desk extends StatefulWidget {
   final _Receipts? receipts;
   final int? organization;
   final bool canPrepare, canPay, cashier, journal, reconcile;
+  final bool register;
 
   // The server checks assignments. Cached rows must also respect the
   // current viewer's permissions and a read-only navigation context.
@@ -775,7 +781,7 @@ class _HistoryState extends State<_History> {
       _storageUnavailable = true;
     }
     if (!mounted) return [];
-    return _rows(
+    final rows = _rows(
       await widget.desk.api.get(
         _paymentsPath,
         query: {
@@ -789,6 +795,21 @@ class _HistoryState extends State<_History> {
         },
       ),
     );
+    if (mounted &&
+        rows.isEmpty &&
+        scope.entryId != null &&
+        scope.contractId == null &&
+        scope.userId == null &&
+        scope.paymentId == null &&
+        widget.desk.register &&
+        widget.desk.journal) {
+      return _rows(
+        await widget.desk.api.get(
+          '/payroll/obligations/by-entry/${scope.entryId}',
+        ),
+      );
+    }
+    return rows;
   }
 
   @override
@@ -798,6 +819,33 @@ class _HistoryState extends State<_History> {
     load: _load,
     child: (rows) {
       final journal = widget.desk.scope.entryId != null;
+      if (journal && rows.length == 1 && rows.single['kind'] == 'obligation') {
+        final item = rows.single;
+        final line = item['line'];
+        return _List(
+          api: widget.desk.api,
+          children: [
+            PayrollHeading(
+              Icons.receipt_long_outlined,
+              item['refund_of_id'] == null
+                  ? 'Платёж по обязательству'
+                  : 'Возврат по обязательству',
+              hint:
+                  'Договор № ${item['number']} · ${_date(item['month']).substring(3)} · версия ${item['revision']}',
+            ),
+            Text(item['basis']),
+            Text('${line['label']} · ${line['recipient']}'),
+            Text(
+              'По ведомости ${_money(line, 'amount_cents')} · срок ${_date(line['due_on'])}',
+            ),
+            if (line['rate'] != null)
+              Text('Ставка по документу · ${line['rate']}'),
+            PayrollNote(
+              'Факт ${_money(item, 'amount_cents')} · ${_date(item['occurred_on'])} · документ ${item['document']}',
+            ),
+          ],
+        );
+      }
       final single =
           widget.desk.scope.paymentId != null || journal && rows.length <= 1;
       final sheets = {
