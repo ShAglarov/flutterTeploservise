@@ -14,6 +14,7 @@ import '../../services/realtime_event_bus.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
+import '../field_label_fit.dart';
 import 'meter_help_sheet.dart';
 
 // ─────────────────────────── Быстрое создание ИПУ для ЛС ───────────────────────────
@@ -708,49 +709,6 @@ class _VerifyMeterDialogState extends _MeterOperationState<_VerifyMeterDialog> {
     }
   }
 
-  bool _verifyLabelFits(
-    BuildContext context,
-    String text,
-    double fieldWidth, {
-    required TextStyle labelStyle,
-    required double horizontalInset,
-  }) {
-    if (!fieldWidth.isFinite) return true;
-    final theme = Theme.of(context);
-    final textDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context);
-
-    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
-        .merge(theme.inputDecorationTheme.labelStyle)
-        .merge(labelStyle);
-    final unfloatedMaxW = (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
-    final unfloated = TextPainter(
-      text: TextSpan(text: text, style: effectiveLabelStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
-    unfloated.dispose();
-    if (!fitsUnfloated) return false;
-
-    final effectiveFloatingStyle = effectiveLabelStyle
-        .merge(theme.inputDecorationTheme.floatingLabelStyle)
-        .copyWith(
-          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
-        );
-    final floatingMaxW = (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
-    final floating = TextPainter(
-      text: TextSpan(text: text, style: effectiveFloatingStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsFloating = floating.width <= floatingMaxW;
-    floating.dispose();
-    return fitsFloating;
-  }
-
   Widget _buildVerifyField({
     required BuildContext context,
     required bool useExternalLabel,
@@ -823,9 +781,7 @@ class _VerifyMeterDialogState extends _MeterOperationState<_VerifyMeterDialog> {
         : 'Поверочное показание (необяз.)';
     const noteLabel = 'Примечание / № свидетельства';
 
-    final resolvedContentPad =
-        theme.inputDecorationTheme.contentPadding?.resolve(Directionality.of(context));
-    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldHorizontalInset = fieldLabelInset(context);
     final fieldLabelStyle = TextStyle(
       fontSize: 14,
       letterSpacing: 0,
@@ -876,28 +832,28 @@ class _VerifyMeterDialogState extends _MeterOperationState<_VerifyMeterDialog> {
           builder: (ctx, box) {
             final textScale = MediaQuery.textScalerOf(ctx).scale(1.0);
             final useExternalLabels =
-                !_verifyLabelFits(
+                !fieldLabelFits(
                   ctx,
                   dateLabel,
                   box.maxWidth,
                   labelStyle: fieldLabelStyle,
                   horizontalInset: fieldHorizontalInset,
                 ) ||
-                !_verifyLabelFits(
+                !fieldLabelFits(
                   ctx,
                   intervalLabel,
                   box.maxWidth,
                   labelStyle: fieldLabelStyle,
                   horizontalInset: fieldHorizontalInset,
                 ) ||
-                !_verifyLabelFits(
+                !fieldLabelFits(
                   ctx,
                   valueT1Label,
                   box.maxWidth,
                   labelStyle: fieldLabelStyle,
                   horizontalInset: fieldHorizontalInset,
                 ) ||
-                !_verifyLabelFits(
+                !fieldLabelFits(
                   ctx,
                   noteLabel,
                   box.maxWidth,
@@ -1331,51 +1287,6 @@ class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog>
     }
   }
 
-  bool _replaceLabelFits(
-    BuildContext context,
-    String text,
-    double fieldWidth, {
-    required TextStyle labelStyle,
-    required double horizontalInset,
-  }) {
-    if (!fieldWidth.isFinite) return true;
-    final theme = Theme.of(context);
-    final textDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context);
-
-    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
-        .merge(theme.inputDecorationTheme.labelStyle)
-        .merge(labelStyle);
-    final unfloatedMaxW =
-        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
-    final unfloated = TextPainter(
-      text: TextSpan(text: text, style: effectiveLabelStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
-    unfloated.dispose();
-    if (!fitsUnfloated) return false;
-
-    final effectiveFloatingStyle = effectiveLabelStyle
-        .merge(theme.inputDecorationTheme.floatingLabelStyle)
-        .copyWith(
-          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
-        );
-    final floatingMaxW =
-        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
-    final floating = TextPainter(
-      text: TextSpan(text: text, style: effectiveFloatingStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsFloating = floating.width <= floatingMaxW;
-    floating.dispose();
-    return fitsFloating;
-  }
-
   bool _replaceValueFits(
     BuildContext context,
     String text,
@@ -1483,9 +1394,7 @@ class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog>
     final compactTapTarget =
         isUltraShort ? MaterialTapTargetSize.shrinkWrap : null;
 
-    final resolvedContentPad = theme.inputDecorationTheme.contentPadding
-        ?.resolve(Directionality.of(context));
-    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldHorizontalInset = fieldLabelInset(context);
     final fieldLabelStyle = TextStyle(
       fontSize: 14,
       letterSpacing: 0,
@@ -1574,14 +1483,14 @@ class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog>
                   longestReason,
                   halfW - fieldHorizontalInset - 30,
                 ) ||
-                !_replaceLabelFits(
+                !fieldLabelFits(
                   ctx,
                   'Дата замены',
                   halfW,
                   labelStyle: fieldLabelStyle,
                   horizontalInset: fieldHorizontalInset,
                 ) ||
-                !_replaceLabelFits(
+                !fieldLabelFits(
                   ctx,
                   'Причина',
                   halfW,
@@ -1591,14 +1500,14 @@ class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog>
 
             final stackBrandModel =
                 halfW < 130 ||
-                !_replaceLabelFits(
+                !fieldLabelFits(
                   ctx,
                   'Марка *',
                   halfW,
                   labelStyle: fieldLabelStyle,
                   horizontalInset: fieldHorizontalInset,
                 ) ||
-                !_replaceLabelFits(
+                !fieldLabelFits(
                   ctx,
                   'Модель *',
                   halfW,
@@ -1610,14 +1519,14 @@ class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog>
             final initRowW = box.maxWidth - 8 - mpiColW;
             final stackInitInterval =
                 initRowW < 150 ||
-                !_replaceLabelFits(
+                !fieldLabelFits(
                   ctx,
                   initT1Label,
                   initRowW,
                   labelStyle: fieldLabelStyle,
                   horizontalInset: fieldHorizontalInset,
                 ) ||
-                !_replaceLabelFits(
+                !fieldLabelFits(
                   ctx,
                   intervalLabel,
                   mpiColW,
@@ -1626,14 +1535,14 @@ class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog>
                 );
 
             final stackMultiTariff = box.maxWidth < 280 || textScale >= 1.3;
-            final dateUseExternal = !_replaceLabelFits(
+            final dateUseExternal = !fieldLabelFits(
               ctx,
               'Дата замены',
               stackDateReason ? box.maxWidth : halfW,
               labelStyle: fieldLabelStyle,
               horizontalInset: fieldHorizontalInset,
             );
-            final reasonUseExternal = !_replaceLabelFits(
+            final reasonUseExternal = !fieldLabelFits(
               ctx,
               'Причина',
               stackDateReason ? box.maxWidth : halfW,
@@ -1657,12 +1566,12 @@ class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog>
               String? hintText,
               String? helperText,
             }) {
-              final useExternal = !_replaceLabelFits(
+              final useExternal = !fieldLabelFits(
                 ctx,
                 label,
                 width,
                 labelStyle: fieldLabelStyle,
-                horizontalInset: fieldHorizontalInset,
+                horizontalInset: fieldLabelInset(ctx, contentPadding: fieldContentPadding),
               );
               return _buildReplaceField(
                 context: ctx,

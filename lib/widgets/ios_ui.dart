@@ -273,6 +273,9 @@ class IosCircleIconButton extends StatelessWidget {
   final double size;
   final double iconSize;
 
+  /// Отдельный размер области касания. Круг и значок сохраняют размеры.
+  final double? tapTargetSize;
+
   const IosCircleIconButton({
     super.key,
     required this.icon,
@@ -281,6 +284,7 @@ class IosCircleIconButton extends StatelessWidget {
     this.iconColor,
     this.size = 36,
     this.iconSize = 19,
+    this.tapTargetSize,
   });
 
   @override
@@ -288,28 +292,39 @@ class IosCircleIconButton extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
 
+    final diameter = math.max(size, tapTargetSize ?? size);
+    final background = isDark ? Colors.white.withAlpha(18) : Colors.black.withAlpha(12);
+    final glyph = Icon(icon, color: iconColor ?? onSurface.withAlpha(205), size: iconSize);
     final btn = Material(
-      color: isDark ? Colors.white.withAlpha(18) : Colors.black.withAlpha(12),
+      color: diameter > size ? Colors.transparent : background,
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onPressed,
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Icon(
-            icon,
-            color: iconColor ?? onSurface.withAlpha(205),
-            size: iconSize,
-          ),
+        child: SizedBox.square(
+          dimension: diameter,
+          child: diameter > size
+              ? Center(
+                  child: Ink(
+                    width: size,
+                    height: size,
+                    decoration: BoxDecoration(color: background, shape: BoxShape.circle),
+                    child: glyph,
+                  ),
+                )
+              : glyph,
         ),
       ),
     );
 
-    if (tooltip != null) {
-      return Tooltip(message: tooltip!, child: btn);
-    }
-    return btn;
+    return Semantics(
+      button: true,
+      enabled: onPressed != null,
+      label: tooltip,
+      child: tooltip == null
+          ? btn
+          : Tooltip(message: tooltip!, excludeFromSemantics: true, child: btn),
+    );
   }
 }
 
