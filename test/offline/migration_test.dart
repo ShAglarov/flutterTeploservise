@@ -2,8 +2,11 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/services/offline_cache_store.dart';
 
-/// Обновление схемы пересоздаёт кэш, но НЕ очередь неотправленных правок.
+/// До v24 кэш пересоздаётся. Обе очереди сохраняются по обе стороны этой границы.
 void main() {
   test('очередь переживает обновление схемы и получает новые колонки', () async {
     final dir = await Directory.systemTemp.createTemp('teplo_migration');
@@ -11,6 +14,7 @@ void main() {
 
     // База «предыдущей версии»: очередь без last_error/last_attempt_at.
     final old = AppDatabase.forTesting(NativeDatabase(file));
+    await old.customStatement('DROP TABLE offline_outbox');
     await old.customStatement('DROP TABLE pending_changes');
     await old.customStatement('''
       CREATE TABLE pending_changes (
@@ -43,6 +47,76 @@ void main() {
     await db.close();
     await dir.delete(recursive: true);
   });
+
+  for (final version in [23, 24]) {
+    test('v$version сохраняет обе непустые очереди и совместимость таблиц', () async {
+      final dir = await Directory.systemTemp.createTemp('teplo_both_queues_');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/db.sqlite');
+      final old = AppDatabase.forTesting(NativeDatabase(file));
+      late final PendingChangeDb change;
+      late final OfflineOutboxDb payment;
+      try {
+        final changes = SyncRepository(old);
+        final outbox = OfflineOutboxRepository(old);
+        await changes.enqueueChange(
+          entityType: 'account',
+          entityId: -17,
+          actionType: 'create',
+          payload: {'location_id': 10, 'account_number': 'A17'},
+        );
+        final command = await outbox.enqueue(
+          organizationId: 10,
+          userId: 7,
+          idempotencyKey: 'test-payment-$version',
+          operationType: OutboxOperationType.cashierPayment,
+          title: 'Учебный платёж',
+          endpoint: '/payment-documents/42/pay',
+          docId: 42,
+          amount: 125.5,
+          payload: {'paid_heating': 125.5},
+        );
+        await outbox.markPendingRetry(
+          command.id,
+          retryCount: 2,
+          lastErrorRu: 'Нет связи',
+          nextRetryAt: DateTime.utc(2026, 12, 1),
+        );
+        change = await old.select(old.pendingChanges).getSingle();
+        payment = await old.select(old.offlineOutbox).getSingle();
+
+        // Учебный файл воспроизводит границу стратегий и отсутствие колонки
+        // версии ПД, добавленной в v35. Это не полный дамп старого приложения.
+        await old.customStatement('ALTER TABLE payment_documents_local DROP COLUMN updated_at');
+        await old.customStatement(
+          'INSERT INTO payment_documents_local (backend_id, total_paid) VALUES (42, 10)',
+        );
+        await OfflineCacheStore(old).putRecords(OfflineCollections.paymentDocument, [
+          const OfflineRecord('42', {'id': 42, 'total_paid': 25}),
+        ]);
+        await old.customStatement('PRAGMA user_version = $version');
+      } finally {
+        await old.close();
+      }
+
+      final db = AppDatabase.forTesting(NativeDatabase(file));
+      addTearDown(db.close);
+      // Сравниваем всю запись, включая BLOB, ключи повтора, владельца,
+      // число попыток и дату следующей отправки.
+      expect(await db.select(db.pendingChanges).getSingle(), change);
+      expect(await db.select(db.offlineOutbox).getSingle(), payment);
+      final cached = await OfflineCacheStore(db).getRecord(OfflineCollections.paymentDocument, '42');
+      final legacy = await db.select(db.paymentDocumentsLocal).getSingleOrNull();
+      if (version < 24) {
+        expect(cached, isNull);
+        expect(legacy, isNull);
+      } else {
+        expect(cached, containsPair('total_paid', 25));
+        expect(legacy?.totalPaid, 10);
+        expect(legacy?.updatedAt, isNull);
+      }
+    });
+  }
 
   test('offline_outbox кассы переживает обновление схемы БД без потери платежей', () async {
     final dir = await Directory.systemTemp.createTemp('teplo_outbox_mig');

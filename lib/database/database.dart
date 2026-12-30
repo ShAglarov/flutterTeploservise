@@ -441,11 +441,13 @@ class HttpCacheEntries extends Table {
   Set<Column> get primaryKey => {cacheKey};
 }
 
-/// OFFLINE: записи, предзагруженные целиком (cache warming).
+/// Локальные записи API. Ключ состоит из имени коллекции и ID записи.
+/// JSON сохраняет поля, которые используются при чтении и локальных правках.
+/// Для ЛС в `parentId` записывается ID дома, для ПД — ID лицевого счёта.
 ///
-/// Хранится исходный JSON сервера — экраны работают с `Map` из API, и
-/// разбор по колонкам потерял бы поля. `parentId` — то, по чему экран
-/// фильтрует: дом для лицевого счёта, лицевой счёт для платёжного документа.
+/// Офлайн-списки читает `OfflineResolver`. Соответствие старых таблиц
+/// коллекциям `OfflineCollections` и путям GET описано в
+/// `lib/services/offline_cache_store.dart`.
 @TableIndex(name: 'cached_records_parent', columns: {#collection, #parentId})
 @DataClassName('CachedRecordDb')
 class CachedRecords extends Table {
@@ -964,6 +966,10 @@ class BoilerTelemetryLatestLocal extends Table {
 // ----------------------------------------------------------------------
 // Database Definition
 // ----------------------------------------------------------------------
+// ActionLogs, AppUsers, ManagementCompanies, MyAccounts и PaymentDocumentsLocal
+// оставлены для совместимости со старыми файлами базы. Офлайн-списки этих
+// сущностей читаются из CachedRecords. Перед удалением таблиц нужна сверка
+// старых данных и проверка миграции с непустыми PendingChanges и OfflineOutbox.
 @DriftDatabase(tables: [
   ActionLogs,
   AppUsers,

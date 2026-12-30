@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
@@ -35,6 +36,80 @@ void main() {
       };
 
   group('OfflineResolver', () {
+    test('Пять офлайн-списков читают свои коллекции CachedRecords при расхождении со старыми таблицами', () async {
+      final time = DateTime.utc(2026, 10, 15);
+      await db.batch((batch) {
+        batch.insert(db.actionLogs, ActionLogsCompanion.insert(
+          id: '42', actionIdRaw: const Value(42), message: 'Старая запись',
+          timestamp: time, type: 'update',
+        ));
+        batch.insert(db.appUsers, AppUsersCompanion.insert(
+          id: const Value(42), userId: const Value('42'),
+          username: const Value('old-user'), passwordHash: 'unused',
+        ));
+        batch.insert(db.managementCompanies, ManagementCompaniesCompanion.insert(
+          id: '42', name: 'Старая УК',
+        ));
+        batch.insert(db.myAccounts, MyAccountsCompanion.insert(
+          backendId: const Value(42), locationUUID: '10', locationId: const Value(10),
+          accountNumber: const Value('A42'), fio: const Value('Старое значение ЛС'),
+        ));
+        batch.insert(db.paymentDocumentsLocal, PaymentDocumentsLocalCompanion.insert(
+          backendId: const Value(42), accountId: const Value(42),
+          periodDate: const Value('2026-10-01'), totalDebtEnd: const Value(999.0),
+        ));
+      });
+
+      // Старые строки сами по себе не доказывают, что раздел загружен.
+      const checks = {
+        '/action-logs': ('message', 'Новая запись'),
+        '/users': ('username', 'new-user'),
+        '/management-companies': ('name', 'Новая УК'),
+        '/accounts': ('fio', 'Новое значение ЛС'),
+        '/payment-documents': ('total_debt_end', 123.45),
+      };
+      for (final path in checks.keys) {
+        expect(await OfflineResolver.resolve(store, path, {}), isNull, reason: path);
+      }
+
+      // Совпадающий ID специально проверяет составной ключ (collection, recordId).
+      await store.putRecords(OfflineCollections.actionLog, [
+        OfflineRecord('42', {
+          'id': 42, 'action_type': 'update', 'entity_type': 'account',
+          'timestamp': time.toIso8601String(), 'message': 'Новая запись',
+        }),
+      ]);
+      await store.putRecords(OfflineCollections.user, [
+        const OfflineRecord('42', {'id': 42, 'username': 'new-user'}),
+      ]);
+      await store.putRecords(OfflineCollections.managementCompany, [
+        const OfflineRecord('42', {'id': '42', 'name': 'Новая УК'}),
+      ]);
+      await store.putRecords(OfflineCollections.account,
+          OfflineResolver.accountRecords([account(42, 10, 'Новое значение ЛС')]));
+      await store.putRecords(OfflineCollections.paymentDocument,
+          OfflineResolver.paymentDocRecords([doc(42, 42, 123.45)]));
+
+      final adapter = FakeAdapter();
+      final dio = fakeDio(adapter)..interceptors.add(OfflineCacheInterceptor(() => store, () => true));
+      addTearDown(dio.close);
+      for (final entry in checks.entries) {
+        final response = await dio.get(entry.key);
+        expect(response.extra[offlineCacheExtraKey], isTrue, reason: entry.key);
+        final data = response.data;
+        final rows = (entry.key == '/payment-documents' ? data['items'] : data) as List;
+        final (field, expected) = entry.value;
+        expect(rows.single[field], expected, reason: entry.key);
+      }
+      expect(adapter.calls, isEmpty);
+      expect(await OfflineResolver.resolve(store, '/users/me', {}), isNull);
+      expect((await db.select(db.actionLogs).getSingle()).message, 'Старая запись');
+      expect((await db.select(db.appUsers).getSingle()).username, 'old-user');
+      expect((await db.select(db.managementCompanies).getSingle()).name, 'Старая УК');
+      expect((await db.select(db.myAccounts).getSingle()).fio, 'Старое значение ЛС');
+      expect((await db.select(db.paymentDocumentsLocal).getSingle()).totalDebtEnd, 999.0);
+    });
+
     test('первый чек без сети использует приглашение именно своего ЛС', () async {
       await store.putRecords(OfflineCollections.account, OfflineResolver.accountRecords([
         {...account(1, 10), 'qr_invite_token': 'OtherOffline1234'},

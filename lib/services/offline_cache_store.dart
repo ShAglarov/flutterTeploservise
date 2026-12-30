@@ -29,6 +29,19 @@ final offlineCacheStoreProvider = Provider<OfflineCacheStore>((ref) {
 });
 
 /// Коллекции предзагруженных записей ([CachedRecords.collection]).
+///
+/// Для каждой исторической таблицы указаны коллекция чтения и путь GET.
+///
+/// * [ActionLogs] → [OfflineCollections.actionLog] (`action_log`) → `/action-logs`
+/// * [AppUsers] → [OfflineCollections.user] (`user`) → `/users`
+/// * [ManagementCompanies] → [OfflineCollections.managementCompany] (`management_company`) → `/management-companies`
+/// * [MyAccounts] → [OfflineCollections.account] (`account`) → `/accounts`
+/// * [PaymentDocumentsLocal] → [OfflineCollections.paymentDocument] (`payment_document`) → `/payment-documents`
+///
+/// Путь журнала обрабатывает `OfflineResolverDomains`, остальные четыре
+/// списка — `OfflineResolver`. При отсутствии снимка строки старых таблиц
+/// не используются как запасной ответ. У профиля `/users/me` отдельный кэш
+/// сеанса в `UserCacheService`. Проверки находятся в `test/offline/offline_cache_test.dart`.
 class OfflineCollections {
   static const account = 'account';
   static const incidentAttachment = 'incident_attachment';
