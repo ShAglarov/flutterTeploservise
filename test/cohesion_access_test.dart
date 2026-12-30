@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/providers/auth_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/login_screen.dart';
@@ -62,6 +63,7 @@ class _Location extends Fake implements WorkLocationService {
 
 class _Storage extends SecureStorageService {
   bool failWrite = false;
+  String? failNextRead;
   bool hangWrite = false;
   bool hangConsents = false;
   final consentStarted = Completer<void>();
@@ -78,6 +80,10 @@ class _Storage extends SecureStorageService {
 
   @override
   Future<String?> readSecret(String key) {
+    if (key == failNextRead) {
+      failNextRead = null;
+      throw StateError('Storage unavailable');
+    }
     if (hangActive && key == 'offline_auth_vault_active_key_v1') {
       return Completer<String?>().future;
     }
@@ -293,6 +299,131 @@ void main() {
     }
 
     test(
+      'Разовый сбой чтения при входе сохраняет профили двух серверов',
+      () async {
+        const other = 'https://other.invalid/api/v1';
+        final user = UserCacheService.current!;
+        final previous = (await check('old')).entry!;
+        await vault.saveOnlineLogin(
+          serverBaseUrl: other,
+          username: 'operator',
+          password: 'other',
+          accessToken: previous.accessToken,
+          organizationId: 5,
+        );
+        await vault.updateUserProfile(serverBaseUrl: other, user: user);
+        const key = 'offline_auth_vault_v1';
+        final before = await storage.readSecret(key);
+        await auth.logout();
+        storage.failNextRead = key;
+        await auth.login('operator', 'new', server: manager.state);
+        expect(container.read(authProvider).status, AuthStatus.authenticated);
+        await container.read(currentUserProvider.future);
+        await container.read(permissionStateProvider.notifier).ensureLoaded();
+        expect(storage.failNextRead, isNull);
+        expect(
+          (await check('old')).status,
+          OfflineLoginStatus.offlineNotPermitted,
+        );
+        expect(
+          (await check('new')).status,
+          OfflineLoginStatus.offlineNotPermitted,
+        );
+        expect(await storage.readSecret(key), before);
+        final surviving = await vault.verifyOfflineLogin(
+          serverBaseUrl: other,
+          username: 'operator',
+          password: 'other',
+        );
+        expect(surviving.status, OfflineLoginStatus.success);
+      },
+    );
+
+    test(
+      'Повреждённые записи не заменяются единственным новым профилем',
+      () async {
+        const key = 'offline_auth_vault_v1';
+        for (final broken in ['{', '[]', '{"stale":42}', '{"stale":{}}']) {
+          await storage.writeSecret(key, broken);
+          await vault.saveOnlineLogin(
+            serverBaseUrl: AppConstants.baseUrl,
+            username: 'operator',
+            password: 'new',
+            accessToken: 'next',
+          );
+          expect(await storage.readSecret(key), broken);
+          expect(
+            await vault.loginDisabled(AppConstants.baseUrl, 'operator'),
+            isTrue,
+          );
+        }
+      },
+    );
+
+    for (final action in [
+      'права',
+      'профиль',
+      'удаление',
+      'токены',
+      'чтение ключа',
+    ]) {
+      test('Старый снимок запрещён после сбоя обновления — $action', () async {
+        final before = await check('old');
+        expect(before.permissions?.permissions['account.read'], isTrue);
+        storage.failWrite = action != 'чтение ключа';
+        if (action == 'чтение ключа') {
+          storage.failNextRead = 'offline_auth_vault_active_key_v1';
+        }
+        if (action == 'профиль') {
+          final blocked = APIUserResponse.fromJson({
+            ...UserCacheService.current!.toJson(),
+            'is_active': false,
+          });
+          await vault.updateUserProfile(
+            serverBaseUrl: AppConstants.baseUrl,
+            user: blocked,
+          );
+        } else if (action == 'удаление') {
+          await vault.removeActiveEntry();
+        } else if (action == 'токены') {
+          await vault.updateTokens(
+            accessToken: '${before.entry!.accessToken}-new',
+          );
+        } else {
+          await vault.updatePermissions(
+            const PermissionSnapshot(
+              permissions: {'account.read': false},
+              version: 2,
+              isLoaded: true,
+            ),
+          );
+        }
+        final restarted = OfflineAuthVaultService(
+          read: storage.readSecret,
+          write: storage.writeSecret,
+          delete: storage.deleteSecret,
+        );
+        final result = await restarted.verifyOfflineLogin(
+          serverBaseUrl: AppConstants.baseUrl,
+          username: 'operator',
+          password: 'old',
+        );
+        expect(result.status, OfflineLoginStatus.offlineNotPermitted);
+        expect(result.permissions, isNull);
+        storage.failWrite = false;
+        await vault.saveOnlineLogin(
+          serverBaseUrl: AppConstants.baseUrl,
+          username: 'operator',
+          password: 'new',
+          accessToken: before.entry!.accessToken,
+          organizationId: 5,
+        );
+        // Старые права нельзя восстановить даже в паузе перед обновлением профиля.
+        expect((await check('new')).status, OfflineLoginStatus.noCachedProfile);
+      });
+    }
+
+    test(
       'Только подтверждённая смена заменяет пароль без сети и сбрасывает быстрый вход',
       () async {
         const endpoint = '/api/v1/users/me/change-password';
@@ -312,6 +443,22 @@ void main() {
         );
         final current = await check('new');
         expect(current.status, OfflineLoginStatus.success);
+        expect(
+          await vault.loginDisabled(
+            AppConstants.baseUrl,
+            'operator',
+            savedPassword: 'old',
+          ),
+          isTrue,
+        );
+        expect(
+          await vault.loginDisabled(
+            AppConstants.baseUrl,
+            'operator',
+            savedPassword: 'new',
+          ),
+          isFalse,
+        );
         expect(current.permissions?.version, 1);
         expect(current.entry?.refreshToken, 'first');
       },
@@ -351,6 +498,8 @@ void main() {
         storage.failWrite = false;
         await auth.logout();
         await auth.login('operator', 'new', server: manager.state);
+        await container.read(currentUserProvider.future);
+        await container.read(permissionStateProvider.notifier).ensureLoaded();
         expect((await check('new')).status, OfflineLoginStatus.success);
         expect(
           (await check('old')).status,
@@ -580,6 +729,56 @@ void main() {
     },
   );
 
+  test(
+    'Разовый отказ чтения быстрого входа не затирает другие серверы',
+    () async {
+      final manager = await _manager();
+      final selected = manager.state.activeServer!;
+      final storage = _Storage();
+      final saved = SavedCredentialsService(read: storage.readSecret);
+      final current = SavedCredential(
+        serverId: selected.id,
+        serverName: selected.name,
+        username: 'operator',
+        password: 'old',
+        baseUrl: manager.state.currentBaseUrl,
+      );
+      const other = SavedCredential(
+        serverId: 'other',
+        serverName: 'Другой',
+        username: 'operator',
+        password: 'other',
+        baseUrl: 'https://other.invalid/api/v1',
+      );
+      await saved.save(current);
+      await saved.save(other);
+      const key = 'saved_credentials';
+      final before = await storage.readSecret(key);
+      for (final update in [
+        () => saved.save(
+          SavedCredential(
+            serverId: selected.id,
+            serverName: selected.name,
+            username: 'operator',
+            password: 'new',
+            baseUrl: manager.state.currentBaseUrl,
+          ),
+        ),
+        () => saved.delete(selected.id, 'operator'),
+        () => saved.deleteForAccount(manager.state, 'operator'),
+      ]) {
+        storage.failNextRead = key;
+        await update();
+        expect(storage.failNextRead, isNull);
+        expect(await storage.readSecret(key), before);
+      }
+      expect((await saved.find('other', 'operator'))?.password, 'other');
+      await storage.writeSecret(key, '[');
+      await saved.save(current);
+      expect(await storage.readSecret(key), '[');
+    },
+  );
+
   testWidgets(
     'Переименование сохраняет быстрый вход, смена адреса и старый формат требуют пароль',
     (tester) async {
@@ -604,6 +803,13 @@ void main() {
           overrides: [
             serverManagerProvider.overrideWithValue(manager),
             savedCredentialsServiceProvider.overrideWithValue(saved),
+            offlineAuthVaultProvider.overrideWithValue(
+              OfflineAuthVaultService(
+                read: (_) async => null,
+                write: (_, _) async {},
+                delete: (_) async {},
+              ),
+            ),
             authProvider.overrideWith(() => spy),
           ],
           child: MaterialApp(

@@ -218,24 +218,57 @@ class OfflineAuthVaultService {
     return diff == 0;
   }
 
-  Future<Map<String, OfflineAuthVaultEntry>> _loadAll() async {
+  String? _knownActiveKey;
+  bool _activeKeyKnown = false;
+
+  Future<void> _setActiveKey(String? key) async {
+    _activeKeyKnown = true;
+    _knownActiveKey = key;
     try {
-      final raw = await _read(_vaultKey);
-      if (raw == null || raw.isEmpty) return {};
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return {};
-      final result = <String, OfflineAuthVaultEntry>{};
-      for (final e in decoded.entries) {
-        if (e.value is Map) {
-          result[e.key.toString()] = OfflineAuthVaultEntry.fromJson(
-            Map<String, dynamic>.from(e.value as Map),
-          );
-        }
+      final write = key == null
+          ? _delete(_activeKeyStorageKey)
+          : _write(_activeKeyStorageKey, key);
+      await write.timeout(const Duration(seconds: 2));
+    } catch (_) {
+      if (key != null) await _setBlocked(key, true);
+    }
+  }
+
+  Future<String?> _readActiveKey({bool changing = false}) async {
+    try {
+      final stored = await _read(_activeKeyStorageKey).timeout(const Duration(seconds: 2));
+      if (!_activeKeyKnown || _knownActiveKey == stored) {
+        _activeKeyKnown = true;
+        return _knownActiveKey = stored;
       }
-      return result;
-    } catch (e) {
-      logDebug('⚠️ [OfflineAuthVault] read failed: $e');
-      return {};
+    } catch (_) {
+      // Указатель мог не сохраниться. Не изменяем чужую запись по старому ключу.
+    }
+    final key = _knownActiveKey;
+    if (changing && key != null) await _setBlocked(key, true);
+    return null;
+  }
+
+  /// null означает, что исходный словарь недоступен и его нельзя заменять.
+  /// Создать новый можно только после успешного чтения отсутствующего ключа.
+  Future<Map<String, OfflineAuthVaultEntry>?> _loadAll({String? changing}) async {
+    try {
+      final raw = await _read(_vaultKey).timeout(const Duration(seconds: 2));
+      if (raw == null) return {};
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      return decoded.map((key, value) {
+        final entry = OfflineAuthVaultEntry.fromJson(value as Map<String, dynamic>);
+        if (entry.serverBaseUrl.isEmpty || entry.username.isEmpty ||
+            entryKey(entry.serverBaseUrl, entry.username) != key) {
+          throw const FormatException('Некорректная запись автономного входа');
+        }
+        return MapEntry(key, entry);
+      });
+    } catch (_) {
+      // Не выводим текст FormatException с частями секретов.
+      logDebug('⚠️ [OfflineAuthVault] Не удалось прочитать автономные профили');
+      if (changing != null) await _setBlocked(changing, true);
+      return null;
     }
   }
 
@@ -283,8 +316,18 @@ class OfflineAuthVaultService {
     }
   }
 
-  Future<bool> loginDisabled(String url, String username) =>
-      _isBlocked(entryKey(url, username));
+  Future<bool> loginDisabled(String url, String username, {String? savedPassword}) async {
+    final key = entryKey(url, username);
+    if (await _isBlocked(key)) return true;
+    if (savedPassword == null) return false;
+    // Если после смены пароля старый быстрый вход не удалось удалить,
+    // он не должен отправить устаревшие данные и после снятия запрета.
+    final entries = await _loadAll();
+    if (entries == null || await _isBlocked(key)) return true;
+    final entry = entries[key];
+    return entry != null &&
+        !_constantTimeEquals(hashPassword(savedPassword, entry.salt), entry.passwordHash);
+  }
 
   // До запроса запрещаем локальный вход. Это защищает и от остановки
   // приложения между подтверждением и заменой записи в Keychain.
@@ -329,8 +372,12 @@ class OfflineAuthVaultService {
     bool isSuperadmin = false,
   }) => _serialize(() async {
     final key = entryKey(serverBaseUrl, username);
-    final entries = await _loadAll();
-    final previous = entries[key];
+    final entries = await _loadAll(changing: key);
+    if (entries == null) {
+      await _setActiveKey(null);
+      return;
+    }
+    final previous = await _isBlocked(key) ? null : entries[key];
     final subject = OfflineIdentityNotifier.subject(accessToken);
     final existing = previous != null && previous.organizationId == organizationId &&
         (previous.accessToken == accessToken || (subject != null &&
@@ -359,9 +406,9 @@ class OfflineAuthVaultService {
     final saved = await _saveAll(entries);
     await _setBlocked(key, !saved);
     if (saved) {
-      await _write(_activeKeyStorageKey, key);
+      await _setActiveKey(key);
     } else {
-      await _delete(_activeKeyStorageKey);
+      await _setActiveKey(null);
     }
   });
 
@@ -375,9 +422,9 @@ class OfflineAuthVaultService {
     if (userId == null) return null;
     try {
       await _changes;
-      final key = await _read(_activeKeyStorageKey);
+      final key = await _readActiveKey();
       if (key == null || await _isBlocked(key)) return null;
-      final entry = (await _loadAll())[key];
+      final entry = (await _loadAll())?[key];
       if (entry == null || entryKey(serverBaseUrl, entry.username) != key ||
           entry.organizationId != organizationId) {
         return null;
@@ -399,7 +446,8 @@ class OfflineAuthVaultService {
     String? newPassword,
   }) => _serialize(() async {
     final key = entryKey(serverBaseUrl, username);
-    final entries = await _loadAll();
+    final entries = await _loadAll(changing: key);
+    if (entries == null) return;
     final entry = entries[key];
     if (entry != null) {
       final id = OfflineIdentityNotifier.subject(entry.accessToken) ?? entry.userJson?['id'];
@@ -412,7 +460,7 @@ class OfflineAuthVaultService {
     if (newPassword == null) {
       entries.remove(key);
       if (entry != null) await _saveAll(entries);
-      if (await _read(_activeKeyStorageKey) == key) await _delete(_activeKeyStorageKey);
+      if (await _readActiveKey() == key) await _setActiveKey(null);
       return;
     }
     if (entry == null) return;
@@ -435,7 +483,9 @@ class OfflineAuthVaultService {
     required APIUserResponse user,
   }) => _serialize(() async {
     final key = entryKey(serverBaseUrl, user.username);
-    final entries = await _loadAll();
+    if (await _isBlocked(key)) return;
+    final entries = await _loadAll(changing: key);
+    if (entries == null) return;
     final existing = entries[key];
     if (existing == null) return;
     // Логин мог перейти новому сотруднику до ответа старого /users/me.
@@ -448,16 +498,21 @@ class OfflineAuthVaultService {
       userJson: user.toJson(),
       updatedAt: DateTime.now().toUtc().toIso8601String(),
     );
-    await _saveAll(entries);
-    await _write(_activeKeyStorageKey, key);
+    if (!await _saveAll(entries)) {
+      await _setBlocked(key, true);
+      return;
+    }
+    await _setActiveKey(key);
   });
 
   /// Обновляет снимок прав активного пользователя в vault.
   Future<void> updatePermissions(PermissionSnapshot snapshot) => _serialize(() async {
     if (!snapshot.isLoaded) return;
-    final activeKey = await _read(_activeKeyStorageKey);
+    final activeKey = await _readActiveKey(changing: true);
     if (activeKey == null || activeKey.isEmpty) return;
-    final entries = await _loadAll();
+    if (await _isBlocked(activeKey)) return;
+    final entries = await _loadAll(changing: activeKey);
+    if (entries == null) return;
     final existing = entries[activeKey];
     if (existing == null) return;
     entries[activeKey] = existing.copyWith(
@@ -468,7 +523,7 @@ class OfflineAuthVaultService {
       },
       updatedAt: DateTime.now().toUtc().toIso8601String(),
     );
-    await _saveAll(entries);
+    if (!await _saveAll(entries)) await _setBlocked(activeKey, true);
   });
 
   /// Обновляет токены в активной записи vault (после silent refresh).
@@ -476,9 +531,11 @@ class OfflineAuthVaultService {
     required String accessToken,
     String? refreshToken,
   }) => _serialize(() async {
-    final activeKey = await _read(_activeKeyStorageKey);
+    final activeKey = await _readActiveKey(changing: true);
     if (activeKey == null || activeKey.isEmpty) return;
-    final entries = await _loadAll();
+    if (await _isBlocked(activeKey)) return;
+    final entries = await _loadAll(changing: activeKey);
+    if (entries == null) return;
     final existing = entries[activeKey];
     if (existing == null) return;
     final subject = OfflineIdentityNotifier.subject(existing.accessToken);
@@ -490,18 +547,18 @@ class OfflineAuthVaultService {
       refreshToken: refreshToken ?? existing.refreshToken,
       updatedAt: DateTime.now().toUtc().toIso8601String(),
     );
-    await _saveAll(entries);
+    if (!await _saveAll(entries)) await _setBlocked(activeKey, true);
   });
 
   /// Удаляет запись активного пользователя (например, при force_logout / блокировке).
   Future<void> removeActiveEntry() => _serialize(() async {
-    final activeKey = await _read(_activeKeyStorageKey);
+    final activeKey = await _readActiveKey(changing: true);
     if (activeKey == null || activeKey.isEmpty) return;
-    final entries = await _loadAll();
-    if (entries.remove(activeKey) != null && !await _saveAll(entries)) {
+    final entries = await _loadAll(changing: activeKey);
+    if (entries != null && entries.remove(activeKey) != null && !await _saveAll(entries)) {
       await _setBlocked(activeKey, true);
     }
-    await _delete(_activeKeyStorageKey);
+    await _setActiveKey(null);
   });
 
   /// Проверяет логин и пароль без интернета по сохранённому vault.
@@ -515,6 +572,7 @@ class OfflineAuthVaultService {
     await _changes;
     if (await _isBlocked(key)) return const OfflineLoginResult.offlineNotPermitted();
     final entries = await _loadAll();
+    if (entries == null) return const OfflineLoginResult.offlineNotPermitted();
     final entry = entries[key];
     if (entry == null || entry.salt.isEmpty || entry.passwordHash.isEmpty) {
       return const OfflineLoginResult.noCachedProfile();
@@ -563,7 +621,7 @@ class OfflineAuthVaultService {
       }
     }
 
-    await _write(_activeKeyStorageKey, key);
+    await _setActiveKey(key);
     return OfflineLoginResult.success(
       entry: entry,
       user: user,

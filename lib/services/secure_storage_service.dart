@@ -88,15 +88,20 @@ class SecureStorageService {
     });
   }
 
+  /// Для цикла чтение → изменение → запись только отсутствие ключа
+  /// означает пустое хранилище. Ошибку платформы обязан обработать вызывающий.
+  static Future<String?> readRawStrict(String key) =>
+      synchronized(() => appSecureStorage.read(key: key));
+
   /// Сериализованное чтение для раннего старта (`main.dart`, настройки темы/карты).
-  static Future<String?> readRaw(String key) => synchronized(() async {
-        try {
-          return await appSecureStorage.read(key: key);
-        } catch (e) {
-          logDebug('⚠️ [SecureStorageService] Raw read failed ($key): $e');
-          return null;
-        }
-      });
+  static Future<String?> readRaw(String key) async {
+    try {
+      return await readRawStrict(key);
+    } catch (e) {
+      logDebug('⚠️ [SecureStorageService] Raw read failed ($key): $e');
+      return null;
+    }
+  }
 
   /// Сериализованная запись для раннего старта (`main.dart`, настройки темы/карты).
   static Future<void> writeRaw(String key, String value) =>
@@ -246,7 +251,7 @@ class SecureStorageService {
 
   /// Универсальное чтение/запись секрета (используется в т.ч. OfflineAuthVault).
   // Vault проверяет результат записи повторным чтением постоянного хранилища.
-  Future<String?> readSecret(String key) => readRaw(key);
+  Future<String?> readSecret(String key) => readRawStrict(key);
 
   Future<void> writeSecret(String key, String value) => writeRaw(key, value);
 
@@ -257,7 +262,7 @@ class SecureStorageService {
   Future<String?> _readMatcher(String key) async {
     final owner = _matcherOwner();
     if (owner == 'guest') return null;
-    final value = await readSecret('${key}_v2_$owner');
+    final value = await readRaw('${key}_v2_$owner');
     return owner == _matcherOwner() ? value : null;
   }
 
