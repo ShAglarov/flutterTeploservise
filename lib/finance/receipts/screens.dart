@@ -25,6 +25,7 @@ import 'receipt_ui.dart';
 
 part 'presentation.dart';
 part 'shifts.dart';
+part 'cash_year.dart';
 part 'payments.dart';
 part 'bank_proof.dart';
 part 'payment_draft.dart';

@@ -38,6 +38,7 @@ void main() {
         for (final page in MoneyPage.values)
           if (page != MoneyPage.tools) '/finance/${page.name}',
         '/finance/calendar',
+        '/finance/cash-year',
         '/finance/rso',
         '/finance/obligations',
         '/finance/year',
@@ -80,6 +81,8 @@ void main() {
         ('по кассам', 'accounts'),
         ('начальный остаток', 'accounts'),
         ('касса', 'shifts'),
+        ('касса за год', 'cash-year'),
+        ('обнуление кассы', 'cash-year'),
         ('закрыть смену', 'shifts'),
         ('банковская выписка', 'bank'),
         ('напоминания', 'tasks'),
@@ -149,6 +152,14 @@ void main() {
         expect(
           paths.contains('/finance/policy'),
           grant == PermissionKey.financeManage,
+        );
+        expect(
+          paths.contains('/finance/cash-year'),
+          const [
+            PermissionKey.financeCashier,
+            PermissionKey.financeRead,
+            PermissionKey.financeReconcile,
+          ].contains(grant),
         );
         expect(
           paths.contains('/finance/counts'),

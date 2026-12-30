@@ -115,6 +115,23 @@ SettingsSubgroup? financeSearchGroup(
     title: 'Касса и смены',
     quickSearch: true,
   );
+  if (cashier ||
+      has(PermissionKey.financeRead) ||
+      has(PermissionKey.financeReconcile)) {
+    add(
+      MoneyPage.shifts,
+      'Обороты с января и перенесённый остаток',
+      [
+        'обнулить кассу',
+        'обнуление кассы',
+        'переход в новый год',
+        'перенос остатка',
+      ],
+      title: 'Касса за год',
+      route: '/finance/cash-year',
+      icon: Icons.calendar_today_outlined,
+    );
+  }
   if (MoneyPage.accounts.allowed(rights)) {
     add(MoneyPage.accounts, 'Остатки денег по кассам и банковским счетам', [
       'счёт',
