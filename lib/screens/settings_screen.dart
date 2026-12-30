@@ -13,7 +13,6 @@ import '../models/location_models.dart';
 import '../models/user_role.dart';
 import '../models/permission_key.dart';
 import '../finance/finance_home.dart';
-import '../finance/destinations.dart';
 import '../providers/app_update_provider.dart';
 import '../providers/auth_providers.dart';
 import '../providers/map_providers.dart';
@@ -112,6 +111,7 @@ import 'sync_queue_screen.dart';
 import '../widgets/offline_guard.dart';
 import 'settings/house_export_screen.dart';
 import 'reports/sales_registry_screen.dart';
+import 'settings/finance_search.dart';
 import 'settings/settings_catalog.dart';
 import 'settings/settings_ios_widgets.dart';
 import 'settings/settings_category_screen.dart';
@@ -820,6 +820,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final hasRso = orgFunction.hasRso;
     final canAnalyze = canOpenAiAnalytics(perms, hasUk: orgFunction.hasUk, hasRso: hasRso);
     final canChangeOrgFunction = isAdmin || isSuperadmin;
+    final financeSearch = financeSearchGroup(perms, hasUk: orgFunction.hasUk);
 
     final categories = <SettingsCategory>[
       // ── Группа 0: Рабочие модули ЖКХ ──────────────────────────────────
@@ -989,18 +990,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: 'Учёт и контроль',
             footer: 'Отслеживание оплат, должников и полная история правок.',
             entries: [
-              if (MoneyPage.tabs(perms, hasUk: orgFunction.hasUk).isNotEmpty)
-                SettingsEntry(
+              if (financeSearch != null)
+                const SettingsEntry(
                   id: 'uk_finance',
                   title: 'Доходы и расходы',
-                  subtitle: 'Кассы, банк, закупки и расчёты с сотрудниками',
+                  subtitle: 'Финансы УК и доступные вам разделы учёта',
                   icon: Icons.account_balance_wallet_outlined,
                   iconColor: Colors.teal,
-                  keywords: const [
-                    'касса', 'банк', 'журнал', 'движение денег', 'зарплата',
-                    'ГПХ', 'выплаты', 'закупки', 'сверка', 'ведомости',
-                  ],
-                  page: const FinanceHome(),
+                  keywords: ['финансы', 'бухгалтерия', 'деньги'],
+                  page: FinanceHome(),
                 ),
               SettingsEntry(
                 id: 'payment_documents',
@@ -1087,6 +1085,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
+          ?financeSearch,
           if (canDataImport || canAccountImport)
             SettingsSubgroup(
               title: 'Загрузка из таблиц',

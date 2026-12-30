@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/finance/finance_api.dart';
+import 'package:teploservice_flutter/finance/finance_home.dart';
+import 'package:teploservice_flutter/finance/finance_links.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
@@ -24,6 +27,8 @@ import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/app_legal_config.dart';
 import 'package:teploservice_flutter/widgets/web_update_panel.dart';
+
+class _MenuFinanceApi extends Fake implements FinanceApi {}
 
 class _FixedPermissionNotifier extends PermissionStateNotifier {
   final PermissionSnapshot _snapshot;
@@ -207,7 +212,10 @@ void main() {
         overrides: [
           serverStateProvider.overrideWith((_) => Stream.value(const ServerManagerState())),
           currentUserProvider.overrideWith((_) async => _makeTestUser()),
+          tenantSessionProvider.overrideWithValue(1),
+          currentOrganizationProvider.overrideWithBuild((_, _) => 1),
           currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
+          financeApiProvider.overrideWithValue(_MenuFinanceApi()),
           permissionStateProvider.overrideWith(
             () => _FixedPermissionNotifier(perms ?? _allPermsSnapshot()),
           ),
@@ -227,6 +235,7 @@ void main() {
             theme: AppTheme.lightTheme,
             darkTheme: AppTheme.darkTheme,
             themeMode: ref.watch(themeModeProvider),
+            onGenerateRoute: financeRoute,
             home: SettingsScreen(standaloneCategoryId: standaloneCategoryId),
           ),
         ),
@@ -279,6 +288,101 @@ void main() {
         }
       });
     }
+
+    const financeReader = PermissionSnapshot(
+      isLoaded: true,
+      permissions: {
+        PermissionKey.financeRead: true,
+        PermissionKey.reportRead: true,
+        PermissionKey.scopeAllObjects: true,
+      },
+    );
+
+    for (final mode in OrganizationFunction.values) {
+      testWidgets('Поиск финансов УК в настройках (${mode.name})', (tester) async {
+        await tester.pumpWidget(buildSettingsApp(mode: mode, perms: financeReader));
+        await tester.pumpAndSettle();
+        for (final (query, title) in [
+          ('касса', 'Касса и смены'),
+          ('бухгалтерская отчетность', 'Годовая бухгалтерская отчётность'),
+          ('финансы в pulse ai', 'Финансы в Pulse AI'),
+        ]) {
+          await tester.enterText(find.byType(TextField), query);
+          await tester.pumpAndSettle();
+          expect(find.text(title, findRichText: true),
+              mode.hasUk ? findsOneWidget : findsNothing, reason: query);
+        }
+      });
+    }
+
+    testWidgets('Поиск показывает кассиру смены и скрывает годовую отчётность', (tester) async {
+      await tester.pumpWidget(buildSettingsApp(
+        mode: OrganizationFunction.uk,
+        perms: const PermissionSnapshot(
+          isLoaded: true,
+          permissions: {PermissionKey.financeCashier: true},
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ActionChip, 'Касса и смены'), findsOneWidget);
+      expect(find.widgetWithText(ActionChip, 'Годовые отчёты'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'касса');
+      await tester.pumpAndSettle();
+      expect(find.text('Касса и смены', findRichText: true), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'бухгалтерская отчетность');
+      await tester.pumpAndSettle();
+      expect(find.text('Годовая бухгалтерская отчётность', findRichText: true), findsNothing);
+    });
+
+    testWidgets('Подсказка годовых отчётов на узком экране ведёт к выбору формы', (tester) async {
+      tester.view.physicalSize = const Size(320, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(buildSettingsApp(perms: financeReader));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      const label = 'Годовые отчёты';
+      await tester.tap(find.widgetWithText(ActionChip, label));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, label);
+      final result = find.descendant(
+        of: find.byType(SettingsGlassGroup),
+        matching: find.text(label, findRichText: true),
+      );
+      await tester.tap(result);
+      await tester.pumpAndSettle();
+      expect(find.text('Бухгалтерская отчётность'), findsOneWidget);
+      expect(find.text('Финансово-хозяйственная деятельность'), findsOneWidget);
+      expect(find.text('Отчёт об управлении домом'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Поиск открывает выбор темы Pulse AI и сохраняет запрос при возврате', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(buildSettingsApp(mode: OrganizationFunction.uk, perms: financeReader));
+      await tester.pumpAndSettle();
+      final result = find.text('Финансы в Pulse AI', findRichText: true);
+      await tester.enterText(find.byType(TextField), 'Pulse AI');
+      await tester.pumpAndSettle();
+      expect(result, findsOneWidget);
+      expect(find.text('Поддержка', findRichText: true), findsNothing);
+      await tester.enterText(find.byType(TextField), 'пульс аи');
+      await tester.pumpAndSettle();
+      await tester.tap(result);
+      await tester.pumpAndSettle();
+      expect(find.byType(FinanceAnalysisMenu), findsOneWidget);
+      expect(find.byKey(const ValueKey('finance-topic-overview')), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, 'пульс аи');
+      expect(result, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('Поиск VPN доступен сотруднику без административных прав', (tester) async {
       await tester.pumpWidget(buildSettingsApp(

@@ -224,17 +224,21 @@ class _PaletteState extends ConsumerState<_Palette> {
       if (entry.isDestructive) continue;
       // For switches and service actions, navigate to the section.
       // Never execute onTap from a text match.
+      final navigate = entry.navigation;
+      if (navigate != null) {
+        yield _Result(entry.title, match.breadcrumb, entry.icon, navigate);
+        continue;
+      }
       yield _Result.page(
         entry.title,
         match.breadcrumb,
         entry.icon,
-        entry.page ??
-            (entry.id == 'accountant_help'
-                ? const AccountantHelpScreen()
-                : SettingsScreen(
-                    standaloneCategoryId: match.category.id,
-                    highlightedEntryId: entry.id,
-                  )),
+        entry.id == 'accountant_help'
+            ? const AccountantHelpScreen()
+            : SettingsScreen(
+                standaloneCategoryId: match.category.id,
+                highlightedEntryId: entry.id,
+              ),
       );
     }
   }
