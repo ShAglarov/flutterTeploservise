@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
+import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/screens/benefits_screen.dart';
@@ -12,7 +15,10 @@ import 'package:teploservice_flutter/screens/extra_services_screen.dart';
 import 'package:teploservice_flutter/screens/subsidies_screen.dart';
 import 'package:teploservice_flutter/screens/tariffs_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/services/user_cache_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/billing_creation_guard.dart';
 import 'package:teploservice_flutter/widgets/ios_ui.dart';
 
@@ -27,6 +33,17 @@ void main() {
     'subsidies': SubsidiesScreen(),
     'extra-services': ExtraServicesScreen(),
   };
+  const owner = (org: 10, user: 7, folder: 'test', suffix: '_test');
+  APIUserResponse user(int id, int org, {bool canQueue = true}) =>
+      APIUserResponse(
+        id: id,
+        username: 'test',
+        email: 'test@test.invalid',
+        role: UserRole.dispatcher,
+        createdAt: '2026-01-01',
+        organizationId: org,
+        canEditOffline: canQueue,
+      );
   late ProviderContainer client;
   late FakeAdapter api;
   late ActionRights rights;
@@ -38,6 +55,7 @@ void main() {
     required bool canQueue,
     Future<void>? waitCategories,
     bool populated = false,
+    bool coldProfile = false,
   }) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(800, 1000);
@@ -107,10 +125,15 @@ void main() {
         dioProvider.overrideWithValue(dio),
         permissionStateProvider.overrideWith(() => rights),
         isOfflineProvider.overrideWithValue(offline),
-        canEditOfflineProvider.overrideWithValue(canQueue),
+        offlineIdentityProvider.overrideWithBuild((_, _) => owner),
+        if (!coldProfile)
+          currentUserProvider.overrideWith(
+            (_) async => user(owner.user, owner.org, canQueue: canQueue),
+          ),
       ],
     );
     addTearDown(client.dispose);
+    if (!coldProfile) await client.read(currentUserProvider.future);
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: client,
@@ -229,7 +252,76 @@ void main() {
     );
   }
 
+  for (final loading in [false, true]) {
+    for (final (cachedUser, cachedOrg) in [(7, 10), (9, 10), (7, 11)]) {
+      test(
+        'Автономный вход — кэш $cachedUser/$cachedOrg, владелец 7/10, загрузка $loading',
+        () async {
+          SharedPreferences.setMockInitialValues({});
+          addTearDown(UserCacheService.clear);
+          await UserCacheService.saveUser(user(cachedUser, cachedOrg));
+          final matches = cachedUser == owner.user && cachedOrg == owner.org;
+          final server = FakeAdapter();
+          final dio = fakeDio(server);
+          addTearDown(dio.close);
+          final next = Completer<APIUserResponse>();
+          final scope = ProviderContainer(
+            overrides: [
+              dioProvider.overrideWithValue(dio),
+              permissionStateProvider.overrideWith(() => ActionRights(keys)),
+              offlineIdentityProvider.overrideWithBuild((_, _) => owner),
+              isOfflineProvider.overrideWithValue(true),
+              serverReachabilityProvider.overrideWithBuild(
+                (_, _) => ServerReachability.unreachable,
+              ),
+              if (loading || !matches)
+                currentUserProvider.overrideWith((_) => next.future),
+            ],
+          );
+          addTearDown(scope.dispose);
+          if (loading) {
+            expect(scope.read(currentUserProvider).isLoading, isTrue);
+          }
+          final access = scope.listen(billingCreationAccessProvider, (_, _) {});
+          await scope.pump();
+          expect(access.read().allowedNow, matches);
+          expect(scope.exists(currentUserProvider), loading || matches);
+          // Даже если профиль запустил другой экран, кэш прошлого сотрудника
+          // не даёт разрешения ни на чтение, ни на запись.
+          expect(scope.read(canReadOfflineProvider), matches);
+          expect(scope.read(canEditOfflineProvider), matches);
+          if (loading || !matches) {
+            next.complete(user(owner.user, owner.org));
+            await scope.read(currentUserProvider.future);
+            await scope.pump();
+            expect(scope.read(canReadOfflineProvider), isTrue);
+            expect(scope.read(canEditOfflineProvider), isTrue);
+            if (loading) expect(access.read().allowedNow, isTrue);
+          }
+          expect(server.calls, isEmpty);
+        },
+      );
+    }
+  }
+
   for (final path in screens.keys) {
+    testWidgets('$path — без сети не запускает профиль ради команды создания', (
+      tester,
+    ) async {
+      await start(
+        tester,
+        path,
+        offline: true,
+        canQueue: false,
+        coldProfile: true,
+      );
+      await tester.pump(const Duration(seconds: 3));
+      expect(command(path), findsNothing);
+      expect(find.text(BillingCreation.offlineReason), findsOneWidget);
+      expect(client.exists(currentUserProvider), isFalse);
+      expect(api.calls.where((call) => call.contains('/users/me')), isEmpty);
+    });
+
     for (final offline in [false, true]) {
       testWidgets(
         '$path, offline=$offline — нет команды и нет POST при отзыве',

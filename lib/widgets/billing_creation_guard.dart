@@ -2,9 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../services/permission_service.dart';
+import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
+import '../services/user_cache_service.dart';
+import '../services/user_service.dart';
 
 enum BillingCreation {
   allowed,
@@ -35,6 +39,15 @@ final billingCreationAccessProvider = Provider.autoDispose<BillingCreation>((
       .watch(permissionStateProvider)
       .allowsAction(PermissionKey.accountCreate)) {
     return BillingCreation.denied;
+  }
+  // При автономном входе профиль может быть ещё только в локальном кэше.
+  // Без подходящего кэша или при пока ещё reachable запуск currentUserProvider
+  // привёл бы к GET /users/me и повторам ради отображения одной кнопки.
+  if (ref.watch(isOfflineProvider) && !ref.exists(currentUserProvider)) {
+    if (!UserCacheService.canUseOfflineRead(cachedOfflineUserForOwner(ref)) ||
+        ref.watch(serverReachabilityProvider) == ServerReachability.reachable) {
+      return BillingCreation.offline;
+    }
   }
   return ref.watch(writeAccessProvider)
       ? BillingCreation.allowed
