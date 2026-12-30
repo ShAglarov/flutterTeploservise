@@ -294,8 +294,9 @@ class _EditorState extends State<_Editor> {
       try {
         final vault = _vault();
         final key = draftKey;
-        if (jsonEncode(await vault.read(key)) == savedDraft)
+        if (jsonEncode(await vault.read(key)) == savedDraft) {
           await vault.remove(key);
+        }
       } catch (_) {
         status +=
             '\nДвижение подтверждено. На устройстве мог остаться устаревший черновик.';

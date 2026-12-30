@@ -35,11 +35,12 @@ class _LocalDocuments extends AdvanceApi {
   @override
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     reads.add((path, query));
-    if (path == '/records')
+    if (path == '/records') {
       return {
         'items': [record],
       };
-    if (path == '/records/sources')
+    }
+    if (path == '/records/sources') {
       return <String, dynamic>{
         'can_house': true,
         'can_incident': true,
@@ -58,6 +59,7 @@ class _LocalDocuments extends AdvanceApi {
           },
         ],
       };
+    }
     if (path == '/records/9') return record;
     throw StateError('Unexpected read');
   }
