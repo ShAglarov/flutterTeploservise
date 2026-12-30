@@ -16,7 +16,7 @@ class _Editor extends StatefulWidget {
   State<_Editor> createState() => _EditorState();
 }
 
-class _EditorState extends State<_Editor> {
+class _EditorState extends State<_Editor> with AdvanceEditor<_Editor> {
   final form = GlobalKey<FormState>();
   late final _Row fields;
   late final AdvanceScope initial;

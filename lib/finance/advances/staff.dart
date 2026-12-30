@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../finance_api.dart' show formatMoney, parseMoney;
 import 'api.dart';
+import 'form_status.dart';
 
 part 'staff_editor.dart';
 

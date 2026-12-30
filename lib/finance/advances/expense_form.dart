@@ -50,7 +50,7 @@ const _submitText = {
   'shortage': 'Сохранить отметку',
 };
 
-class _ActionState extends State<_Action> {
+class _ActionState extends State<_Action> with AdvanceEditor<_Action> {
   AdvanceScope get scope => widget.scope;
   _Json get p => scope.purchase!;
   _Json get report => widget.report ?? const {};

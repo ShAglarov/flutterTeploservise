@@ -35,7 +35,13 @@ class _Editor extends StatefulWidget {
   State<_Editor> createState() => _EditorState();
 }
 
-class _EditorState extends State<_Editor> {
+class _EditorState extends State<_Editor> with AdvanceEditor<_Editor> {
+  @override
+  bool get hasPendingInput =>
+      busy || files.isNotEmpty || selected != null || savedDraft != null ||
+      qty.text.isNotEmpty || place.text.isNotEmpty || reason.text.isNotEmpty ||
+      day != _iso(today);
+
   final qty = TextEditingController();
   final place = TextEditingController();
   final reason = TextEditingController();

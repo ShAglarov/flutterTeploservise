@@ -57,7 +57,7 @@ class _Editor extends StatefulWidget {
 String _rub(int cents) =>
     '${cents ~/ 100},${(cents % 100).toString().padLeft(2, '0')}';
 
-class _EditorState extends State<_Editor> {
+class _EditorState extends State<_Editor> with AdvanceEditor<_Editor> {
   AdvanceScope get scope => widget.scope;
   _Map get order => widget.order;
   _Map get fact => widget.fact;

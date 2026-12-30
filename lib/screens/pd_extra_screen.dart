@@ -10,6 +10,7 @@ import '../services/gis_details_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/record_route.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
@@ -78,7 +79,7 @@ const _services = <String, String>{
 };
 
 class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
-    with RealtimeScreenMixin<PdExtraScreen> {
+    with RealtimeScreenMixin<PdExtraScreen>, RecordRoute<PdExtraScreen> {
   final Map<String, List<PdExtraRow>> _rows = {};
   bool _loading = true;
   String? _error;
@@ -145,8 +146,6 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     return isDark ? const Color(0xFFD1D1D6) : const Color(0xFF42424A);
   }
 
-  bool _closedOnDelete = false;
-
   @override
   void initState() {
     super.initState();
@@ -180,10 +179,8 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
               e.affectsId(widget.documentId),
         );
         if (docDeleted) {
-          if (_closedOnDelete || !mounted) return;
-          _closedOnDelete = true;
-          _toast('Платёжный документ удалён на другом устройстве', error: true);
-          if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+          ++_request;
+          closeRecord('Платёжный документ удалён на другом устройстве');
           return;
         }
         _load(silent: true);
@@ -192,6 +189,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
   }
 
   Future<void> _load({bool silent = false}) async {
+    if (!canUseRecord) return;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -267,6 +265,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (removedPage case final page?) return page;
     final permissions = ref.watch(permissionStateProvider);
     if (!permissions.hasPermission(PermissionKey.accountRead)) {
       return Scaffold(
@@ -615,16 +614,18 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
   }
 
   Future<void> _editReason(String reason, String version) async {
+    final id = widget.documentId;
     final saved = await showDialog<Map<String, dynamic>>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _RecalcReasonDialog(
-        id: widget.documentId,
+        id: id,
+        canSubmit: () => canUseRecord && id == widget.documentId,
         initial: reason,
         version: version,
       ),
     );
-    if (!mounted || saved == null) return;
+    if (!canUseRecord || id != widget.documentId || saved == null) return;
     setState(() {
       ++_request;
       _document = {..._document, ...saved};
@@ -757,6 +758,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
   }
 
   Future<void> _edit(String kind, [PdExtraRow? row]) async {
+    final id = widget.documentId;
     final amount = TextEditingController(
         text: row?.amount?.toString() ?? '');
     final reason =
@@ -780,6 +782,9 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     final month = DateTime.tryParse('${_document['period_date']}');
     String? error;
     String? validate() {
+      if (!canUseRecord || id != widget.documentId) {
+        return 'Документ больше недоступен. Скопируйте введённые данные.';
+      }
       if (!_allowed(kind)) return 'Эта запись несовместима с ПД';
       if (kind == 'penalties') {
         if (!_penaltyKinds.contains(penaltyKind)) return 'Выберите вид начисления';
@@ -991,7 +996,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         ),
       ),
     );
-    if (saved != true || !mounted) return;
+    if (saved != true || !canUseRecord || id != widget.documentId) return;
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountUpdate) ||
         !ref.read(writeAccessProvider)) {
       _toast('Нет доступа к изменению документа', error: true);
@@ -1037,6 +1042,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
   }
 
   Future<void> _delete(String kind, PdExtraRow row) async {
+    final id = widget.documentId;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1056,7 +1062,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         ],
       ),
     );
-    if (ok != true || !mounted) return;
+    if (ok != true || !canUseRecord || id != widget.documentId) return;
     if (ref.read(isOfflineProvider) || row.data['_local_pending'] == true ||
         !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountUpdate)) {
       return;
@@ -1076,8 +1082,10 @@ class _RecalcReasonDialog extends ConsumerStatefulWidget {
   final int id;
   final String initial;
   final String version;
+  final bool Function() canSubmit;
 
   const _RecalcReasonDialog({
+    required this.canSubmit,
     required this.id,
     required this.initial,
     required this.version,
@@ -1123,7 +1131,7 @@ class _RecalcReasonDialogState extends ConsumerState<_RecalcReasonDialog> {
 
   Future<void> _save() async {
     final permissions = ref.read(permissionStateProvider);
-    if (_saving || _guard.hasWarning || ref.read(isOfflineProvider) ||
+    if (!widget.canSubmit() || _saving || _guard.hasWarning || ref.read(isOfflineProvider) ||
         !ref.read(writeAccessProvider) ||
         !permissions.hasPermission(PermissionKey.accountRead) ||
         !permissions.hasPermission(PermissionKey.accountUpdate)) {
@@ -1139,7 +1147,9 @@ class _RecalcReasonDialogState extends ConsumerState<_RecalcReasonDialog> {
         _text.text,
         version: _guard.baseVersion!,
       );
-      if (mounted) Navigator.pop(context, saved);
+      if (mounted && widget.canSubmit() && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.pop(context, saved);
+      }
     } catch (e) {
       if (!mounted) return;
       if (!_guard.handleHttpConflict(e)) {

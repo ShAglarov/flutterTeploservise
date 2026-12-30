@@ -31,7 +31,9 @@ import '../utils/directory_search.dart';
 class HouseIncidentFormDialog extends ConsumerStatefulWidget {
   final SavedLocationResponse house;
 
-  const HouseIncidentFormDialog({super.key, required this.house});
+  final bool Function()? canSubmit;
+
+  const HouseIncidentFormDialog({super.key, required this.house, this.canSubmit});
 
   @override
   ConsumerState<HouseIncidentFormDialog> createState() =>
@@ -118,6 +120,12 @@ class _HouseIncidentFormDialogState
   }
 
   Future<void> _submit(IncidentFormController controller) async {
+    if (widget.canSubmit?.call() == false) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Дом больше недоступен. Скопируйте введённый текст.')),
+      );
+      return;
+    }
     if (!ref.read(canCreateIncidentProvider)) return;
     if (_formKey.currentState?.validate() ?? false) {
       if (!ref.read(currentOrganizationFunctionProvider).hasRso) {

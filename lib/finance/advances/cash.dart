@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 import '../finance_api.dart' show formatMoney, parseMoney;
 import '../receipts/receipt_ui.dart';
 import 'api.dart';
+import 'form_status.dart';
 import 'forms.dart' show openAdvanceForms;
 
 part 'cash_actions.dart';

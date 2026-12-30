@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../finance_api.dart' show formatMoney, parseMoney;
 import 'api.dart';
+import 'form_status.dart';
 
 /// Управление кассами и сменами без перехода к финансам УК.
 class AccessSection extends StatelessWidget {
@@ -295,7 +296,7 @@ class _Action extends StatefulWidget {
   State<_Action> createState() => _ActionState();
 }
 
-class _ActionState extends State<_Action> {
+class _ActionState extends State<_Action> with AdvanceEditor<_Action> {
   _Row get row => widget.row;
   _Row get data => widget.data;
   String get verb => widget.verb;

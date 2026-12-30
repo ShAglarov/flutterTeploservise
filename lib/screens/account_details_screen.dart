@@ -11,6 +11,7 @@ import '../services/legal_case_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/record_route.dart';
 import '../utils/gis_validators.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/controlled_dialog.dart';
@@ -74,13 +75,12 @@ String? _editableBasis(String? raw) {
 }
 
 class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
-    with RealtimeScreenMixin<AccountDetailsScreen> {
+    with RealtimeScreenMixin<AccountDetailsScreen>, RecordRoute<AccountDetailsScreen> {
   List<GisRoom> _rooms = [];
   List<AccountBasis> _bases = [];
   LegalCaseSummary? _legalCase;
   bool _loading = true;
   String? _error;
-  bool _closedOnDelete = false;
   int _request = 0;
   bool _refreshing = false;
 
@@ -117,14 +117,8 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
               e.affectsId(widget.accountId),
         );
         if (deleted) {
-          if (_closedOnDelete || !mounted) return;
-          _closedOnDelete = true;
-          _toast('Лицевой счёт удалён на другом устройстве', error: true);
           ++_request;
-          final route = ModalRoute.of(context);
-          if (route != null && route.isActive && !route.isFirst) {
-            Navigator.of(context).removeRoute(route);
-          }
+          closeRecord('Лицевой счёт удалён на другом устройстве');
           return;
         }
         final legalEvents = events
@@ -148,7 +142,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   }
 
   Future<void> _load({bool silent = false}) async {
-    if (!mounted || _closedOnDelete) return;
+    if (!canUseRecord) return;
     final request = ++_request;
     _refreshing = true;
     if (!silent) {
@@ -355,6 +349,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (removedPage case final page?) return page;
     final secondaryColor = _secondaryTextColor(context);
     final compact = MediaQuery.sizeOf(context).width < 440;
     final canPop = Navigator.of(context).canPop();
@@ -729,6 +724,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   // ─────────────────────────── комнаты ───────────────────────────
 
   Future<void> _editRoom([GisRoom? item]) async {
+    final id = widget.accountId;
     final number = TextEditingController(text: item?.number ?? '');
     final area = TextEditingController(text: item?.area?.toString() ?? '');
     final cadastral =
@@ -922,6 +918,10 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
               ),
               FilledButton(
                 onPressed: () {
+                  if (!canUseRecord || id != widget.accountId) {
+                    setDialog(() => egrpError = 'Лицевой счёт больше недоступен.');
+                    return;
+                  }
                   final error = gisEgrpError(
                     egrpConditional.text,
                     egrpRegNumber.text,
@@ -940,7 +940,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         },
       ),
     );
-    if (!mounted || saved != true) return;
+    if (!canUseRecord || id != widget.accountId || saved != true) return;
     if (number.text.trim().isEmpty) {
       _toast('Укажите номер комнаты', error: true);
       return;
@@ -976,7 +976,11 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   }
 
   Future<void> _deleteRoom(GisRoom item) async {
-    if (!await _confirm('Удалить комнату №${item.number}?') || !mounted) return;
+    final id = widget.accountId;
+    if (!await _confirm('Удалить комнату №${item.number}?') ||
+        !canUseRecord || id != widget.accountId) {
+      return;
+    }
     try {
       await ref.read(gisDetailsServiceProvider).deleteRoom(item.id!);
       await _load();
@@ -989,6 +993,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   // ─────────────────────────── основания ───────────────────────────
 
   Future<void> _editBasis([AccountBasis? item]) async {
+    final id = widget.accountId;
     final initial = _editableBasis(item?.basisType);
     if (initial == null) {
       _toast('Основание из реестра ГИС ЖКХ определяется автоматически и не входит в шаблон импорта.');
@@ -1139,6 +1144,10 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                   child: const Text('Отмена')),
               FilledButton(
                   onPressed: () {
+                    if (!canUseRecord || id != widget.accountId) {
+                      setDialog(() => error = 'Лицевой счёт больше недоступен.');
+                      return;
+                    }
                     final hasId = identifier.text.trim().isNotEmpty;
                     final hasNumber = number.text.trim().isNotEmpty;
                     String? issue;
@@ -1161,7 +1170,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         },
       ),
     );
-    if (!mounted || saved != true) return;
+    if (!canUseRecord || id != widget.accountId || saved != true) return;
 
     final isSocial = basisType.contains('социального найма');
     final isSupply = basisType.contains('ресурсоснабжения');
@@ -1197,7 +1206,11 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   }
 
   Future<void> _deleteBasis(AccountBasis item) async {
-    if (!await _confirm('Удалить основание?') || !mounted) return;
+    final id = widget.accountId;
+    if (!await _confirm('Удалить основание?') ||
+        !canUseRecord || id != widget.accountId) {
+      return;
+    }
     try {
       await ref.read(gisDetailsServiceProvider).deleteBasis(item.id!);
       await _load();

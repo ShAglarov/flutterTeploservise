@@ -7,6 +7,7 @@ import 'access.dart';
 import 'activity.dart';
 import 'annual.dart';
 import 'api.dart';
+import 'form_status.dart';
 import 'assist.dart';
 import 'bank.dart';
 import 'case_screen.dart';
@@ -65,7 +66,7 @@ class _AdvanceHubState extends ConsumerState<AdvanceHub> {
         ),
       );
     }
-    return NavigatorPopHandler<void>(
+    final workspace = NavigatorPopHandler<void>(
       onPopWithResult: (_) => _navigation.currentState?.maybePop(),
       child: Navigator(
         key: _navigation,
@@ -87,6 +88,8 @@ class _AdvanceHubState extends ConsumerState<AdvanceHub> {
         },
       ),
     );
+    final settings = ModalRoute.settingsOf(context);
+    return settings is AdvanceTaskSettings ? settings.trackForms(workspace) : workspace;
   }
 }
 

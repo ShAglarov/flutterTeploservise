@@ -5,6 +5,7 @@ import '../../screens/org_requisites_screen.dart';
 import '../../services/tenant_service.dart';
 import '../../widgets/private_document_viewer.dart';
 import 'api.dart';
+import 'form_status.dart';
 
 typedef _Map = Map<String, dynamic>;
 
@@ -463,7 +464,7 @@ class _Compare extends StatefulWidget {
   State<_Compare> createState() => _CompareState();
 }
 
-class _CompareState extends State<_Compare> {
+class _CompareState extends State<_Compare> with AdvanceEditor<_Compare> {
   String reason = '';
   bool checked = false;
 

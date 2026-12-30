@@ -6,6 +6,7 @@ import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/management_company_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
@@ -15,7 +16,9 @@ class ManagementCompanyFormScreen extends ConsumerStatefulWidget {
   /// If null — create mode; otherwise — edit mode.
   final ManagementCompanyResponse? company;
 
-  const ManagementCompanyFormScreen({super.key, this.company});
+  final bool Function()? canSubmit;
+
+  const ManagementCompanyFormScreen({super.key, this.company, this.canSubmit});
 
   @override
   ConsumerState<ManagementCompanyFormScreen> createState() =>
@@ -31,6 +34,13 @@ class _ManagementCompanyFormScreenState
   late final TextEditingController _addressController;
   late final TextEditingController _directorController;
   late final TextEditingController _notesController;
+
+  final _session = TenantService.sessionGeneration;
+  bool get _canSubmit =>
+      mounted &&
+      _session == TenantService.sessionGeneration &&
+      widget.canSubmit?.call() != false &&
+      _conflictCtrl?.canSave != false;
 
   bool _isSaving = false;
   LiveConflictController? _conflictCtrl;
@@ -82,6 +92,9 @@ class _ManagementCompanyFormScreenState
           _suppressDirty = false;
         },
       )..attach(ref.read(realtimeEventBusProvider), ref: ref);
+      _conflictCtrl!.addListener(() {
+        if (mounted && _conflictCtrl!.isDeletedRemotely) setState(() {});
+      });
 
       for (final e in ctrlMap.entries) {
         e.value.addListener(() {
@@ -104,7 +117,7 @@ class _ManagementCompanyFormScreenState
   }
 
   Future<void> _save() async {
-    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
+    if (!_canSubmit || _isSaving) return;
     if (!_formKey.currentState!.validate()) return;
 
     final isOffline = ref.read(isOfflineProvider);
@@ -158,7 +171,7 @@ class _ManagementCompanyFormScreenState
             await service.createManagementCompany(create);
           }
 
-          if (mounted) {
+          if (mounted && _canSubmit && ModalRoute.isCurrentOf(context) == true) {
             final green = AppTheme.green(context);
             Navigator.pop(context, true);
             ScaffoldMessenger.of(context).showSnackBar(
@@ -169,12 +182,13 @@ class _ManagementCompanyFormScreenState
             );
           }
         } catch (e) {
+          if (!_canSubmit) return;
           if (!ref.read(canEditOfflineProvider) || !wasNotDelivered(e)) rethrow;
           saveOffline = true;
         }
       }
 
-      if (saveOffline) {
+      if (saveOffline && _canSubmit) {
         // OFFLINE MODE: сохраняем в PendingChangesQueue (включая UUID в payload!)
         final payload = <String, dynamic>{
           if (_isEditing) 'company_id': widget.company!.id,
@@ -195,7 +209,7 @@ class _ManagementCompanyFormScreenState
           baseVersion: _conflictCtrl?.baseVersion,
         );
 
-        if (mounted) {
+        if (mounted && _canSubmit && ModalRoute.isCurrentOf(context) == true) {
           final orange = AppTheme.orange(context);
           Navigator.pop(context, true);
           ScaffoldMessenger.of(context).showSnackBar(
@@ -207,6 +221,7 @@ class _ManagementCompanyFormScreenState
         }
       }
     } catch (e) {
+      if (!_canSubmit) return;
       if (_conflictCtrl?.handleHttpConflict(e) == true) {
         return;
       }
@@ -256,7 +271,7 @@ class _ManagementCompanyFormScreenState
           Padding(
             padding: EdgeInsets.only(right: screenW < 360 ? 10 : 12),
             child: FilledButton(
-              onPressed: _isSaving ? null : _save,
+              onPressed: _isSaving || !_canSubmit ? null : _save,
               style: FilledButton.styleFrom(
                 minimumSize: const Size(0, 38),
                 padding: EdgeInsets.symmetric(

@@ -8,6 +8,7 @@ import '../providers/management_company_providers.dart';
 import '../services/management_company_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/record_route.dart';
 import '../widgets/ios_ui.dart';
 import 'management_company_form_screen.dart';
 
@@ -22,19 +23,19 @@ class ManagementCompanyDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _ManagementCompanyDetailScreenState
-    extends ConsumerState<ManagementCompanyDetailScreen> {
+    extends ConsumerState<ManagementCompanyDetailScreen>
+    with RecordRoute<ManagementCompanyDetailScreen> {
   late ManagementCompanyResponse _company;
-  bool _closedOnDelete = false;
   StreamSubscription<List<RealtimeDomainEvent>>? _rtSub;
 
   void _closeDeletedCompany() {
-    if (_closedOnDelete || !mounted) return;
-    _closedOnDelete = true;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (Navigator.of(context).canPop()) Navigator.of(context).pop();
-    messenger?.showSnackBar(
-      const SnackBar(content: Text('Управляющая компания удалена на другом устройстве')),
-    );
+    closeRecord('Управляющая компания удалена на другом устройстве');
+  }
+
+  @override
+  void didUpdateWidget(ManagementCompanyDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.company.id != widget.company.id) _company = widget.company;
   }
 
   @override
@@ -73,13 +74,16 @@ class _ManagementCompanyDetailScreenState
   }
 
   Future<void> _refresh({bool silent = false}) async {
+    final id = _company.id;
+    if (!canUseRecord) return;
     try {
       final service = ref.read(managementCompanyServiceProvider);
-      final updated = await service.getManagementCompany(_company.id);
-      if (mounted) {
+      final updated = await service.getManagementCompany(id);
+      if (canUseRecord && id == _company.id && updated.id == id) {
         setState(() => _company = updated);
       }
     } on DioException catch (e) {
+      if (!canUseRecord || id != _company.id) return;
       if (e.response?.statusCode == 404) {
         _closeDeletedCompany();
         return;
@@ -105,19 +109,24 @@ class _ManagementCompanyDetailScreenState
   }
 
   Future<void> _openEditForm() async {
+    final company = _company;
     final updated = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => ManagementCompanyFormScreen(company: _company),
+        builder: (_) => ManagementCompanyFormScreen(
+          company: company,
+          canSubmit: () => canUseRecord && company.id == _company.id,
+        ),
       ),
     );
-    if (updated == true) {
+    if (updated == true && canUseRecord && company.id == _company.id) {
       ref.invalidate(managementCompaniesProvider);
       await _refresh();
     }
   }
 
   Future<void> _deleteCompany() async {
+    final id = _company.id;
     final confirmed = await showIosConfirmDialog(
       context,
       title: 'Удалить УК',
@@ -127,20 +136,13 @@ class _ManagementCompanyDetailScreenState
       icon: Icons.delete_outline_rounded,
     );
 
-    if (confirmed && mounted) {
+    if (confirmed && canUseRecord && id == _company.id) {
       try {
         final service = ref.read(managementCompanyServiceProvider);
-        await service.deleteManagementCompany(_company.id);
+        await service.deleteManagementCompany(id);
+        if (!canUseRecord || id != _company.id) return;
         ref.invalidate(managementCompaniesProvider);
-        if (mounted) {
-          Navigator.pop(context);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('«${_company.name}» удалена'),
-              backgroundColor: AppTheme.green(context),
-            ),
-          );
-        }
+        closeRecord('«${_company.name}» удалена');
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -171,6 +173,7 @@ class _ManagementCompanyDetailScreenState
 
   @override
   Widget build(BuildContext context) {
+    if (removedPage case final page?) return page;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final screenSize = MediaQuery.sizeOf(context);
     final isShort = screenSize.height < 460;

@@ -38,7 +38,7 @@ class _CashForm extends StatefulWidget {
   State<_CashForm> createState() => _CashFormState();
 }
 
-class _CashFormState extends State<_CashForm> {
+class _CashFormState extends State<_CashForm> with AdvanceEditor<_CashForm> {
   late final scope = widget.scope;
   late final row = widget.row;
   late final verb = widget.verb;
@@ -55,6 +55,20 @@ class _CashFormState extends State<_CashForm> {
   int? file;
   bool busy = false, uncertain = false;
   bool get incoming => row['series'] == 'ПКО' || row['kind'] == 'return';
+
+  @override
+  bool get hasPendingInput =>
+      busy ||
+      uncertain ||
+      reason.text.isNotEmpty ||
+      number.text.isNotEmpty ||
+      link.text.isNotEmpty ||
+      amount.text != _initial() ||
+      checks.isNotEmpty ||
+      file != null ||
+      source != null ||
+      external != (settings['mode'] == 'external') ||
+      complete != (settings['complete'] == true);
 
   String _initial() {
     final money = verb == 'configure'

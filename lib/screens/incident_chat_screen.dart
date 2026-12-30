@@ -20,6 +20,7 @@ import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/chat_resilience.dart';
+import '../utils/chat_route_visibility.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/offline_write.dart';
 import '../widgets/chat_report_dialog.dart';
@@ -62,7 +63,8 @@ class _IncidentChatScreenBody extends ConsumerStatefulWidget {
   ConsumerState<_IncidentChatScreenBody> createState() => _IncidentChatScreenState();
 }
 
-class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
+class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody>
+    with ChatRouteVisibility<_IncidentChatScreenBody> {
   late final _controller = ChatDraftController(widget.scope);
   final FocusNode _focusNode = FocusNode();
   final _copyFeedback = ChatCopyFeedback();
@@ -73,19 +75,34 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
   String? _savedDraftBeforeEdit;
   final Set<int> _temporarilyRevealedIds = {};
   late final UnreadCountsNotifier _unreadNotifier;
+  int? _visibleIncident;
 
   @override
   void initState() {
     super.initState();
     _unreadNotifier = ref.read(unreadCountsProvider.notifier);
-    Future.microtask(() {
-      if (mounted && ref.read(canReadIncidentChatProvider)) _unreadNotifier.enterIncident(widget.incidentId);
-    });
+  }
+
+  @override
+  void chatHidden() {
+    final id = _visibleIncident;
+    _visibleIncident = null;
+    if (id != null) _unreadNotifier.leaveIncident(id);
+  }
+
+  @override
+  void checkVisibleChat() {
+    if (!ref.read(canReadIncidentChatProvider)) return chatHidden();
+    final id = widget.incidentId;
+    if (_visibleIncident == id) return;
+    chatHidden();
+    _visibleIncident = id;
+    unawaited(_unreadNotifier.enterIncident(id));
   }
 
   @override
   void dispose() {
-    _unreadNotifier.leaveIncident(widget.incidentId);
+    chatHidden();
     _controller.dispose();
     _copyFeedback.dispose();
     _focusNode.dispose();
@@ -96,6 +113,10 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
 
   @override
   Widget build(BuildContext context) {
+    if (_visibleIncident != widget.incidentId) {
+      chatHidden();
+      scheduleChatCheck();
+    }
     final chatState = ref.watch(incidentChatProvider(widget.incidentId));
     final isOffline = ref.watch(isOfflineProvider);
     final cachedAt = ref.watch(chatFreshnessProvider(widget.incidentId)).value;
