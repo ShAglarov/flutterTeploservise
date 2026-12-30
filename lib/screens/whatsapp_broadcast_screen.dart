@@ -29,6 +29,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/whatsapp_director_settings.dart';
 import '../widgets/whatsapp_groups_widgets.dart';
 import '../widgets/whatsapp_subscription_link.dart';
+import '../widgets/whatsapp_payment_options.dart';
 import 'whatsapp_dialog_chat_sheet.dart';
 import '../utils/directory_search.dart';
 import '../widgets/house_selection_dialog.dart';
@@ -36,6 +37,12 @@ import '../services/base_api_service.dart';
 
 const Color _kWaGreen = Color(0xFF25D366);
 const Color _kWaDarkGreen = Color(0xFF128C7E);
+
+bool _canRequestPayments(PermissionSnapshot rights) =>
+    rights.isLoaded &&
+    rights.hasPermission(PermissionKey.announcementRead) &&
+    rights.hasPermission(PermissionKey.announcementCreate) &&
+    rights.hasPermission(PermissionKey.accountCreate);
 
 String _formatWaNetworkError(Object error, {required String prefix}) {
   if (error is DioException) {
@@ -2328,6 +2335,7 @@ class _WhatsappBroadcastScreenState
   Future<void> _openComposer({
     required bool selective,
     required bool instantMode,
+    bool payment = false,
   }) async {
     if (_hasInvalidDebtRange) {
       _toast('Исправьте диапазон долга «от / до»', AppTheme.orange(context));
@@ -2375,6 +2383,7 @@ class _WhatsappBroadcastScreenState
         initialTitle: defaultTitle,
         initialMessage: _draftMessage,
         initialInstantMode: instantMode,
+        initialPayment: payment,
         accountIds: selectedIds,
         onlyDebtors: selective ? false : _onlyDebtors,
         onlyNotSentThisMonth: selective ? false : _onlyNotSentThisMonth,
@@ -2437,9 +2446,14 @@ class _WhatsappBroadcastScreenState
 
   String _buildFilterSummary({required bool selective}) {
     if (selective) {
-      return 'Выборочно: отмечено ${_selectedAccounts.length} Л/С';
+      return 'Выбрано лицевых счетов — ${_selectedAccounts.length}';
     }
-    final parts = <String>['Массово (все с телефоном)'];
+    final parts = <String>[
+      'Все по фильтру',
+      if (_searchCtrl.text.trim().isNotEmpty) 'Поиск «${_searchCtrl.text.trim()}»',
+      if (_onlyNotSentThisMonth) 'Не получали в этом месяце',
+      if (_onlyMissingDossier) 'С неполными данными',
+    ];
     if (_locationId != null) {
       final loc = _locations.firstWhere(
         (e) => (e['id'] as num?)?.toInt() == _locationId,
@@ -4554,6 +4568,20 @@ class _WhatsappBroadcastScreenState
     final hidden = isSelective ? _hiddenSelection.length : 0;
     final scope = _uncertainCount ? 'до $activeCount ЛС' : '$activeCount ЛС';
     final buttonCount = _needsPhonePreview ? scope : '$activeCount';
+    final canRequestPayments = _canRequestPayments(ref.watch(permissionStateProvider));
+    Widget paymentButton() => FilledButton.tonalIcon(
+      key: const Key('wa_request_payment_btn'),
+      icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+      label: const Text('Оплата ЖКУ', textAlign: TextAlign.center),
+      style: FilledButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+      ),
+      onPressed: () => _openComposer(
+        selective: isSelective,
+        instantMode: false,
+        payment: true,
+      ),
+    );
     if (hasTargets && MediaQuery.sizeOf(context).width < 620) {
       return DecoratedBox(
         decoration: barDecoration,
@@ -4581,6 +4609,10 @@ class _WhatsappBroadcastScreenState
                         child: const Text('Безопасно', textAlign: TextAlign.center),
                       ),
                     ),
+                    if (canRequestPayments) ...[
+                      const SizedBox(width: 6),
+                      Expanded(child: paymentButton()),
+                    ],
                     const SizedBox(width: 8),
                     Expanded(
                       child: OutlinedButton(
@@ -4639,6 +4671,10 @@ class _WhatsappBroadcastScreenState
                             ),
                           ),
                         ),
+                        if (canRequestPayments) ...[
+                          const SizedBox(width: 8),
+                          paymentButton(),
+                        ],
                         const SizedBox(width: 8),
                         Expanded(
                           flex: 2,
@@ -5220,7 +5256,11 @@ class _WhatsappBroadcastScreenState
                       ),
                     ),
                     child: Text(
-                      _prettifyTemplatePreview(c.messageTemplate),
+                      switch (WhatsappPaymentMode.fromPurpose(c.campaignPurpose)) {
+                        WhatsappPaymentMode.image => 'Оплата ЖКУ · QR-код с перечнем услуг и суммой долга',
+                        WhatsappPaymentMode.link => 'Оплата ЖКУ · ссылка на QR-код с перечнем услуг и суммой долга',
+                        null => _prettifyTemplatePreview(c.messageTemplate),
+                      },
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: quoteTextStyle,
@@ -8459,6 +8499,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
   final String initialTitle;
   final String? initialMessage;
   final bool initialInstantMode;
+  final bool initialPayment;
   final ValueListenable<_GisPolicy> gisPolicy;
   final Future<void> Function() refreshPolicy;
   final int sessionGeneration;
@@ -8481,6 +8522,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
     required this.initialTitle,
     this.initialMessage,
     this.initialInstantMode = false,
+    this.initialPayment = false,
     required this.gisPolicy,
     required this.refreshPolicy,
     required this.sessionGeneration,
@@ -8555,9 +8597,21 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     return sb.toString();
   }
 
-  late bool _instantMode;
+  late bool _requestedInstant;
   String _safeMode = 'two_step'; // two_step | opted_in_only
-  String _campaignPurpose = 'debt'; // debt | collect_dossier | announcement
+  String _campaignPurpose = 'debt';
+  String? _previousPurpose;
+  final _paymentTitleCtrl = TextEditingController(text: 'Оплата ЖКУ');
+
+  WhatsappPaymentMode? get _paymentMode => WhatsappPaymentMode.fromPurpose(_campaignPurpose);
+  bool get _isPayment => _paymentMode != null;
+  bool get _instantMode => !_isPayment && _requestedInstant;
+  bool get _canPay => _canRequestPayments(widget.ref.read(permissionStateProvider));
+  TextEditingController get _title => _isPayment ? _paymentTitleCtrl : _titleCtrl;
+  String get _message => _isPayment ? 'Оплата ЖКУ' : _msgCtrl.text.trim();
+  String? get _greeting => !_isPayment && _effectiveSendMode == 'two_step'
+      ? _greetingCtrl.text.trim() : null;
+  bool? get _effectiveGis => _isPayment ? false : _gisOverride;
   final Set<String> _collectFields = {
     'birth_date',
     'birth_place',
@@ -8578,8 +8632,8 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   bool _forceGreeting = false;
   late _GisPolicy _policy;
   bool? _gisOverride;
-  bool get _allowGisOwnerMatchWithoutConsent => _gisOverride ?? _policy.enabled;
-  bool get _useGreeting => _effectiveSendMode == 'two_step' && _forceGreeting;
+  bool get _allowGisOwnerMatchWithoutConsent => _effectiveGis ?? _policy.enabled;
+  bool get _useGreeting => !_isPayment && _effectiveSendMode == 'two_step' && _forceGreeting;
   bool get _sameSession => widget.sessionGeneration == TenantService.sessionGeneration;
 
   Timer? _previewDebounce;
@@ -8689,9 +8743,9 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     _effectiveSendMode,
     _useGreeting,
     _includeExtraPhones,
-    _gisOverride,
-    _msgCtrl.text.trim(),
-    _effectiveSendMode == 'two_step' ? _greetingCtrl.text.trim() : null,
+    _effectiveGis,
+    _message,
+    _greeting,
     _campaignPurpose == 'collect_dossier' ? _collectFields.join(',') : null,
     _effectiveDelayMinSec,
     _effectiveDelayMaxSec,
@@ -8719,8 +8773,19 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   }
 
   void _switchPurpose(String nextPurpose) {
-    if (_campaignPurpose == nextPurpose) return;
+    if (_sending || _campaignPurpose == nextPurpose) return;
     setState(() {
+      if (WhatsappPaymentMode.fromPurpose(nextPurpose) != null) {
+        if (!_isPayment) _previousPurpose = _campaignPurpose;
+        _campaignPurpose = nextPurpose;
+        return;
+      }
+      // The payment mode uses server text. Return to the unmodified draft.
+      if (_isPayment) {
+        _campaignPurpose = _previousPurpose ?? 'debt';
+        _previousPurpose = null;
+        if (_campaignPurpose == nextPurpose) return;
+      }
       final wasCollecting = _campaignPurpose == 'collect_dossier';
       _campaignPurpose = nextPurpose;
       if (nextPurpose == 'collect_dossier') {
@@ -8744,7 +8809,11 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   void initState() {
     super.initState();
     _session = widget.session;
-    _instantMode = widget.initialInstantMode;
+    _requestedInstant = widget.initialInstantMode;
+    if (widget.initialPayment) {
+      _previousPurpose = _campaignPurpose;
+      _campaignPurpose = WhatsappPaymentMode.image.purpose;
+    }
     _policy = widget.gisPolicy.value;
     widget.gisPolicy.addListener(_policyChanged);
     _titleCtrl = TextEditingController(text: widget.initialTitle);
@@ -8798,12 +8867,13 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     });
   }
 
-  bool get _hasPreviewText =>
-      _msgCtrl.text.trim().isNotEmpty &&
-      (_effectiveSendMode != 'two_step' || _greetingCtrl.text.trim().isNotEmpty);
+  bool get _hasPreviewText => _isPayment ||
+      (_msgCtrl.text.trim().isNotEmpty &&
+       (_effectiveSendMode != 'two_step' || _greetingCtrl.text.trim().isNotEmpty));
 
   bool get _canLaunch =>
       _sameSession && !_sending && !_previewLoading && _hasPreviewText &&
+      (!_isPayment || (_canPay && (_dryRun || _session?.isReady == true))) &&
       (_preview?.activeRecipients ?? 0) > 0 &&
       _previewCheckedKey == _currentPreviewKey && !_hasForbiddenCourtWords;
 
@@ -8823,6 +8893,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     _previewDebounce?.cancel();
     widget.gisPolicy.removeListener(_policyChanged);
     _titleCtrl.dispose();
+    _paymentTitleCtrl.dispose();
     _msgCtrl.dispose();
     _greetingCtrl.dispose();
     super.dispose();
@@ -8842,11 +8913,13 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   }
 
   Future<void> _loadPreview() async {
-    final tpl = _msgCtrl.text.trim();
+    final tpl = _message;
     setState(() {
       _invalidatePreview();
       _error = !_sameSession
           ? 'Сеанс изменился. Откройте рассылку заново.'
+          : _isPayment && !_canPay
+              ? 'Нужны права на рассылки и создание лицевых счетов.'
           : !_hasPreviewText
               ? 'Заполните текст сообщения и приветствие для двух шагов.'
               : widget.ref.read(isOfflineProvider)
@@ -8861,17 +8934,15 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       final resp =
           await widget.ref.read(whatsappBroadcastServiceProvider).previewCampaign(
                 messageTemplate: tpl,
-                greetingTemplate: _effectiveSendMode == 'two_step'
-                    ? _greetingCtrl.text.trim()
-                    : null,
+                greetingTemplate: _greeting,
                 sendMode: _effectiveSendMode,
                 campaignPurpose: _campaignPurpose,
                 collectFields: _campaignPurpose == 'collect_dossier'
                     ? _collectFields.toList()
                     : null,
-                includeExtraPhones: _includeExtraPhones,
+                includeExtraPhones: !_isPayment && _includeExtraPhones,
                 accountIds: widget.accountIds,
-                onlyDebtors: widget.onlyDebtors,
+                onlyDebtors: _isPayment || widget.onlyDebtors,
                 onlyNotSentThisMonth: widget.onlyNotSentThisMonth,
                 onlyMissingDossier: widget.onlyMissingDossier,
                 debtMin: widget.debtMin,
@@ -8887,19 +8958,32 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 dailyLimit: _dailyLimit,
                 forceGreeting: _useGreeting,
                 expectedGisPolicyVersion: _policy.version,
-                allowGisOwnerMatchWithoutConsent: _gisOverride,
+                allowGisOwnerMatchWithoutConsent: _effectiveGis,
               );
       if (!mounted || version != _previewVersion || !_sameSession) return;
+      // A server without payment campaigns must never silently launch an ordinary notice.
+      if (_isPayment &&
+          (resp.campaignPurpose != _campaignPurpose ||
+              resp.effectiveSendMode != _effectiveSendMode ||
+              resp.gisOwnerMatchCount != 0 ||
+              resp.previewToken?.isNotEmpty != true ||
+              (resp.activeRecipients > 0 &&
+                  (resp.samples.isEmpty || !resp.totalDebt.isFinite || resp.totalDebt <= 0 ||
+                      resp.samples.any((s) => s.gisOwnerMatchDirect || s.waUnsubscribed ||
+                          s.renderedMessage.trim().isEmpty))))) {
+        _handleConflict('Сервер не подтвердил персональную оплату ЖКУ.');
+        return;
+      }
       // Старый сервер не возвращал ни версию настройки, ни токен.
       if ((_policy.version != null && resp.gisPolicyVersion != _policy.version) ||
           (resp.gisPolicyVersion != null && (resp.previewToken?.isEmpty ?? true)) ||
-          (_gisOverride != null && resp.allowGisOwnerMatchWithoutConsent != _gisOverride)) {
+          (_effectiveGis != null && resp.allowGisOwnerMatchWithoutConsent != _effectiveGis)) {
         _handleConflict('Сервер не подтвердил параметры рассылки.');
         return;
       }
       setState(() {
         _policy = (
-          enabled: _gisOverride == null ? resp.allowGisOwnerMatchWithoutConsent : _policy.enabled,
+          enabled: _effectiveGis == null ? resp.allowGisOwnerMatchWithoutConsent : _policy.enabled,
           version: resp.gisPolicyVersion,
         );
         _preview = resp;
@@ -8922,7 +9006,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
 
   Future<void> _saveDraft() async {
     final owner = widget.ref.read(whatsappDraftsProvider);
-    if (owner == null || _sending) return;
+    if (owner == null || _sending || _isPayment) return;
     try {
       await owner.save(_msgCtrl.text, title: _titleCtrl.text);
       if (!mounted) return;
@@ -8952,13 +9036,13 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       });
       return;
     }
-    final title = _titleCtrl.text.trim();
-    final msg = _msgCtrl.text.trim();
+    final title = _title.text.trim();
+    final msg = _message;
     if (title.isEmpty || msg.isEmpty) {
       setState(() => _error = 'Заполните название и текст сообщения');
       return;
     }
-    if (_effectiveSendMode == 'two_step' && _greetingCtrl.text.trim().isEmpty) {
+    if (!_isPayment && _effectiveSendMode == 'two_step' && _greetingCtrl.text.trim().isEmpty) {
       setState(() => _error = 'Заполните текст приветствия для новых контактов');
       return;
     }
@@ -8970,6 +9054,20 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       });
       return;
     }
+    if (_paymentMode case final payment?) {
+      final approved = await confirmWhatsappPayment(
+        context,
+        mode: payment,
+        preview: preview,
+        audience: widget.filterDescription,
+        dryRun: _dryRun,
+      );
+      if (!mounted || !approved) return;
+      if (!_canLaunch || !identical(preview, _preview) || widget.ref.read(isOfflineProvider)) {
+        _handleConflict('Изменились условия отправки.');
+        return;
+      }
+    }
     setState(() {
       _sending = true;
       _error = null;
@@ -8979,17 +9077,15 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
           await widget.ref.read(whatsappBroadcastServiceProvider).createCampaign(
                 title: title,
                 messageTemplate: msg,
-                greetingTemplate: _effectiveSendMode == 'two_step'
-                    ? _greetingCtrl.text.trim()
-                    : null,
+                greetingTemplate: _greeting,
                 sendMode: _effectiveSendMode,
                 campaignPurpose: _campaignPurpose,
                 collectFields: _campaignPurpose == 'collect_dossier'
                     ? _collectFields.toList()
                     : null,
-                includeExtraPhones: _includeExtraPhones,
+                includeExtraPhones: !_isPayment && _includeExtraPhones,
                 accountIds: widget.accountIds,
-                onlyDebtors: widget.onlyDebtors,
+                onlyDebtors: _isPayment || widget.onlyDebtors,
                 onlyNotSentThisMonth: widget.onlyNotSentThisMonth,
                 onlyMissingDossier: widget.onlyMissingDossier,
                 debtMin: widget.debtMin,
@@ -9008,12 +9104,12 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 forceGreeting: _useGreeting,
                 expectedGisPolicyVersion: preview.gisPolicyVersion,
                 previewToken: preview.previewToken,
-                allowGisOwnerMatchWithoutConsent: _gisOverride,
+                allowGisOwnerMatchWithoutConsent: _effectiveGis,
                 startImmediately: true,
               );
       if (!mounted || !_sameSession) return;
       final owner = widget.ref.read(whatsappDraftsProvider);
-      if (owner != null && !_dryRun) {
+      if (owner != null && !_dryRun && !_isPayment) {
         unawaited(owner.removeSent(msg).catchError((Object _) {}));
       }
       Navigator.pop(context, created);
@@ -9043,6 +9139,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     if (_preview == null) return 'Обновите предпросмотр';
     if (count == 0) return 'Нет получателей для отправки';
     if (_dryRun) return 'Запустить тест Dry-run ($count адр.)';
+    if (_isPayment) return 'Проверить и отправить ($count)';
     if (_instantMode) return 'Отправить мгновенно ($count адр.)';
     if (_allowGisOwnerMatchWithoutConsent) return 'Запустить рассылку ($count адр.)';
     return 'Запустить безопасную рассылку ($count адр.)';
@@ -9161,7 +9258,11 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       required String purpose,
       bool fillWidth = false,
     }) {
-      final selected = _campaignPurpose == purpose;
+      final selected = _campaignPurpose == purpose ||
+          (_isPayment && purpose == WhatsappPaymentMode.image.purpose);
+      void select() {
+        if (!selected) _switchPurpose(purpose);
+      }
       final fg = selected ? selectedChipFg : unselectedChipFg;
       final ic = selected ? selectedChipFg : tokenTextColor;
       if (isCompact) {
@@ -9180,7 +9281,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
             ),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              onTap: () => _switchPurpose(purpose),
+              onTap: select,
               child: Container(
                 width: fillWidth ? double.infinity : null,
                 constraints: const BoxConstraints(minHeight: 36),
@@ -9251,7 +9352,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
         side: BorderSide(
           color: selected ? selectedChipBorder : unselectedChipBorder,
         ),
-        onSelected: (_) => _switchPurpose(purpose),
+        onSelected: (_) => select(),
       );
     }
 
@@ -9345,7 +9446,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                         ],
                       ),
                     ),
-                    if (widget.ref.read(whatsappDraftsProvider) != null)
+                    if (!_isPayment && widget.ref.read(whatsappDraftsProvider) != null)
                       IconButton(
                         tooltip: 'Сохранить текст как черновик',
                         onPressed: _sending ? null : _saveDraft,
@@ -9420,16 +9521,37 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                         const SizedBox(height: 12),
                       ],
 
-                      // ── Задание для бота (Долги / Сбор данных / Объявление) ──
+                      // ── Задание для бота ──
                       Text('Задание для бота', style: sectionLabelStyle),
                       const SizedBox(height: 6),
                       if (isCompact) ...[
-                        buildPurposeChip(
-                          key: const Key('wa_purpose_debt'),
-                          icon: Icons.payments_outlined,
-                          label: 'Долги / уведомления',
-                          purpose: 'debt',
-                          fillWidth: true,
+                        IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: buildPurposeChip(
+                                  key: const Key('wa_purpose_debt'),
+                                  icon: Icons.payments_outlined,
+                                  label: 'Долги / уведомления',
+                                  purpose: 'debt',
+                                  fillWidth: true,
+                                ),
+                              ),
+                              if (_canPay) ...[
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: buildPurposeChip(
+                                    key: const Key('wa_purpose_payment'),
+                                    icon: Icons.qr_code_2_rounded,
+                                    label: 'Оплата ЖКУ',
+                                    purpose: WhatsappPaymentMode.image.purpose,
+                                    fillWidth: true,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 6),
                         IntrinsicHeight(
@@ -9469,6 +9591,13 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                               label: 'Долги / уведомления',
                               purpose: 'debt',
                             ),
+                            if (_canPay)
+                              buildPurposeChip(
+                                key: const Key('wa_purpose_payment'),
+                                icon: Icons.qr_code_2_rounded,
+                                label: 'Оплата ЖКУ',
+                                purpose: WhatsappPaymentMode.image.purpose,
+                              ),
                             buildPurposeChip(
                               key: const Key('wa_purpose_collect_dossier'),
                               icon: Icons.badge_outlined,
@@ -9483,6 +9612,17 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                             ),
                           ],
                         ),
+                      if (_paymentMode case final payment?) ...[
+                        const SizedBox(height: 10),
+                        WhatsappPaymentOptions(
+                          mode: payment,
+                          onChanged: _sending ? null : (v) => _switchPurpose(v.purpose),
+                          preview: _preview,
+                          loading: _previewLoading,
+                          error: _error,
+                          onRefresh: _previewLoading || _sending ? null : _loadPreview,
+                        ),
+                      ],
                       if (_campaignPurpose == 'collect_dossier') ...[
                         const SizedBox(height: 10),
                         IosGlassCard(
@@ -9881,7 +10021,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       const SizedBox(height: 5),
                       TextField(
                         key: const Key('wa_campaign_title_input'),
-                        controller: _titleCtrl,
+                        controller: _title,
                         minLines: 1,
                         maxLines: 2,
                         keyboardType: TextInputType.text,
@@ -9898,6 +10038,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       ),
                       const SizedBox(height: 10),
 
+                      if (!_isPayment) ...[
                       // Быстрые шаблоны
                       Text('Быстрые шаблоны', style: sectionLabelStyle),
                       const SizedBox(height: 6),
@@ -10078,6 +10219,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       ),
                       const SizedBox(height: 14),
 
+                      ],
                     // ── Блок режима и безопасных настроек рассылки (антибан) ──
                     IosGlassCard(
                       tintColor: (_dryRun || _instantMode)
@@ -10419,7 +10561,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                       TextButton.icon(
                                         key: const Key('wa_switch_to_safe_btn'),
                                         onPressed: () {
-                                          setState(() => _instantMode = false);
+                                          setState(() => _requestedInstant = false);
                                           _loadPreview();
                                         },
                                         icon: Icon(
@@ -10484,7 +10626,14 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                       ),
                                     ),
                                   ),
-                                if (_safeMode == 'two_step') ...[
+                                if (_isPayment)
+                                  Text(
+                                    _safeMode == 'two_step'
+                                        ? 'Новым контактам сначала придёт вопрос о собственнике. Данные об оплате отправим после подтверждения. Дополнительные номера и прямая отправка по совпадению в ГИС отключены.'
+                                        : 'Отправим только контактам с согласием. Дополнительные номера и прямая отправка по совпадению в ГИС отключены.',
+                                    style: switchSubStyle,
+                                  ),
+                                if (!_isPayment && _safeMode == 'two_step') ...[
                                   Text(
                                     'Шаг 1. Приветствие',
                                     style: sectionLabelStyle,
@@ -10757,7 +10906,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                               ],
 
                               // Дополнительные контакты лицевого счёта.
-                              SwitchListTile.adaptive(
+                              if (!_isPayment) SwitchListTile.adaptive(
                                 key:
                                     const Key('wa_include_extra_phones_switch'),
                                 contentPadding: EdgeInsets.zero,
@@ -10778,7 +10927,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                 },
                               ),
 
-                              SwitchListTile.adaptive(
+                              if (!_isPayment) SwitchListTile.adaptive(
                                 key: const Key('wa_allow_gis_direct_switch'),
                                 contentPadding: EdgeInsets.zero,
                                 dense: true,
@@ -11190,7 +11339,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       },
                     ),
 
-                    if (_error != null) ...[
+                    if (!_isPayment && _error != null) ...[
                       const SizedBox(height: 8),
                       Text(
                         _error!,
