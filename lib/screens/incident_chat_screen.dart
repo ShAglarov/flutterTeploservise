@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/incident_access.dart';
+import '../providers/incident_identity.dart';
 import '../widgets/incident_read_gate.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
@@ -47,8 +48,10 @@ class IncidentChatScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) =>
       IncidentReadGate(
         chat: true,
-        child: Consumer(builder: (_, ref, _) =>
-            _IncidentChatScreenBody(ChatDraftStorage.watchScope(ref, incidentId))),
+        child: Consumer(builder: (_, ref, _) {
+          final id = ref.watch(resolvedIncidentIdProvider(incidentId));
+          return _IncidentChatScreenBody(ChatDraftStorage.watchScope(ref, id));
+        }),
       );
 }
 

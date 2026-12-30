@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/providers/activity_providers.dart';
 import 'package:teploservice_flutter/providers/chat_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
+import 'package:teploservice_flutter/providers/incident_identity.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
@@ -501,6 +502,83 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('2.06 Карточка и полный чат переходят на 500, удаление закрывает карточку', (tester) async {
+    final nav = GlobalKey<NavigatorState>();
+    late int temp;
+    late PendingChangeDb change;
+    final rows = <int?>[];
+    await tester.runAsync(() async {
+      temp = await repo.saveIncidentOffline(create: IncidentCreate(title: 'Порыв'));
+      change = (await repo.getPendingChanges()).single;
+      container.listen(singleIncidentProvider(temp), (_, value) {
+        if (value.asData == null) return;
+        rows.add(value.asData!.value?.id);
+      });
+      container.listen(allIncidentsProvider, (_, _) {});
+      container.listen(mapDataProvider, (_, _) {});
+      for (final id in [temp, 500]) {
+        container.listen(incidentChatProvider(id), (_, _) {});
+        await container.read(incidentChatProvider(id).future);
+      }
+      expect((await container.read(singleIncidentProvider(temp).future))?.id, temp);
+      expect((await container.read(allIncidentsProvider.future)).single.id, temp);
+    });
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(navigatorKey: nav, home: const Scaffold(body: Text('Карта'))),
+    ));
+    Future<void> open(Widget screen) async {
+      nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => screen));
+      await tester.pumpAndSettle();
+    }
+
+    await open(const IncidentListScreen());
+    await open(IncidentDetailScreen(incidentId: temp));
+    expect(tester.widget<IncidentChatCard>(find.byType(IncidentChatCard)).incidentId, temp);
+    await open(IncidentChatScreen(incidentId: temp));
+    expect(find.textContaining('Инцидент #$temp'), findsOneWidget);
+    await tester.runAsync(() async {
+      final response = IncidentResponse(id: 500, title: 'Порыв');
+      await repo.upsertIncidents([response]);
+      await repo.acknowledgeIncident(change, response);
+      await repo.upsertIncidents([response]);
+    });
+    // Alternate real Drift callbacks and fake Flutter frames. Rebuilding the
+    // observed provider subscribes to a second asynchronous database query.
+    Future<void> settleDatabase(bool Function() ready) async {
+      for (var frame = 0; frame < 50 && !ready(); frame++) {
+        await tester.runAsync(() async {
+          await db.select(db.syncMetadata).get();
+        });
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pumpAndSettle();
+    }
+
+    await settleDatabase(() => container.read(resolvedIncidentIdProvider(temp)) == 500 &&
+        rows.last == 500 &&
+        find.textContaining('Инцидент #500').evaluate().isNotEmpty);
+    expect(container.read(resolvedIncidentIdProvider(temp)), 500);
+    expect(find.byType(IncidentChatScreen), findsOneWidget);
+    expect(find.textContaining('Инцидент #500'), findsOneWidget, reason: 'rows=$rows');
+    nav.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(IncidentDetailScreen), findsOneWidget);
+    expect(tester.widget<IncidentChatCard>(find.byType(IncidentChatCard)).incidentId, 500);
+    expect(rows.last, 500);
+    expect(rows, isNot(contains(null)));
+    await tester.runAsync(() async {
+      await repo.deleteIncident(500);
+    });
+    await settleDatabase(() => rows.last == null);
+    expect(rows.last, isNull);
+    expect(find.byType(IncidentDetailScreen), findsNothing);
+    expect(find.byType(IncidentListScreen), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'Отзыв прав при открытых журнале, карточке и чате с данными Drift',

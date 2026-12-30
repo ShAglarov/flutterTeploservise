@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/equipment_models.dart';
@@ -66,6 +68,7 @@ void main() {
 
       final container = ProviderContainer(
         overrides: [
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => OrganizationFunction.uk),
           syncRepositoryProvider.overrideWithValue(repo),
           incidentServiceProvider.overrideWithValue(
             IncidentService(Dio(), repo, DeviceIdService(SecureStorageService())),
@@ -98,8 +101,15 @@ void main() {
       ctrl.updateTitle('Уборка двора и подъезда');
       ctrl.toggleHouse(55);
 
+      // Reintroduce stale RSO values and bypass both widget submit handlers.
+      ctrl.updateBoilerHouse(7);
+      ctrl.toggleBoiler(1, totalBoilers: 1);
       final ok = await ctrl.save();
       expect(ok, isTrue);
+      final normalized = container.read(incidentFormControllerProvider(null));
+      expect(normalized.boilerHouseId, isNull);
+      expect(normalized.stopHeating, isFalse);
+      expect(normalized.stopHotWater, isFalse);
 
       final savedIncidents = await db.select(db.incidents).get();
       expect(savedIncidents.length, 1);

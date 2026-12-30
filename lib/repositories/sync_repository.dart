@@ -859,6 +859,22 @@ class SyncRepository {
     }
   });
 
+  Selectable<IncidentCommentDb> _incidentPreviews() => _db.customSelect('''
+    SELECT c.* FROM incidents AS i
+    JOIN incident_comments AS c ON c.backend_id = (
+      SELECT m.backend_id FROM incident_comments AS m
+      WHERE m.incident_id = i.backend_id
+      ORDER BY m.created_at DESC, m.backend_id DESC LIMIT 1
+    )
+  ''', readsFrom: {_db.incidentComments, _db.incidents})
+      .map((row) => _db.incidentComments.map(row.data));
+
+  Stream<Map<int, IncidentComment>> watchIncidentPreviews() =>
+      _incidentPreviews().watch().map((rows) => {
+        for (final row in rows)
+          ?row.incidentId: commentFromRow(row),
+      });
+
   Stream<List<IncidentResponse>> watchAllIncidents({bool includeComments = true}) {
     final query = _db.select(_db.incidents).join([
       leftOuterJoin(_db.boilerHouses, _db.boilerHouses.backendId.equalsExp(_db.incidents.boilerHouseId)),
@@ -893,16 +909,7 @@ class SyncRepository {
           (_db.select(_db.affectedHouses).join([
             leftOuterJoin(_db.savedLocations, _db.savedLocations.backendId.equalsExp(_db.affectedHouses.savedLocationId)),
           ])..where(_db.affectedHouses.incidentId.isIn(incidentIds))).get(),
-          // Журналу и карте нужна только последняя реплика каждого чата.
-          // Берём её по индексу в SQLite, не загружая все истории в Dart.
-          if (includeComments) _db.customSelect('''
-            SELECT c.* FROM incidents AS i
-            JOIN incident_comments AS c ON c.backend_id = (
-              SELECT m.backend_id FROM incident_comments AS m
-              WHERE m.incident_id = i.backend_id
-              ORDER BY m.created_at DESC, m.backend_id DESC LIMIT 1
-            )
-          ''').map((row) => _db.incidentComments.map(row.data)).get(),
+          if (includeComments) _incidentPreviews().get(),
         ]);
 
         final fetchMs = stopwatch.elapsedMilliseconds;
@@ -983,10 +990,57 @@ class SyncRepository {
       });
   }
 
+  // Stored in the same per-account database and transaction as the queue.
+  // No in-memory event before commit (the outer write can still roll back).
+  static const _incidentIdPrefix = 'incident_id:';
+
+  Future<int> resolveIncidentId(int id) async {
+    if (id >= 0) return id;
+    _ensureActive();
+    final server = await getSyncCursor('$_incidentIdPrefix$id');
+    _ensureActive();
+    return server ?? id;
+  }
+
+  Future<int?> temporaryIncidentId(int realId) async {
+    if (realId <= 0) return null;
+    _ensureActive();
+    final row = await (_db.select(_db.syncMetadata)
+          ..where((m) => m.syncKey.like('incident!_id:-%', escapeChar: '!') &
+              m.lastActionId.equals(realId))
+          ..orderBy([(m) => OrderingTerm.desc(m.lastQueriedAt)])
+          ..limit(1))
+        .getSingleOrNull();
+    _ensureActive();
+    return row == null ? null : int.tryParse(row.syncKey.substring(_incidentIdPrefix.length));
+  }
+
+  Stream<int> watchIncidentId(int id) async* {
+    if (id >= 0) {
+      yield id;
+      return;
+    }
+    final link = _db.select(_db.syncMetadata)
+      ..where((m) => m.syncKey.equals('$_incidentIdPrefix$id'));
+    await for (final row in link.watchSingleOrNull().distinct()) {
+      yield row?.lastActionId ?? id;
+      // The server identity is permanent. Ignore unrelated cursor updates.
+      if (row != null) return;
+    }
+  }
+
   Stream<IncidentResponse?> watchIncidentById(int backendId, {bool includeComments = true}) {
+    // Read the alias and row in one SELECT. A remap cannot appear as a
+    // deletion, even when the row notification beats the ID notification.
+    final id = _db.incidents.backendId;
+    final meta = _db.syncMetadata;
+    final matches = backendId >= 0 ? id.equals(backendId) :
+        id.equals(backendId) | id.isInQuery(_db.selectOnly(meta)
+          ..addColumns([meta.lastActionId])
+          ..where(meta.syncKey.equals('$_incidentIdPrefix$backendId')));
     final incidentQuery = _db.select(_db.incidents).join([
       leftOuterJoin(_db.boilerHouses, _db.boilerHouses.backendId.equalsExp(_db.incidents.boilerHouseId)),
-    ])..where(_db.incidents.backendId.equals(backendId));
+    ])..where(matches);
 
     // CRITICAL: Watch ALL related tables so that photo/house changes
     // trigger a re-emit of the stream, not just incident row updates.
@@ -1628,6 +1682,17 @@ class SyncRepository {
 
     await _db.transaction(() async {
       if (entityType == 'incident') {
+        _ensureActive();
+        if (tempId >= 0 || realId <= 0) {
+          throw const FormatException('Проверьте номера инцидента');
+        }
+        final known = await resolveIncidentId(tempId);
+        if (known != tempId && known != realId) {
+          throw const FormatException('Сервер уже подтвердил другой номер инцидента');
+        }
+        if (known == tempId) {
+          await updateSyncCursor('$_incidentIdPrefix$tempId', realId);
+        }
         final realExists = await (_db.select(_db.incidents)
               ..where((t) => t.backendId.equals(realId)))
             .getSingleOrNull() != null;

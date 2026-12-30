@@ -5,6 +5,8 @@ import '../database/offline_identity.dart';
 import '../models/incident_models.dart';
 import 'connectivity_provider.dart';
 import 'incident_access.dart';
+import 'incident_feed.dart';
+import 'incident_identity.dart';
 import '../models/telemetry_models.dart';
 import '../providers/boiler_digital_twin_provider.dart';
 import '../repositories/sync_repository.dart';
@@ -102,7 +104,7 @@ final allIncidentsProvider = StreamProvider<List<IncidentResponse>>((ref) {
   final comments = ref.watch(canReadIncidentChatProvider);
   final syncRepo = ref.watch(syncRepositoryProvider);
   // 80ms trailing throttle: мгновенный отклик <100мс при защите от burst-пачек
-  return syncRepo.watchAllIncidents(includeComments: comments).transform(
+  return incidentFeed(ref, syncRepo, withPreviews: comments).transform(
     _ThrottleWithTrailingStreamTransformer(const Duration(milliseconds: 80)),
   );
 });
@@ -602,9 +604,10 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
 
 
 @riverpod
-Stream<IncidentResponse?> singleIncident(Ref ref, int id) {
+Stream<IncidentResponse?> singleIncident(Ref ref, int originalId) {
   if (!ref.watch(canReadIncidentsProvider)) return Stream.value(null);
   final syncRepo = ref.watch(syncRepositoryProvider);
+  final id = ref.watch(resolvedIncidentIdProvider(originalId));
   if (id < 0) return syncRepo.watchIncidentById(id, includeComments: false);
   final incidentService = ref.watch(incidentServiceProvider);
 

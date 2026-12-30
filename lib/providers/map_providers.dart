@@ -10,6 +10,7 @@ import '../models/location_models.dart';
 import '../models/location_directory.dart';
 import '../models/incident_models.dart';
 import 'incident_access.dart';
+import 'incident_feed.dart';
 import '../models/permission_key.dart';
 import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
@@ -227,7 +228,7 @@ class MapData extends _$MapData {
         incSub = null;
         return;
       }
-      incSub = syncRepo.watchAllIncidents(includeComments: false).listen((incidents) {
+      incSub = incidentFeed(owner, syncRepo).listen((incidents) {
         if (!owner.mounted || revision != current) return;
         _applyBatchUpdate((s) => revision != current ? s : _withRecomputedHighlights(
           s.copyWith(incidents: incidents, isLoading: s.isLoading && _fetching != null),
