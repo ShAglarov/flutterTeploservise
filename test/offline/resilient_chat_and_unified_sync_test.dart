@@ -19,7 +19,9 @@ import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
 import 'package:teploservice_flutter/screens/incident_chat_screen.dart';
+import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/queue_authorization.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/comment_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
@@ -377,7 +379,12 @@ void main() {
         final dio = fakeDio(adapter);
         final realtime = _FakeRealtimeService();
         addTearDown(realtime.closeTestStreams);
+        final gate = BackgroundProcessGate(initialMode: BackgroundProcessMode.active);
+        addTearDown(gate.dispose);
         final container = ProviderContainer.test(overrides: [
+          queueAuthorizationProvider.overrideWithValue(QueueAuthorization(
+            gate: gate, isCurrent: () => true, verified: () => true, refresh: () async => true,
+          )),
           databaseProvider.overrideWithValue(db),
           syncRepositoryProvider.overrideWithValue(syncRepo),
           dioProvider.overrideWithValue(dio),

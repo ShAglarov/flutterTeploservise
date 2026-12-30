@@ -4,12 +4,15 @@ import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/offline_auth_vault_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/sync_service.dart';
@@ -49,6 +52,7 @@ class _Repository extends SyncRepository {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   const key = SyncService.cursorKey;
   late AppDatabase db;
   late _Repository repo;
@@ -57,6 +61,7 @@ void main() {
   late Dio dio;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     db = AppDatabase.forTesting(NativeDatabase.memory());
     repo = _Repository(db);
     final device = _Device();
@@ -65,6 +70,9 @@ void main() {
     container = ProviderContainer(
       overrides: [
         databaseProvider.overrideWithValue(db),
+        offlineAuthVaultProvider.overrideWithValue(OfflineAuthVaultService(
+          read: (_) async => null, write: (_, _) async {}, delete: (_) async {},
+        )),
         syncRepositoryProvider.overrideWithValue(repo),
         dioProvider.overrideWithValue(dio),
         deviceIdServiceProvider.overrideWithValue(device),
@@ -141,6 +149,45 @@ void main() {
     expect(cursors, [5, 5]);
     expect(await repo.getSyncCursor(key), 8);
     expect(await store.getHttp('tariffs'), isNull);
+  });
+
+  test('An isolated user_permission must be verified before committing the cursor', () async {
+    await repo.updateSyncCursor(key, 5);
+    final sync = container.read(syncServiceProvider);
+    final permission = container.read(permissionStateProvider.notifier);
+    await permission.restoreSnapshot(const PermissionSnapshot(
+      version: 1, isLoaded: true, permissions: {'finance.read': true},
+    ));
+    var checks = 0;
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+      if (request.path == '/permissions/me') {
+        checks++;
+        handler.resolve(Response(
+          requestOptions: request,
+          statusCode: checks == 1 ? 503 : 200,
+          data: {'version': 2, 'permissions': {'finance.read': false}},
+        ));
+      } else {
+        handler.resolve(Response(requestOptions: request, data: {
+          'actions': [
+            {'id': 6, 'entity_type': 'user_permission', 'entity_id': 3, 'action_type': 'update'},
+          ],
+          'next_sync_id': 7,
+          'has_more': false,
+        }));
+      }
+    }));
+    await sync.incrementalSync();
+    expect(await repo.getSyncCursor(key), 5);
+    expect(await repo.getSyncCursor('realtime:row:user_permission:3'), isNull);
+    expect(container.read(permissionCheckProvider), PermissionCheck.failed);
+    expect(container.read(permissionStateProvider).hasPermission('finance.read'), isTrue);
+    await sync.incrementalSync();
+    expect(checks, 2);
+    expect(await repo.getSyncCursor(key), 7);
+    expect(await repo.getSyncCursor('realtime:row:user_permission:3'), 6);
+    expect(container.read(permissionCheckProvider), PermissionCheck.confirmed);
+    expect(container.read(permissionStateProvider).hasPermission('finance.read'), isFalse);
   });
 
   test('A malformed action never becomes a successful duplicate', () async {

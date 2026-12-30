@@ -4,8 +4,11 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'background_process_gate.dart';
 import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
+import 'offline_cache_interceptor.dart';
+import 'retry_interceptor.dart';
 import '../models/permission_key.dart';
 import 'user_cache_service.dart';
 import 'tenant_service.dart';
@@ -17,7 +20,7 @@ import '../utils/app_logger.dart';
 final permissionServiceProvider = Provider<PermissionService>((ref) {
   ref.keepAlive();
   final dio = ref.watch(dioProvider);
-  return PermissionService(dio);
+  return PermissionService(dio, owner: () => ref.read(offlineIdentityProvider));
 });
 
 /// Reactive state: текущий снэпшот прав пользователя.
@@ -94,8 +97,43 @@ class PermissionSnapshot {
 // Notifier (реактивный стейт, Riverpod 3.x)
 // ─────────────────────────────────────────────
 
+/// Отдельно от снимка. Повторный ответ может подтвердить ровно те же права.
+enum PermissionCheck { idle, checking, confirmed, failed }
+
+final permissionCheckProvider =
+    NotifierProvider<PermissionCheckNotifier, PermissionCheck>(PermissionCheckNotifier.new);
+
+class PermissionCheckNotifier extends Notifier<PermissionCheck> {
+  @override
+  PermissionCheck build() {
+    ref.watch(offlineIdentityProvider);
+    ref.watch(tenantSessionProvider);
+    return PermissionCheck.idle;
+  }
+
+  void _set(PermissionCheck value) => state = value;
+}
+
+typedef _Session = ({int generation, int tenant, int token, OfflineIdentity owner});
+typedef _CheckAttempt = ({_Session session, int gate});
+
 class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
-  Future<void>? _inFlightLoad;
+  Future<bool>? _inFlightLoad;
+  _CheckAttempt? _loadingFor;
+  Future<void> _writes = Future.value();
+
+  _Session get _session => (
+    generation: _generation,
+    tenant: TenantService.sessionGeneration,
+    token: ref.read(tokenRefreshCoordinatorProvider).generation,
+    owner: ref.read(offlineIdentityProvider),
+  );
+
+  bool _current(_Session session) => ref.mounted && session == _session;
+
+  void _check(PermissionCheck value) =>
+      ref.read(permissionCheckProvider.notifier)._set(value);
+
   Future<void>? _cacheLoadFuture;
   int _generation = 0;
 
@@ -155,38 +193,98 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
     }
   }
 
-  /// Немедленно восстанавливает снимок прав (при офлайн-входе из OfflineAuthVault).
-  Future<void> restoreSnapshot(PermissionSnapshot snapshot) async {
-    _publish(snapshot);
-    await ref.read(permissionServiceProvider).saveToCache(snapshot);
-  }
-
-  /// Полная загрузка с сервера.
-  ///
-  /// Ошибку не поднимает: загрузка прав не должна валить авторизацию. Но и не
-  /// теряет — причина уходит в `lastPermissionLoadError`, и экран профиля
-  /// отличает «не загрузилось» от «запрещено».
-  Future<void> loadFromServer() {
-    final generation = _generation;
-    return _inFlightLoad ??= _doLoadFromServer(generation).whenComplete(() {
-      if (generation == _generation) _inFlightLoad = null;
+  // Одна последовательность записи для HTTP, WS и очистки. Владелец
+  // фиксируется до ожидания, чтобы не записать права в следующий профиль.
+  Future<void> _persist(PermissionSnapshot snapshot, {bool vault = true}) {
+    final session = _session;
+    final service = ref.read(permissionServiceProvider);
+    return _writes = _writes.then((_) async {
+      if (!_current(session)) return;
+      await Future.wait([
+        service.saveToCache(snapshot),
+        if (vault)
+          ref.read(offlineAuthVaultProvider).updatePermissions(
+            snapshot,
+            owner: session.owner,
+            current: () => _current(session),
+          ),
+      ]);
+    }).catchError((Object error) {
+      _permLog('Ошибка записи прав: ${error.runtimeType}');
     });
   }
 
-  Future<void> _doLoadFromServer(int generation) async {
+  /// Автономный вход начинает свой сеанс без сетевого подтверждения.
+  Future<void> restoreSnapshot(PermissionSnapshot snapshot) async {
+    _resetCheck();
+    _publish(snapshot);
+    await _persist(snapshot, vault: false);
+  }
+
+  Future<void> loadFromServer() async {
+    await verifyFromServer();
+  }
+
+  /// Кэш и запоздалая версия не подтверждают актуальность прав.
+  Future<bool> verifyFromServer() {
+    final gate = ref.read(backgroundProcessGateProvider);
+    final attempt = (session: _session, gate: gate.generation);
+    if (_loadingFor == attempt && _inFlightLoad != null) return _inFlightLoad!;
+    _loadingFor = attempt;
+    final request = _doLoadFromServer(attempt).whenComplete(() {
+      if (_loadingFor != attempt) return;
+      _inFlightLoad = null;
+      if (_current(attempt.session) && ref.read(permissionCheckProvider) == PermissionCheck.checking) {
+        // Например, во время запроса пропала сеть. Не оставлять журнал
+        // в бесконечном ожидании, если новой проверки ещё нет.
+        _check(PermissionCheck.failed);
+      }
+    });
+    _inFlightLoad = request;
+    _check(PermissionCheck.checking);
+    return request;
+  }
+
+  /// HTTP, запущенный до получения изменения, мог ещё не видеть правку.
+  /// Догрузке нужен снимок, запрошенный уже после события.
+  Future<bool> verifyAfterChange() async {
+    final session = _session;
+    final gate = ref.read(backgroundProcessGateProvider);
+    final generation = gate.generation;
+    final previous = _inFlightLoad;
+    if (previous != null) await previous;
+    if (!_current(session) || generation != gate.generation) return false;
+    return verifyFromServer();
+  }
+
+  bool _acceptVersion(int version, {bool delta = false}) =>
+      version >= 0 && (state.version == 0 ||
+          version > state.version || (!delta && version == state.version));
+
+  Future<bool> _doLoadFromServer(_CheckAttempt attempt) async {
+    final session = attempt.session;
+    bool current() => _current(session) && _loadingFor == attempt &&
+        ref.read(backgroundProcessGateProvider).generation == attempt.gate;
+    var confirmed = false;
     try {
       final service = ref.read(permissionServiceProvider);
       final snapshot = await service.loadFromServer();
-      if (!ref.mounted || generation != _generation) return;
-      if (snapshot != null) {
+      await _cacheLoadFuture;
+      if (!current()) return false;
+      if (snapshot != null && _acceptVersion(snapshot.version)) {
         _publish(snapshot);
-        unawaited(ref.read(offlineAuthVaultProvider).updatePermissions(snapshot));
-        await service.saveToCache(snapshot);
+        final accepted = state;
+        await _persist(accepted);
+        confirmed = accepted.isLoaded && _current(session) && identical(state, accepted);
+      } else {
+        await _writes;
       }
     } catch (e) {
-      lastPermissionLoadError = 'Непредвиденная ошибка: $e';
-      _permLog('NOTIFIER ERROR: $e');
+      _permLog('NOTIFIER ERROR: ${e.runtimeType}');
     }
+    if (!current()) return false;
+    _check(confirmed ? PermissionCheck.confirmed : PermissionCheck.failed);
+    return confirmed;
   }
 
   /// Применение дельта-обновления (от WebSocket).
@@ -197,14 +295,13 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   /// WebSocket сервер может повторно доставить сообщение, и права откатились
   /// бы к состоянию до правки.
   void applyDelta(Map<String, bool> changes, Map<String, bool>? full, int newVersion) {
-    if (state.isLoaded && newVersion > 0 && newVersion <= state.version) {
+    if (!_acceptVersion(newVersion, delta: true)) {
       _permLog(
         'Пропущена устаревшая дельта: v$newVersion <= текущая v${state.version}',
       );
       return;
     }
 
-    final service = ref.read(permissionServiceProvider);
     final current = Map<String, bool>.from(state.permissions);
     if (full != null) {
       // Полный снимок авторитетнее: он закрывает расхождения, если какая-то
@@ -220,19 +317,23 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       version: newVersion,
       isLoaded: true,
     ));
-    service.saveToCache(state);
-    unawaited(ref.read(offlineAuthVaultProvider).updatePermissions(state));
+    unawaited(_persist(state));
+  }
+
+  void _resetCheck() {
+    _generation++;
+    _loadingFor = null;
+    _inFlightLoad = null;
+    _cacheLoadFuture = null;
+    _check(PermissionCheck.idle);
   }
 
   /// Сброс при логауте.
   Future<void> clear() {
-    // Запоздалые ответы прежней сессии не должны восстановить её снимок.
-    _generation++;
-    _inFlightLoad = null;
-    _cacheLoadFuture = null;
+    _resetCheck();
     final service = ref.read(permissionServiceProvider);
     state = const PermissionSnapshot();
-    return service.clearCache();
+    return _writes = _writes.then((_) => service.clearCache());
   }
 }
 
@@ -240,13 +341,6 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
 // ─────────────────────────────────────────────
 // Сервис (сеть + кэш)
 // ─────────────────────────────────────────────
-
-/// Последняя ошибка загрузки прав — чтобы UI мог сказать, ПОЧЕМУ прав нет.
-///
-/// Нужна потому, что `logDebug` обрезан по `kDebugMode`: в release-сборке (а
-/// именно на ней и воспроизводился баг) диагностика не писалась никуда, и
-/// «тихий» отказ загрузки выглядел как «админу всё запрещено».
-String? lastPermissionLoadError;
 
 void _permLog(String msg) {
   logDebug('🔐 [Permissions] $msg');
@@ -262,19 +356,24 @@ class PermissionService {
   /// обращения к хранилищу здесь нет намеренно: раньше `loadFromServer()`
   /// сам читал `getAccessToken()` и при null молча возвращал null, не
   /// отправив запрос вовсе.
-  PermissionService(this._dio);
+  PermissionService(this._dio, {OfflineIdentity Function()? owner}) : _owner = owner;
+  final OfflineIdentity Function()? _owner;
 
   /// Загружает права с сервера: GET /permissions/me
   Future<PermissionSnapshot?> loadFromServer() async {
     _permLog('loadFromServer START, baseUrl=${_dio.options.baseUrl}');
     try {
-      final response = await _dio.get(_endpoint);
+      final response = await _dio.get(_endpoint, options: Options(extra: const {
+        offlineNoStoreExtraKey: true,
+        offlineSkipFallbackExtraKey: true,
+      }));
+      if (response.extra[offlineCacheExtraKey] == true) return null;
 
       if (response.statusCode == 200 && response.data != null) {
         final data = response.data as Map<String, dynamic>;
-        final rawPerms = data['permissions'] as Map<String, dynamic>? ?? {};
+        final rawPerms = data['permissions'] as Map<String, dynamic>;
         final permissions = rawPerms.map((k, v) => MapEntry(k, v == true));
-        final version = data['version'] as int? ?? 1;
+        final version = data['version'] as int? ?? 0;
         final isAdmin = data['is_admin'] as bool? ?? false;
 
         final snapshot = PermissionSnapshot(
@@ -284,7 +383,6 @@ class PermissionService {
           isAdmin: isAdmin,
         );
 
-        lastPermissionLoadError = null;
         _permLog('OK: ${permissions.length} perms, v$version, admin=$isAdmin');
         if (!permissions.containsKey('heating_network.read') &&
             !permissions.containsKey('heating_network.write')) {
@@ -296,15 +394,11 @@ class PermissionService {
         }
         return snapshot;
       } else {
-        lastPermissionLoadError = 'Сервер ответил ${response.statusCode}';
         _permLog('Bad response: status=${response.statusCode}');
       }
     } on DioException catch (e) {
-      lastPermissionLoadError =
-          'Запрос не выполнен (${e.type.name}${e.response?.statusCode != null ? ', HTTP ${e.response?.statusCode}' : ''})';
       _permLog('DioException: type=${e.type}, status=${e.response?.statusCode}, msg=${e.message}');
     } catch (e) {
-      lastPermissionLoadError = 'Непредвиденная ошибка: $e';
       _permLog('UNEXPECTED: $e');
     }
     return null;
@@ -314,15 +408,15 @@ class PermissionService {
 
   Future<void> saveToCache(PermissionSnapshot snapshot) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       final json = jsonEncode({
         'server': OfflineIdentityNotifier.serverKey(_dio.options.baseUrl),
         'org': TenantService.currentOrganizationId,
-        'user': UserCacheService.current?.id,
+        'user': _owner?.call().user ?? UserCacheService.current?.id,
         'permissions': snapshot.permissions,
         'version': snapshot.version,
         'isAdmin': snapshot.isAdmin,
       });
+      final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_cacheKey, json);
     } catch (e) {
       _permLog('saveToCache failed: $e');
@@ -339,7 +433,7 @@ class PermissionService {
       if (data.containsKey('server') &&
           (data['server'] != OfflineIdentityNotifier.serverKey(_dio.options.baseUrl) ||
            data['org'] != TenantService.currentOrganizationId ||
-           (data['user'] != null && data['user'] != UserCacheService.current?.id))) {
+           (data['user'] != null && data['user'] != (_owner?.call().user ?? UserCacheService.current?.id)))) {
         return null;
       }
       final rawPerms = data['permissions'] as Map<String, dynamic>? ?? {};

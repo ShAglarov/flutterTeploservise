@@ -1,0 +1,173 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../database/offline_identity.dart';
+import '../providers/connectivity_provider.dart';
+import '../utils/app_logger.dart';
+import 'background_process_gate.dart';
+import 'base_api_service.dart';
+import 'permission_service.dart';
+import 'tenant_service.dart';
+import 'user_service.dart';
+
+/// Обе очереди одной БД используют одну проверку, в том числе при ручном
+/// повторе. Вход, смена владельца и потеря сети аннулируют прежний допуск.
+final queueAuthorizationProvider = Provider<QueueAuthorization>((ref) {
+  final owner = ref.watch(offlineIdentityProvider);
+  final gate = ref.watch(backgroundProcessGateProvider);
+  final session = ref.watch(tokenRefreshCoordinatorProvider);
+  final tenant = ref.watch(tenantSessionProvider);
+  int? confirmedSession;
+
+  return QueueAuthorization(
+    gate: gate,
+    isCurrent: () =>
+        ref.mounted &&
+        session.active &&
+        tenant == TenantService.sessionGeneration &&
+        owner.user != null &&
+        owner.org == TenantService.currentOrganizationId &&
+        owner == ref.read(offlineIdentityProvider) &&
+        !ref.read(isOfflineProvider),
+    verified: () =>
+        confirmedSession == session.generation &&
+        ref.read(permissionCheckProvider) == PermissionCheck.confirmed &&
+        ref.read(permissionStateProvider).isLoaded &&
+        ref.read(currentProfileConfirmedProvider),
+    refresh: () async {
+      final generation = session.generation;
+      final results = await Future.wait([
+        ref.read(permissionStateProvider.notifier).verifyFromServer(),
+        ref.refresh(currentUserProvider.future).then((_) => true),
+      ]);
+      if (!results.first || generation != session.generation) return false;
+      confirmedSession = generation;
+      return true;
+    },
+  );
+});
+
+class QueueAuthorization {
+  QueueAuthorization({
+    required BackgroundProcessGate gate,
+    required bool Function() isCurrent,
+    required bool Function() verified,
+    required Future<bool> Function() refresh,
+  }) : _gate = gate,
+       _isCurrent = isCurrent,
+       _verified = verified,
+       _refresh = refresh;
+
+  final BackgroundProcessGate _gate;
+  final bool Function() _isCurrent;
+  final bool Function() _verified;
+  final Future<bool> Function() _refresh;
+  int? _granted;
+  int? _checking;
+  Future<bool>? _pending;
+
+  bool get canSend =>
+      _granted == _gate.generation &&
+      _gate.isGenerationCurrent(_gate.generation) &&
+      _isCurrent() &&
+      _verified();
+
+  /// Вызывается до чтения записей. Сами запросы /users/me и /permissions/me
+  /// остаются доступны даже при отсутствии допуска к отправке.
+  Future<bool> authorize({bool force = false}) {
+    final generation = _gate.generation;
+    if (!_gate.isGenerationCurrent(generation) || !_isCurrent()) {
+      _granted = null;
+      return Future.value(false);
+    }
+    if (_checking == generation) return _pending!;
+    if (!force && canSend) return Future.value(true);
+    _granted = null;
+    _checking = generation;
+    final result = Completer<bool>();
+    _pending = result.future;
+    result.complete(
+      _verify(generation).whenComplete(() {
+        if (_checking == generation) {
+          _checking = null;
+          _pending = null;
+        }
+      }),
+    );
+    return result.future;
+  }
+
+  Future<bool> _verify(int generation) async {
+    try {
+      if (await _refresh() &&
+          _gate.isGenerationCurrent(generation) &&
+          _isCurrent() &&
+          _verified()) {
+        _granted = generation;
+        return true;
+      }
+    } catch (error) {
+      logDebug('Отправка отложена до проверки доступа: ${error.runtimeType}');
+    }
+    return false;
+  }
+}
+
+// Между claim и HTTP могут быть дополнительные ожидания (файл, родитель,
+// разрешение ссылок в Drift). У пакетной записи бывает несколько запросов.
+// Перепроверяем только запросы очереди непосредственно перед адаптером Dio.
+final _deliveryGuard = Object();
+
+/// Повтор после обновления токена использует клиент без перехватчиков.
+/// Для него нужна та же проверка, что и при первой отправке.
+void ensureDeliveryCurrent(RequestOptions options) {
+  final current = Zone.current[_deliveryGuard] as bool Function()?;
+  if (current != null && !current()) {
+    throw DioException.requestCancelled(
+      requestOptions: options,
+      reason: _deliveryGuard,
+      stackTrace: StackTrace.current,
+    );
+  }
+}
+
+class _DeliveryInterceptor extends Interceptor {
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    try {
+      ensureDeliveryCurrent(options);
+    } on DioException catch (error) {
+      handler.reject(error);
+      return;
+    }
+    handler.next(options);
+  }
+}
+
+bool deliveryPaused(Object error) =>
+    error is DioException && identical(error.error, _deliveryGuard);
+
+Future<T> guardDelivery<T>(
+  Dio dio,
+  QueueAuthorization? access,
+  Future<T> Function() action, {
+  bool? Function()? permission,
+}) {
+  if (access == null && permission == null) return action();
+  if (!dio.interceptors.any((item) => item is _DeliveryInterceptor)) {
+    dio.interceptors.add(_DeliveryInterceptor());
+  }
+  final generation = access?._gate.generation;
+  return runZoned(
+    action,
+    zoneValues: {
+      _deliveryGuard: () =>
+          (access == null ||
+              access._gate.isGenerationCurrent(generation!) &&
+                  access.canSend) &&
+          (permission == null || permission() == true),
+    },
+  );
+}

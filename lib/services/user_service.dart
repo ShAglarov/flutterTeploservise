@@ -6,6 +6,7 @@ import '../models/organization_models.dart';
 import 'tenant_service.dart';
 import 'server_reachability_service.dart';
 import '../database/offline_identity.dart';
+import '../providers/connectivity_provider.dart';
 import '../providers/user_presence_provider.dart';
 import 'auth_service.dart';
 import 'base_api_service.dart';
@@ -285,6 +286,8 @@ final usersMapProvider = Provider<AsyncValue<Map<int, APIUserResponse>>>((ref) {
 /// Отказ сервера (401/403) кэшем НЕ маскируется — пробрасывается дальше.
 final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   final authService = ref.watch(authServiceProvider);
+  final source = ref.read(_profileSourceProvider)..remote = null;
+  ref.onDispose(() => source.remote = null);
   final identity = ref.watch(offlineIdentityProvider);
   final session = ref.watch(tokenRefreshCoordinatorProvider);
   final generation = session.generation;
@@ -294,7 +297,8 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
       (user.organizationId == null || user.organizationId == identity.org);
   if (!current()) throw StateError('Сессия завершена');
   final cachedProfile = UserCacheService.current;
-  if (cachedProfile != null && matches(cachedProfile) &&
+  if ((!ref.isRefresh || ref.read(isOfflineProvider)) &&
+      cachedProfile != null && matches(cachedProfile) &&
       UserCacheService.canUseOfflineRead(cachedProfile) &&
       ref.read(serverReachabilityProvider) != ServerReachability.reachable) {
     ref.listen(serverReachabilityProvider, (_, next) {
@@ -324,6 +328,7 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
     if (!current()) throw StateError('Сессия изменилась');
     await ref.read(offlineCacheStoreProvider).ensureOwner(user.id);
     if (!current()) throw StateError('Сессия изменилась');
+    source.remote = user;
     return user;
   } catch (e) {
     if (current() && isNetworkError(e)) {
@@ -340,6 +345,24 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
     }
     rethrow;
   }
+});
+
+// Значение FutureProvider может прийти из кэша даже при успешном Future.
+// Храним происхождение отдельно, не меняя API профиля для остальных экранов.
+class _ProfileSource {
+  APIUserResponse? remote;
+}
+
+final _profileSourceProvider = Provider((_) => _ProfileSource());
+
+final currentProfileConfirmedProvider = Provider<bool>((ref) {
+  final owner = ref.watch(offlineIdentityProvider);
+  final profile = ref.watch(currentUserProvider);
+  final user = profile.asData?.value;
+  return !profile.isLoading && user != null &&
+      identical(user, ref.read(_profileSourceProvider).remote) &&
+      user.isActive && user.isBlocked != true && user.isDeleted != true &&
+      user.id == owner.user && user.organizationId == owner.org;
 });
 
 /// Свой user_id или null, если профиль ещё не загружен.

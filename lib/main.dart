@@ -36,6 +36,7 @@ import 'providers/cached_tile_provider.dart';
 
 import 'services/sync_worker.dart';
 import 'services/reconnect_sync.dart';
+import 'services/queue_authorization.dart';
 import 'services/outbox_sync_service.dart';
 import 'services/background_process_gate.dart';
 import 'services/realtime_service.dart';
@@ -174,35 +175,33 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   bool _catchingUp = false;
   bool _catchUpAgain = false;
 
-  Future<void> _resumeQueues(
-    BackgroundProcessGate gate,
-    int generation, {
-    bool initial = false,
-  }) async {
-    final identity = ref.read(offlineIdentityProvider);
-    bool current() => mounted && _syncInitialized &&
-        gate.isGenerationCurrent(generation) && !ref.read(isOfflineProvider) &&
-        ref.read(offlineIdentityProvider) == identity;
-    if (!current() || identity.user == null) return;
-    final permissions = ref.read(permissionStateProvider.notifier);
-    try {
-      await Future.wait([
-        initial ? permissions.ensureLoaded() : permissions.loadFromServer(),
-        initial ? ref.read(currentUserProvider.future) : ref.refresh(currentUserProvider.future),
-      ]);
-    } catch (e) {
-      logDebug('⚠️ [Main] Queue profile refresh deferred: $e');
-      return;
-    }
-    if (!current() || !ref.read(permissionStateProvider).isLoaded ||
-        ref.read(currentUserProvider).value?.id != identity.user) {
-      return;
-    }
-    await syncAfterReconnect(
-      worker: ref.read(syncWorkerProvider),
-      sender: ref.read(outboxSyncServiceProvider),
-      isCurrent: current,
-    );
+  bool _sameSession(int epoch, OfflineIdentity? owner) =>
+      mounted && epoch == _sessionEpoch && owner?.user != null &&
+      owner == _syncIdentity && owner == ref.read(offlineIdentityProvider) &&
+      ref.read(authProvider).status == AuthStatus.authenticated;
+
+  Future<void>? _draining;
+  int? _drainGeneration;
+
+  Future<void> _resumeQueues(BackgroundProcessGate gate, int generation) {
+    if (_drainGeneration == generation && _draining != null) return _draining!;
+    final epoch = _sessionEpoch;
+    final identity = _syncIdentity;
+    bool current() => _sameSession(epoch, identity) &&
+        gate.isGenerationCurrent(generation) && !ref.read(isOfflineProvider);
+    if (!current()) return Future.value();
+    final access = ref.read(queueAuthorizationProvider);
+    _drainGeneration = generation;
+    return _draining = access.authorize(force: true).then<void>((ok) async {
+      if (!ok || !current() || !access.canSend) return;
+      await syncAfterReconnect(
+        worker: ref.read(syncWorkerProvider),
+        sender: ref.read(outboxSyncServiceProvider),
+        isCurrent: () => current() && access.canSend,
+      );
+    }).whenComplete(() {
+      if (_drainGeneration == generation) _draining = null;
+    });
   }
 
   DateTime? _pausedAt;
@@ -215,8 +214,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   ///    котельные, дома, инциденты, счета, платёжные документы, УК, сотрудники).
   void _checkRecovery() {
     // Обновления интерфейса и HTTP-пробы приходят в любом порядке.
+    final epoch = _sessionEpoch;
+    final owner = _syncIdentity;
     scheduleMicrotask(() {
-      if (!mounted || !_syncInitialized || !_wasOffline ||
+      if (!_sameSession(epoch, owner) || !_wasOffline ||
+          !ref.read(backgroundProcessGateProvider).canResume ||
           ref.read(isOfflineProvider) ||
           ref.read(serverReachabilityProvider) != ServerReachability.reachable) {
         return;
@@ -233,11 +235,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       return;
     }
     final gate = ref.read(backgroundProcessGateProvider);
-    if (gate.mode == BackgroundProcessMode.transitioning ||
-        gate.mode == BackgroundProcessMode.login) {
-      return;
-    }
     final epoch = _sessionEpoch;
+    final owner = _syncIdentity;
+    if (!gate.canResume || !_sameSession(epoch, owner)) return;
     _catchingUp = true;
     final gen = gate.transitionTo(
       BackgroundProcessMode.active,
@@ -250,13 +250,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         ref.read(workLocationServiceProvider).status().ignore();
       }
       await _resumeQueues(gate, gen);
-      if (!mounted || !gate.isGenerationCurrent(gen)) return;
+      if (!_sameSession(epoch, owner) || !gate.isGenerationCurrent(gen)) return;
       final realtime = ref.read(realtimeServiceProvider);
       if (!realtime.isConnected) {
         realtime.reconnectNow().ignore();
       }
       await ref.read(syncServiceProvider).incrementalSync();
-      if (!mounted || !gate.isGenerationCurrent(gen)) return;
+      if (!_sameSession(epoch, owner) || !gate.isGenerationCurrent(gen)) return;
       // Полный reconcile основных коллекций в Drift, чтобы подтянуть правки других пользователей.
       await Future.wait([
         () async {
@@ -281,7 +281,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           }
         }(),
       ]);
-      if (!mounted || !gate.isGenerationCurrent(gen)) return;
+      if (!_sameSession(epoch, owner) || !gate.isGenerationCurrent(gen)) return;
       ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
       // force: true — гарантированно забираем изменения других пользователей в счетах и ПД.
       _warmOfflineCache(force: true);
@@ -400,6 +400,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   void _cancelSessionSubscriptions() {
     _sessionEpoch++;
     _syncIdentity = null;
+    _draining = null;
+    _drainGeneration = null;
     unawaited(_pushOpens?.cancel());
     _pushOpens = null;
     _windowsNotifications?.stop();
@@ -464,6 +466,14 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
 
     if (state == AppLifecycleState.resumed && _syncInitialized) {
+      final gate = ref.read(backgroundProcessGateProvider);
+      final epoch = _sessionEpoch;
+      final owner = _syncIdentity;
+      final generation = gate.generation;
+      bool sameSession() => _sameSession(epoch, owner);
+      bool current(int gen) => sameSession() && gate.isGenerationCurrent(gen) &&
+          !ref.read(isOfflineProvider);
+      if (!sameSession() || !gate.canResume) return;
       final pausedAt = _pausedAt;
       _pausedAt = null;
       final away = pausedAt == null
@@ -482,21 +492,19 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       // WS и онлайне не должно рвать сокет, дёргать /auth/refresh и мигать баннером,
       // но обязано тихо догнать возможный gap через checkAndFillGap / incrementalSync.
       if (!offlineNow && realtime.isConnected && away < const Duration(seconds: 5)) {
-        final epoch = _sessionEpoch;
         Future.microtask(() async {
-          if (!mounted || !_syncInitialized || epoch != _sessionEpoch) return;
+          if (!current(generation)) return;
           try {
             // iOS может прервать TCP даже при краткой блокировке. Сначала
             // проверяем сокет, иначе запрос сверки уйдёт в зависший канал.
             if (AppPlatform.isMobile && pausedAt != null) {
               await realtime.nudgedReconnect(reason: 'short_mobile_resume');
-              if (!mounted || !_syncInitialized || epoch != _sessionEpoch) return;
-              if (ref.read(isOfflineProvider)) return;
+              if (!current(generation)) return;
             }
             final dataSync = ref.read(dataSyncServiceProvider);
             final syncService = ref.read(syncServiceProvider);
             final filledGap = await syncService.checkAndFillGap(dataSync.lastWSActionLogId);
-            if (!filledGap && mounted && _syncInitialized) {
+            if (!filledGap && current(generation)) {
               await syncService.incrementalSync();
             }
           } catch (e) {
@@ -511,42 +519,30 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       debugPrint('📱 [Main] App resumed (away=${away.inSeconds}s) — probing health/ping & reconnecting');
       Future.microtask(() async {
         try {
-          final reachable = await ref
-              .read(serverReachabilityProvider.notifier)
-              .probeOnAppResume();
-          if (!mounted || !_syncInitialized) return;
-          if (!reachable) {
-            if (ref.read(isOfflineProvider)) {
-              ref.read(backgroundProcessGateProvider).transitionTo(
-                BackgroundProcessMode.offline,
-                reason: 'app_resumed_unreachable',
-              );
-            }
-            return;
-          }
-
-          final gate = ref.read(backgroundProcessGateProvider);
-          final gen = gate.transitionTo(
-            BackgroundProcessMode.active,
-            reason: 'app_resumed_reachable',
+          if (!sameSession() || gate.generation != generation) return;
+          final gen = await gate.resumeAfterProbe(
+            probe: ref.read(serverReachabilityProvider.notifier).probeOnAppResume,
+            currentSession: sameSession,
+            offline: () => ref.read(isOfflineProvider),
           );
-
+          if (gen == null || !current(gen)) return;
           if (!_catchingUp) await _resumeQueues(gate, gen);
-          if (!mounted || !gate.isGenerationCurrent(gen)) return;
+          if (!current(gen)) return;
           final realtimeService = ref.read(realtimeServiceProvider);
           await realtimeService.nudgedReconnect(reason: 'app_resumed');
+          if (!current(gen)) return;
           await realtimeService.transport?.resume();
-          if (!mounted || !gate.isGenerationCurrent(gen)) return;
+          if (!current(gen)) return;
 
 
           // Догоняем пропущенные данные через HTTP (checkAndFillGap + incrementalSync)
           final dataSync = ref.read(dataSyncServiceProvider);
           final syncService = ref.read(syncServiceProvider);
           final filledGap = await syncService.checkAndFillGap(dataSync.lastWSActionLogId);
-          if (!filledGap) {
+          if (!filledGap && current(gen)) {
             await syncService.incrementalSync();
           }
-          if (!mounted || !gate.isGenerationCurrent(gen)) return;
+          if (!current(gen)) return;
 
           // Полный reconcile инцидентов
           try {
@@ -557,7 +553,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             debugPrint('⚠️ [Main] Post-resume incident refresh failed: $e');
           }
 
-          if (!mounted || !gate.isGenerationCurrent(gen)) return;
+          if (!current(gen)) return;
           ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
         } catch (e) {
           debugPrint('⚠️ [Main] Post-resume reconnect failed: $e');
@@ -611,8 +607,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           organization: identity.org,
           current: active,
           refresh: () async {
-            await ref.read(permissionStateProvider.notifier).loadFromServer();
-            if (!active() || lastPermissionLoadError != null) return false;
+            final ok = await ref.read(permissionStateProvider.notifier).verifyFromServer();
+            if (!active() || !ok) return false;
             verified = ref.read(permissionStateProvider);
             return advanceAudience(verified!, function.apiValue);
           },
@@ -637,7 +633,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           hasUk: function.hasUk,
           current: active,
           refresh: () => ref.read(permissionStateProvider.notifier).loadFromServer(),
-          rights: () => lastPermissionLoadError == null
+          rights: () => ref.read(permissionCheckProvider) == PermissionCheck.confirmed
               ? ref.read(permissionStateProvider) : const PermissionSnapshot(),
           dio: dio,
         );
@@ -665,8 +661,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         );
       } else if (payload['type'] == sberReminderType) {
         if (identity.org == null || ref.read(isOfflineProvider)) return;
-        await ref.read(permissionStateProvider.notifier).loadFromServer();
-        if (!current() ||
+        final ok = await ref.read(permissionStateProvider.notifier).verifyFromServer();
+        if (!current() || !ok ||
             !canManageSber(
               ref.read(permissionStateProvider),
               hasUk: ref.read(currentOrganizationFunctionProvider).hasUk,
@@ -694,8 +690,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           current: () => current() && identity.org != null &&
               ref.read(currentOrganizationFunctionProvider).hasUk,
           permissions: () async {
-            await ref.read(permissionStateProvider.notifier).loadFromServer();
-            return current() ? ref.read(permissionStateProvider) : const PermissionSnapshot();
+            final ok = await ref.read(permissionStateProvider.notifier).verifyFromServer();
+            return current() && ok ? ref.read(permissionStateProvider) : const PermissionSnapshot();
           },
           api: () => ref.read(financeApiProvider),
         );
@@ -753,12 +749,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     if (_syncInitialized) return;
     _syncIdentity = identity;
     final epoch = ++_sessionEpoch;
-    bool currentSession() => mounted && epoch == _sessionEpoch &&
-        ref.read(offlineIdentityProvider) == identity &&
-        ref.read(authProvider).status == AuthStatus.authenticated;
-
     // Синхронно открываем или паркуем BackgroundProcessGate ещё до microtask.
     final gate = ref.read(backgroundProcessGateProvider);
+    bool currentSession() => _sameSession(epoch, identity) && gate.canResume;
     final initialOffline = ref.read(isOfflineProvider);
     gate.transitionTo(
       initialOffline
@@ -820,7 +813,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         isOfflineProvider,
         (prev, isOffline) {
           if (!currentSession()) return;
-          ref.read(backgroundProcessGateProvider).transitionTo(
+          gate.transitionTo(
             isOffline
                 ? BackgroundProcessMode.offline
                 : BackgroundProcessMode.active,
@@ -895,9 +888,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           throw StateError('Session paused');
         }
         if (scopes.contains('user_permission') || scopes.contains('system')) {
-          await ref.read(permissionStateProvider.notifier).loadFromServer();
-          if (!currentSession() || lastPermissionLoadError != null ||
-              !ref.read(permissionStateProvider).isLoaded) {
+          final ok = await ref.read(permissionStateProvider.notifier).verifyFromServer();
+          if (!currentSession() || !ok) {
             throw StateError('Current permissions could not be confirmed');
           }
         }
@@ -919,6 +911,8 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       _permissionSub?.cancel();
       _permissionSub = realtimeService.onPermissionUpdate.listen((payload) {
         if (!currentSession()) return;
+        final target = payload['user_id'];
+        if (target != null && int.tryParse('$target') != identity.user) return;
         Map<String, bool> toBoolMap(dynamic raw) => raw is Map
             ? raw.map((k, v) => MapEntry(k.toString(), v == true))
             : <String, bool>{};
@@ -938,6 +932,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       _reachabilitySub = ref.listenManual<ServerReachability>(
         serverReachabilityProvider,
         (prev, next) {
+          if (!currentSession()) return;
           if (next == ServerReachability.unreachable) {
             _wasOffline = true;
           } else if (next == ServerReachability.reachable && _wasOffline) {
@@ -1032,7 +1027,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       // Начинаем отправку, когда известен сотрудник, до перезагрузки списков.
       if (!initialOffline && !_catchingUp) {
         try {
-          await _resumeQueues(gate, initGen, initial: true);
+          await _resumeQueues(gate, initGen);
         } catch (e) {
           logDebug('⚠️ [Main] Startup queues deferred: $e');
         }

@@ -219,6 +219,51 @@ void main() {
   });
 
   group('3. RealtimeService nudgedReconnect, interface transition & gate pause', () {
+    test('Поздняя проба не возвращает WS и очереди во время выхода или в новом сеансе', () async {
+      final gate = BackgroundProcessGate(initialMode: BackgroundProcessMode.active);
+      addTearDown(gate.dispose);
+      var owner = 7;
+      var epoch = 1;
+      var reconnects = 0;
+      var drains = 0;
+      Future<void> resume(Completer<bool> pending) async {
+        final capturedOwner = owner;
+        final capturedEpoch = epoch;
+        final gen = await gate.resumeAfterProbe(
+          probe: () => pending.future,
+          currentSession: () => capturedOwner == owner && capturedEpoch == epoch,
+          offline: () => false,
+        );
+        if (gen == null || !gate.isGenerationCurrent(gen)) return;
+        drains++;
+        reconnects++;
+      }
+
+      final first = Completer<bool>();
+      final duringLogout = resume(first);
+      gate.transitionTo(BackgroundProcessMode.transitioning);
+      first.complete(true);
+      await duringLogout;
+      expect(gate.mode, BackgroundProcessMode.transitioning);
+      gate.transitionTo(BackgroundProcessMode.login);
+      await resume(Completer()..complete(true));
+      expect(gate.mode, BackgroundProcessMode.login);
+
+      gate.transitionTo(BackgroundProcessMode.active);
+      final second = Completer<bool>();
+      final previousSession = resume(second);
+      owner = 8;
+      epoch++;
+      second.complete(true);
+      await previousSession;
+      expect([drains, reconnects], [0, 0]);
+
+      gate.transitionTo(BackgroundProcessMode.offline);
+      await resume(Completer()..complete(true));
+      expect(gate.mode, BackgroundProcessMode.active);
+      expect([drains, reconnects], [1, 1]);
+    });
+
     test('nudgedReconnect and handleNetworkInterfaceTransition respect BackgroundProcessGate', () async {
       final gate = BackgroundProcessGate(initialMode: BackgroundProcessMode.active);
       var reconnects = 0;

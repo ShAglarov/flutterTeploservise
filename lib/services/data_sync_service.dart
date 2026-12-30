@@ -277,6 +277,16 @@ class DataSyncService {
       if (appeal && _realtimeService.transport?.replayActive == true) return true;
       if (appeal && scopes.contains('account')) scopes.add('account_phone');
       await _refreshScopes(scopes, recovery: true, entityIds: const {}, appeal: appeal);
+    } else if (entityType == 'user_permission') {
+      if (durable &&
+          ((await _syncRepo.getSyncCursor(rowKey ?? recentKey) ?? 0) >= actionId ||
+           (await _syncRepo.getSyncCursor('realtime:scope:$scope') ?? 0) >= actionId)) {
+        return true;
+      }
+      if (generation != _generation ||
+          !await _ref.read(permissionStateProvider.notifier).verifyAfterChange()) {
+        return false;
+      }
     } else if (entityType == 'incident' &&
         event.action != RealtimeAction.delete &&
         event.entityData?['gis_pretrial_refresh'] == true) {
