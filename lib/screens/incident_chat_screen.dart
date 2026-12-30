@@ -16,17 +16,16 @@ import '../services/chat_read_service.dart';
 import '../services/comment_service.dart';
 import '../services/incident_whatsapp_delivery.dart';
 import '../services/permission_service.dart';
-import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/chat_resilience.dart';
 import '../utils/error_message_mapper.dart';
-import '../utils/offline_write.dart';
 import '../widgets/chat_report_dialog.dart';
 import '../widgets/chat_scroll_physics.dart';
 import '../widgets/incident_ai_reply.dart';
 import '../widgets/incident_detail/chat_attachment.dart';
 import '../widgets/incident_detail/chat_attachment_picker.dart';
+import '../widgets/incident_detail/chat_composer.dart';
 import '../widgets/incident_detail/incident_whatsapp.dart';
 import '../widgets/incident_detail/whatsapp_delivery_badge.dart';
 import '../widgets/incident_text_editor.dart';
@@ -63,14 +62,21 @@ class _IncidentChatScreenBody extends ConsumerStatefulWidget {
 }
 
 class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
-  late final _controller = ChatDraftController(widget.scope);
+  ChatDraftController? _input;
+  ChatDraftController get _controller => _input ??= ChatDraftController(
+    widget.scope,
+    book: ref.read(chatDraftBookProvider),
+    onStateChanged: () {
+      if (mounted) setState(() {});
+    },
+  );
   final FocusNode _focusNode = FocusNode();
   final _copyFeedback = ChatCopyFeedback();
 
-  bool _sending = false;
-  PlatformFile? _pending;
+  bool _savingEdit = false;
+  bool get _sending => _savingEdit || _controller.sending;
+  PlatformFile? get _pending => _controller.attachment;
   IncidentComment? _editingComment;
-  String? _savedDraftBeforeEdit;
   final Set<int> _temporarilyRevealedIds = {};
   late final UnreadCountsNotifier _unreadNotifier;
 
@@ -86,7 +92,7 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
   @override
   void dispose() {
     _unreadNotifier.leaveIncident(widget.incidentId);
-    _controller.dispose();
+    _input?.dispose();
     _copyFeedback.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -492,7 +498,9 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                                   prev.userId != comment.userId ||
                                   prev.residentId != comment.residentId);
 
-                          final canDelete = isMine || canDeleteAny;
+                          final canDelete = comment.id < 0
+                              ? isMine && canCreate && comment.localCommandKey != null
+                              : isMine || canDeleteAny;
                           final canEdit = isMine &&
                               canCreate &&
                               !comment.isPendingLocal &&
@@ -689,22 +697,23 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
               ),
             ),
             if (_pending != null && _editingComment == null)
-              _buildPendingAttachment(
-                _pending!,
+              PendingChatAttachment(
+                file: _pending!,
+                onClear: () => _controller.selectAttachment(null),
                 compact: compact,
                 ultraCompact: ultraCompact,
               ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                if (widget.incidentId > 0 && _editingComment == null)
+                if (_editingComment == null)
                   ChatAttachmentButton(
                     key: const Key('chat_attach_btn'),
                     selected: _pending != null,
                     size: actionBtnSize,
                     onPicked: _sending ? null : (file) {
                       if (mounted && widget.incidentId == destination) {
-                        setState(() => _pending = file);
+                        _controller.selectAttachment(file);
                       }
                     },
                   ),
@@ -1472,7 +1481,7 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                                 ],
                               ),
                       ),
-                      if (isFailed && comment.localOutboxId != null) ...[
+                      if (isFailed && canDelete && comment.localCommandKey != null) ...[
                         if (comment.localOutboxError != null &&
                             comment.localOutboxError!.isNotEmpty) ...[
                           const SizedBox(height: 5),
@@ -1504,16 +1513,10 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               FilledButton.icon(
-                                key: Key('chat_retry_${comment.localOutboxId}'),
-                                onPressed: () => ref
-                                    .read(
-                                      incidentChatProvider(
-                                        widget.incidentId,
-                                      ).notifier,
-                                    )
-                                    .retryPendingMessage(
-                                      comment.localOutboxId!,
-                                    ),
+                                key: Key('chat_retry_${comment.localCommandKey}'),
+                                onPressed: () => changeQueuedMessage(
+                                    context, ref, comment, retry: true,
+                                  ),
                                 icon: const Icon(
                                   Icons.refresh_rounded,
                                   size: 15,
@@ -1542,17 +1545,11 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
                               ),
                               OutlinedButton.icon(
                                 key: Key(
-                                  'chat_delete_${comment.localOutboxId}',
+                                  'chat_delete_${comment.localCommandKey}',
                                 ),
-                                onPressed: () => ref
-                                    .read(
-                                      incidentChatProvider(
-                                        widget.incidentId,
-                                      ).notifier,
-                                    )
-                                    .deletePendingMessage(
-                                      comment.localOutboxId!,
-                                    ),
+                                onPressed: () => changeQueuedMessage(
+                                    context, ref, comment, retry: false,
+                                  ),
                                 icon: Icon(
                                   Icons.delete_outline_rounded,
                                   size: 15,
@@ -1607,300 +1604,6 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
             const SizedBox(width: 4),
             deleteButton,
           ],
-        ],
-      ),
-    );
-  }
-
-  String _fitPendingFileName({
-    required String text,
-    required TextStyle style,
-    required double maxWidth,
-    required int maxLines,
-    required TextScaler textScaler,
-    required TextDirection textDirection,
-    required bool preserveExtension,
-  }) {
-    if (maxWidth <= 0 || text.isEmpty) return text;
-    bool fits(String candidate) {
-      final tp = TextPainter(
-        text: TextSpan(text: candidate, style: style),
-        maxLines: maxLines,
-        textScaler: textScaler,
-        textDirection: textDirection,
-      );
-      try {
-        tp.layout(maxWidth: maxWidth);
-        return !tp.didExceedMaxLines;
-      } finally {
-        tp.dispose();
-      }
-    }
-
-    if (fits(text)) return text;
-
-    final dot = preserveExtension ? text.lastIndexOf('.') : -1;
-    final hasExt = dot > 0 && dot < text.length - 1 && text.length - dot <= 10;
-    final ext = hasExt ? text.substring(dot) : '';
-    final stemChars = (hasExt ? text.substring(0, dot) : text).characters
-        .toList();
-    if (stemChars.isEmpty) return text;
-
-    bool isBoundary(String ch) => ch == ' ' || ch == '_' || ch == '-';
-
-    var tailCount = stemChars.length > 6
-        ? (stemChars.length ~/ 3).clamp(4, 16)
-        : 0;
-    if (tailCount > 0) {
-      final start = stemChars.length - tailCount;
-      for (var i = start; i <= stemChars.length - 4; i++) {
-        if (i > 0 &&
-            isBoundary(stemChars[i - 1]) &&
-            !isBoundary(stemChars[i])) {
-          tailCount = stemChars.length - i;
-          break;
-        }
-      }
-    }
-    while (tailCount > 0) {
-      final tail = stemChars
-          .sublist(stemChars.length - tailCount)
-          .join()
-          .trimLeft();
-      if (fits('…$tail$ext')) break;
-      tailCount--;
-    }
-    final tail = tailCount > 0
-        ? stemChars.sublist(stemChars.length - tailCount).join().trimLeft()
-        : '';
-    final tailSep = tail.isNotEmpty &&
-            stemChars.length > tailCount &&
-            stemChars[stemChars.length - tailCount - 1] == ' '
-        ? ' '
-        : '';
-    final maxHead = stemChars.length - tailCount;
-    var lo = 0;
-    var hi = maxHead;
-    var best = 0;
-    while (lo <= hi) {
-      final mid = (lo + hi) ~/ 2;
-      final head = stemChars.sublist(0, mid).join().trimRight();
-      final candidate = '$head…$tailSep$tail$ext';
-      if (fits(candidate)) {
-        best = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    var snapped = best;
-    if (best > 0 && best < stemChars.length && !isBoundary(stemChars[best])) {
-      for (var i = best - 1; i > 0 && best - i <= 12; i--) {
-        if (isBoundary(stemChars[i])) {
-          snapped = i;
-          break;
-        }
-      }
-    }
-    final head = stemChars.sublist(0, snapped).join().trimRight();
-    final headSep =
-        snapped < best && head.isNotEmpty && stemChars[snapped] == ' '
-        ? ' '
-        : '';
-    final result = '$head$headSep…$tailSep$tail$ext';
-    if (fits(result)) return result;
-    final fallbackHead = stemChars.sublist(0, best).join().trimRight();
-    final fallback = '$fallbackHead…$tailSep$tail$ext';
-    return fits(fallback) ? fallback : (ext.isNotEmpty ? '…$ext' : fallback);
-  }
-
-  Widget _buildPendingAttachment(
-    PlatformFile file, {
-    required bool compact,
-    required bool ultraCompact,
-  }) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final colorScheme = theme.colorScheme;
-    final onSurface = colorScheme.onSurface;
-    final accent = AppTheme.accent(context);
-
-    final rawName = file.name;
-    final isVoice = rawName == 'voice.wav';
-    final displayName = isVoice ? 'Голосовое сообщение' : rawName;
-    final dot = rawName.lastIndexOf('.');
-    final extLower = (!isVoice && dot > 0 && dot < rawName.length - 1)
-        ? rawName.substring(dot + 1).toLowerCase()
-        : '';
-
-    final (IconData icon, Color badgeBg, Color badgeBorder, Color iconColor) =
-        isVoice
-        ? (
-            Icons.mic_rounded,
-            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
-                .withAlpha(isDark ? 36 : 20),
-            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
-                .withAlpha(isDark ? 96 : 72),
-            isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
-          )
-        : chatAudioExtensions.contains(extLower)
-        ? (
-            Icons.audio_file_rounded,
-            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
-                .withAlpha(isDark ? 36 : 20),
-            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
-                .withAlpha(isDark ? 96 : 72),
-            isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
-          )
-        : chatVideoExtensions.contains(extLower)
-        ? (
-            Icons.video_file_rounded,
-            (isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9))
-                .withAlpha(isDark ? 38 : 20),
-            (isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9))
-                .withAlpha(isDark ? 96 : 72),
-            isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9),
-          )
-        : const {
-            'jpg',
-            'jpeg',
-            'png',
-            'webp',
-            'heic',
-            'heif',
-            'gif',
-          }.contains(extLower)
-        ? (
-            Icons.image_rounded,
-            (isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7))
-                .withAlpha(isDark ? 36 : 20),
-            (isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7))
-                .withAlpha(isDark ? 96 : 72),
-            isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7),
-          )
-        : extLower == 'pdf'
-        ? (
-            Icons.picture_as_pdf_rounded,
-            (isDark ? const Color(0xFFFF7B72) : const Color(0xFFDC2626))
-                .withAlpha(isDark ? 38 : 20),
-            (isDark ? const Color(0xFFFF7B72) : const Color(0xFFDC2626))
-                .withAlpha(isDark ? 105 : 76),
-            isDark ? const Color(0xFFFF8E85) : const Color(0xFFDC2626),
-          )
-        : (
-            Icons.insert_drive_file_rounded,
-            (isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C))
-                .withAlpha(isDark ? 36 : 20),
-            (isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C))
-                .withAlpha(isDark ? 96 : 72),
-            isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C),
-          );
-
-    final badgeSize = ultraCompact ? 26.0 : 32.0;
-    final closeSize = ultraCompact ? 30.0 : 36.0;
-    final maxLines = ultraCompact ? 1 : (compact ? 2 : 3);
-    final nameStyle = TextStyle(
-      fontSize: 12.5,
-      fontWeight: FontWeight.w600,
-      height: 1.26,
-      color: onSurface,
-    );
-
-    final cardBg = isDark
-        ? Color.alphaBlend(
-            accent.withAlpha(24),
-            colorScheme.surfaceContainerHighest,
-          )
-        : Color.alphaBlend(accent.withAlpha(16), colorScheme.surface);
-    final cardBorder = isDark
-        ? const Color(0xFF5AC8FA).withAlpha(140)
-        : accent.withAlpha(135);
-
-    return Container(
-      width: double.infinity,
-      margin: EdgeInsets.only(bottom: ultraCompact ? 4 : 8),
-      padding: EdgeInsets.fromLTRB(
-        ultraCompact ? 8 : 10,
-        ultraCompact ? 4 : 7,
-        ultraCompact ? 6 : 8,
-        ultraCompact ? 4 : 7,
-      ),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: cardBorder, width: 1.15),
-      ),
-      child: Row(
-        crossAxisAlignment: ultraCompact
-            ? CrossAxisAlignment.center
-            : CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: badgeSize,
-            height: badgeSize,
-            decoration: BoxDecoration(
-              color: badgeBg,
-              borderRadius: BorderRadius.circular(ultraCompact ? 7 : 9),
-              border: Border.all(color: badgeBorder, width: 0.85),
-            ),
-            alignment: Alignment.center,
-            child: Icon(icon, size: ultraCompact ? 16 : 19, color: iconColor),
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: badgeSize),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: LayoutBuilder(
-                  builder: (ctx, box) {
-                    final effectiveStyle = DefaultTextStyle.of(
-                      ctx,
-                    ).style.merge(nameStyle);
-                    final fitted = _fitPendingFileName(
-                      text: displayName,
-                      style: effectiveStyle,
-                      maxWidth: box.maxWidth,
-                      maxLines: maxLines,
-                      textScaler: MediaQuery.textScalerOf(ctx),
-                      textDirection: Directionality.of(ctx),
-                      preserveExtension: !isVoice,
-                    );
-                    return Text(
-                      fitted,
-                      maxLines: maxLines,
-                      overflow: TextOverflow.ellipsis,
-                      style: nameStyle,
-                    );
-                  },
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          IconButton(
-            tooltip: 'Убрать вложение',
-            onPressed: () => setState(() => _pending = null),
-            icon: Icon(
-              Icons.close_rounded,
-              size: ultraCompact ? 17 : 20,
-              color: onSurface,
-            ),
-            style: IconButton.styleFrom(
-              backgroundColor: onSurface.withAlpha(isDark ? 26 : 16),
-              side: BorderSide(
-                color: onSurface.withAlpha(isDark ? 52 : 34),
-                width: 0.9,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(ultraCompact ? 8 : 10),
-              ),
-              fixedSize: Size.square(closeSize),
-              minimumSize: Size.square(closeSize),
-              padding: EdgeInsets.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-          ),
         ],
       ),
     );
@@ -1980,24 +1683,15 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
 
   void _startEditing(IncidentComment comment) {
     if (_sending) return;
-    final previousDraft =
-        _editingComment == null ? _controller.text : _savedDraftBeforeEdit;
-    setState(() {
-      _savedDraftBeforeEdit = previousDraft;
-      _editingComment = comment;
-    });
+    setState(() => _editingComment = comment);
     _controller.showText(comment.chatCaption, editing: true);
     _focusNode.requestFocus();
   }
 
   void _cancelEditing() {
     if (_editingComment == null) return;
-    final restored = _savedDraftBeforeEdit ?? '';
-    setState(() {
-      _editingComment = null;
-      _savedDraftBeforeEdit = null;
-    });
-    _controller.showText(restored);
+    setState(() => _editingComment = null);
+    _controller.finishEditing();
   }
 
   Future<void> _showMessageActions(
@@ -2168,7 +1862,11 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
     try {
       await ref
           .read(incidentChatProvider(widget.incidentId).notifier)
-          .deleteComment(comment.id, outboxId: comment.localOutboxId);
+          .deleteComment(
+            comment.id,
+            outboxId: comment.localOutboxId,
+            pendingChangeId: comment.localPendingChangeId,
+          );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2181,78 +1879,15 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
   }
 
   Future<void> _send() async {
-    if (_sending || widget.scope.session != TenantService.sessionGeneration) return;
-    final editing = _editingComment;
-    if (editing != null) {
-      final text = _controller.text.trim();
-      if (text.isEmpty) return;
-      if (text == editing.text.trim()) {
-        _cancelEditing();
-        return;
-      }
-      setState(() => _sending = true);
-      try {
-        await ref
-            .read(incidentChatProvider(widget.incidentId).notifier)
-            .editComment(editing.id, text);
-        if (!mounted) return;
-        _cancelEditing();
-      } catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Не удалось изменить: ${ErrorMessageMapper.map(e)}'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
-      } finally {
-        if (mounted) setState(() => _sending = false);
-      }
-      return;
-    }
-
-    final draft = _controller.text;
-    final text = draft.trim();
-    final attachment = _pending;
-    if (text.isEmpty && attachment == null) return;
-
-    setState(() {
-      _sending = true;
-      _pending = null;
-    });
-    _controller.showText('');
-
-    try {
-      await ref
-          .read(incidentChatProvider(widget.incidentId).notifier)
-          .sendComment(
-            text,
-            attachmentPath: attachment?.path,
-            attachmentBytes: attachment?.bytes,
-            attachmentName: attachment?.name,
-          );
-      await _controller.confirmSent(draft);
-    } catch (e) {
-      if (!mounted || widget.scope.session != TenantService.sessionGeneration) {
-        return;
-      }
-      restoreUnsentChatText(_controller, draft);
-      setState(() => _pending = attachment);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            e is OfflineWriteNotPermitted
-                ? offlineNotPermittedMessage
-                : 'Не удалось отправить: ${ErrorMessageMapper.map(e)}',
-          ),
-          backgroundColor: AppTheme.red(context),
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _sending = false);
-      }
-    }
+    if (_sending) return;
+    await sendChatInput(
+      context: context,
+      ref: ref,
+      controller: _controller,
+      editing: _editingComment,
+      savingEdit: (busy) => setState(() => _savingEdit = busy),
+      finishEditing: _cancelEditing,
+    );
   }
 
   void _openUserProfile(IncidentComment comment) {

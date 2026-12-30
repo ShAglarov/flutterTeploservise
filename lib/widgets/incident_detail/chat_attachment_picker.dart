@@ -375,44 +375,301 @@ class PendingChatAttachment extends StatelessWidget {
     super.key,
     required this.file,
     required this.onClear,
+    this.compact = false,
+    this.ultraCompact = false,
   });
 
   final PlatformFile file;
   final VoidCallback onClear;
 
+  final bool compact;
+  final bool ultraCompact;
+
+  String _fitPendingFileName({
+    required String text,
+    required TextStyle style,
+    required double maxWidth,
+    required int maxLines,
+    required TextScaler textScaler,
+    required TextDirection textDirection,
+    required bool preserveExtension,
+  }) {
+    if (maxWidth <= 0 || text.isEmpty) return text;
+    bool fits(String candidate) {
+      final tp = TextPainter(
+        text: TextSpan(text: candidate, style: style),
+        maxLines: maxLines,
+        textScaler: textScaler,
+        textDirection: textDirection,
+      );
+      try {
+        tp.layout(maxWidth: maxWidth);
+        return !tp.didExceedMaxLines;
+      } finally {
+        tp.dispose();
+      }
+    }
+
+    if (fits(text)) return text;
+
+    final dot = preserveExtension ? text.lastIndexOf('.') : -1;
+    final hasExt = dot > 0 && dot < text.length - 1 && text.length - dot <= 10;
+    final ext = hasExt ? text.substring(dot) : '';
+    final stemChars = (hasExt ? text.substring(0, dot) : text).characters
+        .toList();
+    if (stemChars.isEmpty) return text;
+
+    bool isBoundary(String ch) => ch == ' ' || ch == '_' || ch == '-';
+
+    var tailCount = stemChars.length > 6
+        ? (stemChars.length ~/ 3).clamp(4, 16)
+        : 0;
+    if (tailCount > 0) {
+      final start = stemChars.length - tailCount;
+      for (var i = start; i <= stemChars.length - 4; i++) {
+        if (i > 0 &&
+            isBoundary(stemChars[i - 1]) &&
+            !isBoundary(stemChars[i])) {
+          tailCount = stemChars.length - i;
+          break;
+        }
+      }
+    }
+    while (tailCount > 0) {
+      final tail = stemChars
+          .sublist(stemChars.length - tailCount)
+          .join()
+          .trimLeft();
+      if (fits('…$tail$ext')) break;
+      tailCount--;
+    }
+    final tail = tailCount > 0
+        ? stemChars.sublist(stemChars.length - tailCount).join().trimLeft()
+        : '';
+    final tailSep = tail.isNotEmpty &&
+            stemChars.length > tailCount &&
+            stemChars[stemChars.length - tailCount - 1] == ' '
+        ? ' '
+        : '';
+    final maxHead = stemChars.length - tailCount;
+    var lo = 0;
+    var hi = maxHead;
+    var best = 0;
+    while (lo <= hi) {
+      final mid = (lo + hi) ~/ 2;
+      final head = stemChars.sublist(0, mid).join().trimRight();
+      final candidate = '$head…$tailSep$tail$ext';
+      if (fits(candidate)) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    var snapped = best;
+    if (best > 0 && best < stemChars.length && !isBoundary(stemChars[best])) {
+      for (var i = best - 1; i > 0 && best - i <= 12; i--) {
+        if (isBoundary(stemChars[i])) {
+          snapped = i;
+          break;
+        }
+      }
+    }
+    final head = stemChars.sublist(0, snapped).join().trimRight();
+    final headSep =
+        snapped < best && head.isNotEmpty && stemChars[snapped] == ' '
+        ? ' '
+        : '';
+    final result = '$head$headSep…$tailSep$tail$ext';
+    if (fits(result)) return result;
+    final fallbackHead = stemChars.sublist(0, best).join().trimRight();
+    final fallback = '$fallbackHead…$tailSep$tail$ext';
+    return fits(fallback) ? fallback : (ext.isNotEmpty ? '…$ext' : fallback);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final colorScheme = theme.colorScheme;
+    final onSurface = colorScheme.onSurface;
     final accent = AppTheme.accent(context);
+
+    final rawName = file.name;
+    final isVoice = rawName == 'voice.wav';
+    final displayName = isVoice ? 'Голосовое сообщение' : rawName;
+    final dot = rawName.lastIndexOf('.');
+    final extLower = (!isVoice && dot > 0 && dot < rawName.length - 1)
+        ? rawName.substring(dot + 1).toLowerCase()
+        : '';
+
+    final (IconData icon, Color badgeBg, Color badgeBorder, Color iconColor) =
+        isVoice
+        ? (
+            Icons.mic_rounded,
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
+          )
+        : chatAudioExtensions.contains(extLower)
+        ? (
+            Icons.audio_file_rounded,
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFF34D399) : const Color(0xFF15803D))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFF5CE07F) : const Color(0xFF15803D),
+          )
+        : chatVideoExtensions.contains(extLower)
+        ? (
+            Icons.video_file_rounded,
+            (isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9))
+                .withAlpha(isDark ? 38 : 20),
+            (isDark ? const Color(0xFFA78BFA) : const Color(0xFF6D28D9))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFFC4B5FD) : const Color(0xFF6D28D9),
+          )
+        : const {
+            'jpg',
+            'jpeg',
+            'png',
+            'webp',
+            'heic',
+            'heif',
+            'gif',
+          }.contains(extLower)
+        ? (
+            Icons.image_rounded,
+            (isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFF5AC8FA) : const Color(0xFF0284C7),
+          )
+        : extLower == 'pdf'
+        ? (
+            Icons.picture_as_pdf_rounded,
+            (isDark ? const Color(0xFFFF7B72) : const Color(0xFFDC2626))
+                .withAlpha(isDark ? 38 : 20),
+            (isDark ? const Color(0xFFFF7B72) : const Color(0xFFDC2626))
+                .withAlpha(isDark ? 105 : 76),
+            isDark ? const Color(0xFFFF8E85) : const Color(0xFFDC2626),
+          )
+        : (
+            Icons.insert_drive_file_rounded,
+            (isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C))
+                .withAlpha(isDark ? 36 : 20),
+            (isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C))
+                .withAlpha(isDark ? 96 : 72),
+            isDark ? const Color(0xFFFFB340) : const Color(0xFFC2410C),
+          );
+
+    final badgeSize = ultraCompact ? 26.0 : 32.0;
+    final closeSize = ultraCompact ? 30.0 : 36.0;
+    final maxLines = ultraCompact ? 1 : (compact ? 2 : 3);
+    final nameStyle = TextStyle(
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+      height: 1.26,
+      color: onSurface,
+    );
+
+    final cardBg = isDark
+        ? Color.alphaBlend(
+            accent.withAlpha(24),
+            colorScheme.surfaceContainerHighest,
+          )
+        : Color.alphaBlend(accent.withAlpha(16), colorScheme.surface);
+    final cardBorder = isDark
+        ? const Color(0xFF5AC8FA).withAlpha(140)
+        : accent.withAlpha(135);
+
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.only(left: 10),
+      width: double.infinity,
+      margin: EdgeInsets.only(bottom: ultraCompact ? 4 : 8),
+      padding: EdgeInsets.fromLTRB(
+        ultraCompact ? 8 : 10,
+        ultraCompact ? 4 : 7,
+        ultraCompact ? 6 : 8,
+        ultraCompact ? 4 : 7,
+      ),
       decoration: BoxDecoration(
-        color: accent.withAlpha(20),
+        color: cardBg,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: accent.withAlpha(70)),
+        border: Border.all(color: cardBorder, width: 1.15),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: ultraCompact
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         children: [
-          Icon(Icons.attach_file_rounded, size: 16, color: accent),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              file.name == 'voice.wav' ? 'Голосовое сообщение' : file.name,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
+          Container(
+            width: badgeSize,
+            height: badgeSize,
+            decoration: BoxDecoration(
+              color: badgeBg,
+              borderRadius: BorderRadius.circular(ultraCompact ? 7 : 9),
+              border: Border.all(color: badgeBorder, width: 0.85),
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, size: ultraCompact ? 16 : 19, color: iconColor),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: badgeSize),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: LayoutBuilder(
+                  builder: (ctx, box) {
+                    final effectiveStyle = DefaultTextStyle.of(
+                      ctx,
+                    ).style.merge(nameStyle);
+                    final fitted = _fitPendingFileName(
+                      text: displayName,
+                      style: effectiveStyle,
+                      maxWidth: box.maxWidth,
+                      maxLines: maxLines,
+                      textScaler: MediaQuery.textScalerOf(ctx),
+                      textDirection: Directionality.of(ctx),
+                      preserveExtension: !isVoice,
+                    );
+                    return Text(
+                      fitted,
+                      maxLines: maxLines,
+                      overflow: TextOverflow.ellipsis,
+                      style: nameStyle,
+                    );
+                  },
+                ),
               ),
             ),
           ),
+          const SizedBox(width: 8),
           IconButton(
             tooltip: 'Убрать вложение',
-            iconSize: 18,
-            visualDensity: VisualDensity.compact,
             onPressed: onClear,
-            icon: const Icon(Icons.close_rounded),
+            icon: Icon(
+              Icons.close_rounded,
+              size: ultraCompact ? 17 : 20,
+              color: onSurface,
+            ),
+            style: IconButton.styleFrom(
+              backgroundColor: onSurface.withAlpha(isDark ? 26 : 16),
+              side: BorderSide(
+                color: onSurface.withAlpha(isDark ? 52 : 34),
+                width: 0.9,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(ultraCompact ? 8 : 10),
+              ),
+              fixedSize: Size.square(closeSize),
+              minimumSize: Size.square(closeSize),
+              padding: EdgeInsets.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
           ),
         ],
       ),

@@ -40,6 +40,7 @@ import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/chat_resilience.dart';
 import 'package:teploservice_flutter/utils/offline_write.dart';
 import 'package:teploservice_flutter/widgets/connectivity_banner.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/incident_chat_card.dart';
 import 'package:teploservice_flutter/widgets/sync_center_sheet.dart';
 
 import 'fake_adapter.dart';
@@ -55,6 +56,10 @@ QueueAuthorization _verifiedSession(bool Function() connected) {
 }
 
 class _ChatPermissions extends PermissionStateNotifier {
+  void setPosting(bool allowed) => state = state.copyWith(permissions: {
+    ...state.permissions, PermissionKey.incidentCommentCreate: allowed,
+  });
+
   void setLoaded(bool loaded) => state = state.copyWith(isLoaded: loaded);
 
   @override
@@ -704,6 +709,210 @@ void main() {
       final stored = await syncRepo.watchComments(88).first;
       expect(stored.map((c) => c.id), [10, 11]);
       expect(stored.last.text, 'Пропущенное сообщение коллеги');
+    });
+
+    ProviderContainer chatSession(FakeAdapter server) {
+      final rt = _FakeRealtimeService();
+      addTearDown(rt.closeTestStreams);
+      return ProviderContainer.test(overrides: [
+        queueAuthorizationProvider.overrideWithValue(_verifiedSession(() => true)),
+        offlineIdentityProvider.overrideWithBuild(
+          (_, _) => (org: 10, user: 7, suffix: '_test', folder: 'test'),
+        ),
+        databaseProvider.overrideWithValue(db),
+        syncRepositoryProvider.overrideWithValue(syncRepo),
+        dioProvider.overrideWithValue(fakeDio(server)),
+        realtimeServiceProvider.overrideWithValue(rt),
+        isOfflineProvider.overrideWithValue(true),
+        effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
+        outboxActorScopeProvider.overrideWithValue(
+          const OutboxActorScope(organizationId: 10, userId: 7),
+        ),
+        currentUserIdProvider.overrideWithValue(7),
+        canEditOfflineProvider.overrideWithValue(true),
+        permissionStateProvider.overrideWith(_ChatPermissions.new),
+      ]);
+    }
+
+    testWidgets('Текст временного инцидента после 422 меняет статус в обоих чатах и центре', (tester) async {
+      final server = FakeAdapter();
+      var attempts = 0;
+      server.on('POST', '/api/v1/incidents/55/comments/', (request) {
+        attempts++;
+        return attempts == 1
+            ? const FakeReply(422, {'detail': 'Отклонено'})
+            : const FakeReply(201, {
+                'id': 77, 'incident_id': 55, 'text': 'Уточнение',
+                'user_id': 7, 'created_at': '2026-12-29T10:00:00Z',
+              });
+      });
+      final container = chatSession(server);
+      Future<void> open(Widget child) async {
+        await tester.pumpWidget(UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(home: Scaffold(body: child)),
+        ));
+        await tester.pumpAndSettle();
+      }
+      try {
+        final temporary = incidentChatProvider(-55);
+        container.listen(temporary, (_, _) {});
+        expect(await container.read(temporary.notifier).sendComment('Уточнение'), WriteOutcome.queued);
+        final original = (await syncRepo.getPendingChanges()).single;
+        final key = SyncRepository.decodePayload(original)[SyncRepository.idempotencyField];
+        await syncRepo.resolveTemporaryId('incident', -55, 55);
+        final chat = incidentChatProvider(55);
+        container.listen(chat, (_, _) {});
+        await open(const IncidentChatScreen(incidentId: 55));
+        expect(find.byKey(const Key('chat_pending_clock_icon')), findsOneWidget);
+        int? submitted;
+        unawaited(container.read(syncWorkerProvider).syncNow().then((n) { submitted = n; }));
+        await tester.pumpAndSettle();
+        expect(attempts, 1);
+        expect(submitted, 0);
+        await tester.pumpAndSettle();
+        expect((await syncRepo.getPendingChangeById(original.id))!.syncStatus, 'failed');
+        expect(find.byKey(const Key('chat_pending_clock_icon')), findsNothing);
+        expect(find.byKey(const Key('chat_failed_error_icon')), findsOneWidget);
+        expect(find.text('Повторить'), findsOneWidget);
+        await open(const SyncCenterSheet());
+        expect(find.text('Сервер отклонил'), findsOneWidget);
+        expect(find.text('Уточнение'), findsOneWidget);
+        await open(const SingleChildScrollView(child: IncidentChatCard(incidentId: 55)));
+        expect(find.text('Уточнение'), findsOneWidget);
+        expect(find.text('Повторить'), findsOneWidget);
+        expect(find.byKey(const Key('chat_card_failed_error_icon')), findsOneWidget);
+        await tester.ensureVisible(find.text('Повторить'));
+        await tester.tap(find.text('Повторить'));
+        await tester.pumpAndSettle();
+        expect(attempts, 2);
+        expect(server.requests.where((r) => r.path.contains('/comments/'))
+            .map((r) => r.headers['Idempotency-Key']), [key, key]);
+        expect(await outboxRepo.getUnsyncedForOrganization(10, userId: 7), isEmpty);
+        expect((await syncRepo.commentsForIncident(55).get()).single.id, 77);
+        expect(find.text('Повторить'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      } finally {
+        container.dispose();
+        await tester.pump(Duration.zero);
+      }
+    });
+
+    testWidgets('Вложение без эха сервера заменяет ожидание одной репликой в каждом чате', (tester) async {
+      final server = FakeAdapter();
+      server.on('POST', '/api/v1/incidents/55/comments/with-attachment', (request) {
+        return FakeReply(201, {
+          'id': 87, 'incident_id': 55, 'text': 'Акт осмотра',
+          'user_id': 7, 'created_at': '2026-12-29T10:00:00Z',
+          'client_message_id': request.headers['Idempotency-Key'],
+          'attachment_url': '/api/v1/incidents/55/comments/87/attachment',
+          'attachment_name': 'акт.pdf', 'attachment_content_type': 'application/pdf',
+        });
+      });
+      final container = chatSession(server);
+      try {
+        final temporary = incidentChatProvider(-55);
+        container.listen(temporary, (_, _) {});
+        await container.read(temporary.notifier).sendComment(
+          'Акт осмотра',
+          attachmentBytes: Uint8List.fromList([1, 2, 3]),
+          attachmentName: 'акт.pdf',
+        );
+        final original = (await outboxRepo.getUnsyncedForOrganization(10, userId: 7)).single;
+        expect(original.docId, -55);
+        await syncRepo.resolveTemporaryId('incident', -55, 55);
+        final mapped = (await outboxRepo.getById(original.id))!;
+        expect(mapped.docId, 55);
+        expect(mapped.idempotencyKey, original.idempotencyKey);
+        expect(OfflineOutboxRepository.decodePayload(mapped)['incident_id'], 55);
+        expect(await syncRepo.getPendingChanges(), isEmpty);
+        final chat = incidentChatProvider(55);
+        container.listen(chat, (_, _) {});
+        await tester.pumpWidget(UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: Scaffold(body: Row(children: [
+            Expanded(child: IncidentChatScreen(incidentId: 55)),
+            Expanded(child: SingleChildScrollView(child: IncidentChatCard(incidentId: 55))),
+          ]))),
+        ));
+        await tester.pumpAndSettle();
+        for (final view in [IncidentChatScreen, IncidentChatCard]) {
+          expect(find.descendant(of: find.byType(view), matching: find.text('Акт осмотра')), findsOneWidget);
+        }
+        expect(find.byKey(const Key('chat_pending_clock_icon')), findsNWidgets(2));
+        int? submitted;
+        unawaited(container.read(outboxSyncServiceProvider).syncNow().then((n) { submitted = n; }));
+        await tester.pumpAndSettle();
+        expect(server.requests.where((r) => r.method == 'POST' && r.path.endsWith('with-attachment')),
+            hasLength(1));
+        expect(submitted, 1);
+        expect(server.requests.singleWhere((r) => r.path.endsWith('with-attachment'))
+            .headers['Idempotency-Key'], original.idempotencyKey);
+        await tester.pumpAndSettle();
+        expect(container.read(chat).requireValue.single.id, 87);
+        expect((await syncRepo.commentsForIncident(55).get()).single.id, 87);
+        for (final view in [IncidentChatScreen, IncidentChatCard]) {
+          expect(find.descendant(of: find.byType(view), matching: find.text('Акт осмотра')), findsOneWidget);
+        }
+        expect(find.byKey(const Key('chat_pending_clock_icon')), findsNothing);
+        expect(await outboxRepo.getUnsyncedForOrganization(10, userId: 7), isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+      } finally {
+        container.dispose();
+        await tester.pump(Duration.zero);
+      }
+    });
+
+    test('Удаление и повтор учитывают очередь, автора, инцидент и отзыв права', () async {
+      final server = FakeAdapter();
+      final container = chatSession(server);
+      await syncRepo.addCommentOffline(incidentId: 55, text: 'Текст', userId: 7, organizationId: 10);
+      final change = (await syncRepo.getPendingChanges()).single;
+      final temp = SyncRepository.decodePayload(change)['temp_comment_id'] as int;
+      await syncRepo.updatePendingStatus(change.id, 'failed');
+      final outbox = await outboxRepo.enqueue(
+        organizationId: 10, userId: 7, docId: 55,
+        operationType: OutboxOperationType.incidentChatMessage,
+        title: 'Другой текст', endpoint: '/incidents/55/comments/',
+        payload: {'incident_id': 55, 'text': 'Другой текст', 'user_id': 7},
+      );
+      expect(change.id, outbox.id);
+      await outboxRepo.markFailedNeedsReview(outbox.id, retryCount: 1, lastErrorRu: 'Ошибка');
+      final chat = incidentChatProvider(55);
+      container.listen(chat, (_, _) {});
+      final notifier = container.read(chat.notifier);
+      final failed = (await container.read(chat.future)).singleWhere((c) => c.id == temp);
+      expect(failed.localPendingChangeId, change.id);
+      expect(failed.localOutboxId, isNull);
+      final wrongChat = incidentChatProvider(56);
+      container.listen(wrongChat, (_, _) {});
+      await expectLater(container.read(wrongChat.notifier).retryPendingMessage(outbox.id), throwsStateError);
+      await container.read(wrongChat.notifier).deleteComment(temp, pendingChangeId: change.id);
+      expect(await syncRepo.getPendingChangeById(change.id), isNotNull);
+      final rights = container.read(permissionStateProvider.notifier) as _ChatPermissions;
+      rights.setPosting(false);
+      await expectLater(notifier.retryLocalMessage(failed), throwsStateError);
+      await expectLater(notifier.deleteComment(temp, pendingChangeId: change.id), throwsStateError);
+      await expectLater(notifier.retryPendingMessage(outbox.id), throwsStateError);
+      await expectLater(notifier.deletePendingMessage(outbox.id), throwsStateError);
+      rights.setPosting(true);
+      await syncRepo.updatePendingStatus(change.id, 'syncing');
+      await notifier.deleteComment(temp, pendingChangeId: change.id);
+      expect((await syncRepo.watchComments(55).first).single.id, temp);
+      await syncRepo.updatePendingStatus(change.id, 'failed');
+      await notifier.deleteComment(temp, pendingChangeId: change.id);
+      expect(await syncRepo.getPendingChangeById(change.id), isNull);
+      expect(await syncRepo.watchComments(55).first, isEmpty);
+      expect((await outboxRepo.getById(outbox.id))?.status, OutboxStatus.failedNeedsReview);
+      await notifier.deletePendingMessage(outbox.id);
+      expect(await outboxRepo.getById(outbox.id), isNull);
+      await syncRepo.addCommentOffline(incidentId: 55, text: 'Чужой', userId: 8, organizationId: 10);
+      final foreign = (await syncRepo.getPendingChanges()).single;
+      final another = SyncRepository.decodePayload(foreign)['temp_comment_id'] as int;
+      await expectLater(notifier.deleteComment(another, pendingChangeId: foreign.id), throwsStateError);
+      expect(await syncRepo.getPendingChangeById(foreign.id), isNotNull);
+      expect(server.requests.where((r) => r.method == 'POST' && r.path.contains('/comments/')), isEmpty);
     });
 
     test('ChatDraftStorage сохраняет и очищает черновик по (orgId, incidentId)', () async {

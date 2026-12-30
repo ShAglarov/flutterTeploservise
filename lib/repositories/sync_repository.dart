@@ -155,6 +155,8 @@ extension AccountCreationChange on PendingChangeDb {
   }
 }
 
+typedef ChatDelivery = ({int changeId, String status, String? error});
+
 class SyncRepository {
   final AppDatabase _db;
   final bool _isRsoOnly;
@@ -500,12 +502,15 @@ class SyncRepository {
             : null);
   }
 
-  IncidentComment commentFromRow(IncidentCommentDb row) {
+  IncidentComment commentFromRow(IncidentCommentDb row, {ChatDelivery? delivery}) {
     final uid = row.userId;
     final isStaff = uid != null && uid != 0;
     return IncidentComment(
       id: row.backendId,
       incidentId: row.incidentId ?? 0,
+      localPendingChangeId: delivery?.changeId,
+      localOutboxStatus: delivery?.status,
+      localOutboxError: delivery?.error,
       text: row.commentText,
       createdAt: row.createdAt.toIso8601String(),
       updatedAt: row.updatedAt?.toIso8601String(),
@@ -800,9 +805,41 @@ class SyncRepository {
     return incidentId;
   }
 
+  Future<int?> temporaryIncidentId(int realId) async {
+    final row = await (_db.select(_db.syncMetadata)
+      ..where((m) => m.syncKey.like('incident_id:%') & m.lastActionId.equals(realId))
+      ..limit(1)).getSingleOrNull();
+    return row == null ? null : int.tryParse(row.syncKey.split(':').last);
+  }
+
+  Future<int> resolveIncidentId(int id) async {
+    if (id >= 0) return id;
+    return await getSyncCursor('incident_id:$id') ?? id;
+  }
+
+  /// Зависимый текст временного инцидента и старые incident/comment.
+  /// Ключом служит локальная реплика, а не номер строки другой очереди.
+  Future<Map<int, PendingChangeDb>> pendingChatChanges(int incidentId) async {
+    final changes = await (_db.select(_db.pendingChanges)
+          ..where((c) =>
+              (c.entityId.equals(incidentId) | c.entityId.isNull()) &
+              (c.entityType.equals('incident_comment') |
+                  (c.entityType.equals('incident') & c.actionType.equals('comment'))) &
+              c.syncStatus.isIn(const ['pending', 'syncing', 'failed', 'conflict'])))
+        .get();
+    final result = <int, PendingChangeDb>{};
+    for (final change in changes) {
+      final data = decodePayload(change);
+      if ((change.entityId ?? data['incident_id']) != incidentId) continue;
+      final temp = data['temp_comment_id'];
+      if (temp is int && temp < 0) result[temp] = change;
+    }
+    return result;
+  }
+
   /// Одна нотификация после фиксации обеих частей одной отправки.
   Stream<void> get chatChanges => _db.tableUpdates(
-    TableUpdateQuery.onAllTables([_db.incidentComments, _db.offlineOutbox]),
+    TableUpdateQuery.onAllTables([_db.incidentComments, _db.offlineOutbox, _db.pendingChanges]),
   ).map((_) {});
 
   Selectable<IncidentCommentDb> commentRowsForIncident(int incidentId) =>
@@ -1453,6 +1490,7 @@ class SyncRepository {
     String? authorAvatarUrl,
   }) => transaction(() async {
     _ensureActive();
+    incidentId = await resolveIncidentId(incidentId);
     final tempId = newTempId();
     await _db.into(_db.incidentComments).insert(
           IncidentCommentsCompanion.insert(
@@ -1656,6 +1694,7 @@ class SyncRepository {
               ));
         }
 
+        await updateSyncCursor('incident_id:$tempId', realId);
         await OfflineOutboxRepository(_db).resolveOutboxId(tempId, realId);
         // Фото и комментарии, добавленные к ещё не отправленному инциденту.
         await (_db.update(_db.incidentPhotos)..where((t) => t.incidentId.equals(tempId)))
@@ -2735,9 +2774,10 @@ class SyncRepository {
               ..limit(1)).getSingleOrNull();
         if (sending != null) return false;
         await deleteIncidentOffline(id);
+      case 'incident' when current.actionType == 'comment':
       case 'incident_comment':
-        if (payload['temp_comment_id'] case final int temp) {
-          await discardOfflineComment(temp);
+        if (payload['temp_comment_id'] case final int temp when temp < 0) {
+          await deleteComment(temp);
         }
       case 'incident_photo':
         if (payload['temp_photo_id'] case final int temp) {

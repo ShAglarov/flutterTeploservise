@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:developer' as dev;
 import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
@@ -15,6 +15,7 @@ import '../repositories/sync_repository.dart';
 import '../services/comment_service.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/realtime_service.dart';
+import '../services/sync_worker.dart';
 import '../services/server_reachability_service.dart';
 import '../services/user_service.dart';
 import '../services/tenant_service.dart';
@@ -75,6 +76,7 @@ class IncidentChat extends _$IncidentChat {
     var dirty = false;
     List<IncidentCommentDb>? lastRows;
     List<OfflineOutboxDb>? lastQueue;
+    Map<int, ChatDelivery>? lastDelivery;
     var server = <IncidentComment>[];
     Future<void> readLocal() async {
       dirty = true;
@@ -92,6 +94,16 @@ class IncidentChat extends _$IncidentChat {
               incidentId: incidentId,
             ).get();
             if (!active()) return;
+            final changes = await syncRepo.pendingChatChanges(incidentId);
+            if (!active()) return;
+            final delivery = <int, ChatDelivery>{
+              for (final entry in changes.entries)
+                entry.key: (
+                  changeId: entry.value.id,
+                  status: entry.value.syncStatus == 'syncing' ? 'pending' : entry.value.syncStatus,
+                  error: entry.value.lastError,
+                ),
+            };
             final rows = await syncRepo.commentRowsForIncident(incidentId).get();
             if (!active()) return;
             // Запись, ручная сверка и захват очереди часто дают одну и ту же
@@ -104,8 +116,12 @@ class IncidentChat extends _$IncidentChat {
                   updatedAt: item.clientCreatedAt,
                 ),
             ];
-            if (!listEquals(rows, lastRows)) {
-              server = rows.map(syncRepo.commentFromRow).toList();
+            if (!listEquals(rows, lastRows) || !mapEquals(delivery, lastDelivery)) {
+              server = [
+                for (final row in rows)
+                  syncRepo.commentFromRow(row, delivery: delivery[row.backendId]),
+              ];
+              lastDelivery = delivery;
             } else if (listEquals(queue, lastQueue)) {
               continue;
             }
@@ -374,19 +390,20 @@ class IncidentChat extends _$IncidentChat {
           await outboxRepo.blobs.put(blobKey, attachmentBytes!,
               name: resolvedFileName, pinned: true);
         }
+        final parent = await syncRepo.resolveIncidentId(incidentId);
         verifySender();
         await outboxRepo.enqueue(
           organizationId: scope.organizationId,
           userId: scope.userId,
           idempotencyKey: clientMsgId,
           operationType: OutboxOperationType.incidentChatMessage,
-          title: 'Чат #$incidentId: $preview',
+          title: 'Чат #$parent: $preview',
           endpoint: hasAttachment
-              ? '/incidents/$incidentId/comments/with-attachment'
-              : '/incidents/$incidentId/comments/',
+              ? '/incidents/$parent/comments/with-attachment'
+              : '/incidents/$parent/comments/',
           method: 'POST',
           payload: {
-            'incident_id': incidentId,
+            'incident_id': parent,
             'text': trimmed,
             'client_message_id': clientMsgId,
             'user_id': scope.userId,
@@ -395,7 +412,7 @@ class IncidentChat extends _$IncidentChat {
             'attachment_name': ?resolvedFileName,
             'attachment_blob': ?blobKey,
           },
-          docId: incidentId,
+          docId: parent,
         );
         verifySender();
       });
@@ -464,18 +481,83 @@ class IncidentChat extends _$IncidentChat {
     }
   }
 
-  /// Повторная отправка ошибочного сообщения из `offline_outbox`.
-  Future<void> retryPendingMessage(int outboxId) async {
-    if (!ref.read(permissionStateProvider).canPostIncidentComment) {
-      throw StateError('Нет права отправлять сообщения в этот чат');
-    }
-    await ref.read(offlineOutboxRepositoryProvider).retryItem(outboxId);
-    await ref.read(outboxSyncServiceProvider).syncNow();
+  // Обе очереди нумеруют команды с единицы. Перед действием заново
+  // сверяем тип, инцидент и автора, в том числе для устаревшей кнопки.
+  bool Function() _commandGuard({required bool retry}) {
+    final session = ref;
+    final generation = TenantService.sessionGeneration;
+    final actor = session.read(outboxActorScopeProvider);
+    return () {
+      if (!session.mounted || generation != TenantService.sessionGeneration) return false;
+      final owner = session.read(offlineIdentityProvider);
+      final current = session.read(outboxActorScopeProvider);
+      return actor.organizationId > 0 && actor.userId > 0 &&
+          current.organizationId == actor.organizationId && current.userId == actor.userId &&
+          owner.user == actor.userId && owner.org == actor.organizationId &&
+          session.read(permissionStateProvider).canPostIncidentComment &&
+          (!retry || session.read(writeAccessProvider));
+    };
   }
 
-  /// Удаление ожидающего/ошибочного сообщения из `offline_outbox` (вместе с локальным файлом).
-  Future<void> deletePendingMessage(int outboxId) async {
-    await ref.read(offlineOutboxRepositoryProvider).deleteItem(outboxId);
+  Future<void> retryLocalMessage(IncidentComment comment) {
+    final id = comment.localOutboxId;
+    if (id != null) return retryPendingMessage(id);
+    return _changeLocalText(comment.id, comment.localPendingChangeId, retry: true);
+  }
+
+  Future<void> retryPendingMessage(int outboxId) => _changeOutbox(outboxId, retry: true);
+
+  Future<void> deletePendingMessage(int outboxId) => _changeOutbox(outboxId, retry: false);
+
+  Future<void> _changeOutbox(int id, {required bool retry}) async {
+    final allowed = _commandGuard(retry: retry);
+    if (!allowed()) throw StateError('Отправка сообщений недоступна');
+    final actor = ref.read(outboxActorScopeProvider);
+    final repo = ref.read(offlineOutboxRepositoryProvider);
+    final parent = await ref.read(syncRepositoryProvider).resolveIncidentId(incidentId);
+    final row = await repo.getById(id);
+    if (row == null || !allowed() || row.docId != parent ||
+        row.organizationId != actor.organizationId || row.userId != actor.userId ||
+        !OutboxOperationType.isChatOperation(row.operationType)) {
+      throw StateError('Сообщение недоступно');
+    }
+    final data = OfflineOutboxRepository.decodePayload(row);
+    if ((data['incident_id'] ?? parent) != parent ||
+        (data['user_id'] ?? actor.userId) != actor.userId ||
+        (data['organization_id'] ?? actor.organizationId) != actor.organizationId) {
+      throw StateError('Изменился автор или инцидент');
+    }
+    if (retry) {
+      final restored = await repo.transaction(() async {
+        if (await repo.getById(id) != row || !allowed()) return false;
+        return repo.retryItem(id);
+      });
+      if (restored && allowed()) await ref.read(outboxSyncServiceProvider).syncNow();
+    } else {
+      await repo.deleteItem(id, expected: row, stillCurrent: allowed);
+    }
+  }
+
+  Future<void> _changeLocalText(int temp, int? id, {required bool retry}) async {
+    final allowed = _commandGuard(retry: retry);
+    if (!allowed() || temp >= 0 || retry && id == null) {
+      throw StateError('Действие с сообщением недоступно');
+    }
+    final actor = ref.read(outboxActorScopeProvider);
+    final repo = ref.read(syncRepositoryProvider);
+    final changed = await repo.transaction(() async {
+      final parent = await repo.resolveIncidentId(incidentId);
+      final change = (await repo.pendingChatChanges(parent))[temp];
+      if (change == null || id != null && id != change.id) return false;
+      final data = SyncRepository.decodePayload(change);
+      if ((data['user_id'] ?? actor.userId) != actor.userId ||
+          (data['organization_id'] ?? actor.organizationId) != actor.organizationId ||
+          await repo.localCommentAuthor(temp) != actor.userId || !allowed()) {
+        throw StateError('Нет доступа к сообщению');
+      }
+      return retry ? repo.retryPendingChange(change.id) : repo.cancelPendingChange(change);
+    });
+    if (changed && retry && allowed()) await ref.read(syncWorkerProvider).syncNow();
   }
 
   /// Редактирует текст собственного отправленного комментария и обновляет локальный кэш.
@@ -497,14 +579,14 @@ class IncidentChat extends _$IncidentChat {
   }
 
   /// Удаляет комментарий (локальный из outbox/pending_changes или серверный).
-  Future<void> deleteComment(int commentId, {int? outboxId}) async {
+  Future<void> deleteComment(int commentId, {int? outboxId, int? pendingChangeId}) async {
     if (outboxId != null) {
       await deletePendingMessage(outboxId);
       return;
     }
     final syncRepo = ref.read(syncRepositoryProvider);
     if (commentId < 0) {
-      await syncRepo.discardOfflineComment(commentId);
+      await _changeLocalText(commentId, pendingChangeId, retry: false);
       return;
     }
     final commentService = ref.read(commentServiceProvider);

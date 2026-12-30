@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
@@ -36,6 +38,12 @@ IncidentResponse _appeal({
 ProviderContainer _journal(List<IncidentResponse> records) {
   final container = ProviderContainer(
     overrides: [
+      permissionStateProvider.overrideWithBuild(
+        (_, _) => const PermissionSnapshot(
+          isLoaded: true,
+          permissions: {PermissionKey.incidentRead: true},
+        ),
+      ),
       allIncidentsProvider.overrideWith((_) => Stream.value(records)),
       currentOrganizationFunctionProvider.overrideWithBuild(
         (_, _) => OrganizationFunction.uk,

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:dio/dio.dart' show InterceptorsWrapper, Response;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,6 +31,7 @@ import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/chat_resilience.dart';
 import 'package:teploservice_flutter/utils/offline_write.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/chat_attachment_picker.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/incident_chat_card.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/whatsapp_delivery_badge.dart';
 import 'package:universal_io/universal_io.dart' show Directory;
@@ -680,6 +682,42 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
+  }
+
+  for (final next in ['', 'Тот же текст']) {
+    testWidgets('Файл и текст из карточки отправляются в полном чате, следующий ввод «$next»', (tester) async {
+      await open(tester, const Size(1280, 900), [_message(1)], detail: true);
+      final card = find.byType(IncidentChatCard);
+      Finder within(Finder target) => find.descendant(of: card, matching: target);
+      final input = within(find.byType(TextField));
+      await tester.enterText(input, 'Тот же текст');
+      final bytes = Uint8List.fromList([7, 5, 2]);
+      tester.widget<ChatAttachmentButton>(within(find.byType(ChatAttachmentButton))).onPicked!(
+        PlatformFile(name: 'фото.jpg', size: bytes.length, bytes: bytes),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(within(find.text('Открыть')));
+      await tester.pumpAndSettle();
+      final fullInput = find.byKey(const Key('chat_message_input'));
+      expect(tester.widget<TextField>(fullInput).controller!.text, 'Тот же текст');
+      expect(find.text('фото.jpg'), findsOneWidget);
+      final result = chat.sending = Completer<WriteOutcome>();
+      await tester.tap(find.byKey(const Key('chat_send_btn')));
+      await tester.pump();
+      expect(chat.sent.single.$1, 'Тот же текст');
+      expect(chat.sent.single.$2, 'фото.jpg');
+      expect(chat.sent.single.$3, bytes);
+      if (next.isNotEmpty) await tester.enterText(fullInput, next);
+      result.complete(WriteOutcome.queued);
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, next);
+      expect(find.text('фото.jpg'), findsNothing);
+      expect(await ChatDraftStorage.load(organizationId: 1, incidentId: 42), next);
+      expect(chat.sent, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   testWidgets('Ошибка не стирает ни исходный, ни новый текст', (tester) async {

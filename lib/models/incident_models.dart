@@ -1019,14 +1019,20 @@ class IncidentComment {
   @JsonKey(name: 'attachment_content_type')
   final String? attachmentContentType;
 
-  /// Локальный статус Optimistic UI для сообщений из `offline_outbox`
-  /// (`pending` | `syncing` | `failed_needs_review`). Null для серверных.
+  /// Статус доставки локального сообщения в его очереди. Null для серверных.
   @JsonKey(includeFromJson: false, includeToJson: false)
   final String? localOutboxStatus;
 
   /// ID строки в `offline_outbox` (для «Повторить» / «Удалить»).
   @JsonKey(includeFromJson: false, includeToJson: false)
   final int? localOutboxId;
+
+  /// Нумерация двух очередей независима. У зависимого текста свой ID.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final int? localPendingChangeId;
+
+  String? get localCommandKey => localOutboxId?.toString() ??
+      (localPendingChangeId == null ? null : 'change_$localPendingChangeId');
 
   /// Текст ошибки доставки (для красной иконки ❗).
   @JsonKey(includeFromJson: false, includeToJson: false)
@@ -1055,6 +1061,7 @@ class IncidentComment {
     this.attachmentContentType,
     this.localOutboxStatus,
     this.localOutboxId,
+    this.localPendingChangeId,
     this.localOutboxError,
     this.localAttachmentPath,
   });
@@ -1074,7 +1081,8 @@ class IncidentComment {
       localOutboxStatus == 'syncing' ||
       (localOutboxStatus == null && id < 0);
 
-  bool get isFailedLocal => localOutboxStatus == 'failed_needs_review';
+  bool get isFailedLocal => localOutboxStatus == 'failed_needs_review' ||
+      localOutboxStatus == 'failed' || localOutboxStatus == 'conflict';
 
   bool get isWhatsappComment =>
       userId == null && residentId == null &&
