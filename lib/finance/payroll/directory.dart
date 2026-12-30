@@ -147,7 +147,7 @@ class _DirectoryState extends State<_Directory>
         ),
         actions: [
           IconButton(
-            tooltip: 'Обновить',
+            tooltip: 'Обновить данные без начисления',
             onPressed: _loading || _running ? null : _refresh,
             icon: const Icon(Icons.refresh),
           ),
@@ -220,21 +220,45 @@ class _DirectoryState extends State<_Directory>
       padding: const EdgeInsets.all(14),
       itemCount: ids.length + 1,
       itemBuilder: (context, index) {
-        if (index == 0) return _header(data, ids.length);
+        if (index == 0) return _header(data, ids.length, split);
         final id = ids[index - 1];
         final row = matches[id]!;
         final contracts = grouped[id] ?? const <_Row>[];
         final overdue = _sum(contracts, 'overdue_cents');
         final debt = _sum(contracts, 'debt_cents');
         return Card(
+          margin: const EdgeInsets.only(bottom: 9),
+          elevation: 0,
           color: split && id == selected
-              ? Theme.of(context).colorScheme.primaryContainer
-              : null,
+              ? Color.alphaBlend(
+                  AppTheme.accent(context).withAlpha(30),
+                  Theme.of(context).colorScheme.surface,
+                )
+              : Theme.of(context).colorScheme.surface,
           child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 6,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppTheme.cardCornerRadius),
+            ),
+            leading: MediaQuery.textScalerOf(context).scale(16) > 22
+                ? null
+                : CircleAvatar(
+                    radius: 19,
+                    backgroundColor: AppTheme.subtleFill(context),
+                    child: Icon(
+                      contracts.isEmpty
+                          ? Icons.person_add_alt_1_outlined
+                          : Icons.person_outline_rounded,
+                      color: AppTheme.accent(context),
+                    ),
+                  ),
             title: Text(_person(row)),
             subtitle: Text(
               [
-                if (row['position'] != null) row['position'],
+                if (row['position']?.isNotEmpty == true) row['position'],
                 if (_scope.report)
                   ...contracts
                       .map((c) => c['workplace'])
@@ -275,43 +299,62 @@ class _DirectoryState extends State<_Directory>
     );
   }
 
-  Widget _header(_Data data, int count) {
+  Widget _header(_Data data, int count, bool split) {
     final run = data.lastRun;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         FinanceSyncBar(api: _scope.api),
+        FinanceGuide(
+          topic: 'payroll',
+          title: 'Штат и ГПХ',
+          hint: _scope.manage
+              ? 'Начните с сотрудника и его договора.'
+              : 'Найдите сотрудника по имени или номеру.',
+          steps: _scope.manage
+              ? const [
+                  'Для нового сотрудника выберите «Без настроенных условий» и откройте «Настроить оплату».',
+                  'Откройте месяц договора. Сверьте расчёт и удержания или приложите подписанный акт ГПХ.',
+                  'Подготовьте ведомость на доступную сумму. Сама подготовка деньги не списывает.',
+                  'После выдачи проверьте статус строки в разделе «Ведомости и выплаты».',
+                ]
+              : [
+                  'В поиске укажите имя сотрудника или номер договора.',
+                  if (_scope.report)
+                    'Откройте месяц в карточке, чтобы сверить начисления и удержания.',
+                  if (_scope.prepare)
+                    'Выберите доступную сумму и проверьте распределение по месяцам перед подготовкой ведомости.',
+                  'В разделе «Ведомости и выплаты» откройте строку для проверки статуса и документа.',
+                ],
+        ),
         _Panel([
-          Text('По доступным договорам на ${_day(data.today)}'),
+          PayrollHeading(
+            Icons.account_balance_wallet_outlined,
+            'По доступным договорам на ${_day(data.today)}',
+          ),
           _Totals({
             'Осталось выплатить': _sum(data.cards, 'debt_cents'),
             'Просрочено': _sum(data.cards, 'overdue_cents'),
             'Начальный долг': _sum(data.cards, 'opening_cents'),
             'Подготовлено': _sum(data.cards, 'reserved_cents'),
           }),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: () => _visit(const PayrollPaymentsScreen()),
-                icon: const Icon(Icons.receipt_long_outlined),
-                label: const Text('Ведомости и выплаты'),
-              ),
-              if (_scope.report)
-                OutlinedButton.icon(
-                  onPressed: () => _visit(_Report(data: data)),
-                  icon: const Icon(Icons.assessment_outlined),
-                  label: const Text('Сверка за период'),
-                ),
-              if (_scope.manage)
-                OutlinedButton.icon(
-                  onPressed: () => _visit(_Reassign(data)),
-                  icon: const Icon(Icons.manage_accounts_outlined),
-                  label: const Text('Передача договоров'),
-                ),
-            ],
+          PayrollAction(
+            Icons.receipt_long_outlined,
+            'Ведомости и выплаты',
+            () => _visit(const PayrollPaymentsScreen()),
           ),
+          if (_scope.report)
+            PayrollAction(
+              Icons.assessment_outlined,
+              'Сверка за период',
+              () => _visit(_Report(data: data)),
+            ),
+          if (_scope.manage)
+            PayrollAction(
+              Icons.manage_accounts_outlined,
+              'Передача договоров',
+              () => _visit(_Reassign(data)),
+            ),
         ], highlight: true),
         for (final act in data.myActs)
           _Panel([
@@ -323,9 +366,12 @@ class _DirectoryState extends State<_Directory>
           ]),
         if (_scope.manage)
           _Panel([
-            Text(
+            PayrollHeading(
+              Icons.event_available_rounded,
               'Последний расчёт · ${_day(run['date'])}',
-              style: Theme.of(context).textTheme.titleMedium,
+              hint: run['checked'] == null
+                  ? 'Проверьте пропуски после настройки договоров.'
+                  : 'Выберите статус, чтобы найти сотрудников.',
             ),
             if (run['error'] != null)
               Text(
@@ -334,7 +380,8 @@ class _DirectoryState extends State<_Directory>
               ),
             if (run['checked'] != null)
               Wrap(
-                spacing: 6,
+                spacing: 8,
+                runSpacing: 6,
                 children: [
                   for (final item in {
                     'checked': 'Проверено',
@@ -359,26 +406,41 @@ class _DirectoryState extends State<_Directory>
               ),
             _withSync(
               _scope.api,
-              (_) => OutlinedButton.icon(
-                onPressed: !_unavailable(_scope.api) && !_running && !_loading
-                    ? _run
-                    : null,
-                icon: const Icon(Icons.event_repeat),
-                label: const Text('Проверить пропущенные периоды'),
+              (_) => Tooltip(
+                message:
+                    'Проверить все доступные договоры и начислить пропущенные суммы по действующим условиям.',
+                child: OutlinedButton.icon(
+                  onPressed: !_unavailable(_scope.api) && !_running && !_loading
+                      ? _run
+                      : null,
+                  icon: const Icon(Icons.event_repeat),
+                  label: const Text('Проверить пропущенные периоды'),
+                ),
               ),
             ),
           ]),
         TextField(
           controller: _search,
-          decoration: const InputDecoration(
-            labelText: 'Имя, №, должность, договор или место работы',
-            prefixIcon: Icon(Icons.search),
-          ),
+          decoration:
+              payrollField(
+                'Найти сотрудника',
+                icon: Icons.search_rounded,
+              ).copyWith(
+                hintText: 'Имя, номер или договор',
+                suffixIcon: _search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Очистить поиск',
+                        icon: const Icon(Icons.cancel_rounded),
+                        onPressed: () => setState(_search.clear),
+                      ),
+              ),
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 8),
         Wrap(
-          spacing: 6,
+          spacing: 8,
+          runSpacing: 6,
           children: [
             for (final filter in _Filter.values)
               if ((_scope.manage || filter != _Filter.empty) &&
@@ -413,6 +475,17 @@ class _DirectoryState extends State<_Directory>
             ),
           ],
         ),
+        if (count == 0 && !split)
+          PayrollNote(
+            _search.text.isNotEmpty ||
+                    _filter != _Filter.all ||
+                    _runField != null
+                ? 'Совпадений нет. Сбросьте фильтры или введите номер сотрудника.'
+                : _scope.manage
+                ? 'Добавьте сотрудника в разделе «Управление пользователями» и вернитесь к настройке оплаты.'
+                : 'Нет доступных договоров. Проверьте назначение ответственного бухгалтера.',
+            icon: Icons.person_search_outlined,
+          ),
       ],
     );
   }
@@ -506,8 +579,11 @@ class _ReassignState extends State<_Reassign>
               if (row['id'] != from) row['id'] as int: _person(row),
           };
           return [
-            const Text(
-              'Вы можете передать свои договоры или назначить преемника выбывшего бухгалтера. История расчётов сохранится.',
+            const PayrollHeading(
+              Icons.manage_accounts_outlined,
+              'Смена бухгалтера',
+              hint:
+                  'Выберите прежнего бухгалтера и преемника. Перейдут все договоры с историей расчётов.',
             ),
             e.choice<int>('from_id', 'Чьи договоры передать', {
               for (final row in sources) row['id']: _person(row),

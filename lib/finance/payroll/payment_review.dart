@@ -168,11 +168,15 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen>
                             _changed = false;
                             _checked = false;
                           }),
-                    child: const Text('Проверить обновлённую версию'),
+                    child: const PayrollButtonLabel(
+                      Icons.refresh_rounded,
+                      'Проверить обновлённую версию',
+                    ),
                   ),
                 if (_error != null) Text(_error!),
                 if (data != null) ...[
-                  Text(
+                  PayrollHeading(
+                    Icons.fact_check_outlined,
                     'Ведомость № ${data['sheet_id']} · выплата № ${data['payment_id']}',
                   ),
                   SelectableText('Код запроса ${data['request_key']}'),
@@ -188,7 +192,10 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen>
                   ),
                   OutlinedButton(
                     onPressed: () => _showPayment(data['payment_id']),
-                    child: const Text('Посмотреть выплату'),
+                    child: const PayrollButtonLabel(
+                      Icons.receipt_long_outlined,
+                      'Посмотреть выплату',
+                    ),
                   ),
                 ],
                 if (outcome != null) ...[
@@ -203,15 +210,22 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen>
                   ),
                   FilledButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('К задачам'),
+                    child: const PayrollButtonLabel(
+                      Icons.task_alt_rounded,
+                      'К задачам',
+                    ),
                   ),
                 ] else ...[
                   OutlinedButton(
                     onPressed: _busy || !_online(_api) ? null : _load,
-                    child: const Text('Проверить результат'),
+                    child: const PayrollButtonLabel(
+                      Icons.find_in_page_outlined,
+                      'Проверить результат',
+                    ),
                   ),
                   if (data != null) ...[
-                    const Text(
+                    const PayrollNote(
+                      icon: Icons.fact_check_outlined,
                       'Сверьте кассовый документ или банковскую выписку с ведомостью. '
                       'Закрытие задачи не меняет деньги или долг сотрудника.',
                     ),
@@ -223,6 +237,7 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen>
                           _checked = false;
                         }),
                         child: const Column(
+                          spacing: 10,
                           children: [
                             RadioListTile<String>(
                               value: 'handed',
@@ -257,7 +272,10 @@ class _PaymentReviewState extends ConsumerState<PaymentReviewScreen>
                           _checked && !_busy && !_changed && _online(_api)
                           ? () => _load(resolve: true)
                           : null,
-                      child: const Text('Завершить сверку'),
+                      child: const PayrollButtonLabel(
+                        Icons.check_circle_outline_rounded,
+                        'Завершить сверку',
+                      ),
                     ),
                   ],
                 ],

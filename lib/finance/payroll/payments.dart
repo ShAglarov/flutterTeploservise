@@ -12,6 +12,7 @@ import '../../services/secure_storage_service.dart';
 import '../../services/tenant_service.dart';
 import '../finance_api.dart';
 import '../finance_sync.dart';
+import 'ui.dart';
 
 part 'payment_draft.dart';
 part 'payment_action.dart';
@@ -113,6 +114,8 @@ class PayrollPaymentsScreen extends ConsumerWidget {
           : _Receipts(scope, ref.watch(payrollStorageLockProvider), api),
       organization: organization,
       canPrepare: prepare && !readOnly,
+      canPay: has('payroll.pay') && !readOnly,
+      cashier: has('finance.cashier') && !readOnly,
       journal: has('finance.read'),
       reconcile: has('finance.reconcile'),
     );
@@ -127,6 +130,8 @@ class _Desk extends StatefulWidget {
     required this.receipts,
     required this.organization,
     required this.canPrepare,
+    required this.canPay,
+    required this.cashier,
     required this.journal,
     required this.reconcile,
   });
@@ -134,7 +139,24 @@ class _Desk extends StatefulWidget {
   final PayrollPaymentsScreen scope;
   final _Receipts? receipts;
   final int? organization;
-  final bool canPrepare, journal, reconcile;
+  final bool canPrepare, canPay, cashier, journal, reconcile;
+
+  // The server checks assignments. Cached rows must also respect the
+  // current viewer's permissions and a read-only navigation context.
+  bool allows(_Json row, String action) {
+    if (scope.readOnly || !(row['actions'] as List).contains(action)) {
+      return false;
+    }
+    final cash = row['kind'] == 'cash';
+    return switch (action) {
+      'paid' => canPay || cashier && cash,
+      'absent' => cash && (canPay || cashier),
+      'refund' => canPay,
+      'cancelled' => canPrepare,
+      'transit' || 'rejected' => canPay && row['kind'] == 'bank',
+      _ => false,
+    };
+  }
 
   @override
   State<_Desk> createState() => _DeskState();
@@ -400,10 +422,12 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
     return _List(
       api: widget.api,
       children: [
-        const Icon(Icons.sync_problem, size: 40),
-        Text(
+        const PayrollHeading(
+          Icons.sync_problem_rounded,
           'Не передавайте деньги повторно',
-          style: Theme.of(context).textTheme.titleLarge,
+          large: true,
+          hint:
+              'Проверьте результат по исходному номеру. Сверьте его с документом о выдаче.',
         ),
         Text(_unknown!),
         if ((_pending?.receipt?.payment ?? _selected?['id']) case final int id)
@@ -413,16 +437,25 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
         if (!_reported)
           FilledButton(
             onPressed: _online(widget.api) ? () => _send(check: true) : null,
-            child: const Text('Проверить результат'),
+            child: const PayrollButtonLabel(
+              Icons.find_in_page_outlined,
+              'Проверить результат',
+            ),
           ),
         if (_notFound && _pending!.body['action'] == 'paid')
           OutlinedButton(
             onPressed: _online(widget.api) ? () => _send(report: true) : null,
-            child: const Text('Передать бухгалтеру на сверку'),
+            child: const PayrollButtonLabel(
+              Icons.manage_accounts_outlined,
+              'Передать бухгалтеру на сверку',
+            ),
           ),
         TextButton(
           onPressed: _history,
-          child: const Text('К списку для сверки'),
+          child: const PayrollButtonLabel(
+            Icons.receipt_long_outlined,
+            'К списку для сверки',
+          ),
         ),
       ],
     );
@@ -573,6 +606,7 @@ class _List extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 820),
         child: ListView.separated(
+          cacheExtent: MediaQuery.sizeOf(context).height,
           padding: const EdgeInsets.all(16),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           itemCount: children.length + 1,
@@ -798,8 +832,19 @@ class _HistoryState extends State<_History> {
       return _List(
         api: widget.desk.api,
         children: [
+          if (!single && !journal)
+            PayrollHeading(
+              Icons.receipt_long_outlined,
+              'Ведомости',
+              hint: widget.desk.canPrepare
+                  ? 'Подготовка резервирует сумму. Выдачу подтверждают отдельно по документу.'
+                  : widget.desk.cashier
+                  ? 'Откройте назначенную выплату. Подтверждайте выдачу только после передачи денег.'
+                  : 'Откройте строку для просмотра статуса и документа.',
+            ),
           if (_storageUnavailable)
-            const Text(
+            const PayrollNote(
+              warning: true,
               'Не удалось проверить сохранённые номера выдач. Проверьте защищённое хранилище и обновите список.',
             ),
           if (widget.desk.canPrepare && !single && !journal)
@@ -810,15 +855,17 @@ class _HistoryState extends State<_History> {
                 widget.desk.scope.userId == null &&
                         widget.desk.scope.contractId == null
                     ? 'Новая ведомость'
-                    : 'Выплатить',
+                    : widget.desk.canPay
+                    ? 'Выплатить'
+                    : 'Подготовить выплату',
               ),
             ),
           if (!single && rows.isNotEmpty) ...[
             TextFormField(
               initialValue: _search,
-              decoration: const InputDecoration(
-                labelText: 'Получатель, статус, счёт или номер',
-                prefixIcon: Icon(Icons.search),
+              decoration: payrollField(
+                'Получатель, статус, счёт или номер',
+                icon: Icons.search,
               ),
               onChanged: (text) =>
                   setState(() => _search = text.toLowerCase().trim()),
@@ -845,6 +892,7 @@ class _HistoryState extends State<_History> {
               if (_sheets.isNotEmpty)
                 Wrap(
                   spacing: 8,
+                  runSpacing: 8,
                   children: [
                     for (final id in _sheets)
                       InputChip(
@@ -903,7 +951,9 @@ class _HistoryState extends State<_History> {
             (_storageUnavailable &&
                 const {'prepared', 'transit'}.contains(row['status']))
         ? const <String>[]
-        : (row['actions'] as List).cast<String>();
+        : (row['actions'] as List).cast<String>().where(
+            (action) => widget.desk.allows(row, action),
+          );
     final retry =
         receipt == null &&
         widget.desk.canPrepare &&
@@ -912,6 +962,8 @@ class _HistoryState extends State<_History> {
         ['rejected', 'absent'].contains(row['status']);
     return Card(
       key: ValueKey(row['id']),
+      margin: EdgeInsets.zero,
+      elevation: 0,
       child: ExpansionTile(
         initiallyExpanded: expand || receipt != null,
         title: Text(_person(row)),
@@ -923,7 +975,8 @@ class _HistoryState extends State<_History> {
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         children: [
           if (receipt != null) ...[
-            const Text(
+            const PayrollNote(
+              warning: true,
               'Сохранён номер прежнего запроса. Не передавайте деньги повторно.',
             ),
             SelectableText('Код запроса ${receipt.key}'),
@@ -931,40 +984,58 @@ class _HistoryState extends State<_History> {
               onPressed: _online(widget.desk.api)
                   ? () => widget.onRecovery(receipt)
                   : null,
-              child: const Text('Проверить выдачу по номеру'),
+              child: const PayrollButtonLabel(
+                Icons.find_in_page_outlined,
+                'Проверить выдачу по номеру',
+              ),
             ),
           ],
           if (row['review'] == 'review')
-            const Text(
+            const PayrollNote(
+              warning: true,
               'Выдача на сверке у бухгалтера. Не передавайте деньги повторно.',
             ),
           if (row['review'] == 'document')
-            const Text(
+            const PayrollNote(
+              icon: Icons.receipt_long_outlined,
               'Деньги уже переданы. Оформите только запись по документу.',
             ),
           _Breakdown(row: row, links: widget.desk.journal),
-          for (final action in actions)
-            if (_titles.containsKey(action))
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: action == 'paid'
-                    ? FilledButton(
-                        onPressed: () => widget.onAction(row, action),
-                        child: Text(
-                          row['review'] == 'document'
-                              ? 'Оформить запись по документу'
-                              : _titles[action]!,
-                        ),
-                      )
-                    : OutlinedButton(
-                        onPressed: () => widget.onAction(row, action),
-                        child: Text(_titles[action]!),
-                      ),
+          if (actions.contains('paid') && actions.contains('transit'))
+            const Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: PayrollNote(
+                'Выберите выдачу одному получателю или списание всей ведомости по выписке.',
               ),
+            ),
+          for (final action in actions)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: action == 'paid'
+                  ? FilledButton(
+                      onPressed: () => widget.onAction(row, action),
+                      child: PayrollButtonLabel(
+                        _actionIcons[action]!,
+                        row['review'] == 'document'
+                            ? 'Оформить запись по документу'
+                            : _titles[action]!,
+                      ),
+                    )
+                  : OutlinedButton(
+                      onPressed: () => widget.onAction(row, action),
+                      child: PayrollButtonLabel(
+                        _actionIcons[action]!,
+                        _titles[action]!,
+                      ),
+                    ),
+            ),
           if (retry)
             TextButton(
               onPressed: () => widget.onDraft(row),
-              child: const Text('Проверить долг и подготовить повторно'),
+              child: const PayrollButtonLabel(
+                Icons.replay_rounded,
+                'Проверить долг и подготовить повторно',
+              ),
             ),
         ],
       ),
@@ -987,7 +1058,7 @@ class _Totals extends StatelessWidget {
       'amount_cents',
       rows.where((r) => r['status'] == 'transit'),
     );
-    return Text(
+    return PayrollNote(
       [
         ?account,
         'Подготовлено ${formatMoney(prepared)}',
