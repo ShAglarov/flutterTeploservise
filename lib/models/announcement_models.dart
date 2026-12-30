@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'announcement_audience.dart';
+import 'announcement_status.dart';
+
 String announcementPriorityLabel(String priority) {
   switch (priority) {
     case 'urgent':
@@ -64,6 +67,8 @@ class StaffAnnouncementItem {
   final int viewsTotalCount;
   final DateTime createdAt;
   final String? updatedAt;
+  final bool offlineQueued;
+  final String? publicationError;
 
   const StaffAnnouncementItem({
     required this.id,
@@ -86,38 +91,61 @@ class StaffAnnouncementItem {
     required this.viewsTotalCount,
     required this.createdAt,
     this.updatedAt,
+    this.offlineQueued = false,
+    this.publicationError,
   });
 
-  factory StaffAnnouncementItem.fromJson(Map<String, dynamic> j) =>
-      StaffAnnouncementItem(
-        id: (j['id'] as num).toInt(),
-        title: '${j['title'] ?? ''}',
-        body: '${j['body'] ?? ''}',
-        priority: '${j['priority'] ?? 'info'}',
-        targetType: '${j['target_type'] ?? 'all'}',
-        targetLocationIds: (j['target_location_ids'] as List? ?? const [])
-            .map((e) => (e as num).toInt())
-            .toList(),
-        targetLocationNames: (j['target_location_names'] as List? ?? const [])
-            .map((e) => '$e')
-            .toList(),
-        targetAccountId: (j['target_account_id'] as num?)?.toInt(),
-        targetSummary: '${j['target_summary'] ?? 'Все дома'}',
-        startsAt: DateTime.tryParse('${j['starts_at'] ?? ''}')?.toLocal() ??
-            DateTime.now(),
-        expiresAt: DateTime.tryParse('${j['expires_at'] ?? ''}')?.toLocal() ??
-            DateTime.now(),
-        showOnEveryLaunch: j['show_on_every_launch'] != false,
-        forceFullscreen: j['force_fullscreen'] != false,
-        isActive: j['is_active'] != false,
-        status: '${j['status'] ?? 'active'}',
-        remainingSeconds: (j['remaining_seconds'] as num?)?.toInt() ?? 0,
-        viewsAccountsCount: (j['views_accounts_count'] as num?)?.toInt() ?? 0,
-        viewsTotalCount: (j['views_total_count'] as num?)?.toInt() ?? 0,
-        createdAt: DateTime.tryParse('${j['created_at'] ?? ''}')?.toLocal() ??
-            DateTime.now(),
-        updatedAt: j['updated_at']?.toString(),
-      );
+  factory StaffAnnouncementItem.fromJson(
+    Map<String, dynamic> j, {
+    String? publicationError,
+  }) {
+    final id = (j['id'] as num).toInt();
+    final pending = j['_local_pending'] == true || j['offline_queued'] == true || id < 0;
+    final type = '${j['target_type'] ?? ''}';
+    final houses = (j['target_location_ids'] as List? ?? const [])
+        .map((e) => (e as num).toInt())
+        .toList();
+    final account = (j['target_account_id'] as num?)?.toInt();
+    final audience = AnnouncementAudience.fromTarget(
+      type,
+      locationIds: houses,
+      accountId: account,
+    );
+    final summary = j['target_summary']?.toString().trim() ?? '';
+    final now = DateTime.now();
+    final start = DateTime.tryParse('${j['starts_at']}')?.toLocal();
+    final end = DateTime.tryParse('${j['expires_at']}')?.toLocal();
+    return StaffAnnouncementItem(
+      id: id,
+      offlineQueued: pending,
+      publicationError: publicationError,
+      title: '${j['title'] ?? ''}',
+      body: '${j['body'] ?? ''}',
+      priority: '${j['priority'] ?? 'info'}',
+      targetType: type,
+      targetLocationIds: houses,
+      targetLocationNames: (j['target_location_names'] as List? ?? const [])
+          .map((e) => '$e')
+          .toList(),
+      targetAccountId: account,
+      targetSummary: summary.isNotEmpty &&
+              (summary != 'Все дома' || type == 'all')
+          ? summary
+          : audience?.label ?? 'Адресаты не указаны',
+      startsAt: start ?? now,
+      expiresAt: end ?? now,
+      showOnEveryLaunch: j['show_on_every_launch'] != false,
+      forceFullscreen: j['force_fullscreen'] != false,
+      isActive: j['is_active'] != false,
+      status: announcementStatus(j, now: now),
+      remainingSeconds: (j['remaining_seconds'] as num?)?.toInt() ??
+          end?.difference(now).inSeconds ?? 0,
+      viewsAccountsCount: (j['views_accounts_count'] as num?)?.toInt() ?? 0,
+      viewsTotalCount: (j['views_total_count'] as num?)?.toInt() ?? 0,
+      createdAt: DateTime.tryParse('${j['created_at']}')?.toLocal() ?? now,
+      updatedAt: j['updated_at']?.toString(),
+    );
+  }
 }
 
 class StaffAnnouncementsPage {

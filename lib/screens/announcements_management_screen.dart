@@ -1,10 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/database.dart' show OfflineOutboxDb;
+import '../database/offline_identity.dart';
 import '../models/announcement_models.dart';
+import '../providers/announcement_publications.dart';
+import '../repositories/offline_outbox_repository.dart';
+import '../services/offline_cache_store.dart';
+import '../services/tenant_service.dart';
 import '../models/permission_key.dart';
 import '../services/announcement_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart' show RealtimeAction;
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
@@ -24,6 +31,16 @@ class _AnnouncementsManagementScreenState
     extends ConsumerState<AnnouncementsManagementScreen>
     with RealtimeScreenMixin<AnnouncementsManagementScreen> {
   String _tab = 'active';
+  final _session = TenantService.sessionGeneration;
+  late final OfflineIdentity _owner;
+  final _confirmed = <int, StaffAnnouncementItem>{};
+
+  bool get _canRead => mounted &&
+      _session == TenantService.sessionGeneration &&
+      _owner == ref.read(offlineIdentityProvider) &&
+      ref.read(permissionStateProvider).isLoaded &&
+      ref.read(permissionStateProvider).hasPermission(PermissionKey.announcementRead);
+
   StaffAnnouncementsPage? _page;
   bool _loading = true;
   String? _error;
@@ -31,17 +48,78 @@ class _AnnouncementsManagementScreenState
   @override
   void initState() {
     super.initState();
+    _owner = ref.read(offlineIdentityProvider);
+    ref.listenManual(
+      permissionStateProvider.select(
+        (p) => p.isLoaded && p.hasPermission(PermissionKey.announcementRead),
+      ),
+      (_, allowed) {
+        ++_liveRequest;
+        _confirmed.clear();
+        _page = null;
+        if (allowed) _load();
+      },
+    );
+    ref.listenManual(announcementPublicationsProvider, (previous, next) {
+      if (!_canRead || previous == null || next == null) return;
+      final active = next.map((row) => row.id).toSet();
+      final closed = previous.where((row) => !active.contains(row.id));
+      if (closed.isNotEmpty) _refreshPublications(closed);
+    });
     _load();
     subscribeRealtime(
       {'resident_announcement', 'account', 'saved_location'},
       readsFromServer: true,
-      onEvents: (_) => _load(silent: true),
+      onEvents: (events) {
+        for (final event in events) {
+          if (event.entityType == 'resident_announcement' &&
+              event.action == RealtimeAction.delete) {
+            _confirmed.remove(event.entityIdInt);
+          }
+        }
+        _load(silent: true);
+      },
     );
   }
 
   int _liveRequest = 0;
 
+  Future<void> _refreshPublications(Iterable<OfflineOutboxDb> closed) async {
+    final repo = ref.read(offlineOutboxRepositoryProvider);
+    final cache = ref.read(offlineCacheStoreProvider);
+    for (final old in closed) {
+      try {
+        final receipt = await repo.getById(old.id);
+        if (!_canRead) return;
+        // A discarded operation also disappears from the active list.
+        if (receipt == null || receipt.status != OutboxStatus.synced ||
+            receipt.userId != _owner.user || receipt.organizationId != _owner.org ||
+            receipt.idempotencyKey != old.idempotencyKey) {
+          continue;
+        }
+        final id = receipt.docId;
+        if (id == null || id <= 0) continue;
+        final data = await cache.getRecord(OfflineCollections.residentAnnouncement, '$id');
+        if (!_canRead) return;
+        if (data == null) {
+          _confirmed.remove(id);
+        } else if (data['id'] == id && data['_local_pending'] != true) {
+          _confirmed[id] = StaffAnnouncementItem.fromJson(data);
+        }
+      } catch (_) {
+        // The DB may have closed on logout. The list GET is authoritative.
+      }
+    }
+    if (!_canRead) return;
+    setState(() {});
+    await _load(silent: true);
+  }
+
   Future<void> _load({bool silent = false}) async {
+    if (!_canRead) {
+      _loading = false;
+      return;
+    }
     final load = ++_liveRequest;
     if (!silent) {
       setState(() {
@@ -53,15 +131,18 @@ class _AnnouncementsManagementScreenState
       final page = await ref
           .read(announcementServiceProvider)
           .listAnnouncements(tab: _tab);
-      if (!mounted || load != _liveRequest) return;
+      if (!_canRead || load != _liveRequest) return;
       setState(() {
+        for (final item in page.items) {
+          if (!item.offlineQueued) _confirmed.remove(item.id);
+        }
         _page = page;
         _error = null;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted || load != _liveRequest) return;
-      if (!silent || _page == null) {
+      if (!_canRead || load != _liveRequest) return;
+      if (!silent || _page == null || _loading) {
         setState(() {
           _error = '$e';
           _loading = false;
@@ -81,7 +162,14 @@ class _AnnouncementsManagementScreenState
     final changed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => AnnouncementEditorScreen(existing: existing),
+        builder: (_) => AnnouncementEditorScreen(
+          existing: existing,
+          onSaved: (item) {
+            if (!_canRead) return;
+            _tab = item.status;
+            if (!item.offlineQueued) _confirmed[item.id] = item;
+          },
+        ),
       ),
     );
     if (changed == true && mounted) _load();
@@ -90,7 +178,8 @@ class _AnnouncementsManagementScreenState
   Future<void> _stop(StaffAnnouncementItem item) async {
     try {
       await ref.read(announcementServiceProvider).stopAnnouncement(item.id);
-      if (mounted) {
+      if (mounted && _canRead) {
+        _confirmed.remove(item.id);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: const Text('Показ объявления остановлен'),
           backgroundColor: AppTheme.orange(context),
@@ -179,7 +268,8 @@ class _AnnouncementsManagementScreenState
     if (ok != true) return;
     try {
       await ref.read(announcementServiceProvider).deleteAnnouncement(item.id);
-      if (mounted) {
+      if (mounted && _canRead) {
+        _confirmed.remove(item.id);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: const Text('Объявление удалено'),
           backgroundColor: AppTheme.green(context),
@@ -228,7 +318,18 @@ class _AnnouncementsManagementScreenState
     final canCreate = perms.hasPermission(PermissionKey.announcementCreate);
     final canUpdate = perms.hasPermission(PermissionKey.announcementUpdate);
     final canDelete = perms.hasPermission(PermissionKey.announcementDelete);
-    final page = _page;
+    ref.watch(tenantSessionProvider);
+    ref.watch(offlineIdentityProvider);
+    final publications = ref.watch(announcementPublicationsProvider);
+    final page = _canRead ? _page : null;
+    final items = !_canRead ? const <StaffAnnouncementItem>[] : visibleAnnouncements(
+      tab: _tab,
+      items: page?.items ?? const [],
+      publications: publications,
+      confirmed: _confirmed.values,
+    );
+    int? count(String tab, int? total) =>
+        tab == _tab && items.length > (total ?? 0) ? items.length : total;
     final compact = MediaQuery.sizeOf(context).width < 520;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final canPop = ModalRoute.of(context)?.canPop ?? false;
@@ -360,9 +461,9 @@ class _AnnouncementsManagementScreenState
                     runSpacing: 8,
                     children: [
                       for (final tab in [
-                        ('active', 'Активные', page?.activeCount),
-                        ('scheduled', 'Запланированные', page?.scheduledCount),
-                        ('expired', 'Завершённые', page?.expiredCount),
+                        ('active', 'Активные', count('active', page?.activeCount)),
+                        ('scheduled', 'Запланированные', count('scheduled', page?.scheduledCount)),
+                        ('expired', 'Завершённые', count('expired', page?.expiredCount)),
                       ])
                         ChoiceChip(
                           label: Text(tab.$3 == null ? tab.$2 : '${tab.$2} (${tab.$3})'),
@@ -379,9 +480,11 @@ class _AnnouncementsManagementScreenState
                 ),
               ),
               Expanded(
-                child: _loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _error != null
+                child: !_canRead
+                    ? const Center(child: Text('Нет доступа к списку объявлений'))
+                    : _loading && items.isEmpty
+                        ? const Center(child: CircularProgressIndicator())
+                    : _error != null && items.isEmpty
                         ? SingleChildScrollView(child: IosEmptyState(
                             icon: Icons.error_outline_rounded,
                             iconColor: AppTheme.red(context),
@@ -393,7 +496,7 @@ class _AnnouncementsManagementScreenState
                               label: const Text('Повторить'),
                             ),
                           ))
-                        : (page == null || page.items.isEmpty)
+                        : items.isEmpty
                             ? SingleChildScrollView(child: IosEmptyState(
                                 icon: Icons.campaign_outlined,
                                 title: 'Нет объявлений',
@@ -413,11 +516,11 @@ class _AnnouncementsManagementScreenState
                                 child: ListView.separated(
                                   padding:
                                       const EdgeInsets.fromLTRB(16, 6, 16, 36),
-                                  itemCount: page.items.length,
+                                  itemCount: items.length,
                                   separatorBuilder: (_, _) =>
                                       const SizedBox(height: 12),
                                   itemBuilder: (_, idx) => _buildCard(
-                                    page.items[idx],
+                                    items[idx],
                                     canUpdate: canUpdate,
                                     canDelete: canDelete,
                                   ),
@@ -439,6 +542,7 @@ class _AnnouncementsManagementScreenState
     final pColor = announcementPriorityColor(item.priority);
 
     return IosGlassCard(
+      key: ValueKey('announcement_${item.id}'),
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -493,25 +597,36 @@ class _AnnouncementsManagementScreenState
             spacing: 8,
             runSpacing: 6,
             children: [
-              IosStatusPill(
-                label: item.status == 'active'
-                    ? formatRemainingTime(item.remainingSeconds)
-                    : item.status == 'scheduled'
-                        ? 'Старт: ${_fmtDt(item.startsAt)}'
-                        : 'До: ${_fmtDt(item.expiresAt)}',
-                color: item.status == 'active'
-                    ? AppTheme.green(context)
-                    : Colors.grey,
-              ),
-              InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () => _showViews(item),
-                child: IosStatusPill(
-                  label:
-                      'Просмотрели: ${item.viewsAccountsCount} ЛС (${item.viewsTotalCount})',
-                  color: AppTheme.accent(context),
+              if (item.offlineQueued)
+                IosStatusPill(
+                  label: item.publicationError != null
+                      ? 'Требует проверки' : 'Ожидает подтверждения',
+                  color: item.publicationError != null
+                      ? AppTheme.red(context) : AppTheme.orange(context),
+                )
+              else ...[
+                IosStatusPill(
+                  label: item.status == 'active'
+                      ? (item.remainingSeconds > 0
+                          ? 'Опубликовано · ${formatRemainingTime(item.remainingSeconds)}'
+                          : 'Опубликовано')
+                      : item.status == 'scheduled'
+                          ? 'Старт: ${_fmtDt(item.startsAt)}'
+                          : 'До: ${_fmtDt(item.expiresAt)}',
+                  color: item.status == 'active'
+                      ? AppTheme.green(context)
+                      : Colors.grey,
                 ),
-              ),
+                InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () => _showViews(item),
+                  child: IosStatusPill(
+                    label:
+                        'Просмотрели: ${item.viewsAccountsCount} ЛС (${item.viewsTotalCount})',
+                    color: AppTheme.accent(context),
+                  ),
+                ),
+              ],
               if (item.showOnEveryLaunch)
                 const IosStatusPill(
                   label: 'Каждый вход',
@@ -524,44 +639,50 @@ class _AnnouncementsManagementScreenState
                 ),
             ],
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () => _showViews(item),
-                icon: const Icon(Icons.visibility_rounded, size: 16),
-                label: const Text('Просмотры'),
-              ),
-              if (canUpdate)
+          if (item.publicationError case final error?) ...[
+            const SizedBox(height: 8),
+            Text(error, style: TextStyle(color: AppTheme.red(context))),
+          ],
+          if (!item.offlineQueued) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
                 OutlinedButton.icon(
-                  onPressed: () => _openEditor(item),
-                  icon: const Icon(Icons.edit_rounded, size: 16),
-                  label: const Text('Редактировать'),
+                  onPressed: () => _showViews(item),
+                  icon: const Icon(Icons.visibility_rounded, size: 16),
+                  label: const Text('Просмотры'),
                 ),
-              if (canUpdate)
-                OutlinedButton.icon(
-                  onPressed: () => _extend(item),
-                  icon: const Icon(Icons.more_time_rounded, size: 16),
-                  label: const Text('Продлить'),
-                ),
-              if (canUpdate && item.status == 'active')
-                FilledButton.tonalIcon(
-                  onPressed: () => _stop(item),
-                  icon: Icon(Icons.stop_circle_outlined,
-                      size: 16, color: AppTheme.orange(context)),
-                  label: const Text('Остановить'),
-                ),
-              if (canDelete)
-                IconButton(
-                  tooltip: 'Удалить',
-                  icon: Icon(Icons.delete_outline_rounded,
-                      color: AppTheme.red(context)),
-                  onPressed: () => _delete(item),
-                ),
-            ],
-          ),
+                if (canUpdate)
+                  OutlinedButton.icon(
+                    onPressed: () => _openEditor(item),
+                    icon: const Icon(Icons.edit_rounded, size: 16),
+                    label: const Text('Редактировать'),
+                  ),
+                if (canUpdate)
+                  OutlinedButton.icon(
+                    onPressed: () => _extend(item),
+                    icon: const Icon(Icons.more_time_rounded, size: 16),
+                    label: const Text('Продлить'),
+                  ),
+                if (canUpdate && item.status == 'active')
+                  FilledButton.tonalIcon(
+                    onPressed: () => _stop(item),
+                    icon: Icon(Icons.stop_circle_outlined,
+                        size: 16, color: AppTheme.orange(context)),
+                    label: const Text('Остановить'),
+                  ),
+                if (canDelete)
+                  IconButton(
+                    tooltip: 'Удалить',
+                    icon: Icon(Icons.delete_outline_rounded,
+                        color: AppTheme.red(context)),
+                    onPressed: () => _delete(item),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );

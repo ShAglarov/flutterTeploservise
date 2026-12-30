@@ -256,6 +256,15 @@ extension OutboxProjection on OfflineOutboxRepository {
         confirmed['status'] = payload['projection']['status'];
       }
     }
+    if (collection == OfflineCollections.residentAnnouncement) {
+      // Keep the receipt and the confirmed projection linked in this transaction.
+      if (create) {
+        await (_db.update(_db.offlineOutbox)..where((t) => t.id.equals(row.id)))
+            .write(OfflineOutboxCompanion(docId: Value(realId)));
+      }
+      confirmed['id'] = realId;
+      confirmed['status'] = announcementStatus(confirmed);
+    }
     final photos = BuildingPhotoProjection.handles(collection)
         ? BuildingPhotoProjection(_db, collection)
         : null;

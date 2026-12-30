@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/announcement_models.dart';
 import 'base_api_service.dart';
+import 'offline_mutation_router.dart' show offlineQueuedExtraKey;
 import 'snapshot_pagination.dart';
 
 class AnnouncementService {
@@ -34,9 +35,11 @@ class AnnouncementService {
     Map<String, dynamic> payload,
   ) async {
     final resp = await _dio.post('/announcements', data: payload);
-    return StaffAnnouncementItem.fromJson(
-      (resp.data as Map).cast<String, dynamic>(),
-    );
+    return StaffAnnouncementItem.fromJson({
+      ...payload,
+      ...(resp.data as Map).cast<String, dynamic>(),
+      if (resp.extra[offlineQueuedExtraKey] == true) offlineQueuedExtraKey: true,
+    });
   }
 
   Future<StaffAnnouncementItem> updateAnnouncement(
@@ -51,9 +54,12 @@ class AnnouncementService {
           ? Options(headers: {'If-Unmodified-Since': ifUnmodifiedSince})
           : null,
     );
-    return StaffAnnouncementItem.fromJson(
-      (resp.data as Map).cast<String, dynamic>(),
-    );
+    return StaffAnnouncementItem.fromJson({
+      'id': id,
+      ...payload,
+      ...(resp.data as Map).cast<String, dynamic>(),
+      if (resp.extra[offlineQueuedExtraKey] == true) offlineQueuedExtraKey: true,
+    });
   }
 
   Future<void> stopAnnouncement(int id) async {

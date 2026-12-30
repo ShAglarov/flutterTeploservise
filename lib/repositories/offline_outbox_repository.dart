@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
+import '../models/announcement_status.dart';
 import 'building_photo_projection.dart';
 import '../services/offline_blob_store.dart';
 import '../services/offline_cache_store.dart';

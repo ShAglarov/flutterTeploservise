@@ -3,6 +3,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import '../models/announcement_audience.dart';
 import 'address_compare_screen.dart' deferred as addresses;
 import 'reports_screen.dart' deferred as reports;
 import 'whatsapp_broadcast_screen.dart' deferred as broadcast;
@@ -49,11 +50,15 @@ class WhatsappBroadcastScreen extends StatelessWidget {
     this.initialMessage,
     this.initialLocationId,
     this.initialAccountIds,
+    this.announcementAudience,
+    this.announcementIsCurrent,
   });
   final String? initialTitle;
   final String? initialMessage;
   final int? initialLocationId;
   final List<int>? initialAccountIds;
+  final AnnouncementAudience? announcementAudience;
+  final bool Function()? announcementIsCurrent;
 
   @override
   Widget build(BuildContext context) => DeferredPage(
@@ -64,6 +69,8 @@ class WhatsappBroadcastScreen extends StatelessWidget {
       initialMessage: initialMessage,
       initialLocationId: initialLocationId,
       initialAccountIds: initialAccountIds,
+      announcementAudience: announcementAudience,
+      announcementIsCurrent: announcementIsCurrent,
     ),
   );
 }

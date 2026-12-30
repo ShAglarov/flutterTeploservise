@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../utils/global_snack.dart' show scaffoldMessengerKey;
+import '../models/announcement_status.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
@@ -836,15 +837,12 @@ class OfflineMutationInterceptor extends Interceptor {
       projection['phone_display'] = fields['phone'];
     }
     if (collection == OfflineCollections.residentAnnouncement) {
-      final now = DateTime.now().toUtc();
-      final starts = DateTime.tryParse('${projection['starts_at']}');
-      final expires = DateTime.tryParse('${projection['expires_at']}');
-      projection['status'] =
-          projection['is_active'] == false || expires?.isAfter(now) == false
-          ? 'expired'
-          : starts?.isAfter(now) == true
-          ? 'scheduled'
-          : 'active';
+      projection.remove('remaining_seconds');
+      if (fields.containsKey('target_type')) {
+        projection.remove('target_summary');
+        projection.remove('target_location_names');
+      }
+      projection['status'] = announcementStatus(projection, respectStatus: false);
     }
     if (collection == OfflineCollections.paymentPromise) {
       projection.putIfAbsent('status', () => 'active');
