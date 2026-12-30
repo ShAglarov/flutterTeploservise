@@ -111,9 +111,11 @@ Route<dynamic>? financeRoute(RouteSettings settings) {
         if (page == null || !page.allowed(access)) return const _Denied();
         return switch (path) {
           '/finance/policy' => const FinancePolicy(),
-          '/finance/calendar' => const FinanceCalendar(),
+          '/finance/calendar' => FinanceCalendar(
+            initialDays: id == 30 ? 30 : 7,
+          ),
           '/finance/obligations' => ObligationsScreen(obligationId: id),
-          '/finance/rso' => const RsoReconciliationScreen(),
+          '/finance/rso' => RsoReconciliationScreen(invoiceId: id),
           '/finance/annual' => const AnnualReportScreen(),
           '/finance/activity' => const ActivityReportScreen(),
           '/finance/building-year' => const BuildingYearScreen(),

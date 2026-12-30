@@ -14,11 +14,12 @@ String _money(int? value) => value == null ? 'Нет данных' : formatMoney
 Iterable<_Row> _rows(dynamic value) => (value as List).cast<_Row>();
 
 class FinanceCalendar extends ConsumerWidget {
-  const FinanceCalendar({super.key});
+  const FinanceCalendar({super.key, this.initialDays = 7});
+  final int initialDays;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final rights = ref.watch(permissionStateProvider);
-    if (!rights.hasPermission('finance.read')) {
+    if (!rights.isLoaded || !rights.hasPermission('finance.read')) {
       return const Scaffold(
         body: Center(child: Text('Нет доступа к прогнозу')),
       );
@@ -31,12 +32,18 @@ class FinanceCalendar extends ConsumerWidget {
         rights.hasPermission('purchase.read'),
       )),
       api: api,
+      initialDays: initialDays,
     );
   }
 }
 
 class _Calendar extends StatefulWidget {
-  const _Calendar({required super.key, required this.api});
+  const _Calendar({
+    required super.key,
+    required this.api,
+    required this.initialDays,
+  });
+  final int initialDays;
   final FinanceApi api;
   @override
   State<_Calendar> createState() => _CalendarState();
@@ -51,7 +58,7 @@ class _CalendarState extends State<_Calendar> with FinanceLiveState<_Calendar> {
   @override
   void initState() {
     super.initState();
-    load();
+    load(widget.initialDays);
   }
 
   Future<void> load([int? next]) async {

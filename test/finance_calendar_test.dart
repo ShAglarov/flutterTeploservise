@@ -23,7 +23,7 @@ class _Api extends FinanceApi {
   _Api() : super(Dio());
   final calls = <int>[];
   @override
-  Future<dynamic> getFresh(String path, {Map<String, dynamic>? query}) async {
+  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     expect(path, '/calendar');
     calls.add(query!['days']);
     return <String, dynamic>{

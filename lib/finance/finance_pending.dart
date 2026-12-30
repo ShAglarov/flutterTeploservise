@@ -66,7 +66,8 @@ class _PendingFinance {
       );
     }
     final area = path.split('/')[1];
-    if (!_titles.containsKey(area) ||
+    if (_needsOnlineConfirmation(path) ||
+        !_titles.containsKey(area) ||
         data is! Map ||
         data.isEmpty ||
         !const {'POST', 'PATCH', 'PUT'}.contains(method) ||

@@ -226,6 +226,39 @@ void main() {
       );
     },
   );
+  test(
+    'Pilot controls cannot read stale data or save a confirmation to retry',
+    () async {
+      final s = _Server();
+      final live = s.open();
+      const paths = [
+        '/calendar',
+        '/journal/periods/preview',
+        '/journal/periods/close',
+        '/bank/day',
+        '/annual/bundles',
+        '/activity/versions',
+        '/tasks/obligations/1/link',
+        '/payroll/contracts/2/obligations',
+        '/payroll/obligations/1/payments',
+        '/purchases/budgets',
+        '/reports/rso/1',
+      ];
+      for (final path in paths) {
+        await live.get(path);
+      }
+      expect(s.vault.data, isEmpty);
+      live.close();
+      final offline = s.open(offline: true);
+      for (final path in paths) {
+        await expectLater(offline.get(path), _unsaved);
+        await expectLater(offline.post(path, _payload), _unsaved);
+      }
+      expect(financeSyncFor(offline)!.pending, 0);
+      expect(s.writes, 0);
+      offline.close();
+    },
+  );
   test('Offline copies can never attest a payment or export', () async {
     final s = _Server();
     final api = s.open();
