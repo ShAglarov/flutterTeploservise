@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../database/offline_identity.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
@@ -69,6 +72,7 @@ class SecureStorageService {
   /// токены от транзиентных ошибок файловой системы Windows DPAPI.
   final Map<String, String?> _memCache = <String, String?>{};
   int _seenEpoch = _globalClearEpoch;
+  String _tokenServer = AppConstants.baseUrl;
 
   static int _globalClearEpoch = 0;
   static Future<void> _serialTail = Future<void>.value();
@@ -92,6 +96,37 @@ class SecureStorageService {
   /// означает пустое хранилище. Ошибку платформы обязан обработать вызывающий.
   static Future<String?> readRawStrict(String key) =>
       synchronized(() => appSecureStorage.read(key: key));
+
+  // Для выбора сервера нельзя считать пропущенную запись успешной или
+  // подменять ошибку чтения отсутствием ключа.
+  static Future<String?> _readVerified(String key) async {
+    final value = await appSecureStorage.read(key: key);
+    if (value == null && await appSecureStorage.containsKey(key: key)) {
+      throw StateError('Не удалось прочитать настройку');
+    }
+    return value;
+  }
+
+  static Future<void> _writeVerified(String key, String value) async {
+    await appSecureStorage.write(key: key, value: value);
+    if (await appSecureStorage.read(key: key) != value) {
+      throw StateError('Запись не подтверждена');
+    }
+  }
+
+  static Future<String?> readServerSetting(String key) =>
+      synchronized(() => _readVerified('sm_$key'));
+
+  static Future<void> writeServerSetting(String key, String value) =>
+      synchronized(() => _writeVerified('sm_$key', value));
+
+  static Future<void> verifySignedOut() => synchronized(() async {
+    for (final key in [AppConstants.accessTokenKey, AppConstants.refreshTokenKey]) {
+      if ((await _readVerified(key))?.isNotEmpty == true) {
+        throw StateError('Не удалось завершить предыдущий сеанс');
+      }
+    }
+  });
 
   /// Сериализованное чтение для раннего старта (`main.dart`, настройки темы/карты).
   static Future<String?> readRaw(String key) async {
@@ -192,21 +227,120 @@ class SecureStorageService {
     });
   }
 
-  Future<void> saveAccessToken(String token) async {
-    await _safeWrite(AppConstants.accessTokenKey, token);
+  // Старому клиенту нужен JWT в исходном ключе. Привязка хранится отдельно
+  // и записывается первой. При обрыве между записями она не подходит к
+  // предыдущему токену, даже если на двух серверах одинаковые user и org.
+  static String _binding(String url, String token) =>
+      '${OfflineIdentityNotifier.serverKey(url)}:${sha256.convert(utf8.encode(token))}';
+
+  // Один раз закрепляем токены предыдущей версии за подтверждённым при
+  // запуске адресом, до запуска провайдеров и любых сетевых запросов.
+  static Future<bool> bindLegacyTokens(String? url) => synchronized(() async {
+    final unbound = <String, String>{};
+    for (final key in [AppConstants.accessTokenKey, AppConstants.refreshTokenKey]) {
+      final token = await _readVerified(key);
+      if (token == null || token.isEmpty) continue;
+      if (url == null) return false;
+      if (await _readVerified('${key}_server_v1') == null) {
+        unbound[key] = token;
+      }
+    }
+    if (unbound.isEmpty) return true;
+    if (url == null) return false;
+    // У прежнего клиента адрес профиля и выбор сервера записывались
+    // независимо. Противоречие нельзя разрешать по числовому ID пользователя.
+    final prefs = await SharedPreferences.getInstance();
+    final host = prefs.getString('cached_user_server_v1');
+    if (host != null && host != OfflineIdentityNotifier.serverKey(url)) return false;
+    for (final entry in unbound.entries) {
+      await _writeVerified('${entry.key}_server_v1', _binding(url, entry.value));
+    }
+    return true;
+  });
+
+  void _syncTokenServer() {
+    _syncEpoch();
+    if (_tokenServer == AppConstants.baseUrl) return;
+    _tokenServer = AppConstants.baseUrl;
+    _memCache.remove(AppConstants.accessTokenKey);
+    _memCache.remove(AppConstants.refreshTokenKey);
   }
 
-  Future<String?> getAccessToken() async {
-    return await _safeRead(AppConstants.accessTokenKey);
+  Future<void> _saveToken(String key, String token) {
+    final url = AppConstants.baseUrl;
+    return synchronized(() async {
+      if (url != AppConstants.baseUrl) throw StateError('Сервер изменился');
+      _globalClearEpoch++;
+      _syncTokenServer();
+      await _writeVerified('${key}_server_v1', _binding(url, token));
+      await _writeVerified(key, token);
+      if (url == AppConstants.baseUrl) _memCache[key] = token;
+    });
   }
 
-  Future<void> saveRefreshToken(String token) async {
-    await _safeWrite(AppConstants.refreshTokenKey, token);
+  Future<String?> _readToken(String key) async {
+    _syncTokenServer();
+    if (_memCache.containsKey(key)) return _memCache[key];
+    final url = AppConstants.baseUrl;
+    return synchronized(() async {
+      _syncTokenServer();
+      if (url != AppConstants.baseUrl) return null;
+      if (_memCache.containsKey(key)) return _memCache[key];
+      try {
+        final token = await _readVerified(key);
+        if (token != null && token.isNotEmpty) {
+          final binding = await _readVerified('${key}_server_v1');
+          if (binding != null && binding != _binding(url, token)) return null;
+        }
+        if (url != AppConstants.baseUrl) return null;
+        return _memCache[key] = token;
+      } catch (_) {
+        return null;
+      }
+    });
   }
 
-  Future<String?> getRefreshToken() async {
-    return await _safeRead(AppConstants.refreshTokenKey);
+  // Новый вход, в отличие от ротации JWT, всегда заменяет пару целиком.
+  // Сначала исключаем прежний refresh. Даже при остановке сразу после
+  // записи access старый клиент не получит ключи двух сотрудников.
+  Future<void> saveLoginTokens(String access, String? refresh) async {
+    final url = AppConstants.baseUrl;
+    try {
+      await deleteRefreshToken();
+      if (await readSecret(AppConstants.refreshTokenKey) != null) {
+        throw StateError('Не удалось удалить прежний ключ');
+      }
+      if (url != AppConstants.baseUrl) throw StateError('Сервер изменился');
+      if (access.isNotEmpty) {
+        await saveAccessToken(access);
+      } else {
+        await deleteAccessToken();
+      }
+      if (url != AppConstants.baseUrl) throw StateError('Сервер изменился');
+      if (refresh != null && refresh.trim().isNotEmpty) {
+        await saveRefreshToken(refresh);
+      }
+    } catch (_) {
+      if (url == AppConstants.baseUrl) {
+        await clearAuthData();
+        // Не доверять оставшемуся ключу даже при отказе физического удаления.
+        for (final key in [AppConstants.accessTokenKey, AppConstants.refreshTokenKey]) {
+          await writeSecret('${key}_server_v1', 'revoked');
+        }
+      }
+      throw StateError('Не удалось сохранить данные входа');
+    }
   }
+
+  Future<void> saveAccessToken(String token) =>
+      _saveToken(AppConstants.accessTokenKey, token);
+
+  Future<String?> getAccessToken() => _readToken(AppConstants.accessTokenKey);
+
+  Future<void> saveRefreshToken(String token) =>
+      _saveToken(AppConstants.refreshTokenKey, token);
+
+  Future<String?> getRefreshToken() => _readToken(AppConstants.refreshTokenKey);
 
   /// Очищает только аутентификационные данные (токены).
   /// КРИТИЧНО: НЕ удаляет device_unique_id — он должен переживать logout.

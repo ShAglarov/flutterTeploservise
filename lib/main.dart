@@ -52,7 +52,6 @@ import 'services/chat_read_service.dart';
 import 'services/boiler_house_service.dart';
 import 'services/incident_service.dart';
 import 'services/location_service.dart';
-import 'services/secure_storage_service.dart';
 import 'services/permission_service.dart';
 import 'services/server_reachability_service.dart';
 import 'services/user_service.dart';
@@ -102,16 +101,64 @@ void main() async {
   // Менеджер загружается до ProviderScope. Переключить сервер можно после
   // получения менеджера из провайдера, когда доступен контроллер сессии.
   late Future<void> Function() resetServerSession;
-  final serverManager = ServerManagerNotifier(
-    read: (key) => SecureStorageService.readRaw('sm_$key'),
-    write: (key, value) => SecureStorageService.writeRaw('sm_$key', value),
+  final serverManager = ServerManagerNotifier.persisted(
     onServerSwitch: () async {
       // Очищаем токены, контекст организации и кэш пользователя при смене сервера
       await resetServerSession();
       debugPrint('🖥️ [Main] Токены и контекст тенанта очищены при смене сервера');
     },
   );
-  await serverManager.init();
+  // До подтверждения адреса ProviderScope не запускается. Не используем
+  // сохранённые токены с первым сервером списка при недоступном Keychain.
+  ServerEntry? recovery;
+  while (true) {
+    try {
+      await serverManager.init(recovery: recovery);
+      break;
+    } on ServerStorageException catch (error) {
+      final retry = Completer<ServerEntry?>();
+      runApp(MaterialApp(
+        home: Scaffold(
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      error.choices.isEmpty
+                          ? 'Не удалось прочитать настройки сервера. Разблокируйте устройство '
+                              'и проверьте доступ к защищённому хранилищу.'
+                          : 'Прежний сервер не определён. Выберите адрес для нового входа. '
+                              'Текущий сеанс завершится, автономные данные сохранятся.',
+                      textAlign: TextAlign.center,
+                    ),
+                    for (final entry in error.choices)
+                      ListTile(
+                        title: Text(entry.name),
+                        subtitle: Text(entry.url),
+                        onTap: () {
+                          if (!retry.isCompleted) retry.complete(entry);
+                        },
+                      ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: () {
+                        if (!retry.isCompleted) retry.complete();
+                      },
+                      child: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+      recovery = await retry.future;
+    }
+  }
 
   // Устанавливаем текущие URL в AppConstants
   _syncConstants(serverManager.state);

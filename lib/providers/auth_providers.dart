@@ -403,13 +403,10 @@ class Auth extends _$Auth {
         final user = result.user!;
         final storage = ref.read(secureStorageServiceProvider);
 
-        if (entry.accessToken.isNotEmpty) {
-          await storage.saveAccessToken(entry.accessToken);
-        }
-        if (entry.refreshToken != null && entry.refreshToken!.isNotEmpty) {
-          await storage.saveRefreshToken(entry.refreshToken!);
-        } else {
-          await storage.deleteRefreshToken();
+        try {
+          await storage.saveLoginTokens(entry.accessToken, entry.refreshToken);
+        } catch (_) {
+          return 'Не удалось сохранить данные входа. Проверьте доступ к хранилищу и повторите.';
         }
 
         final offlineOrgFn = OrganizationFunction.fromApi(
@@ -457,6 +454,13 @@ class Auth extends _$Auth {
       final active = ref.read(serverManagerProvider).state;
       return active.activeServer?.id == server.activeServer?.id &&
           active.currentBaseUrl == server.currentBaseUrl;
+    }
+    if (server != null && !ref.read(serverManagerProvider).canSignIn) {
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        errorMessage: ServerStorageException.message,
+      );
+      return;
     }
     if (!sameServer()) return;
     await _login(username, password, server?.currentBaseUrl);
