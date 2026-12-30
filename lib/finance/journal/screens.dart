@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/permission_service.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
+import 'journal_ui.dart';
 import 'forms.dart';
 
 export 'forms.dart' show AccountsScreen, PeriodsScreen;
@@ -279,17 +281,32 @@ abstract class _ReadState<T extends ConsumerStatefulWidget>
       );
     }
     return PopupMenuButton<String>(
-      icon: const Icon(Icons.add),
+      icon: Icon(
+        Icons.add_circle_rounded,
+        color: Theme.of(context).colorScheme.primary,
+      ),
       tooltip: 'Новая операция',
       onSelected: (action) => action == 'result'
           ? checkResult()
           : form(action, accountId: accountId),
       itemBuilder: (_) => const [
-        PopupMenuItem(value: 'income', child: Text('Прочее поступление')),
-        PopupMenuItem(value: 'expense', child: Text('Прочий расход')),
-        PopupMenuItem(value: 'transfer', child: Text('Свой перевод')),
+        PopupMenuItem(
+          value: 'income',
+          child: JournalLabel(Icons.south_west_rounded, 'Прочее поступление'),
+        ),
+        PopupMenuItem(
+          value: 'expense',
+          child: JournalLabel(Icons.north_east_rounded, 'Прочий расход'),
+        ),
+        PopupMenuItem(
+          value: 'transfer',
+          child: JournalLabel(Icons.swap_horiz_rounded, 'Свой перевод'),
+        ),
         PopupMenuDivider(),
-        PopupMenuItem(value: 'result', child: Text(_checkTitle)),
+        PopupMenuItem(
+          value: 'result',
+          child: JournalLabel(Icons.manage_search_rounded, _checkTitle),
+        ),
       ],
     );
   }
@@ -334,7 +351,14 @@ class _Failure extends StatelessWidget {
 }
 
 class _Section extends StatelessWidget {
-  const _Section(this.title, this.children);
+  const _Section(
+    this.title,
+    this.children, {
+    this.icon = Icons.receipt_long_outlined,
+    this.help,
+  });
+  final IconData icon;
+  final String? help;
   final String title;
   final List<Widget> children;
   @override
@@ -345,8 +369,13 @@ class _Section extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          const Divider(),
+          Row(
+            children: [
+              Expanded(child: JournalHeading(icon, title)),
+              if (help != null) JournalHelp(title, help!),
+            ],
+          ),
+          const SizedBox(height: 10),
           ...children,
         ],
       ),
@@ -366,6 +395,7 @@ class _Field extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return InkWell(
+      borderRadius: BorderRadius.circular(12),
       onTap: tap,
       child: Container(
         constraints: BoxConstraints(minHeight: tap == null ? 32 : 46),
@@ -386,14 +416,29 @@ class _Field extends StatelessWidget {
                       : theme.colorScheme.primary,
                 ),
               ),
-              Text(
-                value,
-                textAlign: TextAlign.end,
-                style: TextStyle(
-                  fontSize: emphasize ? 18 : null,
-                  fontWeight: emphasize ? FontWeight.bold : FontWeight.w500,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      value,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                        fontSize: emphasize ? 18 : null,
+                        fontWeight: emphasize
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  if (tap != null)
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 19,
+                      color: theme.colorScheme.primary,
+                    ),
+                ],
               ),
             ],
           ),
@@ -511,9 +556,9 @@ class _ResultDialogState extends ConsumerState<_ResultDialog>
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text(
-                  'Вставьте сохранённый номер запроса. Проверка не меняет остатки.',
+                  'После обрыва связи скопируйте номер запроса из формы или черновика. Проверка не меняет остатки.',
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 16),
                 TextField(
                   autofocus: true,
                   autocorrect: false,
@@ -522,6 +567,7 @@ class _ResultDialogState extends ConsumerState<_ResultDialog>
                   enabled: !busy,
                   decoration: const InputDecoration(
                     labelText: 'Номер запроса',
+                    hintText: 'Не номер документа',
                     border: OutlineInputBorder(),
                   ),
                   onSubmitted: (_) => lookup(),

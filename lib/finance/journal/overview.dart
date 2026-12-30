@@ -69,11 +69,14 @@ class _OverviewState extends _ReadState<_Overview> {
             itemBuilder: (_) => [
               const PopupMenuItem(
                 value: AccountsScreen(),
-                child: Text('Кассы и счета'),
+                child: JournalLabel(
+                  Icons.account_balance_wallet_outlined,
+                  'Кассы и счета',
+                ),
               ),
               const PopupMenuItem(
                 value: PeriodsScreen(),
-                child: Text('Периоды'),
+                child: JournalLabel(Icons.event_available_rounded, 'Периоды'),
               ),
             ],
           ),
@@ -120,80 +123,96 @@ class _OverviewState extends _ReadState<_Overview> {
           (balances[kind] ?? 0) + (account['balance_cents'] as int);
     }
     final incomplete = current['unconfirmed_count'] != 0;
-    final now = _Section('Сейчас', [
-      _Field(
-        'Свободно',
-        formatMoney(current['available_cents']),
-        emphasize: true,
-      ),
-      _Field('Ограничено', formatMoney(current['restricted_cents'])),
-      _Field('Зарезервировано', formatMoney(current['reserved_cents'])),
-      if ((current['advance_cents'] ?? 0) > 0)
+    final now = _Section(
+      'Сейчас',
+      [
         _Field(
-          'Под отчётом',
-          formatMoney(current['advance_cents']),
-          tap: () => journal({'account_kind': 'advance'}, false),
+          'Свободно',
+          formatMoney(current['available_cents']),
+          emphasize: true,
         ),
-      _Field(
-        'В пути',
-        formatMoney(current['transit_cents']),
-        tap: () =>
-            journal({'movement': 'transfer', 'status': 'pending'}, false),
-      ),
-      const Divider(),
-      for (final account in accounts.where((a) => a['active'] == true))
+        _Field('Ограничено', formatMoney(current['restricted_cents'])),
+        _Field('Зарезервировано', formatMoney(current['reserved_cents'])),
+        if ((current['advance_cents'] ?? 0) > 0)
+          _Field(
+            'Под отчётом',
+            formatMoney(current['advance_cents']),
+            tap: () => journal({'account_kind': 'advance'}, false),
+          ),
         _Field(
-          [
-            account['name'],
-            if (account['kind'] == 'bank')
-              account['reconciled_on'] == null
-                  ? 'Нет сверки'
-                  : 'Сверка ${_day(account['reconciled_on'])}',
-          ].join(' · '),
-          account['balance_private'] == true
-              ? 'Скрыто'
-              : account['opening_date'] == null
-              ? 'Остаток не задан'
-              : formatMoney(account['balance_cents']),
-          tap: () => journal({'account_id': account['id']}, false),
+          'В пути',
+          formatMoney(current['transit_cents']),
+          tap: () =>
+              journal({'movement': 'transfer', 'status': 'pending'}, false),
         ),
-      TextButton.icon(
-        onPressed: () => navigate(const AccountsScreen()),
-        icon: const Icon(Icons.account_balance_wallet_outlined),
-        label: const Text('Кассы и счета'),
-      ),
-    ]);
-    final movements = _Section('За выбранный период', [
-      _Field('На начало', formatMoney(period['opening_cents'])),
-      if (period['started_cents'] != 0)
+        const Divider(),
+        for (final account in accounts.where((a) => a['active'] == true))
+          _Field(
+            [
+              account['name'],
+              if (account['kind'] == 'bank')
+                account['reconciled_on'] == null
+                    ? 'Нет сверки'
+                    : 'Сверка ${_day(account['reconciled_on'])}',
+            ].join(' · '),
+            account['balance_private'] == true
+                ? 'Скрыто'
+                : account['opening_date'] == null
+                ? 'Остаток не задан'
+                : formatMoney(account['balance_cents']),
+            tap: () => journal({'account_id': account['id']}, false),
+          ),
+        TextButton.icon(
+          onPressed: () => navigate(const AccountsScreen()),
+          icon: const Icon(Icons.account_balance_wallet_outlined),
+          label: const Text('Кассы и счета'),
+        ),
+      ],
+      icon: Icons.account_balance_wallet_outlined,
+      help:
+          'Свободно — сумма, доступная сейчас. Ограничения и резервы уменьшают её. Нажмите на счёт, чтобы открыть его операции за всё время.',
+    );
+    final movements = _Section(
+      'За выбранный период',
+      [
+        _Field('На начало', formatMoney(period['opening_cents'])),
+        if (period['started_cents'] != 0)
+          _Field(
+            'Начало учёта на новых счетах',
+            formatMoney(period['started_cents']),
+          ),
         _Field(
-          'Начало учёта на новых счетах',
-          formatMoney(period['started_cents']),
+          'Поступило',
+          formatMoney(period['income_cents']),
+          emphasize: true,
+          tap: () => journal({'movement': 'income'}),
         ),
-      _Field(
-        'Поступило',
-        formatMoney(period['income_cents']),
-        emphasize: true,
-        tap: () => journal({'movement': 'income'}),
-      ),
-      _Field(
-        'Расходы',
-        formatMoney(period['expense_cents']),
-        emphasize: true,
-        tap: () => journal({'movement': 'expense'}),
-      ),
-      _Field('Изменение', formatMoney(period['change_cents'])),
-      _Field('На конец', formatMoney(period['closing_cents']), emphasize: true),
-      const Divider(),
-      _Field(
-        'Свои переводы',
-        formatMoney(period['transfer_cents']),
-        tap: () => journal({'movement': 'transfer'}),
-      ),
-      const Text(
-        'Переводы между своими счетами исключены из доходов и расходов.',
-      ),
-    ]);
+        _Field(
+          'Расходы',
+          formatMoney(period['expense_cents']),
+          emphasize: true,
+          tap: () => journal({'movement': 'expense'}),
+        ),
+        _Field('Изменение', formatMoney(period['change_cents'])),
+        _Field(
+          'На конец',
+          formatMoney(period['closing_cents']),
+          emphasize: true,
+        ),
+        const Divider(),
+        _Field(
+          'Свои переводы',
+          formatMoney(period['transfer_cents']),
+          tap: () => journal({'movement': 'transfer'}),
+        ),
+        const Text(
+          'Переводы между своими счетами исключены из доходов и расходов.',
+        ),
+      ],
+      icon: Icons.insights_rounded,
+      help:
+          'Начальный остаток и суммы на новых счетах учитываются отдельно. Нажмите на поступления или расходы, чтобы проверить операции за выбранные даты.',
+    );
     final breakdown = _Section('Поступления по каналам', [
       if (_rows(period['incomes']).isEmpty)
         const Text('Поступлений за период нет'),
@@ -206,7 +225,7 @@ class _OverviewState extends _ReadState<_Overview> {
             'account_kind': item['account_kind'],
           }),
         ),
-    ]);
+    ], icon: Icons.south_west_rounded);
     final expenses = _Section('На что потрачено', [
       if (_rows(period['expenses']).isEmpty)
         const Text('Расходов за период нет'),
@@ -217,7 +236,7 @@ class _OverviewState extends _ReadState<_Overview> {
           tap: () =>
               journal({'movement': 'expense', 'category': item['category']}),
         ),
-    ]);
+    ], icon: Icons.north_east_rounded);
     final tasks = <Widget>[
       if (incomplete)
         _Field(
@@ -260,6 +279,8 @@ class _OverviewState extends _ReadState<_Overview> {
       if (loading) const LinearProgressIndicator(),
       if (error != null) _Failure(error!, refresh),
       Wrap(
+        spacing: 10,
+        runSpacing: 10,
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
@@ -277,13 +298,15 @@ class _OverviewState extends _ReadState<_Overview> {
             ],
           ),
           Wrap(
+            spacing: 10,
+            runSpacing: 8,
             children: [
               OutlinedButton.icon(
                 onPressed: calendar,
                 icon: const Icon(Icons.date_range_outlined),
                 label: Text(_periodLabel(response, response['today'])),
               ),
-              TextButton.icon(
+              FilledButton.tonalIcon(
                 onPressed: journal,
                 icon: const Icon(Icons.receipt_long_outlined),
                 label: const Text('Операции'),
@@ -303,53 +326,96 @@ class _OverviewState extends _ReadState<_Overview> {
       if (response['period_adjusted'] == true) _periodNotice(response),
       const SizedBox(height: 12),
       Card(
-        color: theme.colorScheme.primaryContainer,
         margin: const EdgeInsets.only(bottom: 12),
-        child: InkWell(
-          onTap: () => navigate(const AccountsScreen()),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(past ? 'На конец выбранного периода' : 'Всего сейчас'),
-                Text(
-                  formatMoney(
-                    past ? period['closing_cents'] : current['balance_cents'],
-                  ),
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    color: theme.colorScheme.onPrimaryContainer,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                if (past)
-                  Text('Сейчас · ${formatMoney(current['balance_cents'])}'),
-                Wrap(
-                  spacing: 16,
-                  runSpacing: 4,
-                  children: [
-                    for (final entry in balances.entries)
-                      Text(
-                        '${_accountKinds[entry.key]} · ${formatMoney(entry.value)}',
-                      ),
-                  ],
-                ),
-                if (hiddenBalances)
-                  const Text(
-                    'Остатки отдельных счетов скрыты для защиты данных об оплате труда.',
-                  ),
-                if (incomplete)
-                  const Text(
-                    'Часть начальных остатков не подтверждена. Итог неполный.',
-                  ),
+        clipBehavior: Clip.antiAlias,
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                theme.colorScheme.primary.withValues(alpha: .13),
+                theme.colorScheme.surface,
               ],
+            ),
+          ),
+          child: InkWell(
+            onTap: () => navigate(const AccountsScreen()),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const JournalIcon(Icons.account_balance_wallet_rounded),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          past ? 'На конец выбранного периода' : 'Всего сейчас',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                      ),
+                      const Icon(Icons.chevron_right_rounded),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    formatMoney(
+                      past ? period['closing_cents'] : current['balance_cents'],
+                    ),
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  if (past)
+                    Text('Сейчас · ${formatMoney(current['balance_cents'])}'),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 16,
+                    runSpacing: 4,
+                    children: [
+                      for (final entry in balances.entries)
+                        Text(
+                          '${_accountKinds[entry.key]} · ${formatMoney(entry.value)}',
+                        ),
+                    ],
+                  ),
+                  if (hiddenBalances)
+                    const Text(
+                      'Остатки отдельных счетов скрыты для защиты данных об оплате труда.',
+                    ),
+                  if (incomplete)
+                    const Text(
+                      'Часть начальных остатков не подтверждена. Итог неполный.',
+                    ),
+                ],
+              ),
             ),
           ),
         ),
       ),
+      FinanceGuide(
+        topic: 'overview',
+        from: DateTime.tryParse(response['from_date'] ?? ''),
+        to: DateTime.tryParse(response['to_date'] ?? ''),
+        title: 'Как изменился остаток',
+        hint: 'Выберите даты и нажмите на сумму для детализации.',
+        steps: const [
+          'Календарь задаёт период. Отдельно показан остаток на сегодня.',
+          'Откройте поступления или расходы, чтобы увидеть операции, из которых сложилась сумма.',
+          'Нажмите на общий остаток для перехода к кассам и счетам.',
+        ],
+      ),
       _columns(movements, now),
       _columns(expenses, breakdown),
-      if (tasks.isNotEmpty) _Section('Требует внимания', tasks),
+      if (tasks.isNotEmpty)
+        _Section(
+          'Требует внимания',
+          tasks,
+          icon: Icons.pending_actions_rounded,
+        ),
       _Section('Последние операции', [
         if (recent.isEmpty)
           Text(
@@ -361,7 +427,7 @@ class _OverviewState extends _ReadState<_Overview> {
           _CompactEntry(row, () => navigate(JournalScreen(entryId: row['id']))),
         FilledButton.tonal(
           onPressed: journal,
-          child: const Text('Все операции'),
+          child: const JournalLabel(Icons.receipt_long_rounded, 'Все операции'),
         ),
       ]),
       Wrap(
@@ -370,11 +436,17 @@ class _OverviewState extends _ReadState<_Overview> {
         children: [
           OutlinedButton(
             onPressed: () => source('bank'),
-            child: const Text('Сверка с банком'),
+            child: const JournalLabel(
+              Icons.fact_check_outlined,
+              'Сверка с банком',
+            ),
           ),
           OutlinedButton(
             onPressed: () => source('shifts'),
-            child: const Text('Смены кассиров'),
+            child: const JournalLabel(
+              Icons.point_of_sale_rounded,
+              'Смены кассиров',
+            ),
           ),
           if ([
             'purchase.read',
@@ -385,16 +457,19 @@ class _OverviewState extends _ReadState<_Overview> {
           ].any(can))
             OutlinedButton(
               onPressed: () => source('purchases'),
-              child: const Text('Закупки'),
+              child: const JournalLabel(Icons.shopping_bag_outlined, 'Закупки'),
             ),
           if (_canViewPayouts(can))
             OutlinedButton(
               onPressed: () => source('payroll'),
-              child: const Text('Сотрудники'),
+              child: const JournalLabel(
+                Icons.people_outline_rounded,
+                'Сотрудники',
+              ),
             ),
           OutlinedButton(
             onPressed: () => source('reports'),
-            child: const Text('Отчёты'),
+            child: const JournalLabel(Icons.bar_chart_rounded, 'Отчёты'),
           ),
         ],
       ),
@@ -402,7 +477,8 @@ class _OverviewState extends _ReadState<_Overview> {
   }
 
   Widget _columns(Widget left, Widget right) => LayoutBuilder(
-    builder: (_, size) => size.maxWidth >= 760
+    builder: (context, size) =>
+        size.maxWidth >= 760 * MediaQuery.textScalerOf(context).scale(14) / 14
         ? Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
