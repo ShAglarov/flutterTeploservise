@@ -1835,42 +1835,63 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 borderRadius: 14,
-                child: Row(
-                  children: [
-                    Icon(Icons.info_outline_rounded, size: 16, color: AppTheme.orange(context)),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Кол-во котлов не задано в котельной — укажите для этого '
-                        'инцидента (в котельной не сохранится):',
-                        style: TextStyle(color: AppTheme.orange(context), fontSize: 11.5),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IosCircleIconButton(
-                      icon: Icons.remove_rounded,
-                      size: 28,
-                      iconSize: 16,
-                      onPressed: _localBoilerCount > 1
-                          ? () => setState(() => _localBoilerCount--)
-                          : null,
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: Text(
-                        '$_localBoilerCount',
-                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.bold, fontSize: 16),
-                      ),
-                    ),
-                    IosCircleIconButton(
-                      icon: Icons.add_rounded,
-                      size: 28,
-                      iconSize: 16,
-                      onPressed: _localBoilerCount < 20
-                          ? () => setState(() => _localBoilerCount++)
-                          : null,
-                    ),
-                  ],
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final warning = Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.info_outline_rounded, size: 16, color: AppTheme.orange(context)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Кол-во котлов не задано в котельной — укажите для этого '
+                            'инцидента (в котельной не сохранится):',
+                            style: TextStyle(color: AppTheme.orange(context), fontSize: 11.5),
+                          ),
+                        ),
+                      ],
+                    );
+                    final counter = Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IosCircleIconButton(
+                          icon: Icons.remove_rounded,
+                          tooltip: 'Уменьшить число котлов',
+                          size: 28,
+                          tapTargetSize: kMinInteractiveDimension,
+                          iconSize: 16,
+                          onPressed: _localBoilerCount > 1
+                              ? () => setState(() => _localBoilerCount--)
+                              : null,
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Text(
+                            '$_localBoilerCount',
+                            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.bold, fontSize: 16),
+                          ),
+                        ),
+                        IosCircleIconButton(
+                          icon: Icons.add_rounded,
+                          tooltip: 'Увеличить число котлов',
+                          size: 28,
+                          tapTargetSize: kMinInteractiveDimension,
+                          iconSize: 16,
+                          onPressed: _localBoilerCount < 20
+                              ? () => setState(() => _localBoilerCount++)
+                              : null,
+                        ),
+                      ],
+                    );
+                    if (box.maxWidth < 360 || MediaQuery.textScalerOf(context).scale(16) > 20) {
+                      return Column(
+                        children: [warning, const SizedBox(height: 8), counter],
+                      );
+                    }
+                    return Row(
+                      children: [Expanded(child: warning), const SizedBox(width: 8), counter],
+                    );
+                  },
                 ),
               ),
             ],

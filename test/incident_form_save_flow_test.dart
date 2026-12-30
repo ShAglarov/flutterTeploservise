@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +27,7 @@ import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/offline_write.dart';
+import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defect_picker.dart';
 import 'package:teploservice_flutter/widgets/house_detail/house_detail_sheet.dart';
 import 'package:teploservice_flutter/widgets/house_detail/house_incidents_card.dart';
 import 'package:teploservice_flutter/widgets/house_incident_form_dialog.dart';
@@ -179,6 +181,7 @@ class _Fixture {
 
   Future<void> open(
     WidgetTester tester, {
+    Dio? dio,
     bool create = false,
     bool offline = false,
     bool? queueAllowed,
@@ -191,6 +194,7 @@ class _Fixture {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          if (dio != null) dioProvider.overrideWithValue(dio),
           currentOrganizationFunctionProvider.overrideWithBuild((_, _) => org),
           permissionStateProvider.overrideWith(_Permissions.new),
           mapDataProvider.overrideWith(_Map.new),
@@ -336,6 +340,65 @@ void main() {
       expect(f.service.creates, isEmpty);
     });
   }
+
+  testWidgets('3.05 Счётчик котлов озвучен и ограничен 1–20 при 320 и 150%', (t) async {
+    t.view.physicalSize = const Size(320, 568);
+    t.view.devicePixelRatio = 1;
+    t.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final dio = fakeDio(FakeAdapter());
+    addTearDown(dio.close);
+    await f.open(t, org: OrganizationFunction.rso, create: true, dio: dio);
+    f.container.read(incidentFormControllerProvider(null).notifier).updateBoilerHouse(7);
+    await t.pumpAndSettle();
+    const less = 'Уменьшить число котлов';
+    const more = 'Увеличить число котлов';
+    final picker = find.byType(IncidentEquipmentDefectPicker);
+    int count() => t.widget<IncidentEquipmentDefectPicker>(picker).totalBoilers;
+    expect(count(), 1);
+    await t.ensureVisible(find.byTooltip(more));
+    await t.pumpAndSettle();
+
+    void check(String label, {required bool enabled}) {
+      final button = find.bySemanticsLabel(label);
+      expect(button, findsOneWidget);
+      final node = t.getSemantics(button);
+      expect(node.label, label);
+      expect(node.getSemanticsData().tooltip, isEmpty);
+      expect(node.flagsCollection.isButton, isTrue);
+      expect(node.flagsCollection.isEnabled, enabled ? Tristate.isTrue : Tristate.isFalse);
+      expect(node.getSemanticsData().hasAction(SemanticsAction.tap), enabled);
+      expect(node.rect.shortestSide, greaterThanOrEqualTo(48));
+      expect(t.widget<Icon>(find.descendant(of: find.byTooltip(label),
+          matching: find.byType(Icon))).size, 16);
+    }
+
+    check(less, enabled: false);
+    check(more, enabled: true);
+    final plus = t.getRect(find.byTooltip(more));
+    final minus = t.getRect(find.byTooltip(less));
+    expect(plus.overlaps(minus), isFalse);
+    await t.tapAt(minus.center);
+    await t.pump();
+    expect(count(), 1);
+    for (var n = 2; n <= 20; n++) {
+      final rect = t.getRect(find.byTooltip(more));
+      await t.tapAt(rect.centerRight - const Offset(3, 0));
+      await t.pump();
+      expect(count(), n);
+    }
+    await t.pumpAndSettle();
+    check(less, enabled: true);
+    check(more, enabled: false);
+    await t.tap(find.byTooltip(more));
+    await t.pump();
+    expect(count(), 20);
+    await t.tap(find.byTooltip(less));
+    await t.pumpAndSettle();
+    expect(count(), 19);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('Права создания недостаточно без права записи в автономном режиме', (tester) async {
     await f.open(tester, create: true, offline: true, allowOfflineEdit: false);

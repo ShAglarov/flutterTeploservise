@@ -145,6 +145,7 @@ class UserProfileSheet extends ConsumerWidget {
               body: Stack(
                 children: [
                   GestureDetector(
+                    excludeFromSemantics: true,
                     onTap: () => Navigator.pop(context),
                     child: Center(
                       child: Hero(
@@ -163,6 +164,8 @@ class UserProfileSheet extends ConsumerWidget {
                     right: 16,
                     child: IosCircleIconButton(
                       icon: Icons.close_rounded,
+                      tooltip: 'Закрыть фото',
+                      tapTargetSize: kMinInteractiveDimension,
                       iconColor: Colors.white,
                       onPressed: () => Navigator.pop(context),
                     ),

@@ -17,6 +17,7 @@ import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../widgets/field_label_fit.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_form_sheet.dart';
 import '../../widgets/meters/meter_help_sheet.dart';
@@ -203,51 +204,6 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     }
   }
 
-  bool _archiveLabelFits(
-    BuildContext context,
-    String text,
-    double fieldWidth, {
-    required TextStyle labelStyle,
-    required double horizontalInset,
-  }) {
-    if (!fieldWidth.isFinite) return true;
-    final theme = Theme.of(context);
-    final textDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context);
-
-    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
-        .merge(theme.inputDecorationTheme.labelStyle)
-        .merge(labelStyle);
-    final unfloatedMaxW =
-        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
-    final unfloated = TextPainter(
-      text: TextSpan(text: text, style: effectiveLabelStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
-    unfloated.dispose();
-    if (!fitsUnfloated) return false;
-
-    final effectiveFloatingStyle = effectiveLabelStyle
-        .merge(theme.inputDecorationTheme.floatingLabelStyle)
-        .copyWith(
-          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
-        );
-    final floatingMaxW =
-        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
-    final floating = TextPainter(
-      text: TextSpan(text: text, style: effectiveFloatingStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsFloating = floating.width <= floatingMaxW;
-    floating.dispose();
-    return fitsFloating;
-  }
-
   Widget _buildArchiveField({
     required BuildContext context,
     required bool useExternalLabel,
@@ -322,10 +278,6 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
           final compactTapTarget =
               isUltraShort ? MaterialTapTargetSize.shrinkWrap : null;
 
-          final resolvedContentPad = theme.inputDecorationTheme.contentPadding
-              ?.resolve(Directionality.of(dlgCtx));
-          final fieldHorizontalInset =
-              (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
           final fieldLabelStyle = TextStyle(
             fontSize: 14,
             letterSpacing: 0,
@@ -399,21 +351,24 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
                       ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
                       : null;
 
-                  final dateUseExternal = !_archiveLabelFits(
+                  final fieldHorizontalInset = fieldLabelInset(
+                    ctx, contentPadding: fieldContentPadding,
+                  );
+                  final dateUseExternal = !fieldLabelFits(
                     ctx,
                     'Дата архивации',
                     box.maxWidth,
                     labelStyle: fieldLabelStyle,
                     horizontalInset: fieldHorizontalInset,
                   );
-                  final reasonUseExternal = !_archiveLabelFits(
+                  final reasonUseExternal = !fieldLabelFits(
                     ctx,
                     'Причина',
                     box.maxWidth,
                     labelStyle: fieldLabelStyle,
                     horizontalInset: fieldHorizontalInset + 24,
                   );
-                  final noteUseExternal = !_archiveLabelFits(
+                  final noteUseExternal = !fieldLabelFits(
                     ctx,
                     'Примечание',
                     box.maxWidth,

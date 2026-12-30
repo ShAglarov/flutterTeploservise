@@ -19,6 +19,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../services/realtime_event_bus.dart';
+import '../field_label_fit.dart';
 import '../house_selection_dialog.dart';
 import '../live_conflict_guard.dart';
 import 'meter_help_sheet.dart';
@@ -975,51 +976,6 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
           ? const Color(0xFFC7C7CC)
           : const Color(0xFF42424C);
 
-  bool _formLabelFits(
-    BuildContext context,
-    String text,
-    double fieldWidth, {
-    required TextStyle labelStyle,
-    required double horizontalInset,
-  }) {
-    if (!fieldWidth.isFinite) return true;
-    final theme = Theme.of(context);
-    final textDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context);
-
-    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
-        .merge(theme.inputDecorationTheme.labelStyle)
-        .merge(labelStyle);
-    final unfloatedMaxW =
-        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
-    final unfloated = TextPainter(
-      text: TextSpan(text: text, style: effectiveLabelStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
-    unfloated.dispose();
-    if (!fitsUnfloated) return false;
-
-    final effectiveFloatingStyle = effectiveLabelStyle
-        .merge(theme.inputDecorationTheme.floatingLabelStyle)
-        .copyWith(
-          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
-        );
-    final floatingMaxW =
-        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
-    final floating = TextPainter(
-      text: TextSpan(text: text, style: effectiveFloatingStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsFloating = floating.width <= floatingMaxW;
-    floating.dispose();
-    return fitsFloating;
-  }
-
   Widget _buildHint(
     BuildContext context,
     String text, {
@@ -1080,12 +1036,17 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
     final isCompact =
         compactHeight ?? ((media.size.height - media.viewInsets.bottom) < 250);
     final textScale = media.textScaler.scale(1.0).clamp(1.0, 1.5);
-    final useExternal = !_formLabelFits(
+    final contentPadding = isShortHeight
+        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
+        : null;
+    final useExternal = !fieldLabelFits(
       context,
       label,
       fieldWidth,
       labelStyle: labelStyle,
-      horizontalInset: horizontalInset,
+      horizontalInset: contentPadding == null
+          ? horizontalInset
+          : fieldLabelInset(context, contentPadding: contentPadding),
     );
     final field = TextField(
       key: fieldKey,
@@ -1115,9 +1076,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
         helperStyle: helperStyle,
         border: const OutlineInputBorder(),
         isDense: true,
-        contentPadding: isShortHeight
-            ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
-            : null,
+        contentPadding: contentPadding,
       ),
     );
     if (!useExternal) return field;
@@ -1156,12 +1115,12 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
     required ValueChanged<T?> onChanged,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final useExternal = !_formLabelFits(
+    final useExternal = !fieldLabelFits(
       context,
       label,
       fieldWidth,
       labelStyle: labelStyle,
-      horizontalInset: horizontalInset + 24,
+      horizontalInset: horizontalInset + 24 + (suffixIcon == null ? 0 : kMinInteractiveDimension),
     );
     final dropdown = DropdownButtonFormField<T>(
       key: fieldKey,
@@ -1217,9 +1176,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
     final media = MediaQuery.of(context);
     final keyboardOpen = media.viewInsets.bottom > 0;
     final textScale = media.textScaler.scale(1.0);
-    final resolvedContentPad = theme.inputDecorationTheme.contentPadding
-        ?.resolve(Directionality.of(context));
-    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldHorizontalInset = fieldLabelInset(context);
     final fieldLabelStyle = TextStyle(
       fontSize: 14,
       letterSpacing: 0,
@@ -1373,14 +1330,14 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                 final halfW = (contentW - 10) / 2;
                 final stackBrandModel =
                     halfW < 126 ||
-                    !_formLabelFits(
+                    !fieldLabelFits(
                       ctx,
                       'Марка *',
                       halfW,
                       labelStyle: fieldLabelStyle,
                       horizontalInset: fieldHorizontalInset,
                     ) ||
-                    !_formLabelFits(
+                    !fieldLabelFits(
                       ctx,
                       'Модель *',
                       halfW,
@@ -1390,7 +1347,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                 final stackTopDates =
                     halfW < 138 ||
                     textScale >= 1.25 ||
-                    !_formLabelFits(
+                    !fieldLabelFits(
                       ctx,
                       'Дата установки',
                       halfW,
@@ -1400,14 +1357,14 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                 final stackVerificationRow = contentW < 400 || textScale >= 1.15;
                 final stackMpiDigits =
                     halfW < 126 ||
-                    !_formLabelFits(
+                    !fieldLabelFits(
                       ctx,
                       'МПИ (лет)',
                       halfW,
                       labelStyle: fieldLabelStyle,
                       horizontalInset: fieldHorizontalInset,
                     ) ||
-                    !_formLabelFits(
+                    !fieldLabelFits(
                       ctx,
                       'Разрядн.',
                       halfW,
@@ -2709,7 +2666,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
   }) {
     final cs = Theme.of(context).colorScheme;
     final secondary = _secondaryTextColor(context);
-    final useExternal = !_formLabelFits(
+    final useExternal = !fieldLabelFits(
       context,
       label,
       fieldWidth,

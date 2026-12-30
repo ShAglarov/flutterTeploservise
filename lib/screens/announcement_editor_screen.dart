@@ -13,6 +13,7 @@ import '../services/realtime_event_bus.dart';
 import '../utils/compact_house_address.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
+import '../widgets/field_label_fit.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'whatsapp_broadcast_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show WhatsappBroadcastScreen;
@@ -1096,51 +1097,6 @@ class _AnnouncementEditorScreenState
     return 1;
   }
 
-  bool _fieldLabelFits(
-    BuildContext context,
-    String text,
-    double fieldWidth, {
-    required TextStyle labelStyle,
-    required double horizontalInset,
-  }) {
-    if (!fieldWidth.isFinite) return true;
-    final theme = Theme.of(context);
-    final textDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context);
-
-    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
-        .merge(theme.inputDecorationTheme.labelStyle)
-        .merge(labelStyle);
-    final unfloatedMaxW =
-        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
-    final unfloated = TextPainter(
-      text: TextSpan(text: text, style: effectiveLabelStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
-    unfloated.dispose();
-    if (!fitsUnfloated) return false;
-
-    final effectiveFloatingStyle = effectiveLabelStyle
-        .merge(theme.inputDecorationTheme.floatingLabelStyle)
-        .copyWith(
-          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
-        );
-    final floatingMaxW =
-        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
-    final floating = TextPainter(
-      text: TextSpan(text: text, style: effectiveFloatingStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsFloating = floating.width <= floatingMaxW;
-    floating.dispose();
-    return fitsFloating;
-  }
-
   Widget _buildAdaptiveFormField({
     required BuildContext context,
     required double fieldWidth,
@@ -1158,7 +1114,7 @@ class _AnnouncementEditorScreenState
     final isDark = theme.brightness == Brightness.dark;
     final secondary = _secondaryTextColor(context);
     final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
-    final useExternal = !_fieldLabelFits(
+    final useExternal = !fieldLabelFits(
       context,
       label,
       fieldWidth,
@@ -1325,11 +1281,8 @@ class _AnnouncementEditorScreenState
   }
 
   Widget _buildFormBody() {
-    final theme = Theme.of(context);
     final secondary = _secondaryTextColor(context);
-    final resolvedContentPad = theme.inputDecorationTheme.contentPadding
-        ?.resolve(Directionality.of(context));
-    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
+    final fieldHorizontalInset = fieldLabelInset(context);
     final fieldLabelStyle = TextStyle(
       fontSize: 14,
       letterSpacing: 0,

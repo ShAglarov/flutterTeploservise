@@ -163,6 +163,31 @@ void main() {
     });
   }
 
+  testWidgets('3.05 Всего квартир на 320 при 150% до и после фокуса', (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await start(tester, assignment);
+    final caption = find.text('Всего квартир в доме');
+    final field = find.byType(TextField).first;
+    final input = find.descendant(of: field, matching: find.byType(EditableText));
+    for (final focused in [false, true]) {
+      if (focused) {
+        await tester.showKeyboard(field);
+        await tester.pumpAndSettle();
+      }
+      expect(tester.widget<EditableText>(input).focusNode.hasFocus, focused);
+      await tester.ensureVisible(caption);
+      await tester.pumpAndSettle();
+      expect(tester.renderObject<RenderParagraph>(caption).didExceedMaxLines, isFalse);
+      final rect = tester.getRect(caption);
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(320));
+      expect(rect.top, greaterThanOrEqualTo(0));
+      expect(rect.bottom, lessThanOrEqualTo(568));
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('Неполная строка не игнорируется, предыдущие итоги исчезают', (
     tester,
   ) async {

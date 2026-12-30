@@ -7,6 +7,7 @@ import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/field_label_fit.dart';
 import '../widgets/house_field_label.dart';
 import '../widgets/ios_ui.dart';
 
@@ -418,51 +419,6 @@ class _EntranceAssignmentScreenState
     return isDark ? const Color(0xFFFFB340) : const Color(0xFF9A3412);
   }
 
-  bool _fieldLabelFits(
-    BuildContext context,
-    String text,
-    double fieldWidth, {
-    required TextStyle labelStyle,
-    required double horizontalInset,
-  }) {
-    if (!fieldWidth.isFinite) return true;
-    final theme = Theme.of(context);
-    final textDirection = Directionality.of(context);
-    final textScaler = MediaQuery.textScalerOf(context);
-
-    final effectiveLabelStyle = (theme.textTheme.bodyLarge ?? const TextStyle())
-        .merge(theme.inputDecorationTheme.labelStyle)
-        .merge(labelStyle);
-    final unfloatedMaxW =
-        (fieldWidth - horizontalInset - 12).clamp(20.0, double.infinity);
-    final unfloated = TextPainter(
-      text: TextSpan(text: text, style: effectiveLabelStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsUnfloated = unfloated.width <= unfloatedMaxW;
-    unfloated.dispose();
-    if (!fitsUnfloated) return false;
-
-    final effectiveFloatingStyle = effectiveLabelStyle
-        .merge(theme.inputDecorationTheme.floatingLabelStyle)
-        .copyWith(
-          fontSize: (effectiveLabelStyle.fontSize ?? 14.0) * 0.75,
-        );
-    final floatingMaxW =
-        (fieldWidth - horizontalInset - 20).clamp(20.0, double.infinity);
-    final floating = TextPainter(
-      text: TextSpan(text: text, style: effectiveFloatingStyle),
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: 1,
-    )..layout();
-    final fitsFloating = floating.width <= floatingMaxW;
-    floating.dispose();
-    return fitsFloating;
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -474,9 +430,6 @@ class _EntranceAssignmentScreenState
     final textScale = media.textScaler.scale(1.0);
     final clampedScale = textScale.clamp(1.0, 1.5);
     final isShort = media.size.height < 420;
-    final resolvedContentPad = theme.inputDecorationTheme.contentPadding
-        ?.resolve(Directionality.of(context));
-    final fieldHorizontalInset = (resolvedContentPad?.horizontal ?? 24.0) + 4.0;
     final fieldLabelStyle = TextStyle(
       fontSize: 14,
       letterSpacing: 0,
@@ -622,12 +575,13 @@ class _EntranceAssignmentScreenState
                       final totalW = cardBox.maxWidth < 360
                           ? cardBox.maxWidth
                           : (cardBox.maxWidth - 10) / 2;
-                      final totalUseExternal = !_fieldLabelFits(
+                      final totalUseExternal = !fieldLabelFits(
                         cardCtx,
                         'Всего квартир в доме',
                         totalW,
                         labelStyle: fieldLabelStyle,
-                        horizontalInset: fieldHorizontalInset,
+                        floatingLabelStyle: houseFieldLabel(cardCtx),
+                        horizontalInset: fieldLabelInset(cardCtx, contentPadding: compactFieldPad),
                       );
                       final totalField = TextField(
                         controller: _total,
