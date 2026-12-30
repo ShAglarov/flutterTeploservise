@@ -522,7 +522,9 @@ class _BundleState extends ConsumerState<_BundlePage>
     final record = detail!;
     await _run(() async {
       final bytes = await api.bytes(
-        '$_bundlePath/${record['id']}/files/$source/$ext',
+        source == 'advances'
+            ? '/advances/annual/archive/${record['id']}/files/$ext'
+            : '$_bundlePath/${record['id']}/files/$source/$ext',
         query: {'house_id': ?house},
       );
       if (!_active ||
@@ -537,6 +539,8 @@ class _BundleState extends ConsumerState<_BundlePage>
           ? 'Дом_$house'
           : source == 'account'
           ? 'Бухгалтерия'
+          : source == 'advances'
+          ? 'Подотчёт'
           : 'ФХД';
       final draft = record['status'] == 'draft' ? '_черновик' : '';
       final name =
@@ -547,6 +551,8 @@ class _BundleState extends ConsumerState<_BundlePage>
           name,
           mimeType: ext == 'pdf'
               ? 'application/pdf'
+              : ext == 'docx'
+              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
               : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         );
       } else {

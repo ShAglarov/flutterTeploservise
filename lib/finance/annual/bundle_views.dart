@@ -21,6 +21,7 @@ String _freshLabel(_Json data) {
   final affected = [
     if (data['accounting'] == true) 'бухгалтерская форма',
     if (data['activity'] == true) 'расчёт ФХД',
+    if (data['advances'] == true) 'подотчёт',
     if (data['periods'] == true) 'закрытые периоды',
     if (data['roster'] == true) 'перечень домов',
     if (data['function'] == true) 'тип организации',
@@ -327,6 +328,22 @@ extension _BundleViews on _BundleState {
             _Caption(
               'Без привязки к дому · ${_rubles(data['distribution']['unallocated_cents'])}',
             ),
+            if (data['advance_attachment'] case final Map appendix) ...[
+              _Caption(
+                'Приложение по подотчёту на ${_date(appendix['as_of'])} сохранится с этой версией.',
+              ),
+              TextButton.icon(
+                onPressed: () async {
+                  await Navigator.of(context).pushNamed(
+                    '/finance/advances',
+                    arguments: const {'section': 'annual'},
+                  );
+                  if (_active) await _refresh();
+                },
+                icon: const Icon(CupertinoIcons.doc_text_search),
+                label: const Text('Проверить подотчёт'),
+              ),
+            ],
             _periods(data),
             _warnings(data['warnings']),
             TextButton.icon(
@@ -531,7 +548,11 @@ extension _BundleViews on _BundleState {
       spacing: 10,
       runSpacing: 10,
       children: [
-        for (final ext in ['pdf', if (source == 'account') 'xlsx'])
+        for (final ext in [
+          'pdf',
+          if (source == 'account' || source == 'advances') 'xlsx',
+          if (source == 'advances') 'docx',
+        ])
           OutlinedButton.icon(
             onPressed: () => _download(source, ext, house: house),
             icon: Icon(
@@ -543,7 +564,10 @@ extension _BundleViews on _BundleState {
             label: Text(
               ext == 'xlsx'
                   ? 'Скачать Excel'
+                  : ext == 'docx'
+                  ? 'Скачать Word'
                   : switch (source) {
+                      'advances' => 'PDF подотчёта',
                       'account' => 'PDF бухгалтерии',
                       'activity' => 'PDF ФХД',
                       _ => 'PDF дома № $house',
@@ -697,6 +721,23 @@ extension _BundleViews on _BundleState {
             if (export) _downloadRow('account'),
           ],
         ),
+      if (row['advance_attachment'] case final Map appendix)
+        _Panel(
+          children: [
+            _Heading(
+              CupertinoIcons.doc_text,
+              'Подотчёт на ${_date(appendix['as_of'])}',
+              subtitle:
+                  'Остатки, движения и опись документов по сохранённой версии.',
+            ),
+            if (export && appendix['can_export'] == true)
+              _downloadRow('advances')
+            else
+              const _Caption(
+                'Для скачивания нужны подключение и права выгрузки подотчёта и финансов.',
+              ),
+          ],
+        ),
       _Panel(
         children: [
           _Heading(
@@ -842,6 +883,7 @@ extension _BundleViews on _BundleState {
   String _sourceName(String name, [int? house]) => switch (name) {
     'account' => 'Бухгалтерия',
     'activity' => 'ФХД',
+    'advances' => 'Подотчёт',
     'bundle' => 'Комплект',
     'periods' => 'Закрытия',
     _ => 'Дом № ${house ?? name.split('.').last}',
