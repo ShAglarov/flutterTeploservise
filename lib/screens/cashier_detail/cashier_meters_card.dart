@@ -221,6 +221,19 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard> {
       _waitForConfirmation(meter, saved);
       return;
     }
+    // У одного ЛС может быть несколько приборов одной услуги. Чужой
+    // ответ не подтверждает ввод, а повтор записи мог бы создать дубль.
+    if (saved.meterId != meter.id || !_belongsToAccount(saved)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Проверьте показание по ПУ № ${meter.serialNumber} '
+              'в истории прибора. Сервер не подтвердил введённые данные.'),
+          backgroundColor: AppTheme.orange(context),
+        ),
+      );
+      _load();
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -230,7 +243,7 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard> {
         backgroundColor: AppTheme.green(context),
       ),
     );
-    if (_belongsToAccount(saved)) widget.onReadingSaved?.call(saved);
+    widget.onReadingSaved?.call(saved);
     _load();
   }
 
