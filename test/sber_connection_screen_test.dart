@@ -32,6 +32,13 @@ class _Grants extends PermissionStateNotifier {
 class _Api implements SberConnectionService {
   String state = 'disconnected';
   int reads = 0, writes = 0, removals = 0;
+  int renewals = 0;
+  bool? autoSecret;
+  bool? sentConsent;
+  bool canUpdateCertificate = true;
+  DateTime? certExpires;
+  String mode = 'manual';
+  String notice = '';
   bool invalid = false;
   bool activeWithFailure = false;
   SberConnectionStatus get current => SberConnectionStatus(
@@ -45,7 +52,16 @@ class _Api implements SberConnectionService {
     canConnect: const ['connected', 'disconnected', 'error'].contains(state),
     canDisconnect: state == 'connected',
     lastSync: state == 'connected' ? DateTime(2026, 12, 30, 12, 5) : null,
-    certExpires: state == 'connected' ? DateTime(2027, 12, 30) : null,
+    certExpires: state == 'connected'
+        ? (certExpires ?? DateTime(2027, 12, 30))
+        : null,
+    autoSecret: autoSecret,
+    secretMode: mode,
+    canUpdateCertificate: autoSecret != null && canUpdateCertificate,
+    lastCheck: state == 'connected' ? DateTime(2026, 12, 30, 12, 3) : null,
+    nextRotation: mode == 'rotating' ? DateTime(2027, 1, 21, 12, 3) : null,
+    attention: notice.isNotEmpty,
+    notice: notice,
   );
   @override
   Future<SberConnectionStatus> status() async {
@@ -62,7 +78,9 @@ class _Api implements SberConnectionService {
     required String refreshToken,
     required Uint8List certificate,
     required String password,
+    required bool autoSecret,
   }) async {
+    sentConsent = autoSecret;
     expect(
       [clientId, clientSecret, refreshToken, password],
       ['id', 'secret', 'token', ' pw '],
@@ -70,6 +88,23 @@ class _Api implements SberConnectionService {
     expect(certificate, [1, 2, 3]);
     expect(current.organizationId, 7);
     writes++;
+    state = 'checking';
+    return this.current;
+  }
+
+  @override
+  Future<bool> checkReminder(Object? ticket) async => false;
+
+  @override
+  Future<SberConnectionStatus> replaceCertificate({
+    required SberConnectionStatus current,
+    required Uint8List certificate,
+    required String password,
+  }) async {
+    expect(current.canReplaceCertificate, isTrue);
+    expect(certificate, [1, 2, 3]);
+    expect(password, 'empty');
+    renewals++;
     state = 'checking';
     return this.current;
   }
@@ -94,6 +129,7 @@ Widget _app(
   overrides: [
     isOfflineProvider.overrideWithValue(offline),
     permissionStateProvider.overrideWith(() => _Grants(admin)),
+    currentOrganizationProvider.overrideWithBuild((_, _) => 7),
     currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
     sberConnectionProvider.overrideWithValue(api),
     sberCertificatePickerProvider.overrideWithValue(
@@ -205,7 +241,9 @@ void main() {
       expect(bank.reads, 2);
       expect(find.text('Выписка подключена'), findsOneWidget);
       expect(find.textContaining('Последняя сверка'), findsOneWidget);
-      expect(find.textContaining('У Client Secret ограничен'), findsOneWidget);
+      expect(find.textContaining('Ручное обновление'), findsOneWidget);
+      expect(find.text('Обновить сертификат'), findsNothing);
+      expect(bank.sentConsent, isFalse);
       await _tap(tester, find.text('Заменить ключи'));
       expect(
         tester
@@ -221,6 +259,197 @@ void main() {
       await _tap(tester, find.text('Отключить'));
       expect(bank.removals, 1);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final consent in [true, false]) {
+    testWidgets('Separate opt-in for changing the bank secret ($consent)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 680);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final bank = _Api()..autoSecret = false;
+      await tester.pumpWidget(_app(bank, scale: 1.35));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('отдельный Client ID'), findsOneWidget);
+      expect(
+        find.textContaining('другие программы могут потерять'),
+        findsOneWidget,
+      );
+      const option = ValueKey('sber_auto_secret');
+      final toggle = find.byKey(option);
+      final box = find.descendant(of: toggle, matching: find.byType(Checkbox));
+      expect(tester.widget<CheckboxListTile>(toggle).value, isFalse);
+      await _tap(tester, box);
+      expect(tester.widget<CheckboxListTile>(toggle).value, isTrue);
+      await _tap(tester, find.text('Выбрать файл .p12'));
+      for (final (label, value) in [
+        ('Client ID', 'id'),
+        ('Client Secret', 'secret'),
+        ('Refresh Token', 'token'),
+        ('Пароль файла .p12', ' pw '),
+      ]) {
+        await tester.enterText(find.byKey(ValueKey(label)), value);
+      }
+      // Changing the client must also reset the explicit consent.
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(toggle).value, isFalse);
+      if (consent) await _tap(tester, box);
+      expect(bank.writes, 0);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Подключить'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await _tap(tester, find.byType(Checkbox).last);
+      await _tap(tester, find.text('Подключить'));
+      expect(bank.writes, 1);
+      expect(bank.sentConsent, consent);
+      expect(find.byType(TextField), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Certificate replacement keeps keys and mode, requires consent', (
+    tester,
+  ) async {
+    final bank = _Api()
+      ..state = 'connected'
+      ..autoSecret = true
+      ..mode = 'rotating'
+      ..notice = 'До окончания срока сертификата осталось не более 14 дней.'
+      ..certExpires = DateTime.now().add(const Duration(days: 11));
+    await tester.pumpWidget(_app(bank));
+    await tester.pumpAndSettle();
+    expect(find.text(bank.notice), findsOneWidget);
+    expect(find.textContaining('Следующая замена'), findsOneWidget);
+    expect(find.textContaining('Последняя проверка'), findsOneWidget);
+    expect(find.textContaining('Откройте последний'), findsNothing);
+    await _tap(tester, find.text('Обновить сертификат'));
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('Client ID'), findsNothing);
+    expect(find.byKey(const ValueKey('sber_auto_secret')), findsNothing);
+    await _tap(tester, find.text('Выбрать файл .p12'));
+    await tester.enterText(
+      find.byKey(const ValueKey('Пароль файла .p12')),
+      'empty',
+    );
+    final update = find.text('Проверить и обновить сертификат');
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(
+              FilledButton,
+              'Проверить и обновить сертификат',
+            ),
+          )
+          .onPressed,
+      isNull,
+    );
+    await _tap(tester, find.byType(Checkbox));
+    await _tap(tester, update);
+    expect(bank.renewals, 1);
+    expect(bank.writes, 0);
+    expect(find.text('Проверяем доступ'), findsOneWidget);
+    bank
+      ..state = 'connected'
+      ..notice = ''
+      ..certExpires = DateTime.now().add(const Duration(days: 365));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('30, 14 и 3 дня'), findsOneWidget);
+    expect(find.textContaining('Следующая замена'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Older credentials require replacement, no silent upgrade', (
+    tester,
+  ) async {
+    final bank = _Api()
+      ..state = 'connected'
+      ..autoSecret = false
+      ..canUpdateCertificate = false;
+    await tester.pumpWidget(_app(bank));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Чтобы включить автообновление'),
+      findsOneWidget,
+    );
+    expect(find.text('Обновить сертификат'), findsNothing);
+    expect(find.byType(Checkbox), findsNothing);
+    await _tap(tester, find.text('Заменить ключи'));
+    expect(find.byKey(const ValueKey('sber_auto_secret')), findsOneWidget);
+    await _tap(tester, find.text('Отменить замену'));
+    for (final (mode, expected) in [
+      ('pending', 'Настраиваем обновление'),
+      ('permanent', 'Бессрочный Client Secret'),
+      ('attention', 'Проверьте Client Secret'),
+    ]) {
+      bank
+        ..mode = mode
+        ..autoSecret = true;
+      await _tap(tester, find.text('Обновить статус'));
+      expect(find.textContaining(expected), findsOneWidget);
+    }
+    expect(bank.writes, 0);
+  });
+
+  testWidgets('Pending checks stop after 15s and leave editing alone', (
+    tester,
+  ) async {
+    final bank = _Api()
+      ..state = 'connected'
+      ..autoSecret = true
+      ..mode = 'pending';
+    await tester.pumpWidget(_app(bank));
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    }
+    expect(bank.reads, 4);
+    await _tap(tester, find.text('Обновить статус'));
+    await _tap(tester, find.text('Обновить сертификат'));
+    await tester.pump(const Duration(seconds: 5));
+    expect(bank.reads, 5);
+    expect(find.text('Новый сертификат'), findsOneWidget);
+    expect(bank.writes, 0);
+  });
+
+  testWidgets(
+    'Settings show a scoped, actionable warning and refresh after return',
+    (tester) async {
+      final bank = _Api()
+        ..state = 'connected'
+        ..autoSecret = true
+        ..mode = 'permanent'
+        ..notice = 'Перевыпустите сертификат.';
+      const home = Scaffold(body: SberSettingsNotice());
+      for (final (admin, offline) in [(false, false), (true, true)]) {
+        await tester.pumpWidget(
+          _app(bank, home: home, admin: admin, offline: offline),
+        );
+        await tester.pumpAndSettle();
+        expect(bank.reads, 0);
+        expect(find.text(bank.notice), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      }
+      await tester.pumpWidget(_app(bank, home: home));
+      await tester.pumpAndSettle();
+      expect(find.text(bank.notice), findsOneWidget);
+      await _tap(tester, find.text(bank.notice));
+      expect(find.text('Выписка подключена'), findsOneWidget);
+      bank.notice = '';
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Перевыпустите сертификат.'), findsNothing);
+      expect(bank.writes, 0);
     },
   );
 

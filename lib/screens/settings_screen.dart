@@ -1020,12 +1020,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 SettingsEntry(
                   id: 'sber_connection',
                   title: 'СберБизнес API',
-                  subtitle: 'Подключить выписку для автоматического учёта оплат по QR',
+                  subtitle: 'Выписка по QR, обновление ключей и сертификата',
                   icon: Icons.account_balance_outlined,
                   iconColor: Colors.teal,
                   keywords: const [
                     'Сбербанк', 'Сбер Бизнес', 'Sber', 'API', 'банк', 'QR',
                     'сверка', 'выписка', 'подключение', 'сертификат', 'токен',
+                    'автопродление', 'автообновление', 'Client Secret', 'Refresh Token',
                   ],
                   page: const SberConnectionScreen(),
                 ),
@@ -2727,6 +2728,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           _buildProfileHeroCard(context, currentUser),
           const SizedBox(height: 16),
         ],
+
+        const SberSettingsNotice(),
 
         // ── Баннер синхронизации (только если есть неотправленные / ошибки) ──
         if (!counts.isEmpty) ...[

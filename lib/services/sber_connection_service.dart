@@ -15,6 +15,7 @@ import 'server_manager.dart';
 import 'tenant_service.dart';
 
 const sberCertificateLimit = 128 * 1024;
+const sberReminderType = 'sber_connection';
 
 bool canManageSber(PermissionSnapshot permissions, {required bool hasUk}) =>
     permissions.isLoaded &&
@@ -41,12 +42,27 @@ class SberConnectionStatus {
     required this.canDisconnect,
     this.lastSync,
     this.certExpires,
+    this.autoSecret,
+    this.canUpdateCertificate = false,
+    this.secretMode = 'manual',
+    this.lastCheck,
+    this.nextRotation,
+    this.attention = false,
+    this.notice = '',
   });
 
   final String state, message, organizationName, accountLast4, revision;
   final int organizationId;
   final bool connected, canConnect, canDisconnect;
-  final DateTime? lastSync, certExpires;
+  final DateTime? lastSync, certExpires, lastCheck, nextRotation;
+  // Absent on servers which predate maintenance and certificate replacement.
+  final bool? autoSecret;
+  final bool canUpdateCertificate;
+  final String secretMode, notice;
+  final bool attention;
+
+  bool get canReplaceCertificate =>
+      canUpdateCertificate && connected && canConnect && state != 'checking';
 }
 
 abstract interface class SberConnectionService {
@@ -58,7 +74,14 @@ abstract interface class SberConnectionService {
     required String refreshToken,
     required Uint8List certificate,
     required String password,
+    required bool autoSecret,
   });
+  Future<SberConnectionStatus> replaceCertificate({
+    required SberConnectionStatus current,
+    required Uint8List certificate,
+    required String password,
+  });
+  Future<bool> checkReminder(Object? ticket);
   Future<SberConnectionStatus> disconnect(SberConnectionStatus current);
 }
 
@@ -143,9 +166,52 @@ class _Service implements SberConnectionService {
   final DeviceIdService device;
   final void Function() check;
   bool _sending = false;
+  Future<SberConnectionStatus>? _reading;
 
   @override
-  Future<SberConnectionStatus> status() => _request('');
+  Future<SberConnectionStatus> status() => _reading ??= _request(
+    '',
+    _parseStatus,
+  ).whenComplete(() => _reading = null);
+
+  @override
+  Future<bool> checkReminder(Object? ticket) async {
+    if (ticket is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(ticket)) {
+      return false;
+    }
+    // An alert contains no tenant or recipient details. Verify the opaque
+    // ticket against the current session before navigating to bank settings.
+    return _request(
+      '/reminders/check',
+      (data) => data['available'] == true,
+      fields: {'ticket': ticket},
+    );
+  }
+
+  Map<String, String> _certificate(Uint8List bytes, String password) {
+    if (password.isEmpty ||
+        password.length > 256 ||
+        bytes.isEmpty ||
+        bytes.length > sberCertificateLimit) {
+      throw _invalid;
+    }
+    return {'certificate': base64Encode(bytes), 'password': password};
+  }
+
+  @override
+  Future<SberConnectionStatus> replaceCertificate({
+    required SberConnectionStatus current,
+    required Uint8List certificate,
+    required String password,
+  }) async {
+    if (!current.canReplaceCertificate) throw _changed;
+    return _request(
+      '/certificate',
+      _parseStatus,
+      current: current,
+      fields: _certificate(certificate, password),
+    );
+  }
 
   @override
   Future<SberConnectionStatus> connect({
@@ -155,29 +221,29 @@ class _Service implements SberConnectionService {
     required String refreshToken,
     required Uint8List certificate,
     required String password,
+    required bool autoSecret,
   }) async {
-    if (!current.canConnect) throw _changed;
+    if (!current.canConnect || (autoSecret && current.autoSecret == null)) {
+      throw _changed;
+    }
     if (clientId.trim().isEmpty ||
         clientId.length > 256 ||
         clientSecret.trim().isEmpty ||
         clientSecret.length > 4096 ||
         refreshToken.trim().isEmpty ||
-        refreshToken.length > 8192 ||
-        password.isEmpty ||
-        password.length > 256 ||
-        certificate.isEmpty ||
-        certificate.length > sberCertificateLimit) {
+        refreshToken.length > 8192) {
       throw _invalid;
     }
     return _request(
       '/connect',
+      _parseStatus,
       current: current,
       fields: {
         'client_id': clientId.trim(),
         'client_secret': clientSecret.trim(),
         'refresh_token': refreshToken.trim(),
-        'certificate': base64Encode(certificate),
-        'password': password,
+        ..._certificate(certificate, password),
+        if (current.autoSecret != null) 'auto_secret': autoSecret,
       },
     );
   }
@@ -185,13 +251,14 @@ class _Service implements SberConnectionService {
   @override
   Future<SberConnectionStatus> disconnect(SberConnectionStatus current) async {
     if (!current.canDisconnect) throw _changed;
-    return _request('/disconnect', current: current);
+    return _request('/disconnect', _parseStatus, current: current);
   }
 
-  Future<SberConnectionStatus> _request(
-    String suffix, {
+  Future<T> _request<T>(
+    String suffix,
+    T Function(Map<String, dynamic>) parse, {
     SberConnectionStatus? current,
-    Map<String, String>? fields,
+    Map<String, Object>? fields,
   }) async {
     if (_sending) {
       throw const SberConnectionError('Дождитесь ответа на предыдущий запрос.');
@@ -228,13 +295,16 @@ class _Service implements SberConnectionService {
           'X-Device-Id': deviceId,
           'Accept': 'application/json',
           'Cache-Control': 'no-store',
-          if (current != null) 'Content-Type': 'application/json',
+          if (current != null || fields != null)
+            'Content-Type': 'application/json',
         },
-        current == null
+        current == null && fields == null
             ? null
             : jsonEncode({
-                'organization_id': org,
-                'revision': current.revision,
+                if (current != null) ...{
+                  'organization_id': org,
+                  'revision': current.revision,
+                },
                 ...?fields,
               }),
       );
@@ -253,37 +323,7 @@ class _Service implements SberConnectionService {
           ),
         };
       }
-      final data = jsonDecode(text) as Map<String, dynamic>;
-      final tail = data['account_last4'] as String;
-      const states = {
-        'unavailable',
-        'external',
-        'disconnected',
-        'checking',
-        'connected',
-        'error',
-      };
-      if (data['organization_id'] != org ||
-          !states.contains(data['state']) ||
-          (data['revision'] as String).isEmpty ||
-          tail.isNotEmpty && !RegExp(r'^\d{4}$').hasMatch(tail)) {
-        throw const FormatException();
-      }
-      DateTime? date(String name) =>
-          data[name] == null ? null : DateTime.parse(data[name] as String);
-      return SberConnectionStatus(
-        organizationId: data['organization_id'] as int,
-        organizationName: data['organization_name'] as String,
-        accountLast4: tail,
-        state: data['state'] as String,
-        message: data['message'] as String,
-        revision: data['revision'] as String,
-        connected: data['connected'] as bool,
-        canConnect: data['can_connect'] as bool,
-        canDisconnect: data['can_disconnect'] as bool,
-        lastSync: date('last_sync'),
-        certExpires: date('cert_expires'),
-      );
+      return parse(jsonDecode(text) as Map<String, dynamic>);
     } on SberConnectionError {
       rethrow;
     } catch (_) {
@@ -295,5 +335,45 @@ class _Service implements SberConnectionService {
     } finally {
       _sending = false;
     }
+  }
+
+  SberConnectionStatus _parseStatus(Map<String, dynamic> data) {
+    final tail = data['account_last4'] as String;
+    const states = {
+      'unavailable',
+      'external',
+      'disconnected',
+      'checking',
+      'connected',
+      'error',
+    };
+    if (data['organization_id'] != org ||
+        !states.contains(data['state']) ||
+        (data['revision'] as String).isEmpty ||
+        tail.isNotEmpty && !RegExp(r'^\d{4}$').hasMatch(tail)) {
+      throw const FormatException();
+    }
+    DateTime? date(String name) =>
+        data[name] == null ? null : DateTime.parse(data[name] as String);
+    return SberConnectionStatus(
+      organizationId: data['organization_id'] as int,
+      organizationName: data['organization_name'] as String,
+      accountLast4: tail,
+      state: data['state'] as String,
+      message: data['message'] as String,
+      revision: data['revision'] as String,
+      connected: data['connected'] as bool,
+      canConnect: data['can_connect'] as bool,
+      canDisconnect: data['can_disconnect'] as bool,
+      lastSync: date('last_sync'),
+      certExpires: date('cert_expires'),
+      autoSecret: data['auto_secret'] as bool?,
+      canUpdateCertificate: data['can_update_certificate'] as bool? ?? false,
+      secretMode: data['secret_mode'] as String? ?? 'manual',
+      lastCheck: date('last_check'),
+      nextRotation: date('next_rotation'),
+      attention: data['attention'] as bool? ?? false,
+      notice: data['notice'] as String? ?? '',
+    );
   }
 }
