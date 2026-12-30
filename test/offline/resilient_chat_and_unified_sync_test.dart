@@ -44,6 +44,16 @@ import 'package:teploservice_flutter/widgets/sync_center_sheet.dart';
 
 import 'fake_adapter.dart';
 
+// Здесь восстанавливаем подтверждённую сессию вручную. Право отправки
+// комментариев всё равно проверяется рабочим провайдером перед каждым POST.
+QueueAuthorization _verifiedSession(bool Function() connected) {
+  final gate = BackgroundProcessGate(initialMode: BackgroundProcessMode.active);
+  addTearDown(gate.dispose);
+  return QueueAuthorization(
+    gate: gate, isCurrent: connected, verified: connected, refresh: () async => connected(),
+  );
+}
+
 class _ChatPermissions extends PermissionStateNotifier {
   void setLoaded(bool loaded) => state = state.copyWith(isLoaded: loaded);
 
@@ -137,7 +147,9 @@ void main() {
         final realtime = _FakeRealtimeService();
         addTearDown(realtime.closeTestStreams);
         const actor = OutboxActorScope(organizationId: 10, userId: 7);
+        var online = false;
         final container = ProviderContainer(overrides: [
+          queueAuthorizationProvider.overrideWithValue(_verifiedSession(() => online)),
           offlineIdentityProvider.overrideWithBuild(
             (_, _) => (org: 10, user: 7, suffix: '_test', folder: 'test'),
           ),
@@ -175,6 +187,8 @@ void main() {
         });
         final service = container.read(outboxSyncServiceProvider);
         final rights = container.read(permissionStateProvider.notifier) as _ChatPermissions;
+        expect(await service.syncNow(), 0);
+        online = true;
         rights.setLoaded(false);
         expect(await service.syncNow(), 0);
         expect(adapter.requests.where((r) => r.method == 'POST'), isEmpty);
@@ -243,8 +257,10 @@ void main() {
       final fakeRealtime = _FakeRealtimeService();
       addTearDown(fakeRealtime.closeTestStreams);
 
+      var online = false;
       final container = ProviderContainer(
         overrides: [
+          queueAuthorizationProvider.overrideWithValue(_verifiedSession(() => online)),
           offlineIdentityProvider.overrideWithBuild(
             (_, _) => (org: 10, user: 7, suffix: '_test', folder: 'test'),
           ),
@@ -301,6 +317,7 @@ void main() {
       expect(emissions.last[1].attachmentName, 'leak.jpg');
 
       // 3. Связь вернулась → OutboxSyncService отправляет обе записи ровно 1 раз
+      online = true;
       final syncService = container.read(outboxSyncServiceProvider);
       final synced = await syncService.syncNow();
       expect(synced, 2);
@@ -388,12 +405,8 @@ void main() {
         final dio = fakeDio(adapter);
         final realtime = _FakeRealtimeService();
         addTearDown(realtime.closeTestStreams);
-        final gate = BackgroundProcessGate(initialMode: BackgroundProcessMode.active);
-        addTearDown(gate.dispose);
         final container = ProviderContainer.test(overrides: [
-          queueAuthorizationProvider.overrideWithValue(QueueAuthorization(
-            gate: gate, isCurrent: () => true, verified: () => true, refresh: () async => true,
-          )),
+          queueAuthorizationProvider.overrideWithValue(_verifiedSession(() => true)),
           offlineIdentityProvider.overrideWithBuild(
             (_, _) => (org: 10, user: 7, suffix: '_test', folder: 'test'),
           ),
