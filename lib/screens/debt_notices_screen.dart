@@ -20,6 +20,7 @@ import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/debt_range.dart';
 import '../utils/safe_filename.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -42,13 +43,6 @@ const _serviceLabels = {
   'odn_water': 'ОДН (водоснабжение)',
   'extra': 'Дополнительные услуги',
 };
-
-double? _parseNoticeAmount(String input) {
-  final text = input.replaceAll(RegExp(r'\s+'), '').replaceAll(',', '.');
-  if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(text)) return null;
-  final amount = double.tryParse(text);
-  return amount != null && amount < 1e15 ? amount : null;
-}
 
 // Платёжный документ могли изменить после создания уведомления.
 // В печать и карточку выводим только согласованную с суммой разбивку.
@@ -2172,14 +2166,14 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   Future<void> _massCreate({bool defaultSendAnnouncement = false}) async {
     DateTime period = DateTime(DateTime.now().year, DateTime.now().month, 1);
     String noticeType = defaultSendAnnouncement ? 'pretrial' : 'warning';
-    final minDebtCtrl = TextEditingController(text: '100');
-    String? minDebtError;
+    const initialDebtText = '100';
+    var minimum = parseDebtRubles(initialDebtText);
     final canSendAnnouncements = ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.announcementCreate);
     bool sendAfterCreate = canSendAnnouncements && defaultSendAnnouncement;
 
-    final result = await showDialog<bool>(
+    final threshold = await showDialog<double>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, ss) => AlertDialog(
@@ -2209,14 +2203,16 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: minDebtCtrl,
+              TextFormField(
+                initialValue: initialDebtText,
+                onChanged: (text) => ss(() => minimum = parseDebtRubles(text)),
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 decoration: InputDecoration(
                   labelText: 'Мин. долг (₽)',
                   isDense: true,
                   prefixIcon: const Icon(Icons.money_off_rounded, size: 19),
-                  errorText: minDebtError,
+                  errorText: minimum == null ? DebtRange.amountError : null,
+                  errorMaxLines: 3,
                 ),
               ),
               const SizedBox(height: 12),
@@ -2244,30 +2240,20 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 ),
               ],
               const SizedBox(height: 12),
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: minDebtCtrl,
-                builder: (context, amount, _) {
-                  final minimum = _parseNoticeAmount(amount.text);
-                  if (minimum == null) return const SizedBox.shrink();
-                  return Text(
-                    '${typeLabels[noticeType]} · ${_formatPeriod(period)}\n'
-                    'Все должники с долгом от ${amount.text.trim()} ₽. '
-                    '${sendAfterCreate ? 'Далее откроется окно отправки жильцам.' : 'Без отправки жильцам.'}',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                  );
-                },
-              ),
+              if (minimum != null)
+                Text(
+                  '${typeLabels[noticeType]} · ${_formatPeriod(period)}\n'
+                  'Все должники с долгом от ${formatDebtRubles(minimum)} ₽. '
+                  '${sendAfterCreate ? 'Далее откроется окно отправки жильцам.' : 'Без отправки жильцам.'}',
+                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
             ]),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
             FilledButton.icon(
               onPressed: () {
-                if (_parseNoticeAmount(minDebtCtrl.text) == null) {
-                  ss(() => minDebtError = 'Введите сумму от 0 с точностью до копеек');
-                  return;
-                }
-                Navigator.pop(ctx, true);
+                if (minimum != null) Navigator.pop(ctx, minimum);
               },
               icon: const Icon(Icons.flash_on_rounded),
               label: const Text('Сформировать'),
@@ -2276,12 +2262,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         ),
       ),
     );
-    if (result != true || !mounted) return;
+    if (threshold == null || !mounted) return;
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.post('/debt-notices/mass-create', data: {
         'period_date': period.toIso8601String().substring(0, 10),
-        'min_debt': _parseNoticeAmount(minDebtCtrl.text)!,
+        'min_debt': threshold,
         'notice_type': noticeType,
       });
       final created = (resp.data?['created'] as num?)?.toInt() ?? 0;
@@ -2338,7 +2324,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     String? debtError;
     String accountLabel = existing != null ? '${existing['fio'] ?? ''} (ЛС: ${existing['account_number'] ?? ''})' : 'Выберите ЛС';
 
-    final result = await showDialog<bool>(
+    final debtValue = await showDialog<double>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, ss) => AlertDialog(
@@ -2403,11 +2389,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                   ss(() => debtError = 'Выберите лицевой счёт');
                   return;
                 }
-                if ((_parseNoticeAmount(debtCtrl.text) ?? 0) <= 0) {
+                final debt = parseDebtRubles(debtCtrl.text);
+                if (debt == null || debt <= 0) {
                   ss(() => debtError = 'Введите сумму больше нуля с точностью до копеек');
                   return;
                 }
-                Navigator.pop(ctx, true);
+                Navigator.pop(ctx, debt);
               },
               child: Text(isNew ? 'Создать' : 'Сохранить'),
             ),
@@ -2415,8 +2402,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         ),
       ),
     );
-    if (!mounted || result != true || (isNew && !directory.active)) return;
-    final debtValue = _parseNoticeAmount(debtCtrl.text)!;
+    if (!mounted || debtValue == null || (isNew && !directory.active)) return;
 
     try {
       final dio = ref.read(dioProvider);

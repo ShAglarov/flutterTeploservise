@@ -63,6 +63,9 @@ class _Field extends StatelessWidget {
     this.onChanged, {
     super.key,
     this.money = false,
+    this.optionalMoney = false,
+    this.allowZero = false,
+    this.minimumCents = 0,
     this.numeric = false,
     this.lines = 1,
     this.length,
@@ -72,6 +75,8 @@ class _Field extends StatelessWidget {
   final String? value;
   final ValueChanged<String> onChanged;
   final bool money;
+  final bool optionalMoney, allowZero;
+  final int minimumCents;
   final bool numeric;
   final int lines;
   final int? length;
@@ -101,6 +106,16 @@ class _Field extends StatelessWidget {
             child: TextFormField(
               initialValue: value,
               onChanged: onChanged,
+              autovalidateMode: money ? AutovalidateMode.onUserInteraction : null,
+              validator: money
+                  ? (text) => moneyInputError(
+                      text,
+                      maxCents: _purchaseMaxCents,
+                      minimumCents: minimumCents,
+                      optional: optionalMoney,
+                      allowZero: allowZero,
+                    )
+                  : null,
               keyboardType: money || numeric
                   ? const TextInputType.numberWithOptions(decimal: true)
                   : lines > 1
@@ -114,6 +129,7 @@ class _Field extends StatelessWidget {
                 counterText: '',
                 helperText: helper,
                 helperMaxLines: 12,
+                errorMaxLines: 4,
                 alignLabelWithHint: true,
                 floatingLabelBehavior: FloatingLabelBehavior.always,
                 suffixText: money ? '₽' : null,
@@ -236,9 +252,11 @@ class _FormRefusal implements Exception {
   final ({String label, Future<_Json?> Function() open})? action;
 }
 
+const _purchaseMaxCents = 1000000000000;
+
 int _amount(String value, {String label = 'сумму'}) {
   final cents = parseMoney(value);
-  if (cents == null || cents <= 0 || cents > 1000000000000) {
+  if (cents == null || cents <= 0 || cents > _purchaseMaxCents) {
     throw _Validation('Укажите $label в рублях и копейках.');
   }
   return cents;
@@ -267,6 +285,7 @@ class _FormPage extends StatefulWidget {
 }
 
 class _FormPageState extends State<_FormPage> {
+  final _formKey = GlobalKey<FormState>();
   bool _sending = false;
   bool _recheck = false;
   String? _error;
@@ -274,6 +293,13 @@ class _FormPageState extends State<_FormPage> {
 
   Future<void> _send({Future<_Json?> Function()? open}) async {
     if (_sending) return;
+    if (open == null && !_recheck && !_formKey.currentState!.validate()) {
+      setState(() {
+        _error = 'Проверьте выделенные суммы.';
+        _refusal = null;
+      });
+      return;
+    }
     setState(() {
       _sending = true;
       if (open == null) {
@@ -377,9 +403,12 @@ class _FormPageState extends State<_FormPage> {
                           padding: const EdgeInsets.all(12),
                           child: AbsorbPointer(
                             absorbing: _sending || _recheck,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [...widget.children],
+                            child: Form(
+                              key: _formKey,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [...widget.children],
+                              ),
                             ),
                           ),
                         ),

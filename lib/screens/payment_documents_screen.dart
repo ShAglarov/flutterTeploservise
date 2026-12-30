@@ -28,6 +28,7 @@ import '../services/server_reachability_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_cache_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/debt_range.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/io_error_checks.dart';
 import '../utils/money_format.dart' show formatRubForUi;
@@ -577,8 +578,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       if (_hasDebt) 'Должники',
       if (_hasOverpayment) 'С переплатой',
       if (_hasCourtDecision) 'С судебным решением',
-      if (_minDebt != null) 'Долг от $_minDebt ₽',
-      if (_maxDebt != null) 'Долг до $_maxDebt ₽',
+      if (_minDebt != null) 'Долг от ${formatDebtRubles(_minDebt)} ₽',
+      if (_maxDebt != null) 'Долг до ${formatDebtRubles(_maxDebt)} ₽',
     ].join(' · ');
     final options = await pickGisPaymentDocsExportOptions(
       context,
@@ -3516,9 +3517,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           ),
           SizedBox(width: chipGap),
           _buildFilterChip(
-            label: _minDebt != null || _maxDebt != null
-                ? '${_minDebt?.toStringAsFixed(0) ?? '0'} - ${_maxDebt?.toStringAsFixed(0) ?? '∞'} ₽'
-                : 'Сумма долга',
+            label: _debtRangeLabel,
             icon: Icons.currency_ruble_rounded,
             isSelected: _minDebt != null || _maxDebt != null,
             onTap: _showDebtRangePicker,
@@ -4170,34 +4169,75 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _loadDocuments();
   }
 
-  void _showDebtRangePicker() {
-    final minC = TextEditingController(text: _minDebt?.toStringAsFixed(0) ?? '');
-    final maxC = TextEditingController(text: _maxDebt?.toStringAsFixed(0) ?? '');
+  String get _debtRangeLabel {
+    final low = formatDebtRubles(_minDebt);
+    final high = formatDebtRubles(_maxDebt);
+    if (low.isNotEmpty && high.isNotEmpty) return '$low – $high ₽';
+    if (low.isNotEmpty) return 'от $low ₽';
+    if (high.isNotEmpty) return 'до $high ₽';
+    return 'Сумма долга';
+  }
 
-    showDialog(
+  Future<void> _showDebtRangePicker() async {
+    var from = formatDebtRubles(_minDebt);
+    var to = formatDebtRubles(_maxDebt);
+    final result = await showDialog<DebtRange>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Диапазон долга'),
-        content: Row(
-          children: [
-            Expanded(child: TextField(controller: minC, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'От (₽)'))),
-            const SizedBox(width: 16),
-            Expanded(child: TextField(controller: maxC, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'До (₽)'))),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () { setState(() { _minDebt = null; _maxDebt = null; }); Navigator.pop(ctx); _loadDocuments(); }, child: const Text('Сбросить')),
-          FilledButton(onPressed: () {
-            setState(() {
-              _minDebt = double.tryParse(minC.text);
-              _maxDebt = double.tryParse(maxC.text);
-            });
-            Navigator.pop(ctx);
-            _loadDocuments();
-          }, child: const Text('Применить')),
-        ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          final range = DebtRange(from, to);
+          return AlertDialog(
+            scrollable: true,
+            title: const Text('Диапазон долга'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  initialValue: from,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (value) => update(() => from = value),
+                  decoration: InputDecoration(
+                    labelText: 'От (₽)',
+                    errorText: range.lowerError,
+                    errorMaxLines: 3,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  initialValue: to,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (value) => update(() => to = value),
+                  decoration: InputDecoration(
+                    labelText: 'До (₽)',
+                    errorText: range.upperError,
+                    errorMaxLines: 3,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, DebtRange('', '')),
+                child: const Text('Сбросить'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final current = DebtRange(from, to);
+                  if (!current.invalid) Navigator.pop(ctx, current);
+                },
+                child: const Text('Применить'),
+              ),
+            ],
+          );
+        },
       ),
     );
+    if (!mounted || result == null) return;
+    setState(() {
+      _minDebt = result.min;
+      _maxDebt = result.max;
+    });
+    _loadDocuments();
   }
 
   bool _hasActiveFilters() {

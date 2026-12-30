@@ -12,8 +12,7 @@ String _date(Object? iso) {
 
 String _iso(DateTime value) => value.toIso8601String().substring(0, 10);
 
-String _input(int cents) =>
-    formatMoney(cents.abs()).split('\u00a0₽').first.replaceAll('\u00a0', '');
+String _input(int cents) => formatMoneyInput(cents);
 
 /// Keeps a button's label readable even when the action wraps on iPhone.
 class _Label extends StatelessWidget {
@@ -225,16 +224,12 @@ class _Money extends StatelessWidget {
       onChanged(parseMoney(value));
     },
     autovalidateMode: AutovalidateMode.onUserInteraction,
-    validator: (value) {
-      final text = value?.trim() ?? '';
-      if (optional && text.isEmpty) return null;
-      final cents = parseMoney(text);
-      if (cents != null && cents > 9000000000000000) {
-        return 'Сумма превышает допустимую';
-      }
-      if (cents == null) return 'Укажите рубли и до двух знаков копеек';
-      return !allowZero && cents == 0 ? 'Укажите сумму больше нуля' : null;
-    },
+    validator: (value) => moneyInputError(
+      value,
+      optional: optional,
+      allowZero: allowZero,
+      maxCents: 9000000000000000,
+    ),
   );
 }
 

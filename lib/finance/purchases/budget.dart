@@ -302,6 +302,10 @@ class _BudgetFormState extends State<_BudgetForm>
   bool _denied = false;
   String? _checkError;
 
+  int get _minimumCents => original == null
+      ? 0
+      : (original!['held_cents'] as int) + (original!['net_cents'] as int);
+
   bool _matches(_Json data) {
     if (original == null) return true;
     final current = _rows(
@@ -364,8 +368,7 @@ class _BudgetFormState extends State<_BudgetForm>
       throw const _Validation('Укажите дом, статью, период и ответственного.');
     }
     final value = _amount(amount);
-    if (original != null &&
-        value < original!['held_cents'] + original!['net_cents']) {
+    if (value < _minimumCents) {
       throw const _Validation(
         'Сумма меньше уже занятых средств и чистого расхода.',
       );
@@ -453,7 +456,13 @@ class _BudgetFormState extends State<_BudgetForm>
               ),
             ],
             if (review == null) ...[
-              _Field('Сумма бюджета', amount, (v) => amount = v, money: true),
+              _Field(
+                'Сумма бюджета',
+                amount,
+                (v) => amount = v,
+                money: true,
+                minimumCents: _minimumCents,
+              ),
               _Choice<int>(
                 'Ответственный',
                 person,

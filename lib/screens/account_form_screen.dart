@@ -22,6 +22,7 @@ import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/gis_validators.dart';
+import '../utils/money_format.dart' show formatRubForUi;
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/ru_phone_formatter.dart';
 import '../widgets/account_phone_dialog.dart';
@@ -1519,11 +1520,11 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                                       ),
                                       title: Text(period, style: const TextStyle(fontWeight: FontWeight.w600)),
                                       subtitle: Text(
-                                        'Начислено: ${charged.toStringAsFixed(0)} ₽ · Оплачено: ${paid.toStringAsFixed(0)} ₽',
+                                        'Начислено: ${formatRubForUi(charged, trimZeroCents: true)} · Оплачено: ${formatRubForUi(paid, trimZeroCents: true)}',
                                         style: const TextStyle(fontSize: 12),
                                       ),
                                       trailing: Text(
-                                        '${debt.toStringAsFixed(0)} ₽',
+                                        formatRubForUi(debt, trimZeroCents: true),
                                         style: TextStyle(
                                           fontWeight: FontWeight.w700,
                                           color: color,

@@ -58,7 +58,7 @@ String _day(Object? value) {
 
 String _two(int i) => i.toString().padLeft(2, '0');
 String _iso(DateTime date) => date.toIso8601String().substring(0, 10);
-String _rubles(int cents) => '${cents ~/ 100},${_two(cents % 100)}';
+String _rubles(int cents) => formatMoneyInput(cents);
 
 Future<T?> _open<T>(BuildContext context, Widget page) =>
     Navigator.of(context).push(MaterialPageRoute<T>(builder: (_) => page));

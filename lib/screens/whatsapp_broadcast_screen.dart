@@ -24,6 +24,7 @@ import '../services/realtime_transport.dart';
 import '../services/tenant_service.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/debt_range.dart';
 import '../utils/money_format.dart';
 import '../utils/network_errors.dart';
 import '../utils/pulse_ai.dart';
@@ -126,8 +127,9 @@ class _WhatsappBroadcastScreenState
   bool _onlyDebtors = false;
   bool _onlyNotSentThisMonth = false;
   bool _onlyMissingDossier = false;
-  double? _debtMin;
-  double? _debtMax;
+  late DebtRange _debt;
+  double? get _debtMin => _debt.min;
+  double? get _debtMax => _debt.max;
   int? _boilerHouseId;
   int? _locationId;
   String _sortBy = 'debt_desc';
@@ -240,8 +242,7 @@ class _WhatsappBroadcastScreenState
   String? _draftTitle;
   String? _draftMessage;
 
-  bool get _hasInvalidDebtRange =>
-      _debtMin != null && _debtMax != null && _debtMin! > _debtMax!;
+  bool get _hasInvalidDebtRange => _debt.invalid;
 
   @override
   void initState() {
@@ -254,14 +255,9 @@ class _WhatsappBroadcastScreenState
     _draftMessage = widget.initialMessage;
     _locationId = widget.initialLocationId;
     _boilerHouseId = widget.initialBoilerHouseId;
-    _debtMin = widget.initialDebtMin;
-    _debtMax = widget.initialDebtMax;
-    if (_debtMin != null) {
-      _debtMinCtrl.text = _formatNumInput(_debtMin!);
-    }
-    if (_debtMax != null) {
-      _debtMaxCtrl.text = _formatNumInput(_debtMax!);
-    }
+    _debtMinCtrl.text = formatDebtRubles(widget.initialDebtMin);
+    _debtMaxCtrl.text = formatDebtRubles(widget.initialDebtMax);
+    _debt = DebtRange(_debtMinCtrl.text, _debtMaxCtrl.text);
     if (!_fromEditor && widget.initialAccountIds != null &&
         widget.initialAccountIds!.isNotEmpty) {
       _selectAllFiltered = false;
@@ -363,9 +359,6 @@ class _WhatsappBroadcastScreenState
     _debtMaxCtrl.dispose();
     super.dispose();
   }
-
-  String _formatNumInput(double v) =>
-      v == v.roundToDouble() ? v.toInt().toString() : v.toString();
 
   Future<void> _loadInitialData() async {
     await Future.wait([
@@ -1097,16 +1090,9 @@ class _WhatsappBroadcastScreenState
   }
 
   void _onDebtTextChanged() {
-    final minVal =
-        double.tryParse(_debtMinCtrl.text.trim().replaceAll(',', '.'));
-    final maxVal =
-        double.tryParse(_debtMaxCtrl.text.trim().replaceAll(',', '.'));
     setState(() {
-      _debtMin = minVal;
-      _debtMax = maxVal;
-      if (minVal != null && minVal > 0) {
-        _onlyDebtors = false;
-      }
+      _debt = DebtRange(_debtMinCtrl.text, _debtMaxCtrl.text);
+      if ((_debtMin ?? 0) > 0) _onlyDebtors = false;
     });
     _scheduleReloadRecipients();
   }
@@ -1118,10 +1104,9 @@ class _WhatsappBroadcastScreenState
   }) {
     setState(() {
       _onlyDebtors = onlyDebtors;
-      _debtMin = min;
-      _debtMax = max;
-      _debtMinCtrl.text = min != null ? _formatNumInput(min) : '';
-      _debtMaxCtrl.text = max != null ? _formatNumInput(max) : '';
+      _debtMinCtrl.text = formatDebtRubles(min);
+      _debtMaxCtrl.text = formatDebtRubles(max);
+      _debt = DebtRange(_debtMinCtrl.text, _debtMaxCtrl.text);
     });
     _loadRecipients();
   }
@@ -1137,6 +1122,14 @@ class _WhatsappBroadcastScreenState
     _searchDebounce?.cancel();
     ++_versionRecipients;
     if (_restricted) _audienceRevision.value++;
+    if (_hasInvalidDebtRange) {
+      setState(() {
+        _recipientsLoading = false;
+        _recipientsError = null;
+        _recipientsPage = null;
+      });
+      return;
+    }
     setState(() => _recipientsLoading = true);
     _searchDebounce = Timer(const Duration(milliseconds: 320), () {
       if (mounted) _loadRecipients();
@@ -2551,13 +2544,13 @@ class _WhatsappBroadcastScreenState
     }
     if (selective) return 'Безопасная рассылка ($count абон.)';
     if (_debtMin != null && _debtMax != null) {
-      return 'Должники ${_formatNumInput(_debtMin!)}–${_formatNumInput(_debtMax!)} ₽';
+      return 'Должники ${formatDebtRubles(_debtMin)}–${formatDebtRubles(_debtMax)} ₽';
     }
     if (_debtMin != null) {
-      return 'Должники от ${_formatNumInput(_debtMin!)} ₽';
+      return 'Должники от ${formatDebtRubles(_debtMin)} ₽';
     }
     if (_debtMax != null) {
-      return 'Должники до ${_formatNumInput(_debtMax!)} ₽';
+      return 'Должники до ${formatDebtRubles(_debtMax)} ₽';
     }
     if (_onlyDebtors) return 'Уведомление должникам';
     return 'Объявление абонентам в WhatsApp';
@@ -2594,12 +2587,12 @@ class _WhatsappBroadcastScreenState
     }
     if (_debtMin != null && _debtMax != null) {
       parts.add(
-        'Долг ${_formatNumInput(_debtMin!)} – ${_formatNumInput(_debtMax!)} ₽',
+        'Долг ${formatDebtRubles(_debtMin)} – ${formatDebtRubles(_debtMax)} ₽',
       );
     } else if (_debtMin != null) {
-      parts.add('Долг от ${_formatNumInput(_debtMin!)} ₽ до ∞');
+      parts.add('Долг от ${formatDebtRubles(_debtMin)} ₽ до ∞');
     } else if (_debtMax != null) {
-      parts.add('Долг до ${_formatNumInput(_debtMax!)} ₽');
+      parts.add('Долг до ${formatDebtRubles(_debtMax)} ₽');
     } else if (_onlyDebtors) {
       parts.add('Только с долгом (> 0 ₽)');
     }
@@ -3185,6 +3178,7 @@ class _WhatsappBroadcastScreenState
   bool get _hasActiveRecipientFilters =>
       _searchCtrl.text.trim().isNotEmpty ||
       _onlyDebtors ||
+      _hasInvalidDebtRange ||
       _debtMin != null ||
       _debtMax != null ||
       _boilerHouseId != null ||
@@ -3198,8 +3192,7 @@ class _WhatsappBroadcastScreenState
     setState(() {
       _searchCtrl.clear();
       _onlyDebtors = false;
-      _debtMin = null;
-      _debtMax = null;
+      _debt = DebtRange('', '');
       _debtMinCtrl.clear();
       _debtMaxCtrl.clear();
       _boilerHouseId = null;
@@ -3504,7 +3497,14 @@ class _WhatsappBroadcastScreenState
               ),
             ),
 
-          if (_hasInvalidDebtRange)
+          if (_hasInvalidDebtRange && !_debt.reversed)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('Проверьте сумму долга в фильтрах получателей.'),
+              ),
+            )
+          else if (_debt.reversed)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
@@ -3520,7 +3520,7 @@ class _WhatsappBroadcastScreenState
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          '«Долг от» (${_formatNumInput(_debtMin!)}) больше «Долг до» (${_formatNumInput(_debtMax!)}).',
+                          '«Долг от» (${formatDebtRubles(_debtMin)}) больше «Долг до» (${formatDebtRubles(_debtMax)}).',
                           style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -3736,6 +3736,7 @@ class _WhatsappBroadcastScreenState
             .toList();
 
     bool isPresetActive({bool debtors = false, double? min, double? max}) =>
+        !_hasInvalidDebtRange &&
         _onlyDebtors == debtors && _debtMin == min && _debtMax == max;
 
     final fieldFill = cs.onSurface.withAlpha(isDark ? 16 : 10);
@@ -3842,10 +3843,11 @@ class _WhatsappBroadcastScreenState
           ),
           const SizedBox(height: 4),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: SizedBox(
-                  height: 40,
+                  height: _debt.lowerError == null ? 40 : null,
                   child: TextField(
                     key: const Key('wa_debt_min_input'),
                     controller: _debtMinCtrl,
@@ -3855,6 +3857,8 @@ class _WhatsappBroadcastScreenState
                     style: const TextStyle(fontSize: 13),
                     decoration: InputDecoration(
                       hintText: '0',
+                      errorText: _debt.lowerError,
+                      errorMaxLines: 5,
                       suffixText: '₽',
                       filled: true,
                       fillColor: fieldFill,
@@ -3872,7 +3876,7 @@ class _WhatsappBroadcastScreenState
               const SizedBox(width: 8),
               Expanded(
                 child: SizedBox(
-                  height: 40,
+                  height: _debt.upperError == null ? 40 : null,
                   child: TextField(
                     key: const Key('wa_debt_max_input'),
                     controller: _debtMaxCtrl,
@@ -3882,6 +3886,8 @@ class _WhatsappBroadcastScreenState
                     style: const TextStyle(fontSize: 13),
                     decoration: InputDecoration(
                       hintText: '∞',
+                      errorText: _debt.upperError,
+                      errorMaxLines: 5,
                       suffixText: '₽',
                       filled: true,
                       fillColor: fieldFill,
