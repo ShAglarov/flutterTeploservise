@@ -7,6 +7,7 @@ import '../services/resource_billing_service.dart';
 import 'accountant_help_screen.dart';
 import 'resource_rules_screen.dart';
 import '../services/base_api_service.dart';
+import '../utils/billing_read_scope.dart';
 import '../utils/api_json.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
@@ -80,6 +81,9 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         _ => AppTheme.systemIndigo,
       };
 
+  late final _scope = ref.read(billingReadScopeProvider);
+  bool get _inScope => mounted && ref.read(billingReadScopeProvider) == _scope;
+
   @override
   void initState() {
     super.initState();
@@ -88,6 +92,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       const {'tariff', 'extra_service'},
       readsFromServer: true,
       onEvents: (events) {
+        if (!_inScope) return;
         final onlyTariffs = events.isNotEmpty &&
             events.every((e) => e.entityType == 'tariff' && !e.isBulkReload);
         if (onlyTariffs) {
@@ -111,7 +116,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             }
             current = patched;
           }
-          if (ok && !_isLoading) {
+          if (ok && !_isLoading && _error == null) {
             _tariffRead?.cancel();
             ++_loadVersion;
             setState(() => _tariffs = current);
@@ -140,6 +145,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
 
   int _loadVersion = 0;
   Future<void> _load({bool silent = false}) async {
+    if (!_inScope) return;
     _cancelLists();
     final tariffs = _tariffRead = ListRevalidation();
     final extras = _extraRead = ListRevalidation();
@@ -158,9 +164,9 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       if (_selectedService != null) params['service'] = _selectedService;
 
       final resp = await dio.get('/tariffs/', queryParameters: params, options: tariffs.options());
-      if (!mounted || version != _loadVersion) return;
+      if (!_inScope || version != _loadVersion) return;
       tariffs.apply(resp, (response) {
-        if (!mounted || version != _loadVersion || response.statusCode != 200) return;
+        if (!_inScope || version != _loadVersion || response.statusCode != 200) return;
         final rows = List<Map<String, dynamic>>.from(response.data as List);
         setState(() {
           _tariffs = rows;
@@ -173,7 +179,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         final extra = await dio.get('/extra-services/',
             queryParameters: {'active_only': true}, options: extras.options());
         extras.apply(extra, (response) {
-          if (!mounted || !identical(extras, _extraRead)) return;
+          if (!_inScope || !identical(extras, _extraRead)) return;
           final items = (response.data['items'] as List?) ?? [];
           final labels = {
             for (final item in items.cast<Map<String, dynamic>>())
@@ -185,16 +191,22 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         // Ошибка подгрузки названий доп. услуг не должна скрывать список тарифов
       }
     } catch (e) {
-      if (!mounted || version != _loadVersion) return;
+      if (!_inScope || version != _loadVersion) return;
       if (!silent || _tariffs.isEmpty) {
         setState(() => _error = ErrorMessageMapper.map(e));
       }
     }
-    if (mounted && version == _loadVersion) setState(() => _isLoading = false);
+    if (_inScope && version == _loadVersion) setState(() => _isLoading = false);
   }
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(billingReadScopeProvider) != _scope) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Сеанс изменился. Откройте раздел заново.')),
+      );
+    }
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 440;
     final canPop = Navigator.of(context).canPop();

@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -124,6 +127,8 @@ void main() {
     int? initialFloors,
     Map<String, dynamic>? footprint,
     Map<String, dynamic> initial = _house,
+    void Function(FakeAdapter)? documents,
+    PlatformFile? picked,
   }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
@@ -142,11 +147,13 @@ void main() {
         '/api/v1/locations/42',
         (req) => FakeReply(200, {..._house, ...req.data as Map}),
       );
+    documents?.call(server);
     final dio = fakeDio(server);
     await t.pumpWidget(
       ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(dio),
+          if (picked != null) houseDocumentPickerProvider.overrideWithValue(() async => picked),
           usersProvider.overrideWithValue(const AsyncData([])),
           isOfflineProvider.overrideWithValue(offline),
           canEditOfflineProvider.overrideWithValue(offline),
@@ -183,6 +190,75 @@ void main() {
     );
     await tapAndWaitForHttp(t, 'Открыть');
   }
+
+  const files = '/api/v1/house-documents/by-location/42';
+  testWidgets('3.07 Сбой чтения файлов не означает пустой список', (t) async {
+    await open(t, documents: (api) {
+      api.on('GET', files, (_) => const FakeReply.offline());
+    });
+    await t.tap(find.text('Файлы'));
+    await t.pumpAndSettle();
+    expect(find.text('Документов пока нет'), findsNothing);
+    expect(find.text('Не удалось загрузить список документов'), findsOneWidget);
+    server.on('GET', files, (_) => const FakeReply(200, []));
+    await tapAndWaitForHttp(t, 'Обновить список');
+    expect(server.calls.where((v) => v == 'GET $files'), hasLength(2));
+    expect(server.requests.every((r) => r.method == 'GET'), isTrue);
+    expect(find.text('Документов пока нет'), findsOneWidget);
+  });
+
+  testWidgets('3.07 После загрузки файла сбой чтения не приводит к повторному POST', (t) async {
+    const upload = '/api/v1/house-documents/upload';
+    await open(t,
+      picked: PlatformFile(name: 'plan.pdf', size: 3, bytes: Uint8List.fromList([1, 2, 3])),
+      documents: (api) {
+        api.on('GET', files, (_) => const FakeReply(200, []));
+        api.on('POST', upload, (_) => const FakeReply(201, {'id': 90}));
+      },
+    );
+    await t.tap(find.text('Файлы'));
+    await t.pumpAndSettle();
+    server.on('GET', files, (_) => const FakeReply.offline());
+    await tapAndWaitForHttp(t, 'Загрузить документ');
+    await tapAndWaitForHttp(t, 'Загрузить');
+    expect(find.text('Документ загружен'), findsWidgets);
+    expect(find.text('Документов пока нет'), findsNothing);
+    expect(find.textContaining('Не удалось обновить список документов'), findsOneWidget);
+    server.on('GET', files, (_) => const FakeReply(200, [
+      {'id': 90, 'title': 'plan.pdf'},
+    ]));
+    await tapAndWaitForHttp(t, 'Обновить список');
+    expect(find.text('plan.pdf'), findsOneWidget);
+    expect(server.calls.where((v) => v == 'GET $files'), hasLength(3));
+    expect(server.calls.where((v) => v == 'POST $upload'), hasLength(1));
+  });
+
+  testWidgets('3.07 После удаления сбой чтения оставляет остальные файлы и повторяет только GET', (t) async {
+    const deleted = '/api/v1/house-documents/71';
+    await open(t, documents: (api) {
+      api.on('GET', files, (_) => const FakeReply(200, [
+        {'id': 71, 'title': 'Акт осмотра'},
+        {'id': 72, 'title': 'Схема'},
+      ]));
+      api.on('DELETE', deleted, (_) => const FakeReply(200, {}));
+    });
+    await t.tap(find.text('Файлы (2)'));
+    await t.pumpAndSettle();
+    server.on('GET', files, (_) => const FakeReply.offline());
+    await t.tap(find.byTooltip('Удалить документ').first);
+    await t.pumpAndSettle();
+    await tapAndWaitForHttp(t, 'Удалить');
+    expect(find.text('Документ удалён'), findsWidgets);
+    expect(find.text('Акт осмотра'), findsNothing);
+    expect(find.text('Схема'), findsOneWidget);
+    expect(find.textContaining('Не удалось обновить список документов'), findsOneWidget);
+    server.on('GET', files, (_) => const FakeReply(200, []));
+    await tapAndWaitForHttp(t, 'Обновить список');
+    expect(find.text('Документов пока нет'), findsOneWidget);
+    expect(server.calls.where((v) => v == 'GET $files'), hasLength(3));
+    expect(server.calls.where((v) => v == 'DELETE $deleted'), hasLength(1));
+    expect(server.requests.where((r) => r.method == 'POST'), isEmpty);
+  });
 
   Future<void> save(WidgetTester t) async {
     await tapAndWaitForHttp(t, 'Сохранить');

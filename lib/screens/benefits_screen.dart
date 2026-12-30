@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../utils/billing_read_scope.dart';
 import '../services/list_revalidation.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
@@ -47,6 +48,9 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     'other': Icons.category_rounded,
   };
 
+  late final _scope = ref.read(billingReadScopeProvider);
+  bool get _inScope => mounted && ref.read(billingReadScopeProvider) == _scope;
+
   @override
   void initState() {
     super.initState();
@@ -56,6 +60,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
       const {'benefit', 'account'},
       readsFromServer: true,
       onEvents: (events) {
+        if (!_inScope) return;
         final onlyBenefits = events.isNotEmpty &&
             events.every((e) => e.entityType == 'benefit' && !e.isBulkReload);
         if (onlyBenefits) {
@@ -75,7 +80,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
             }
             current = patched;
           }
-          if (ok && !_isLoading) {
+          if (ok && !_isLoading && !_isLoadingMore && _error == null) {
             _listRead?.cancel();
             ++_loadVersion;
             setState(() => _benefits = current);
@@ -113,6 +118,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
 
   int _loadVersion = 0;
   Future<void> _load({bool silent = false, bool append = false}) async {
+    if (!_inScope) return;
     if (append && (_isLoadingMore || _isLoading || !_hasMore)) return;
     _listRead?.cancel();
     final refresh = _listRead = ListRevalidation();
@@ -140,7 +146,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
       final initial = await dio.get('/benefits/', queryParameters: params,
           options: append ? null : refresh.options());
       refresh.apply(initial, (resp) {
-        if (!mounted || version != _loadVersion) return;
+        if (!_inScope || version != _loadVersion) return;
         if (resp.statusCode == 200) {
           final page = (resp.data as List).cast<Map<String, dynamic>>();
           setState(() {
@@ -151,6 +157,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
               _benefits = [..._benefits, ...deduped];
               _hasMore = page.length >= _pageSize && deduped.isNotEmpty;
             } else {
+              _error = null;
               _benefits = page;
               _localDelta = refresh.localDelta;
               _hasMore = page.length - _localDelta >= _pageSize;
@@ -160,14 +167,14 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
         }
       });
     } catch (e) {
-      if (!mounted || version != _loadVersion) return;
+      if (!_inScope || version != _loadVersion) return;
       if (append) {
         setState(() => _loadMoreError = ErrorMessageMapper.map(e));
       } else if (!silent || _benefits.isEmpty) {
         setState(() => _error = ErrorMessageMapper.map(e));
       }
     }
-    if (mounted && version == _loadVersion) {
+    if (_inScope && version == _loadVersion) {
       setState(() {
         _isLoading = false;
         _isLoadingMore = false;
@@ -187,6 +194,12 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(billingReadScopeProvider) != _scope) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Сеанс изменился. Откройте раздел заново.')),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text(
