@@ -198,6 +198,7 @@ void main() {
           PermissionEditorScreen() => screen.userName,
           ReportsScreen() => screen.initialReportType,
           SettingsScreen() => screen.standaloneCategoryId,
+          ManagementCompanyListScreen() => 'изолированный справочник',
           LegalInfoScreen() => screen.mode.name,
           _ => null,
         };

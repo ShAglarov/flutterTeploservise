@@ -3,12 +3,13 @@ import 'dart:convert';
 import 'package:universal_io/universal_io.dart';
 import 'dart:developer' as dev;
 import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
 import '../database/saved_location_mapping.dart';
 import '../models/incident_models.dart';
+import '../models/management_company_models.dart';
 import '../models/boiler_house_models.dart';
 import '../models/location_models.dart';
 import '../models/location_directory.dart';
@@ -25,6 +26,8 @@ import 'offline_outbox_repository.dart';
 import '../services/offline_blob_store.dart';
 import '../services/offline_cache_store.dart';
 import '../services/tenant_service.dart';
+
+part 'management_company_queue.dart';
 
 final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);

@@ -2,6 +2,9 @@ import 'package:json_annotation/json_annotation.dart';
 
 part 'management_company_models.g.dart';
 
+/// Local queue keys are never sent to the server as company identifiers.
+bool isLocalCompany(String id) => id.startsWith('local-company:');
+
 @JsonSerializable()
 class ManagementCompanyResponse {
   final String id;

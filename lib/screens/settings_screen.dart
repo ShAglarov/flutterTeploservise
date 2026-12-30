@@ -811,7 +811,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         : 0;
     final canAnnouncementRead = perms.hasPermission(PermissionKey.announcementRead);
     final canLocationRead = perms.hasPermission(PermissionKey.savedLocationRead);
-    final canMcRead = perms.hasPermission(PermissionKey.managementCompanyRead);
+    final canMcRead = perms.allowsAction(PermissionKey.managementCompanyRead);
     final canMeterRead = perms.hasPermission(PermissionKey.meterRead);
     final isSuperadmin = TenantService.isSuperadmin;
     final isAdmin = perms.isAdmin;

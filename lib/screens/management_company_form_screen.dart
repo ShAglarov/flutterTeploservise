@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/offline_identity.dart';
 import '../models/management_company_models.dart';
+import '../models/permission_key.dart';
+import '../services/permission_service.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
@@ -36,9 +39,13 @@ class _ManagementCompanyFormScreenState
   late final TextEditingController _notesController;
 
   final _session = TenantService.sessionGeneration;
+  late final OfflineIdentity _owner;
   bool get _canSubmit =>
       mounted &&
       _session == TenantService.sessionGeneration &&
+      _owner == ref.read(offlineIdentityProvider) &&
+      ref.read(permissionStateProvider).allowsAction(_isEditing
+          ? PermissionKey.managementCompanyUpdate : PermissionKey.managementCompanyCreate) &&
       widget.canSubmit?.call() != false &&
       _conflictCtrl?.canSave != false;
 
@@ -51,6 +58,7 @@ class _ManagementCompanyFormScreenState
   @override
   void initState() {
     super.initState();
+    _owner = ref.read(offlineIdentityProvider);
     final c = widget.company;
     _nameController = TextEditingController(text: c?.name ?? '');
     _phoneController = TextEditingController(text: c?.phone ?? '');
@@ -59,7 +67,7 @@ class _ManagementCompanyFormScreenState
     _directorController = TextEditingController(text: c?.director ?? '');
     _notesController = TextEditingController(text: c?.notes ?? '');
 
-    if (c != null) {
+    if (c != null && !isLocalCompany(c.id)) {
       final ctrlMap = <String, TextEditingController>{
         'name': _nameController,
         'phone': _phoneController,
@@ -140,7 +148,8 @@ class _ManagementCompanyFormScreenState
     try {
       // OFFLINE: связь пропала в момент сохранения — не теряем введённое,
       // а кладём в очередь так же, как без сети.
-      var saveOffline = isOffline;
+      // A temporary ID must never become part of a remote PUT URL.
+      var saveOffline = isOffline || (_isEditing && isLocalCompany(widget.company!.id));
       if (!saveOffline) {
         try {
           final service = ref.read(managementCompanyServiceProvider);
@@ -201,13 +210,7 @@ class _ManagementCompanyFormScreenState
         };
 
         final syncRepo = ref.read(syncRepositoryProvider);
-        await syncRepo.enqueueChange(
-          entityType: 'management_company',
-          entityId: null,
-          actionType: _isEditing ? 'update' : 'create',
-          payload: payload,
-          baseVersion: _conflictCtrl?.baseVersion,
-        );
+        await syncRepo.queueCompanyEdit(payload, _conflictCtrl?.baseVersion);
 
         if (mounted && _canSubmit && ModalRoute.isCurrentOf(context) == true) {
           final orange = AppTheme.orange(context);
@@ -242,6 +245,8 @@ class _ManagementCompanyFormScreenState
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(permissionStateProvider);
+    ref.watch(offlineIdentityProvider);
     final screenSize = MediaQuery.sizeOf(context);
     final screenW = screenSize.width;
     final isShort = screenSize.height < 460;

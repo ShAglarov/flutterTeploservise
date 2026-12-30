@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/management_company_models.dart';
+import '../models/permission_key.dart';
+import '../services/permission_service.dart';
 import '../providers/management_company_providers.dart';
 import '../services/management_company_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -25,84 +27,42 @@ class ManagementCompanyDetailScreen extends ConsumerStatefulWidget {
 class _ManagementCompanyDetailScreenState
     extends ConsumerState<ManagementCompanyDetailScreen>
     with RecordRoute<ManagementCompanyDetailScreen> {
-  late ManagementCompanyResponse _company;
-  StreamSubscription<List<RealtimeDomainEvent>>? _rtSub;
+  ManagementCompanyResponse get _company =>
+      ref.read(managementCompanyDetailProvider(widget.company.id)).value ?? widget.company;
+  StreamSubscription<RealtimeDomainEvent>? _deletions;
 
   void _closeDeletedCompany() {
     closeRecord('Управляющая компания удалена на другом устройстве');
   }
 
   @override
-  void didUpdateWidget(ManagementCompanyDetailScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.company.id != widget.company.id) _company = widget.company;
-  }
-
-  @override
   void initState() {
     super.initState();
-    _company = widget.company;
-    _rtSub = ref
-        .read(realtimeEventBusProvider)
-        .onEntitiesCoalesced(
-          const {'management_company', 'saved_location'},
-          where: (e) =>
-              e.isBulkReload ||
-              e.entityType == 'saved_location' ||
-              e.affectsId(_company.id),
-        )
-        .listen((events) {
-      if (!mounted) return;
-      final deleted = events.any(
-        (e) =>
-            e.entityType == 'management_company' &&
-            e.action == RealtimeAction.delete &&
-            e.affectsId(_company.id),
-      );
-      if (deleted) {
+    _deletions = ref.read(realtimeEventBusProvider).onEntity('management_company').listen((event) {
+      if (canUseRecord && event.entityType == 'management_company' &&
+          event.action == RealtimeAction.delete && event.affectsId(_company.id)) {
         _closeDeletedCompany();
-        return;
       }
-      _refresh(silent: true);
     });
   }
 
   @override
   void dispose() {
-    _rtSub?.cancel();
+    _deletions?.cancel();
     super.dispose();
   }
 
-  Future<void> _refresh({bool silent = false}) async {
-    final id = _company.id;
+  Future<void> _refresh() async {
     if (!canUseRecord) return;
+    final id = widget.company.id;
     try {
-      final service = ref.read(managementCompanyServiceProvider);
-      final updated = await service.getManagementCompany(id);
-      if (canUseRecord && id == _company.id && updated.id == id) {
-        setState(() => _company = updated);
-      }
-    } on DioException catch (e) {
-      if (!canUseRecord || id != _company.id) return;
-      if (e.response?.statusCode == 404) {
-        _closeDeletedCompany();
-        return;
-      }
-      if (mounted && !silent) {
+      final detail = managementCompanyDetailProvider(id);
+      ref.invalidate(detail);
+      await ref.read(detail.future);
+    } catch (_) {
+      if (mounted && canUseRecord && widget.company.id == id) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка обновления: $e'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted && !silent) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Ошибка обновления: $e'),
-            backgroundColor: AppTheme.red(context),
-          ),
+          const SnackBar(content: Text('Не удалось обновить управляющую компанию')),
         );
       }
     }
@@ -110,16 +70,17 @@ class _ManagementCompanyDetailScreenState
 
   Future<void> _openEditForm() async {
     final company = _company;
+    final originalId = widget.company.id;
     final updated = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => ManagementCompanyFormScreen(
           company: company,
-          canSubmit: () => canUseRecord && company.id == _company.id,
+          canSubmit: () => canUseRecord && widget.company.id == originalId,
         ),
       ),
     );
-    if (updated == true && canUseRecord && company.id == _company.id) {
+    if (updated == true && canUseRecord && originalId == widget.company.id) {
       ref.invalidate(managementCompaniesProvider);
       await _refresh();
     }
@@ -136,7 +97,8 @@ class _ManagementCompanyDetailScreenState
       icon: Icons.delete_outline_rounded,
     );
 
-    if (confirmed && canUseRecord && id == _company.id) {
+    if (confirmed && canUseRecord && id == _company.id && !isLocalCompany(id) &&
+        ref.read(permissionStateProvider).allowsAction(PermissionKey.managementCompanyDelete)) {
       try {
         final service = ref.read(managementCompanyServiceProvider);
         await service.deleteManagementCompany(id);
@@ -169,6 +131,16 @@ class _ManagementCompanyDetailScreenState
   @override
   Widget build(BuildContext context) {
     if (removedPage case final page?) return page;
+    final access = ref.watch(permissionStateProvider);
+    final detail = managementCompanyDetailProvider(widget.company.id);
+    ref.watch(detail);
+    ref.listen(detail, (_, next) {
+      final error = next.error;
+      if (error is CompanyUnavailable ||
+          error is DioException && error.response?.statusCode == 404) {
+        _closeDeletedCompany();
+      }
+    });
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final screenSize = MediaQuery.sizeOf(context);
     final isShort = screenSize.height < 460;
@@ -182,12 +154,13 @@ class _ManagementCompanyDetailScreenState
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          IosCircleIconButton(
-            icon: Icons.edit_outlined,
-            iconColor: AppTheme.accent(context),
-            onPressed: _openEditForm,
-            tooltip: 'Редактировать',
-          ),
+          if (access.allowsAction(PermissionKey.managementCompanyUpdate))
+            IosCircleIconButton(
+              icon: Icons.edit_outlined,
+              iconColor: AppTheme.accent(context),
+              onPressed: _openEditForm,
+              tooltip: 'Редактировать',
+            ),
           const SizedBox(width: 12),
         ],
       ),
@@ -286,34 +259,35 @@ class _ManagementCompanyDetailScreenState
 
                     SizedBox(height: isShort ? 20 : 32),
 
-                    // Delete button
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        minWidth: double.infinity,
-                        minHeight: 50,
-                      ),
-                      child: OutlinedButton.icon(
-                        onPressed: _deleteCompany,
-                        icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                        label: const Text(
-                          'Удалить компанию',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
+                    if (!isLocalCompany(_company.id) &&
+                        access.allowsAction(PermissionKey.managementCompanyDelete))
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minWidth: double.infinity,
+                          minHeight: 50,
+                        ),
+                        child: OutlinedButton.icon(
+                          onPressed: _deleteCompany,
+                          icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                          label: const Text(
+                            'Удалить компанию',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: dangerColor,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
+                            ),
+                            side: BorderSide(
+                              color: dangerColor.withAlpha(isDark ? 150 : 135),
+                            ),
                           ),
                         ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: dangerColor,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
-                          ),
-                          side: BorderSide(
-                            color: dangerColor.withAlpha(isDark ? 150 : 135),
-                          ),
-                        ),
                       ),
-                    ),
                   ],
                 ),
               ),

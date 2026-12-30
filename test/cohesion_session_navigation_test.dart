@@ -3,6 +3,14 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:teploservice_flutter/management_registry/management_registry_screen.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/screens/incident_list_screen.dart';
+import 'package:teploservice_flutter/screens/management_company_list_screen.dart';
+import 'package:teploservice_flutter/widgets/house_form_dialog.dart';
+import 'package:teploservice_flutter/widgets/management_company_selection_dialog.dart';
+import 'package:teploservice_flutter/widgets/map_floating_menu.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -98,6 +106,17 @@ class _Rights extends PermissionStateNotifier {
     if (loaded != null) await loaded!.future;
   }
 
+  void routes({required bool loaded}) => state = PermissionSnapshot(
+    isLoaded: loaded,
+    permissions: const {
+      'incident.read': true,
+      'incident_comment.read': true,
+      'management_company.read': true,
+      'saved_location.create': true,
+      'finance.read': true,
+    },
+  );
+
   void grant() => state = const PermissionSnapshot(
     isLoaded: true,
     version: 2,
@@ -131,7 +150,11 @@ class _Unread extends UnreadCountsNotifier {
   @override
   Map<int, int> build() => {};
   @override
-  Future<void> fetchAll() async {}
+  Future<void> fetchAll() async {
+    refreshes++;
+  }
+
+  int refreshes = 0;
 }
 
 class _NoSavedAccounts extends SavedCredentialsService {
@@ -176,7 +199,7 @@ class _Fixture {
   final owner = _Owner();
   late final ProviderContainer scope;
   late final NavigatorState initial;
-  Future<void> start(WidgetTester t) async {
+  Future<void> start(WidgetTester t, {bool routes = false}) async {
     SharedPreferences.setMockInitialValues({});
     t.view.physicalSize = const Size(1240, 1000);
     t.view.devicePixelRatio = 1;
@@ -191,6 +214,26 @@ class _Fixture {
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (request, handler) {
+          if (routes && request.path == '/management-companies/') {
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                statusCode: 200,
+                data: [
+                  {'id': 'local-company:5', 'name': 'Локальный черновик'},
+                  {
+                    'id': '9f827b30-5b58-40b8-8ee8-d517e1eb425e',
+                    'name': 'УК Озеро',
+                  },
+                  {
+                    'id': '98b4d2a7-c079-4660-b841-724b04d8fa1a',
+                    'name': 'УК Берег',
+                  },
+                ],
+              ),
+            );
+            return;
+          }
           handler.reject(
             DioException.connectionError(
               requestOptions: request,
@@ -206,6 +249,11 @@ class _Fixture {
     addTearDown(dio.close);
     scope = ProviderContainer.test(
       overrides: [
+        if (routes) currentOrganizationProvider.overrideWithBuild((_, _) => 17),
+        if (routes)
+          currentOrganizationFunctionProvider.overrideWithBuild(
+            (_, _) => OrganizationFunction.uk,
+          ),
         dioProvider.overrideWithValue(dio),
         dataSyncServiceProvider.overrideWithValue(sync),
         syncServiceProvider.overrideWithValue(sync),
@@ -241,7 +289,7 @@ class _Fixture {
         registryMapProvider.overrideWithValue(
           RegistryMapSnapshot({
             'date': '2026-03-01',
-            'revision': 1,
+            'revision': routes ? 0 : 1,
             'items': [],
           }),
         ),
@@ -283,6 +331,7 @@ class _Fixture {
       t.element(find.byType(MapScreen)),
       rootNavigator: true,
     );
+    if (routes) return;
     unawaited(
       initial.push(
         MaterialPageRoute<void>(
@@ -305,6 +354,77 @@ class _Fixture {
 }
 
 void main() {
+  testWidgets(
+    'Рабочие входы с карты. Журнал, реестр, локальный фильтр выбора УК в новом доме',
+    (t) async {
+      final f = _Fixture();
+      await f.start(t, routes: true);
+      expect(f.initial.canPop(), false);
+      List<MapMenuEntry> menu() =>
+          t.widget<MapFloatingMenu>(find.byType(MapFloatingMenu)).entries;
+      f.rights.routes(loaded: false);
+      await t.pumpAndSettle();
+      expect(menu().where((e) => e.label == 'Доходы и расходы'), isEmpty);
+      expect(find.text('Инциденты'), findsNothing);
+      f.rights.routes(loaded: true);
+      await t.pumpAndSettle();
+      expect(menu().where((e) => e.label == 'Доходы и расходы'), hasLength(1));
+      await t.tap(find.text('Инциденты').first);
+      await t.pumpAndSettle();
+      expect(find.byType(IncidentListScreen), findsOneWidget);
+      final counts = f.scope.read(unreadCountsProvider.notifier) as _Unread;
+      final before = counts.refreshes;
+      f.initial.pop();
+      await t.pumpAndSettle();
+      expect(counts.refreshes, greaterThan(before));
+      menu().singleWhere((e) => e.label == 'Настройки').onTap!();
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(EditableText).first, 'реестр лицензий');
+      await t.pumpAndSettle();
+      await t.tap(find.text('Управляющие компании', findRichText: true).first);
+      await t.pumpAndSettle();
+      expect(find.byType(ManagementRegistryScreen), findsOneWidget);
+      expect(
+        find.byType(ManagementCompanyListScreen, skipOffstage: false),
+        findsNothing,
+      );
+      f.initial.popUntil((r) => r.isFirst);
+      await t.pumpAndSettle();
+      // The bottom sheet initially covers the lower half of the map.
+      final map = t.getRect(find.byType(FlutterMap));
+      await t.longPressAt(Offset(map.center.dx, map.top + map.height * .3));
+      await t.pumpAndSettle();
+      expect(find.byType(HouseFormDialog), findsOneWidget);
+      final field = find.text('Локальная УК / УО');
+      await t.ensureVisible(field);
+      await t.pumpAndSettle();
+      await t.tap(field);
+      await t.pumpAndSettle();
+      expect(find.byType(ManagementCompanySelectionDialog), findsOneWidget);
+      expect(find.text('Локальный черновик'), findsNothing);
+      expect(find.text('УК Берег'), findsOneWidget);
+      await t.enterText(
+        find.descendant(
+          of: find.byType(ManagementCompanySelectionDialog),
+          matching: find.byType(EditableText),
+        ),
+        'озеро',
+      );
+      await t.pumpAndSettle();
+      expect(find.text('УК Берег'), findsNothing);
+      await t.tap(find.text('УК Озеро'));
+      await t.pumpAndSettle();
+      expect(find.byType(ManagementCompanySelectionDialog), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(HouseFormDialog),
+          matching: find.text('УК Озеро'),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('Профиль из палитры над ЛС. Выход удаляет историю карты', (
     t,
   ) async {

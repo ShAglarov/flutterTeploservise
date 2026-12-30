@@ -16,6 +16,7 @@ class ManagementCompanyService {
   final Dio _dio;
 
   final OfflineCacheStore? _store;
+  int _directoryRequest = 0;
 
   ManagementCompanyService(this._dio, [this._store]);
 
@@ -26,19 +27,21 @@ class ManagementCompanyService {
 
   Future<List<ManagementCompanyResponse>> getAllManagementCompanies() async {
     const path = '/management-companies/';
+    final request = ++_directoryRequest;
     final store = _store;
     final token = store?.version(path);
     bool offline = false;
     final data = await readDirectoryRows(
       _dio,
       path,
-      isCurrent: () => store?.version(path) == token,
+      isCurrent: () => request == _directoryRequest && store?.version(path) == token,
       onOffline: () => offline = true,
     );
     final rows = data.map(ManagementCompanyResponse.fromJson).toList();
     if (store != null && !offline) {
       final records = data.map((row) => OfflineRecord(row['id'] as String, row)).toList();
       final saved = await store.saveIfCurrent(path, token!, () async {
+        if (request != _directoryRequest) return;
         await store.replaceRecords(OfflineCollections.managementCompany, records);
         await store.markWarmed('management_companies');
       });
