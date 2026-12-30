@@ -660,7 +660,13 @@ class AuthInterceptor extends Interceptor {
     }
     if ((detail is String && detail.startsWith('permission_denied')) ||
         (detail is Map && detail['code'] == 'permission_denied')) {
-      _eventBus.fireAppEvent(AppEvent.permissionsStale);
+      // Как для первичного ответа, так и при повторе после обновления токена
+      // отказ самого запроса прав не должен начинать бесконечную проверку.
+      final path = options.uri.path.replaceFirst(RegExp(r'/+$'), '');
+      if (path.endsWith('/permissions/me')) return;
+      final journal = options.method == 'GET' &&
+          (path.endsWith('/action-logs') || path.endsWith('/action-logs/users'));
+      _eventBus.fireAppEvent(journal ? AppEvent.journalAccessRejected : AppEvent.permissionsStale);
     }
   }
 

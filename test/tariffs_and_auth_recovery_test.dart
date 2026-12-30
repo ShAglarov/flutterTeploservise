@@ -211,6 +211,32 @@ void main() {
       expect(events, [AppEvent.permissionsStale, AppEvent.logout]);
     });
 
+    test('403 собственной проверки не зацикливается, отказ журнала отделён от стороннего', () async {
+      final storage = _MemStorage()..access = 'active-test';
+      final bus = RealtimeEventBus();
+      final events = <AppEvent>[];
+      final sub = bus.appEvents.listen(events.add);
+      addTearDown(() async {
+        await sub.cancel();
+        bus.dispose();
+      });
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = _FnAdapter(
+          (_) async => _json(403, {'detail': 'permission_denied'}),
+        );
+      addTearDown(dio.close);
+      dio.interceptors.add(AuthInterceptor(storage, bus, _FixedDeviceService(storage)));
+      for (final path in ['/permissions/me', '/action-logs/', '/action-logs/users', '/tariffs/']) {
+        await expectLater(dio.get(path), throwsA(isA<DioException>()));
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(events, [
+        AppEvent.journalAccessRejected,
+        AppEvent.journalAccessRejected,
+        AppEvent.permissionsStale,
+      ]);
+    });
+
     test('AuthInterceptor при 401 без access_token и refresh_token выводит из зомби-сессии (AppEvent.logout), но НЕ на /auth/login', () async {
       final storage = _MemStorage()
         ..access = null

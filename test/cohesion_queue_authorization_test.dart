@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,6 +27,7 @@ import 'package:teploservice_flutter/services/sync_worker.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_cache_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/widgets/sync_center_sheet.dart';
 
 import 'offline/fake_adapter.dart';
 
@@ -70,6 +72,70 @@ void main() {
       expect(access.canSend, isFalse);
       expect(await access.authorize(), isFalse);
       expect(count, 2);
+    },
+  );
+
+  testWidgets(
+    'Центр объясняет остановку отправки и проверяет доступ без отправки записей',
+    (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final repo = SyncRepository(db);
+      final server = FakeAdapter();
+      final gate = BackgroundProcessGate(
+        initialMode: BackgroundProcessMode.active,
+      );
+      var verified = false;
+      var checks = 0;
+      final access = QueueAuthorization(
+        gate: gate,
+        isCurrent: () => true,
+        verified: () => verified,
+        refresh: () async {
+          checks++;
+          return verified;
+        },
+      );
+      await repo.saveIncidentOffline(
+        create: IncidentCreate(title: 'Ожидает проверки'),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            syncRepositoryProvider.overrideWithValue(repo),
+            dioProvider.overrideWithValue(fakeDio(server)),
+            queueAuthorizationProvider.overrideWithValue(access),
+            isOfflineProvider.overrideWithValue(false),
+            outboxActorScopeProvider.overrideWithValue(
+              const OutboxActorScope(organizationId: 10, userId: 7),
+            ),
+          ],
+          child: const MaterialApp(home: Scaffold(body: SyncCenterSheet())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('sync_center_send_all_btn')));
+      await tester.pumpAndSettle();
+      final warning = find.textContaining(
+        'Не удалось подтвердить профиль или права',
+      );
+      expect(warning, findsOneWidget);
+      final attempts = checks;
+      expect(attempts, greaterThan(0));
+      verified = true;
+      final button = find.text('Повторить проверку');
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(checks, attempts + 1);
+      expect(access.canSend, isTrue);
+      expect(warning, findsNothing);
+      expect(server.calls, isEmpty);
+      expect((await repo.getPendingChanges()).single.retryCount ?? 0, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(Duration.zero);
+      gate.dispose();
+      await db.close();
     },
   );
 

@@ -121,12 +121,14 @@ class Auth extends _$Auth {
           if (generation != coordinator.generation || state.status != AuthStatus.authenticated) return;
           await _resetSession('auth_event_logout');
         }));
-      } else if (event == AppEvent.permissionsStale) {
+      } else if (event == AppEvent.permissionsStale || event == AppEvent.journalAccessRejected) {
         if (state.status != AuthStatus.authenticated) return;
         // Сервер отказал по правам → наш снэпшот устарел. Перечитываем, и
         // UI сам скроет то, чего больше нет (кнопки, пункты меню).
         logDebug('🔐 [Auth] Permissions stale — reloading from server');
-        ref.read(permissionStateProvider.notifier).loadFromServer();
+        unawaited(ref.read(permissionStateProvider.notifier).verifyAfterDenial(
+          eventBus.permissionNotice,
+        ));
       }
     });
     // Мгновенно применяем смену функции/названия организации по WebSocket

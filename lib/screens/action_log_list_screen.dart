@@ -43,7 +43,6 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   bool _sessionEnded = false;
   bool _denied = false;
   bool _waitingForCheck = false;
-  bool _retryingJournal = false;
   bool _confirmedAccess = false;
   bool get _blocked => _sessionEnded || _denied || _waitingForCheck;
   ModalRoute<dynamic>? _details;
@@ -130,7 +129,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _appSub = bus.appEvents.listen((event) {
       if (!mounted) return;
       if (event == AppEvent.logout) _endSession();
-      if (event == AppEvent.permissionsStale) _verifyAccess();
+      if (event == AppEvent.permissionsStale) _verifyAccess(bus.permissionNotice);
     });
   }
 
@@ -397,16 +396,14 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _clearLogs();
   }
 
-  void _verifyAccess() {
+  void _verifyAccess([Object? notice]) {
     if (_sessionEnded) return;
-    if (_retryingJournal) {
-      // Сам повтор журнала получил 403. Не запускать бесконечный цикл GET.
-      _setDenied(true);
-      return;
-    }
     _waitingForCheck = true;
     _clearLogs();
-    unawaited(ref.read(permissionStateProvider.notifier).loadFromServer());
+    final permissions = ref.read(permissionStateProvider.notifier);
+    unawaited(notice == null
+        ? permissions.verifyFromServer()
+        : permissions.verifyAfterDenial(notice));
   }
 
   Future<void> _afterCheck() async {
@@ -416,13 +413,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       _waitingForCheck = false;
       _denied = !rights.isLoaded || !rights.hasPermission(PermissionKey.actionLogRead);
     });
-    if (_denied) return;
-    _retryingJournal = true;
-    try {
-      await _loadLogs();
-    } finally {
-      _retryingJournal = false;
-    }
+    if (!_denied) await _loadLogs();
   }
 
   void _setDenied(bool denied) {
@@ -500,8 +491,12 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       if (prev != next) _endSession();
     });
     ref.listen(permissionStateProvider, (prev, next) {
-      if (!_waitingForCheck) {
-        _setDenied(!next.isLoaded || !next.hasPermission(PermissionKey.actionLogRead));
+      if (_waitingForCheck) return;
+      final allowed = next.isLoaded && next.hasPermission(PermissionKey.actionLogRead);
+      // После прямого 403 журнала изменение постороннего права не является
+      // выдачей actionLogRead и не должно зациклить повтор GET.
+      if (!allowed || prev?.hasPermission(PermissionKey.actionLogRead) != true) {
+        _setDenied(!allowed);
       }
     });
     ref.listen(permissionCheckProvider, (_, next) {

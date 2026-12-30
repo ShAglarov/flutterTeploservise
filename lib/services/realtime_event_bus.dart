@@ -7,6 +7,10 @@ enum AppEvent {
   /// Сервер вернул 403 `permission_denied` — клиентский снэпшот прав устарел
   /// и его нужно перечитать с сервера.
   permissionsStale,
+
+  /// Отказ GET самого журнала. Экран обработает ошибку своего запроса,
+  /// а авторизация обновит права без повторного запуска того же GET.
+  journalAccessRejected,
 }
 
 /// Нормализованное действие realtime-события.
@@ -279,8 +283,16 @@ class RealtimeEventBus {
   /// Поток системных событий (`AppEvent.logout`, `AppEvent.permissionsStale`).
   Stream<AppEvent> get appEvents => _appEventController.stream;
 
+  // Подписчики одного отказа должны присоединиться к общей проверке.
+  // Несколько отказов до доставки события можно проверить одним запросом.
+  Object _permissionNotice = Object();
+  Object get permissionNotice => _permissionNotice;
+
   void fireAppEvent(AppEvent event) {
     if (_disposed || _appEventController.isClosed) return;
+    if (event == AppEvent.permissionsStale || event == AppEvent.journalAccessRejected) {
+      _permissionNotice = Object();
+    }
     _appEventController.add(event);
   }
 
