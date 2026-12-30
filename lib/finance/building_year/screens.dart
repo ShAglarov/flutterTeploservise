@@ -11,9 +11,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../services/permission_service.dart';
 import '../../utils/web_download.dart';
 import '../finance_api.dart';
+import '../finance_guide.dart';
 import '../finance_sync.dart';
 
 part 'drafts.dart';
+part 'guidance.dart';
 
 typedef _Row = Map<String, dynamic>;
 
@@ -28,7 +30,17 @@ class BuildingYearScreen extends ConsumerWidget {
     if (!rights.hasPermission('finance.read')) {
       return Scaffold(
         appBar: AppBar(title: const Text('Годовой отчёт по дому')),
-        body: const Center(child: Text('Нет доступа к финансовым отчётам.')),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: const [
+            Text('Нет доступа к финансовым отчётам.'),
+            SizedBox(height: 12),
+            _Notice(
+              'Попросите администратора проверить право «Журнал и остатки» в выбранной организации.',
+              icon: Icons.lock_outline_rounded,
+            ),
+          ],
+        ),
       );
     }
     final api = ref.watch(financeApiProvider);
@@ -79,6 +91,9 @@ class _PageState extends ConsumerState<_Page>
   _Row? _report;
   String? _error;
   bool _busy = false, _dirty = false;
+  final _chapters = {for (final part in _Chapter.values) part: GlobalKey()};
+  final _invalidField = GlobalKey();
+  _Issue? _issue;
 
   String get _path => '$_base/$_house/$_year';
   _Row get _form => _report!['form'];
@@ -176,6 +191,7 @@ class _PageState extends ConsumerState<_Page>
     }
     _baseline = base;
     _report = data;
+    _issue = null;
     _dirty = _conflict = false;
   }
 
@@ -193,6 +209,7 @@ class _PageState extends ConsumerState<_Page>
     _revision++;
     setState(() {
       _busy = true;
+      _issue = null;
       _error = _draftError = null;
       _report = _draft = null;
       _dirty = _conflict = _readFailed = _draftSaved = false;
@@ -433,8 +450,13 @@ class _PageState extends ConsumerState<_Page>
     final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('В отчёте есть изменения'),
-        content: const Text('Версия на сервере ещё не сохранена.'),
+        content: Text(
+          canKeep
+              ? 'Изменения видны только на этом устройстве. Оставьте черновик, чтобы вернуться к нему позже. При сбросе введённые данные исчезнут.'
+              : 'Изменения ещё не сохранены. При сбросе введённые данные исчезнут.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -447,6 +469,9 @@ class _PageState extends ConsumerState<_Page>
             ),
           TextButton(
             onPressed: () => Navigator.pop(context, 'discard'),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
             child: const Text('Сбросить'),
           ),
         ],
@@ -468,6 +493,32 @@ class _PageState extends ConsumerState<_Page>
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _jump(_Chapter chapter, {bool invalid = false}) {
+    final title = _chapters[chapter]!.currentContext;
+    if (title == null || !_allowed()) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    ExpansibleController.of(title).expand();
+    // An open section may already be laid out. Explicitly schedule a frame
+    // after returning from the menu, even if the controller did not change.
+    WidgetsBinding.instance.scheduleFrame();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_allowed() || ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      final anchor =
+          (invalid ? _invalidField.currentContext : null) ??
+          _chapters[chapter]!.currentContext;
+      if (anchor == null) return;
+      Scrollable.ensureVisible(
+        anchor,
+        alignment: invalid ? .55 : .05,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 260),
+      );
+    });
+  }
+
   Future<void> _save() async {
     if (_busy || !_edit || _offline || _conflict) return;
     _queued |= _refreshing;
@@ -475,6 +526,7 @@ class _PageState extends ConsumerState<_Page>
     setState(() {
       _busy = true;
       _error = null;
+      _issue = null;
     });
     try {
       if (_store != null) {
@@ -525,10 +577,17 @@ class _PageState extends ConsumerState<_Page>
         final details = body is Map ? body['detail'] : null;
         if (details is List && details.isNotEmpty && details.first is Map) {
           final loc = details.first['loc'];
-          if (loc is List && loc.isNotEmpty) {
-            _error =
-                'Проверьте поле «${_labels[loc.last] ?? 'данные отчёта'}». '
-                'Суммы вводятся в рублях с точностью до копейки.';
+          final issue = loc is List ? _issueFor(_form, loc) : null;
+          if (issue != null) {
+            _issue = issue;
+            _error = 'Проверьте поле «${_labels[issue.field]}».';
+            // First apply the error to the form. Reveal the affected section
+            // at full height before calculating the field's scroll offset.
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _issue == issue) {
+                _jump(issue.chapter, invalid: true);
+              }
+            });
           }
         }
       }
@@ -604,15 +663,29 @@ class _PageState extends ConsumerState<_Page>
         key: ValueKey('$label-$value-$_epoch'),
         initialValue: value,
         isExpanded: true,
+        isDense: false,
+        itemHeight: null,
+        borderRadius: BorderRadius.circular(16),
         decoration: InputDecoration(
           labelText: label,
-          border: const OutlineInputBorder(),
+          hintText: value == null ? 'Выберите адрес' : null,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
         ),
+        selectedItemBuilder: (_) => [
+          for (final option in options.entries)
+            if (option.key == value)
+              Text(option.value)
+            else
+              const SizedBox.shrink(),
+        ],
         items: [
           for (final e in options.entries)
             DropdownMenuItem(
               value: e.key,
-              child: Text(e.value, overflow: TextOverflow.ellipsis),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Text(e.value),
+              ),
             ),
         ],
         onChanged: _busy
@@ -632,37 +705,105 @@ class _PageState extends ConsumerState<_Page>
 
   Widget _field(String key, {_Row? row, String? hint}) {
     final target = row ?? _form;
+    final invalid = _issue?.field == key && identical(_issue?.target, target);
+    final keyboard = _keyboard(key);
+    final editable = _edit && !_busy;
     return Padding(
       key: ValueKey('$key-$_epoch-${identityHashCode(target)}'),
-      padding: const EdgeInsets.only(top: 10),
-      child: TextFormField(
-        initialValue: target[key] ?? '',
-        readOnly: !_edit || _busy,
-        minLines: 1,
-        maxLines: 4,
-        decoration: InputDecoration(
-          label: Text(_labels[key]!, maxLines: 2),
-          helperText: hint,
-          helperMaxLines: 4,
-          border: const OutlineInputBorder(),
-          floatingLabelBehavior: FloatingLabelBehavior.always,
-        ),
-        onChanged: (value) {
-          target[key] = value;
-          _changed();
-        },
+      padding: const EdgeInsets.only(top: 14, bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ExcludeSemantics(
+            child: Text(
+              _labels[key]!,
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Semantics(
+            label: _labels[key],
+            child: TextFormField(
+              initialValue: target[key] ?? '',
+              readOnly: !editable,
+              minLines: 1,
+              maxLines: keyboard == TextInputType.text || !editable ? 4 : 1,
+              keyboardType: keyboard,
+              textInputAction: TextInputAction.done,
+              decoration: InputDecoration(
+                hintText: editable ? null : 'Нет сведений',
+                helperText: editable ? hint : null,
+                helperMaxLines: 10,
+                error: invalid
+                    ? Text(
+                        _correction(key),
+                        key: _invalidField,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      )
+                    : null,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              onChanged: (value) {
+                if (!_edit || _busy) return;
+                target[key] = value;
+                if (invalid) {
+                  setState(() {
+                    _issue = null;
+                    _error = null;
+                  });
+                }
+                _changed();
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
 
   final _expanded = <String>{};
 
-  Widget _section(String title, List<Widget> children) {
+  Widget _section(
+    String title,
+    List<Widget> children, {
+    _Chapter? chapter,
+    IconData? icon,
+  }) {
     final id = '$_path-$title';
+    final theme = Theme.of(context);
+    final mark = chapter?.icon ?? icon;
     return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         key: ValueKey(id),
-        title: Text(title),
+        expansionAnimationStyle: chapter != null && _issue?.chapter == chapter
+            ? AnimationStyle.noAnimation
+            : null,
+        shape: const Border(),
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        title: Row(
+          children: [
+            if (mark != null &&
+                MediaQuery.textScalerOf(context).scale(16) <= 23) ...[
+              Icon(mark, color: theme.colorScheme.primary, size: 21),
+              const SizedBox(width: 10),
+            ],
+            Expanded(
+              child: Text(
+                title,
+                key: _chapters[chapter],
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
         initiallyExpanded: _expanded.contains(id),
         onExpansionChanged: (open) =>
             open ? _expanded.add(id) : _expanded.remove(id),
@@ -672,6 +813,9 @@ class _PageState extends ConsumerState<_Page>
       ),
     );
   }
+
+  Widget _chapter(_Chapter chapter, List<Widget> children) =>
+      _section(chapter.title, children, chapter: chapter);
 
   void _add(String key, {_Row? origin}) {
     final rows = _form[key] as List;
@@ -691,8 +835,58 @@ class _PageState extends ConsumerState<_Page>
     });
     _changed();
     if (origin != null) {
-      _notify('Строка добавлена. Проверьте цену, объём и основание.');
+      _notify(
+        key == 'repairs'
+            ? 'Работа добавлена в раздел 2. Проверьте стоимость и внесите основание.'
+            : 'Услуга добавлена в раздел 1. Проверьте цену и укажите количество.',
+      );
     }
+  }
+
+  Future<void> _removeWork(String key, _Row entry) async {
+    if (_busy || !_edit) return;
+    final form = _form;
+    if (entry.values.any((v) => v is String && v.trim().isNotEmpty)) {
+      final remove = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('Убрать работу из отчёта?'),
+          content: const Text(
+            'Строка исчезнет из текущей формы. Исходная запись о работе и сохранённые версии останутся.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Оставить'),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Убрать'),
+            ),
+          ],
+        ),
+      );
+      if (remove != true ||
+          !_allowed('finance.manage') ||
+          _busy ||
+          _report == null ||
+          !identical(form, _form) ||
+          !_edit) {
+        return;
+      }
+    }
+    setState(() {
+      (form[key] as List).remove(entry);
+      if (identical(_issue?.target, entry)) {
+        _issue = null;
+        _error = null;
+      }
+    });
+    _changed();
   }
 
   List<Widget> _rows(String key) {
@@ -702,10 +896,15 @@ class _PageState extends ConsumerState<_Page>
         ? ['name', 'basis', 'cost', 'volume', 'act']
         : ['name', 'unit', 'price', 'planned', 'done'];
     return [
-      if (rows.isEmpty)
+      if (rows.isEmpty && _edit)
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Подтверждаю отсутствие работ за год'),
+          subtitle: Text(
+            repair
+                ? 'Отметьте, если текущего ремонта не было.'
+                : 'Отметьте, если услуг по содержанию не было.',
+          ),
           value: _form['no_$key'] == true,
           onChanged: !_edit || _busy
               ? null
@@ -713,6 +912,12 @@ class _PageState extends ConsumerState<_Page>
                   setState(() => _form['no_$key'] = v == true);
                   _changed();
                 },
+        )
+      else if (rows.isEmpty)
+        Text(
+          _form['no_$key'] == true
+              ? 'За год работ не было.'
+              : 'Сведения о работах пока не внесены.',
         ),
       for (int i = 0; i < rows.length; i++) ...[
         const Divider(),
@@ -720,22 +925,34 @@ class _PageState extends ConsumerState<_Page>
           'Работа № ${i + 1}',
           style: Theme.of(context).textTheme.titleSmall,
         ),
-        for (final field in fields) _field(field, row: rows[i]),
+        for (final field in fields)
+          _field(
+            field,
+            row: rows[i],
+            hint: switch (field) {
+              'unit' => 'Например, м² или шт.',
+              'basis' => 'Укажите документ, по которому назначили ремонт.',
+              'volume' => 'Например, 12 м² кровли.',
+              _ => null,
+            },
+          ),
         if (!repair && !_dirty)
           Text(
             'По перечню ${_rub(_checks['costs'][i]['planned'])} · Выполнено ${_rub(_checks['costs'][i]['done'])}',
           ),
         if (_edit)
           TextButton(
-            onPressed: _busy
-                ? null
-                : () {
-                    setState(() => rows.removeAt(i));
-                    _changed();
-                  },
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
+            onPressed: _busy ? null : () => _removeWork(key, rows[i]),
             child: const Text('Убрать строку'),
           ),
       ],
+      if (_edit && rows.length >= 300)
+        const _Notice(
+          'В этом разделе уже 300 работ. Для новой строки освободите место.',
+        ),
       if (_edit)
         OutlinedButton(
           onPressed: _busy || rows.length >= 300 ? null : () => _add(key),
@@ -755,68 +972,139 @@ class _PageState extends ConsumerState<_Page>
     }
 
     return _section('Фиксации работ дома · ${records.length}', [
-      const Text(
-        'Справочные данные за выбранный год. Выберите раздел и сверьте единицы. Перенос в форму не изменит исходные записи.',
+      Text(
+        _edit
+            ? 'Добавьте работу в один раздел. Сверьте единицы и заполните пропуски в форме. Исходная запись сохранится.'
+            : 'Сравните план с тем, что сделали за каждый месяц.',
       ),
       for (final row in records) ...[
         const Divider(),
-        Text('${row['month']} месяц · ${row['work_code']}'),
+        Text(
+          'Месяц ${row['month']} · ${row['work_code']}',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
         Text('План · ${describe(row, "plan")}'),
         Text('Факт · ${describe(row, "fact")}'),
         if (_edit)
           Wrap(
+            spacing: 10,
+            runSpacing: 8,
             children: [
-              TextButton(
-                onPressed: _busy
+              OutlinedButton(
+                onPressed: _busy || (_form['maintenance'] as List).length >= 300
                     ? null
                     : () => _add('maintenance', origin: row),
                 child: const Text('В содержание'),
               ),
-              TextButton(
-                onPressed: _busy ? null : () => _add('repairs', origin: row),
+              OutlinedButton(
+                onPressed: _busy || (_form['repairs'] as List).length >= 300
+                    ? null
+                    : () => _add('repairs', origin: row),
                 child: const Text('В ремонт'),
               ),
             ],
           ),
       ],
-    ]);
+    ], icon: Icons.event_note_rounded);
   }
 
   String _rub(dynamic amount) =>
       amount == null ? '—' : '${amount.toString().replaceAll('.', ',')} ₽';
+
+  Widget _guide(PermissionSnapshot rights) {
+    final writing = rights.hasPermission('finance.manage');
+    final export = rights.hasPermission('finance.export');
+    String title() {
+      if (_house == null) return 'Отчёт об управлении домом';
+      if (_archived) return 'Дом в архиве · $_year';
+      if (_dirty) return 'Изменения в отчёте за $_year год';
+      if (_draft != null) return 'Черновик за $_year год';
+      if (_version > 0) return 'Версия № $_version · $_year';
+      return 'Отчёт за $_year год';
+    }
+
+    String hint() {
+      if (_house == null) {
+        return 'Выберите адрес и год, чтобы открыть форму и историю версий.';
+      }
+      if (_archived) {
+        return 'Здесь можно посмотреть сохранённые версии за доступные годы.';
+      }
+      if (_old) {
+        return 'Открыта архивная версия. Чтобы вернуться к текущей, выберите первую в истории версий.';
+      }
+      if (_conflict || _staleDraft) {
+        return 'Сначала сверьте свои изменения с новой версией.';
+      }
+      if (_draft != null) {
+        return 'Посмотрите сохранённый на устройстве черновик и решите, продолжать ли ввод.';
+      }
+      if (!writing) {
+        return _version == 0
+            ? 'Версий пока нет. Создать первую может сотрудник с правом «Настройка касс и счетов».'
+            : 'Режим просмотра. Для правки нужно право «Настройка касс и счетов».';
+      }
+      if (_dirty) {
+        return 'После сохранения Pulse пересчитает суммы и покажет, что ещё нужно проверить.';
+      }
+      return _version == 0
+          ? 'Проверьте реквизиты и заполните пять разделов. Сохраните первую версию для сверки.'
+          : 'Сверьте суммы с документами. Сохранённые варианты можно открыть в истории версий.';
+    }
+
+    return FinanceGuide(
+      topic: 'building_year',
+      title: title(),
+      hint: hint(),
+      year: _year,
+      showAi: _houses.isNotEmpty,
+      steps: [
+        'Укажите дом и год. История версий относится только к этому адресу и году.',
+        'Откройте список разделов вверху справа. Сверьте данные организации, работы и поступления по документам за год.',
+        if (writing)
+          'Если сумма нулевая, введите 0. Неизвестные значения оставьте пустыми. Если работ не было, отметьте это в нужном разделе.',
+        if (writing)
+          'Нажмите «Сохранить версию». Пустые поля и расхождения появятся в разделе «Проверка».',
+        if (export)
+          'Кнопка «Скачать PDF» выгружает выбранную сохранённую версию. В файле видны пропуски и замечания. Подписание и размещение в ГИС ЖКХ выполняются отдельно.'
+        else
+          'Для сохранения файла нужно право «Выгрузка отчётов». Попросите администратора проверить доступ.',
+        'В Pulse AI проверьте, по скольким домам ещё нет отчёта, а где остались пропуски. Сводка за выбранный год учитывает последние сохранённые версии по всей организации. Адреса и черновики в неё не входят.',
+      ],
+    );
+  }
 
   List<Widget> _sections() {
     final missing = _checks['missing'] as List;
     final warnings = _checks['warnings'] as List;
     final records = _report!['work_records'] as List;
     return [
-      if (_archived)
-        const Text(
-          'Дом в архиве. Сохранённые версии доступны только для просмотра и выгрузки.',
-        )
-      else if (_old)
-        const Text('Открыта архивная версия. Изменить можно только последнюю.'),
-      if (_dirty)
-        const Text(
-          'Есть несохранённые изменения. После сохранения пересчитаем суммы и проверим поля.',
-        )
-      else if (missing.isNotEmpty || warnings.isNotEmpty)
+      if (!_dirty && (missing.isNotEmpty || warnings.isNotEmpty))
         _section(
           'Проверка · пустых полей ${missing.length} · замечаний ${warnings.length}',
           [
-            for (final entry in [...warnings, ...missing]) Text('• $entry'),
+            for (final group in [
+              (warnings, 'Сверьте по документам'),
+              (missing, 'Пропуски в форме'),
+            ])
+              if (group.$1.isNotEmpty) ...[
+                Text(group.$2, style: Theme.of(context).textTheme.titleSmall),
+                for (final entry in group.$1) Text('• $entry'),
+                const SizedBox(height: 8),
+              ],
+            const Text(
+              'Пропуски и замечания будут видны в PDF. Если сумма равна нулю, введите 0.',
+            ),
           ],
+          icon: Icons.fact_check_outlined,
         )
-      else
-        const Text(
+      else if (!_dirty)
+        const _Notice(
           'Обязательные поля заполнены. Сверьте сведения с первичными документами.',
+          icon: Icons.check_circle_outline_rounded,
         ),
-      const SizedBox(height: 8),
-      const Text(
-        'Без подписи и отправки в ГИС ЖКХ. Неполные сведения отмечаются в PDF. Если сумма равна нулю, введите 0.',
-      ),
       if (records.isNotEmpty && !_old && !_archived) _records(records),
-      _section('Дом и управляющая организация', [
+      _chapter(_Chapter.home, [
         const Text(
           'Проверьте реквизиты и адрес по документам за выбранный год.',
         ),
@@ -831,15 +1119,22 @@ class _PageState extends ConsumerState<_Page>
           'phone',
           'email',
         ])
-          _field(k),
+          _field(
+            k,
+            hint: switch (k) {
+              'ogrn' => '13 или 15 цифр без пробелов.',
+              'inn' => '10 или 12 цифр без пробелов.',
+              _ => null,
+            },
+          ),
         _field(
           'area',
           hint:
               'Только жилые и нежилые помещения собственников без общего имущества.',
         ),
-        _field('published_on', hint: 'ДД.ММ.ГГГГ'),
+        _field('published_on', hint: 'День, месяц и год, например 15.03.2026.'),
       ]),
-      _section('1. Содержание общего имущества', [
+      _chapter(_Chapter.maintenance, [
         const Text(
           'Цена за единицу до четырёх знаков после запятой. Количество до трёх.',
         ),
@@ -849,18 +1144,34 @@ class _PageState extends ConsumerState<_Page>
             'План ${_rub(_checks['maintenance']['planned'])} · Факт ${_rub(_checks['maintenance']['done'])}',
           ),
       ]),
-      _section('2. Текущий ремонт', [
+      _chapter(_Chapter.repairs, [
         _field('repair_opening', hint: 'Перерасход укажите со знаком минус.'),
-        _field('repair_due'),
+        _field(
+          'repair_due',
+          hint: 'Сколько собственники должны внести за год.',
+        ),
         ..._rows('repairs'),
         if (!_dirty)
           Text(
             'Работы ${_rub(_checks['repair'])} · Расчётное сальдо ${_rub(_checks['estimated_repair_closing'])}',
           ),
-        _field('repair_closing'),
+        _field(
+          'repair_closing',
+          hint:
+              'Укажите остаток по документам. Для сверки Pulse прибавит плату к начальному остатку и вычтет стоимость работ.',
+        ),
       ]),
-      _section('3. Управление домом', [_field('management')]),
-      _section('4. Работа с должниками', [
+      _chapter(_Chapter.management, [
+        _field(
+          'management',
+          hint:
+              'Укажите общую стоимость управления этим домом за $_year год в рублях и копейках.',
+        ),
+      ]),
+      _chapter(_Chapter.claims, [
+        const Text(
+          'Для претензий и обращений в суд укажите количество за год. Для взысканий введите сумму.',
+        ),
         _field('claims'),
         _field('lawsuits'),
         _field(
@@ -869,9 +1180,9 @@ class _PageState extends ConsumerState<_Page>
               'По делам отчётного года, включая принудительные поступления после его окончания.',
         ),
       ]),
-      _section('5. Начисления и поступления', [
+      _chapter(_Chapter.payments, [
         const Text(
-          'Только содержание, управление, текущий ремонт и дополнительные услуги по решениям собраний.',
+          'Заполните данные собственников и нанимателей отдельно. Учитывайте содержание, управление, текущий ремонт и дополнительные услуги по решениям собраний.',
         ),
         for (final group in ['owners', 'tenants']) ...[
           const SizedBox(height: 12),
@@ -888,6 +1199,12 @@ class _PageState extends ConsumerState<_Page>
             Text('${_labels[k]}   ${_rub(_checks['payments'][k])}'),
         ],
       ]),
+      Text(
+        'Отчёт о деятельности по управлению МКД\nПриказ Минстроя России № 728/пр · Приложение № 2',
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
     ];
   }
 
@@ -897,10 +1214,11 @@ class _PageState extends ConsumerState<_Page>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_conflict || _staleDraft)
-          const Text(
+          const _Notice(
             'На сервере новая версия или изменились исходные данные. '
             'Сверьте изменения перед продолжением. Черновик не заменит новую версию.',
-            style: TextStyle(fontWeight: FontWeight.w600),
+            icon: Icons.sync_problem_rounded,
+            error: true,
           ),
         if (_draftError != null)
           Text(
@@ -909,6 +1227,7 @@ class _PageState extends ConsumerState<_Page>
           ),
         if (draft != null && _allowed('finance.manage'))
           Card.outlined(
+            margin: const EdgeInsets.only(bottom: 10),
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Column(
@@ -923,6 +1242,7 @@ class _PageState extends ConsumerState<_Page>
                   ),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 8,
                     children: [
                       if (!_staleDraft && !_conflict)
                         FilledButton(
@@ -930,6 +1250,9 @@ class _PageState extends ConsumerState<_Page>
                           child: const Text('Восстановить'),
                         ),
                       TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Theme.of(context).colorScheme.error,
+                        ),
                         onPressed: _busy
                             ? null
                             : () async {
@@ -950,8 +1273,9 @@ class _PageState extends ConsumerState<_Page>
           ),
         if (_dirty && _store != null) ...[
           if (_draftSaved)
-            const Text(
+            const _Notice(
               'Черновик сохранён на устройстве. На сервер не отправлен.',
+              icon: Icons.phone_iphone_rounded,
             )
           else if (_draftError != null)
             TextButton(
@@ -962,10 +1286,75 @@ class _PageState extends ConsumerState<_Page>
             const Text('Сохраняем черновик на устройстве…'),
         ],
         if (_offline)
-          const Text(
+          const _Notice(
             'Сохранить версию на сервере и скачать PDF можно после подключения.',
+            icon: Icons.cloud_off_rounded,
           ),
       ],
+    );
+  }
+
+  Future<void> _reload() async {
+    if (_busy) return;
+    if (await _discard() && _allowed()) {
+      await _load(houses: _house == null, version: _old ? _version : null);
+    }
+  }
+
+  Widget? _actions(PermissionSnapshot rights) {
+    final save = !_old && !_archived && rights.hasPermission('finance.manage');
+    final export = rights.hasPermission('finance.export');
+    if (_report == null || (!save && !export)) return null;
+    final blocked = _busy || _offline || _conflict || _draft != null;
+    final canExport = !blocked && !_dirty && _version != 0;
+    final canSave = !blocked && _edit && (_dirty || _version == 0);
+    String actionHint({required bool pdf}) {
+      if (_busy) return 'Дождитесь ответа сервера';
+      if (_offline) return 'Подключитесь к сети и обновите отчёт';
+      if (_conflict || _staleDraft) {
+        return 'Сверьте изменения с актуальной версией';
+      }
+      if (_draft != null) return 'Откройте черновик и проверьте свои изменения';
+      if (pdf) {
+        return canExport
+            ? 'Сохранить версию № $_version за $_year год в PDF'
+            : 'Для PDF нужна сохранённая версия без новых правок';
+      }
+      if (_readFailed) return 'Обновите отчёт для повторного чтения черновика';
+      return canSave
+          ? 'Записать данные за $_year год и проверить поля'
+          : 'Все изменения уже сохранены';
+    }
+
+    return SafeArea(
+      minimum: const EdgeInsets.all(10),
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          if (save)
+            Tooltip(
+              message: actionHint(pdf: false),
+              child: FilledButton(
+                onPressed: canSave ? _save : null,
+                child: const Text(
+                  'Сохранить версию',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+          if (export)
+            Tooltip(
+              message: actionHint(pdf: true),
+              child: OutlinedButton.icon(
+                onPressed: canExport ? _export : null,
+                icon: const Icon(Icons.picture_as_pdf_outlined),
+                label: const Text('Скачать PDF', textAlign: TextAlign.center),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -979,13 +1368,11 @@ class _PageState extends ConsumerState<_Page>
       });
     }
     final rights = ref.watch(permissionStateProvider);
-    final frozen =
-        _busy ||
-        _dirty ||
-        _draft != null ||
-        _offline ||
-        _conflict ||
-        _version == 0;
+    final actions = _actions(rights);
+    final size = MediaQuery.sizeOf(context);
+    final short = size.height < 470;
+    final compactTitle =
+        size.width < 184 + 12 * MediaQuery.textScalerOf(context).scale(17);
     return PopScope(
       canPop: !_dirty,
       onPopInvokedWithResult: (popped, _) async {
@@ -996,121 +1383,127 @@ class _PageState extends ConsumerState<_Page>
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Годовой отчёт по дому'),
+          title: Text(
+            compactTitle ? 'По дому' : 'Годовой отчёт по дому',
+            semanticsLabel: 'Годовой отчёт по дому',
+          ),
           actions: [
+            if (_report != null)
+              PopupMenuButton<_Chapter>(
+                tooltip: 'Разделы отчёта',
+                icon: const Icon(Icons.format_list_bulleted_rounded),
+                onSelected: _jump,
+                itemBuilder: (_) => [
+                  for (final section in _Chapter.values)
+                    PopupMenuItem(
+                      value: section,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(section.title),
+                      ),
+                    ),
+                ],
+              ),
             IconButton(
               tooltip: 'Обновить',
-              onPressed: _busy
-                  ? null
-                  : () async {
-                      if (await _discard() && _allowed()) {
-                        _load(
-                          houses: _house == null,
-                          version: _old ? _version : null,
-                        );
-                      }
-                    },
+              onPressed: _busy ? null : _reload,
               icon: const Icon(Icons.refresh),
             ),
           ],
         ),
-        bottomNavigationBar: _report == null
-            ? null
-            : SafeArea(
-                minimum: const EdgeInsets.all(8),
-                child: Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: 10,
-                  children: [
-                    if (!_old &&
-                        !_archived &&
-                        rights.hasPermission('finance.manage'))
-                      FilledButton(
-                        onPressed:
-                            !_edit ||
-                                _busy ||
-                                _offline ||
-                                _conflict ||
-                                (!_dirty && _version != 0)
-                            ? null
-                            : _save,
-                        child: const Text('Сохранить версию'),
-                      ),
-                    if (rights.hasPermission('finance.export'))
-                      OutlinedButton.icon(
-                        onPressed: frozen ? null : _export,
-                        icon: const Icon(Icons.picture_as_pdf_outlined),
-                        label: const Text('Скачать PDF'),
-                      ),
-                  ],
-                ),
-              ),
+        bottomNavigationBar: short ? null : actions,
         body: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 800),
-            child: ListView(
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               padding: const EdgeInsets.all(16),
-              children: [
-                FinanceSyncBar(api: widget.api),
-                const Text('Отчёт о деятельности по управлению МКД'),
-                const Text('Приказ Минстроя России № 728/пр · Приложение № 2'),
-                const SizedBox(height: 14),
-                if (_busy) const LinearProgressIndicator(),
-                if (_error != null)
-                  Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FinanceSyncBar(api: widget.api),
+                  if (_houses.isNotEmpty && (_report != null || _house == null))
+                    _guide(rights),
+                  if (_busy)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 12),
+                      child: LinearProgressIndicator(
+                        semanticsLabel: 'Обновляем отчёт',
+                      ),
                     ),
-                  ),
-                if (_houses.isEmpty && !_busy && _error == null)
-                  const Text('В организации нет доступных домов.'),
-                if (_houses.isNotEmpty) ...[
-                  _selector(
-                    'Дом',
-                    _house,
-                    {
-                      for (final h in _houses)
-                        h['id']: h['archived'] == true
-                            ? 'Архив · ${h['name']}'
-                            : h['name'],
-                    },
-                    (id) {
-                      _house = id;
-                      _load();
-                    },
-                  ),
-                  _selector(
-                    'Отчётный год',
-                    _year,
-                    _archiveYears.isEmpty
-                        ? {for (int y = _lastYear; y >= 2025; y--) y: '$y'}
-                        : {for (final y in _archiveYears) y: '$y'},
-                    (year) {
-                      _year = year;
-                      _load();
-                    },
-                  ),
+                  if (_error != null) ...[
+                    _Notice(
+                      _error!,
+                      error: true,
+                      icon: Icons.error_outline_rounded,
+                    ),
+                    if (_report == null)
+                      OutlinedButton(
+                        onPressed: _busy ? null : _reload,
+                        child: const Text('Повторить загрузку'),
+                      ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (_houses.isEmpty && !_busy && _error == null) ...[
+                    const _Notice(
+                      'В организации нет доступных домов.',
+                      icon: Icons.apartment_rounded,
+                    ),
+                    Text(
+                      'Проверьте выбранную организацию и карточки домов на балансе. Когда появится дом, нажмите «Обновить».',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ],
+                  if (_houses.isNotEmpty) ...[
+                    _selector(
+                      'Дом',
+                      _house,
+                      {
+                        for (final h in _houses)
+                          h['id']: h['archived'] == true
+                              ? 'Архив · ${h['name']}'
+                              : h['name'],
+                      },
+                      (id) {
+                        _house = id;
+                        _load();
+                      },
+                    ),
+                    _selector(
+                      'Отчётный год',
+                      _year,
+                      _archiveYears.isEmpty
+                          ? {for (int y = _lastYear; y >= 2025; y--) y: '$y'}
+                          : {for (final y in _archiveYears) y: '$y'},
+                      (year) {
+                        _year = year;
+                        _load();
+                      },
+                    ),
+                  ],
+                  if (_year == _lastYear && _house != null)
+                    const _Notice(
+                      'Год ещё не завершён. Данные предварительные.',
+                    ),
+                  if (_house != null &&
+                      !_archived &&
+                      _houses.any(
+                        (h) => h['id'] == _house && h['verified_kind'] != true,
+                      ))
+                    const _Notice(
+                      'В карточке нет типа дома. Убедитесь, что выбран многоквартирный дом.',
+                    ),
+                  if (_versions.isNotEmpty)
+                    _selector('История версий', _version, {
+                      for (final v in _versions)
+                        v['version']:
+                            '№ ${v['version']} · ${v['created_at'].toString().split('T').first} · сотрудник № ${v['actor_id']}',
+                    }, (v) => _load(version: v)),
+                  if (_report != null) ...[_draftStatus(), ..._sections()],
+                  if (short && actions != null) actions,
                 ],
-                if (_year == _lastYear && _house != null)
-                  const Text('Год ещё не завершён. Данные предварительные.'),
-                if (_house != null &&
-                    !_archived &&
-                    _houses.any(
-                      (h) => h['id'] == _house && h['verified_kind'] != true,
-                    ))
-                  const Text(
-                    'В карточке нет типа дома. Убедитесь, что выбран многоквартирный дом.',
-                  ),
-                if (_versions.isNotEmpty)
-                  _selector('История версий', _version, {
-                    for (final v in _versions)
-                      v['version']:
-                          '№ ${v['version']} · ${v['created_at'].toString().split('T').first} · сотрудник № ${v['actor_id']}',
-                  }, (v) => _load(version: v)),
-                if (_report != null) ...[_draftStatus(), ..._sections()],
-              ],
+              ),
             ),
           ),
         ),
