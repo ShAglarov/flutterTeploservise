@@ -924,10 +924,11 @@ class HighlightedText extends StatelessWidget {
       i = j;
     }
 
-    return RichText(
+    // Сохраняем шрифт приложения и системный масштаб при подсветке совпадений.
+    return Text.rich(
+      TextSpan(children: spans),
       maxLines: maxLines,
       overflow: TextOverflow.ellipsis,
-      text: TextSpan(children: spans),
     );
   }
 }

@@ -144,6 +144,9 @@ class _Fixture {
           appUpdateVersionProvider.overrideWithValue(null),
         ],
         child: MaterialApp(
+          routes: {
+            '/finance/annual': (_) => const Scaffold(body: Text('Форма баланса')),
+          },
           builder: (_, child) =>
               OperatorShortcuts(openPalette: () => open(), child: child!),
           home: Consumer(
@@ -233,6 +236,25 @@ class _Fixture {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  testWidgets('Быстрый поиск открывает годовой баланс и учитывает отзыв прав', (
+    tester,
+  ) async {
+    await f.start(tester, {PermissionKey.financeRead});
+    await f.keyboard(tester);
+    await f.enter(tester, 'годовой баланс');
+    expect(find.text('Годовая бухгалтерская отчётность'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Форма баланса'), findsOneWidget);
+    expect(f.requests, isEmpty);
+    f.permissions.revoke();
+    await tester.pumpAndSettle();
+    await f.keyboard(tester);
+    await f.enter(tester, 'годовой баланс');
+    expect(find.text('Годовая бухгалтерская отчётность'), findsNothing);
+    expect(f.requests, isEmpty);
+  });
 
   testWidgets('Палитра не меняет скрытую карту и сохраняет форму', (
     tester,

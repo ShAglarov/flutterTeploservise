@@ -19,13 +19,23 @@ class SettingsEntry {
   /// (синхронизацию, экспорт или удаление) по совпадению текста.
   final Widget? page;
 
-  VoidCallback? action(BuildContext context) {
+  /// Именованные маршруты проходят те же проверки сеанса и прав, что и в меню.
+  final String? routeName;
+
+  void Function(BuildContext)? get navigation {
+    final target = routeName;
+    if (target != null) return (context) => Navigator.pushNamed(context, target);
     final destination = page;
-    if (destination == null) return onTap;
-    return () => Navigator.push(
+    if (destination == null) return null;
+    return (context) => Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => destination),
     );
+  }
+
+  VoidCallback? action(BuildContext context) {
+    final open = navigation;
+    return open == null ? onTap : () => open(context);
   }
 
   /// Действие при нажатии (если null — при выборе из поиска открывается категория
@@ -45,6 +55,9 @@ class SettingsEntry {
   /// списка категории, когда он уже находится внутри дочернего экрана).
   final bool searchOnly;
 
+  /// Подставлять название доступного пункта в подсказки «Часто ищут».
+  final bool quickSearch;
+
   const SettingsEntry({
     required this.id,
     required this.title,
@@ -53,6 +66,7 @@ class SettingsEntry {
     required this.iconColor,
     this.keywords = const [],
     this.page,
+    this.routeName,
     this.onTap,
     this.customBuilder,
     this.isDestructive = false,
@@ -61,7 +75,8 @@ class SettingsEntry {
     this.badgeCount = 0,
     this.badgeIsError = false,
     this.searchOnly = false,
-  });
+    this.quickSearch = false,
+  }) : assert(page == null || routeName == null);
 
   bool get isInlineWidget => customBuilder != null;
 }
@@ -72,10 +87,15 @@ class SettingsSubgroup {
   final String? footer;
   final List<SettingsEntry> entries;
 
+  /// Для вложенных разделов одного совпадения с названием или описанием
+  /// родительской категории недостаточно.
+  final bool requireEntryMatch;
+
   const SettingsSubgroup({
     this.title,
     this.footer,
     required this.entries,
+    this.requireEntryMatch = false,
   });
 
   bool get isNotEmpty => entries.isNotEmpty;
@@ -258,6 +278,9 @@ List<SettingsSearchMatch> searchSettingsCatalog(
   final tokens = normalized.split(' ').where((t) => t.isNotEmpty).toList();
   if (tokens.isEmpty) return const [];
 
+  // Ищем сокращения в самом пункте, а не внутри «операции» или «mail».
+  final aiTokens = tokens.where((t) => t == 'ai' || t == 'ии').toSet();
+  final wordBreak = RegExp(r'[^a-zа-я0-9]+');
   final matches = <SettingsSearchMatch>[];
 
   for (final cat in categories) {
@@ -271,9 +294,14 @@ List<SettingsSearchMatch> searchSettingsCatalog(
         final title = normalizeSettingsQuery(entry.title);
         final subtitle = normalizeSettingsQuery(entry.subtitle);
         final keywords = entry.keywords.map(normalizeSettingsQuery).toList();
+        if (aiTokens.isNotEmpty) {
+          final words = [title, subtitle, ...keywords].join(' ').split(wordBreak);
+          if (!aiTokens.every(words.contains)) continue;
+        }
 
         // Все слова запроса должны где-то встретиться.
         bool allTokensMatched = true;
+        bool entryMatched = false;
         int score = 0;
 
         if (title == normalized) {
@@ -308,6 +336,7 @@ List<SettingsSearchMatch> searchSettingsCatalog(
           if (subtitle.contains(token) && tokenBest < 14) {
             tokenBest = 14;
           }
+          if (tokenBest > 0) entryMatched = true;
           if ((catTitle.contains(token) || subTitle.contains(token)) &&
               tokenBest < 8) {
             tokenBest = 8;
@@ -323,7 +352,7 @@ List<SettingsSearchMatch> searchSettingsCatalog(
           score += tokenBest;
         }
 
-        if (allTokensMatched) {
+        if (allTokensMatched && (!sub.requireEntryMatch || entryMatched)) {
           matches.add(SettingsSearchMatch(
             category: cat,
             subgroup: sub,
@@ -356,6 +385,9 @@ List<String> availableQuickSearches(List<SettingsCategory> categories) {
     'Синхронизация',
   ];
   return [
+    for (final category in categories)
+      for (final entry in category.allEntries)
+        if (entry.quickSearch) entry.title,
     for (final q in candidates)
       if (searchSettingsCatalog(categories, q).isNotEmpty) q,
   ];
