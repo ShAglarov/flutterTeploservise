@@ -70,6 +70,8 @@ class _Report {
   final codes = <String, String>{};
   final refs = <String, String>{};
   List<String>? issues;
+  // Навигация к остальным замечаниям после первой правки, только в памяти.
+  List<String> previousIssues = const [];
   Map<String, List<String>> suggested = {};
   bool dirty = false;
 
@@ -163,6 +165,7 @@ class _Report {
       text['complete'] = '';
     }
     dirty = true;
+    if (issues != null) previousIssues = issues!;
     issues = null;
     suggested.clear();
   }
@@ -231,6 +234,7 @@ class _Report {
   }
 
   void check(_Json result) {
+    previousIssues = const [];
     issues = (result['issues'] as List).cast<String>();
     suggested.clear();
     for (final row in (result['suggested'] as Map? ?? {}).entries) {
