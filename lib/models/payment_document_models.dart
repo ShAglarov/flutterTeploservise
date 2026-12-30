@@ -2,6 +2,7 @@ import 'package:json_annotation/json_annotation.dart';
 
 part 'payment_document_models.g.dart';
 
+@Deprecated('Строки /payment-documents/ разбирает PaymentDocumentsScreen.')
 @JsonSerializable()
 class PaymentDocument {
   final int id;
@@ -171,6 +172,8 @@ class PaymentDocument {
   Map<String, dynamic> toJson() => _$PaymentDocumentToJson(this);
 }
 
+/// Исторический ответ импорта ПД с вложенным объектом statistics.
+@Deprecated('Для /data-import/upload используйте ImportResult из data_import_service.dart.')
 @JsonSerializable()
 class ImportResult {
   final String status;
@@ -192,6 +195,7 @@ class ImportResult {
   Map<String, dynamic> toJson() => _$ImportResultToJson(this);
 }
 
+@Deprecated('Для статистики импорта используйте ImportExecutionResult.')
 @JsonSerializable()
 class ImportStatistics {
   @JsonKey(name: 'total_rows')

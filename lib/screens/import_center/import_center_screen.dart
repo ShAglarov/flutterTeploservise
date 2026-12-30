@@ -96,6 +96,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   List<BoilerHouseOption> _boilerHouses = const [];
 
   final Map<String, ImportUpdatePolicy> _policiesByScenario = {};
+  // После выбора или проверки полей загрузка профилей уже не должна
+  // подменять согласованный режим настройками предыдущего запуска.
+  final _activePolicies = <String>{};
   final Map<String, List<SavedPolicyProfile>> _profilesByScenario = {};
 
   final Map<String, UploadFile> _files = {};
@@ -422,6 +425,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   }) {
     final tag = _scenario.scenarioTag;
     setState(() {
+      _activePolicies.add(tag);
       _policiesByScenario[tag] = next;
       if (invalidateResult) {
         _invalidatePreview();
@@ -652,15 +656,17 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   Future<void> _loadSavedForScenario(ImportScenario sc) async {
     final tag = sc.scenarioTag;
     final storage = ref.read(importPolicyStorageProvider);
-    final last = await storage.loadLastPolicy(tag);
+    final last = _activePolicies.contains(tag)
+        ? null
+        : await storage.loadLastPolicy(tag);
     final profiles = await storage.loadProfiles(scenarioTag: tag);
-    if (!mounted) return;
+    if (!mounted || !identical(ref.read(importPolicyStorageProvider), storage)) {
+      return;
+    }
     setState(() {
       _profilesByScenario[tag] = profiles;
-      if (last != null) {
+      if (_activePolicies.add(tag) && last != null) {
         _policiesByScenario[tag] = last;
-      } else {
-        _policiesByScenario.putIfAbsent(tag, () => _defaultPolicyFor(sc));
       }
     });
   }
@@ -1022,6 +1028,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       return null;
     }
     final activeOverrides = overridesOverride ?? _itemOverrides;
+    _activePolicies.add(_scenario.scenarioTag);
     final policy = _currentPolicy.copyWith(
       itemOverrides: activeOverrides.isNotEmpty ? activeOverrides : null,
       clearItemOverrides: activeOverrides.isEmpty,

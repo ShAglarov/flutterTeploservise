@@ -88,7 +88,9 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
 
   /// Гранулярная политика обновления полей существующих счетов (3 состояния на поле).
   ImportUpdatePolicy _updatePolicy =
-      ImportPolicySchema.fallback().presetById('safe_fill_empty')!.policy;
+      ImportPolicySchema.fallback()
+          .presetById(ImportScenario.accountsTable.defaultPresetId)!
+          .policy;
 
   /// Из файла: полная замена ранее загруженных счетов дома. Удаляет
   /// записи — поэтому выключено и подтверждается отдельно.
@@ -445,7 +447,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
               const SizedBox(height: 10),
               FieldUpdatePolicyCard(
                 schema: ImportPolicySchema.fallback(),
-                scenarioTag: 'apartments',
+                scenarioTag: ImportScenario.accountsTable.scenarioTag,
                 policy: _updatePolicy,
                 enabled: !_busy,
                 onChanged: (next) => setState(() {

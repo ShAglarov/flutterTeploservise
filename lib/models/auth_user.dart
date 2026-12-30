@@ -3,6 +3,8 @@ import 'user_role.dart';
 
 part 'auth_user.g.dart';
 
+/// Старый локальный формат. Профиль API и его кэш используют APIUserResponse.
+@Deprecated('Для профиля используйте APIUserResponse из api_models.dart.')
 @JsonSerializable()
 class AuthUser {
   final String id;
@@ -58,5 +60,5 @@ class AuthUser {
     return UserRole.viewer;
   }
 
-  static String _roleToJson(UserRole role) => role.name;
+  static String _roleToJson(UserRole role) => role.toJson();
 }

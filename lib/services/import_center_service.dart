@@ -360,7 +360,7 @@ class ImportCenterService {
         return ImportExecutionResult.fromJson(raw, fallbackDryRun: dryRun);
 
       case ImportScenario.legacyMigration:
-        final raw = await _dataImportService.uploadFileRaw(
+        final result = await _dataImportService.uploadFile(
           files.first,
           updatePolicy: policy,
           createMissingHouses: policy.missing.createMissingHouses,
@@ -369,7 +369,7 @@ class ImportCenterService {
           previewLimit: previewLimit,
           onProgress: onSendProgress,
         );
-        return ImportExecutionResult.fromJson(raw, fallbackDryRun: dryRun);
+        return result.asExecution(dryRun: dryRun);
     }
   }
 

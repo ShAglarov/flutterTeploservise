@@ -93,21 +93,45 @@ class ImportResult {
     required this.totalSkipped,
     required this.warnings,
     required this.warningsTotal,
-  });
+  }) : _execution = null;
 
-  factory ImportResult.fromJson(Map<String, dynamic> json) => ImportResult(
-        format: json['format'] as String? ?? '',
-        entities: ((json['entities'] as List?) ?? const [])
-            .map((e) =>
-                ImportEntityResult.fromJson((e as Map).cast<String, dynamic>()))
-            .toList(),
-        totalCreated: (json['total_created'] as num?)?.toInt() ?? 0,
-        totalUpdated: (json['total_updated'] as num?)?.toInt() ?? 0,
-        totalSkipped: (json['total_skipped'] as num?)?.toInt() ?? 0,
-        warnings: ((json['warnings'] as List?) ?? const [])
-            .map((e) => e.toString())
-            .toList(),
-        warningsTotal: (json['warnings_total'] as num?)?.toInt() ?? 0,
+  // И отдельная загрузка, и Центр импорта получают счётчики и предупреждения
+  // из одного ответа. Предпросмотр и служебные поля сохраняются для Центра.
+  final ImportExecutionResult? _execution;
+
+  ImportResult._parsed(this.format, this.entities, ImportExecutionResult result)
+      : _execution = result,
+        totalCreated = result.created,
+        totalUpdated = result.updated,
+        totalSkipped = result.skipped,
+        warnings = result.warnings,
+        warningsTotal = result.warningsTotal;
+
+  factory ImportResult.fromJson(
+    Map<String, dynamic> json, {
+    bool? fallbackDryRun,
+  }) {
+    final entities = json['entities'];
+    return ImportResult._parsed(
+      json['format'] as String? ?? '',
+      [
+        if (entities is List)
+          for (final entity in entities.whereType<Map>())
+            ImportEntityResult.fromJson(entity.cast<String, dynamic>()),
+      ],
+      ImportExecutionResult.fromJson(json, fallbackDryRun: fallbackDryRun),
+    );
+  }
+
+  ImportExecutionResult asExecution({required bool dryRun}) =>
+      _execution ??
+      ImportExecutionResult(
+        dryRun: dryRun,
+        created: totalCreated,
+        updated: totalUpdated,
+        skipped: totalSkipped,
+        warnings: warnings,
+        warningsTotal: warningsTotal,
       );
 }
 
@@ -180,6 +204,7 @@ class DataImportService {
     bool? createMissingHouses,
     int? boilerHouseId,
     bool dryRun = false,
+    int? previewLimit,
     void Function(int sent, int total)? onProgress,
   }) async {
     final raw = await uploadFileRaw(
@@ -188,8 +213,9 @@ class DataImportService {
       createMissingHouses: createMissingHouses,
       boilerHouseId: boilerHouseId,
       dryRun: dryRun,
+      previewLimit: previewLimit,
       onProgress: onProgress,
     );
-    return ImportResult.fromJson(raw);
+    return ImportResult.fromJson(raw, fallbackDryRun: dryRun);
   }
 }
