@@ -6,6 +6,7 @@ import '../providers/auth_providers.dart';
 import '../services/installer_downloads.dart';
 import '../services/server_manager.dart';
 import '../services/saved_credentials_service.dart';
+import '../services/offline_auth_vault_service.dart';
 import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
@@ -63,30 +64,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     super.dispose();
   }
 
-  Future<void> _handleLogin() async {
-    if (_formKey.currentState!.validate()) {
+  Future<void> _handleLogin({SavedCredential? saved}) async {
+    if (saved != null || _formKey.currentState!.validate()) {
+      final server = ref.read(serverManagerProvider).state;
       await ref.read(authProvider.notifier).login(
-            _usernameController.text.trim(),
-            _passwordController.text,
+            saved?.username ?? _usernameController.text.trim(),
+            saved?.password ?? _passwordController.text,
+            server: server,
+            remember: saved != null || _rememberMe,
           );
-
+      if (!mounted) return;
       final state = ref.read(authProvider);
-      // Сохраняем credentials если пользователь выбрал «Запомнить»
-      if (state.status == AuthStatus.authenticated && _rememberMe) {
-        final serverState = ref.read(serverStateProvider).value ??
-            ref.read(serverManagerProvider).state;
-        final server = serverState.activeServer;
-        if (server != null) {
-          final svc = ref.read(savedCredentialsServiceProvider);
-          await svc.save(SavedCredential(
-            serverId: server.id,
-            serverName: state.organizationName ?? server.name,
-            username: _usernameController.text.trim(),
-            password: _passwordController.text,
-          ));
-          _loadSavedCredentials();
-        }
-      }
       if (state.errorMessage != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -880,11 +868,21 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     if (serverState.activeServerId != cred.serverId) {
       await serverManager.selectServer(cred.serverId);
     }
-    // Заполняем поля и логинимся
-    _usernameController.text = cred.username;
-    _passwordController.text = cred.password;
-    _rememberMe = true;
-    _handleLogin();
+    if (!mounted) return;
+    final disabled = await ref.read(offlineAuthVaultProvider)
+        .loginDisabled(serverManager.state.currentBaseUrl, cred.username);
+    if (!mounted) return;
+    if (disabled || !cred.matches(serverManager.state)) {
+      _passwordController.clear();
+      setState(() => _rememberMe = false);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Подтвердите адрес сервера и введите пароль заново.'),
+      ));
+      return;
+    }
+    // Сохранённый пароль не попадает в редактируемое поле даже на время запроса.
+    _passwordController.clear();
+    await _handleLogin(saved: cred);
   }
 
   Future<void> _deleteSavedCredential(SavedCredential cred) async {

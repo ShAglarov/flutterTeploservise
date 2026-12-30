@@ -153,7 +153,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         localError = null;
                       });
                       try {
-                        await ref.read(userServiceProvider).changeMyPassword(
+                        await ref.read(authProvider.notifier).changeMyPassword(
                               oldPassword: oldPass,
                               newPassword: newPass,
                             );

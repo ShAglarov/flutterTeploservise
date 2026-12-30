@@ -23,6 +23,8 @@ class AuthService {
 
   AuthService(this._dio, this._storage, this._deviceIdService);
 
+  String get baseUrl => _dio.options.baseUrl;
+
   Future<APILoginResponse> login(String username, String password) async {
     // КРИТИЧНО (OFFLINE): НЕ удаляем существующие токены ДО ответа сервера!
     // Если сети нет, AuthNotifier перейдёт на офлайн-вход по OfflineAuthVault,
@@ -44,7 +46,7 @@ class AuthService {
       final loginResponse = APILoginResponse.fromJson(response.data);
       
       await _storage.saveAccessToken(loginResponse.accessToken);
-      if (loginResponse.refreshToken?.isNotEmpty == true) {
+      if (loginResponse.refreshToken?.trim().isNotEmpty == true) {
         await _storage.saveRefreshToken(loginResponse.refreshToken!);
       } else {
         await _storage.deleteRefreshToken();

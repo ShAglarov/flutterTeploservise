@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/address_matcher_models.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
@@ -27,6 +28,7 @@ import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/widgets/address_matcher_setup_widgets.dart';
 import 'package:teploservice_flutter/widgets/address_matcher_widgets.dart';
 import 'package:teploservice_flutter/widgets/offline_guard.dart';
 
@@ -71,12 +73,18 @@ class _FixedTheme extends ThemeController {
   Future<void> setTheme(ThemePreference pref) async => state = pref;
 }
 
+class _MatcherOwner extends OfflineIdentityNotifier {
+  @override
+  OfflineIdentity build() => (org: 5, user: 7, folder: 'test_5_7', suffix: '_test_7');
+}
+
 class _InMemorySecureStorage extends SecureStorageService {
+  Completer<AddressMatcherApiCredentials>? delayedRead;
   AddressMatcherApiCredentials saved = const AddressMatcherApiCredentials();
 
   @override
   Future<AddressMatcherApiCredentials> getAddressMatcherCredentials() async =>
-      saved;
+      delayedRead == null ? saved : await delayedRead!.future;
 
   @override
   Future<void> saveAddressMatcherCredentials(
@@ -188,6 +196,7 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   final List<String> estimateCalls = [];
   final List<int> pulseEstimates = [];
   final List<String> pulseStarts = [];
+  final enrichmentKeys = <List<String?>>[];
   final List<String> estimatedScopes = [];
   int? unresolvedPending;
   final List<List<int>?> estimatedRowIds = [];
@@ -617,6 +626,7 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     int? maxApiCalls,
   }) async {
     startedRowIds.add(rowIds);
+    enrichmentKeys.add([llmApiKey, dadataApiKey, dadataSecretKey]);
     pulseStarts.add('$sessionId:$provider:$scope:$pulseThreshold');
   }
 
@@ -717,6 +727,138 @@ class _FakeAddressMatcherService extends AddressMatcherService {
 }
 
 void main() {
+  const partialSession = MatcherSessionInfo(
+    sessionId: 'sess-partial-402',
+    status: 'completed',
+    stage: 'done',
+    progressCurrent: 40,
+    progressTotal: 120,
+    message: 'Проверено 40 из 120 спорных строк',
+    sourceMeta: {'label': 'big_list.xlsx'},
+    referenceMeta: {'label': 'etalon.xlsx'},
+    config: {'auto_threshold': 95, 'review_threshold': 60, 'min_margin': 8},
+    stats: MatcherStats(
+      total: 120,
+      auto: 40,
+      disputed: 80,
+      disputedInitial: 120,
+      disputedRemaining: 80,
+    ),
+    enrichmentStatus: 'partial',
+    enrichmentProvider: 'llm',
+    enrichmentWarning: 'Закончились токены или средства на балансе ИИ',
+    enrichedDone: 40,
+    enrichedRemaining: 80,
+    enrichedTotal: 120,
+    createdAt: '2026-11-24T12:00:00Z',
+  );
+
+  group('Секреты сравнения адресов', () {
+    late _InMemorySecureStorage storage;
+    late _FakeAddressMatcherService service;
+
+    Future<void> open(WidgetTester tester, {String? session}) async {
+      tester.view.physicalSize = const Size(1280, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          offlineIdentityProvider.overrideWith(_MatcherOwner.new),
+          addressMatcherServiceProvider.overrideWithValue(service),
+          secureStorageServiceProvider.overrideWithValue(storage),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: AddressCompareScreen(
+            initialSessionId: session,
+            filePickerOverride: () async => PlatformFile(
+              name: 'addresses.xls',
+              size: 128,
+              bytes: Uint8List.fromList(const [1, 2, 3]),
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+      if (storage.delayedRead == null) await tester.pumpAndSettle();
+    }
+
+    Future<AlgorithmSettingsSheet> settings(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('open_settings_sheet_btn')));
+      await tester.pumpAndSettle();
+      return tester.widget<AlgorithmSettingsSheet>(find.byType(AlgorithmSettingsSheet));
+    }
+
+    setUp(() {
+      storage = _InMemorySecureStorage()
+        ..saved = const AddressMatcherApiCredentials(
+          llmApiKey: 'llm-123', dadataApiKey: 'token-123', dadataSecretKey: 'secret-123',
+        )
+        ..aiConsents.addAll({'llm': true, 'dadata': true});
+      service = _FakeAddressMatcherService(sessions: const [partialSession]);
+    });
+
+    testWidgets('В config нет отключённых ключей и ключа с отозванным согласием', (tester) async {
+      await open(tester);
+      await tester.tap(find.text('Выбрать .xlsx / .csv').first);
+      await tester.pumpAndSettle();
+      final sheet = await settings(tester);
+      expect(sheet.useDadata && sheet.useLlm, isTrue);
+      sheet.onUseDaDataChanged(false);
+      Navigator.of(tester.element(find.byType(AlgorithmSettingsSheet))).pop();
+      await tester.pumpAndSettle();
+      storage.aiConsents['llm'] = false;
+      final start = find.byKey(const ValueKey('start_comparison_btn'));
+      await tester.ensureVisible(start);
+      await tester.pumpAndSettle();
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+      final config = service.startCalls.single['config'] as Map;
+      expect(config['use_llm'], isFalse);
+      expect(config['use_dadata'], isFalse);
+      expect(config.containsKey('llm_api_key'), isFalse);
+      expect(config.containsKey('dadata_api_key'), isFalse);
+      expect(config.containsKey('dadata_secret_key'), isFalse);
+    });
+
+    for (final revoke in [true, false]) {
+      testWidgets('Обогащение только через LLM, отзыв перед подтверждением = $revoke', (tester) async {
+        await open(tester, session: partialSession.sessionId);
+        await tester.tap(find.byKey(const ValueKey('resume_enrichment_btn')));
+        await tester.pumpAndSettle();
+        if (revoke) storage.aiConsents['llm'] = false;
+        await tester.tap(find.text('Запустить проверку'));
+        await tester.pumpAndSettle();
+        if (revoke) {
+          expect(service.enrichmentKeys, isEmpty);
+        } else {
+          expect(service.enrichmentKeys.single, ['llm-123', null, null]);
+        }
+      });
+    }
+
+    for (final lateRead in [true, false]) {
+      testWidgets('Смена пользователя очищает поля, позднее чтение = $lateRead', (tester) async {
+        if (lateRead) storage.delayedRead = Completer<AddressMatcherApiCredentials>();
+        await open(tester);
+        final sheet = lateRead ? null : await settings(tester);
+        if (!lateRead) expect(sheet!.llmKeyCtrl.text, 'llm-123');
+        final context = tester.element(find.byType(AddressCompareScreen));
+        ProviderScope.containerOf(context).read(offlineIdentityProvider.notifier).clear();
+        storage.delayedRead?.complete(storage.saved);
+        await tester.pumpAndSettle();
+        if (sheet != null) {
+          expect(sheet.llmKeyCtrl.text, isEmpty);
+          expect(sheet.dadataKeyCtrl.text, isEmpty);
+          expect(sheet.dadataSecretCtrl.text, isEmpty);
+        }
+        expect(find.text('Сеанс изменился. Откройте сравнение заново.'), findsOneWidget);
+        expect(find.byType(AlgorithmSettingsSheet), findsNothing);
+      });
+    }
+  });
+
   testWidgets(
       'Настройки содержат кнопку «Сравнение адресов» и находят её в поиске',
       (tester) async {
@@ -2740,32 +2882,6 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-
-    const partialSession = MatcherSessionInfo(
-      sessionId: 'sess-partial-402',
-      status: 'completed',
-      stage: 'done',
-      progressCurrent: 40,
-      progressTotal: 120,
-      message: 'Проверено 40 из 120 спорных строк',
-      sourceMeta: {'label': 'big_list.xlsx'},
-      referenceMeta: {'label': 'etalon.xlsx'},
-      config: {'auto_threshold': 95, 'review_threshold': 60, 'min_margin': 8},
-      stats: MatcherStats(
-        total: 120,
-        auto: 40,
-        disputed: 80,
-        disputedInitial: 120,
-        disputedRemaining: 80,
-      ),
-      enrichmentStatus: 'partial',
-      enrichmentProvider: 'llm',
-      enrichmentWarning: 'Закончились токены или средства на балансе ИИ',
-      enrichedDone: 40,
-      enrichedRemaining: 80,
-      enrichedTotal: 120,
-      createdAt: '2026-11-24T12:00:00Z',
-    );
 
     final fakeSvc = _FakeAddressMatcherService(
       sessions: const [partialSession],
