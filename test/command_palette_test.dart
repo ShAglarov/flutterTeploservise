@@ -331,12 +331,14 @@ void main() {
   testWidgets(
     'Команда открывает раздел, служебные действия только подсвечивает',
     (tester) async {
-      await f.start(tester, {});
+      await f.start(tester, {PermissionKey.accountRead});
       await f.keyboard(tester);
       await f.enter(tester, 'код запроса');
       expect(find.text('Журнал действий'), findsNothing);
       await f.enter(tester, 'готовность месяца');
       expect(find.text('Начисления'), findsOneWidget);
+      await f.enter(tester, 'массовая печать');
+      expect(find.text('Квитанции'), findsOneWidget);
       await f.enter(tester, 'синхронизация');
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
@@ -359,9 +361,35 @@ void main() {
             .standaloneCategoryId,
         'billing',
       );
-      expect(f.requests, isEmpty);
+      // С account.read палитра параллельно ищет ЛС. Служебных запросов нет.
+      expect(
+        f.requests.map((r) => (r.method, r.path, r.queryParameters['search'])),
+        [
+          for (final query in [
+            'код запроса',
+            'готовность месяца',
+            'массовая печать',
+            'синхронизация',
+            'Распределить долг по месяцам',
+          ])
+            ('GET', '/accounts/', query),
+        ],
+      );
     },
   );
+
+  testWidgets('Без чтения ЛС палитра скрывает начисления и квитанции', (
+    tester,
+  ) async {
+    await f.start(tester, {});
+    await f.keyboard(tester);
+    await f.enter(tester, 'готовность месяца');
+    expect(find.text('Начисления'), findsNothing);
+    await f.enter(tester, 'массовая печать');
+    expect(find.text('Квитанции'), findsNothing);
+    expect(f.search, findsOneWidget);
+    expect(f.requests, isEmpty);
+  });
 
   testWidgets('В УК инцидент без дома доступен по номеру только с правом чтения', (
     tester,
