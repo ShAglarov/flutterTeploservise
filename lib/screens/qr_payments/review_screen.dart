@@ -21,7 +21,9 @@ class QrReviewScreen extends ConsumerStatefulWidget {
 
 class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     with FinanceLiveState<QrReviewScreen> {
-  bool _again = false;
+  bool _current = false;
+  bool _scheduled = false;
+  int? _pendingOffset;
   late final QrPaymentsService _api;
   int _offset = 0;
   bool _busy = false;
@@ -38,16 +40,47 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     _load();
   }
 
+  bool get _active =>
+      mounted &&
+      ref.read(qrPaymentsProvider) == _api &&
+      _api.canReview &&
+      !ref.read(isOfflineProvider);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _current = ModalRoute.isCurrentOf(context) != false;
+    _resumeRefresh();
+  }
+
+  // Signals, reconnects and a return from _open may arrive in the same frame.
+  // Only a completed match or decision resets the page to the beginning.
+  void _requestRefresh({bool firstPage = false}) {
+    if (!_active) return;
+    _pendingOffset = firstPage ? 0 : _pendingOffset ?? _offset;
+    _resumeRefresh();
+  }
+
+  void _resumeRefresh() {
+    if (!_current || _busy || _scheduled || _pendingOffset == null) return;
+    _scheduled = true;
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      _scheduled = false;
+      final offset = _pendingOffset;
+      if (!mounted || !_current || _busy || offset == null) return;
+      _load(offset == _offset ? null : offset);
+    });
+    binding.ensureVisualUpdate();
+  }
+
   Future<void> _load([int? offset]) async {
+    if (!_active) return;
     if (_busy) {
-      _again = true;
+      _pendingOffset = offset ?? _pendingOffset ?? _offset;
       return;
     }
-    if (ref.read(qrPaymentsProvider) != _api ||
-        ref.read(isOfflineProvider) ||
-        !_api.canReview) {
-      return;
-    }
+    _pendingOffset = null;
     setState(() {
       _busy = true;
       _error = null;
@@ -61,13 +94,13 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     try {
       if (_history) {
         final records = await _api.history(_offset);
-        if (mounted) setState(() => _records = records);
+        if (_active) setState(() => _records = records);
       } else {
         final result = await _api.reviews(_offset);
-        if (mounted) setState(() => _page = result);
+        if (_active) setState(() => _page = result);
       }
     } catch (e) {
-      if (mounted) {
+      if (_active) {
         setState(() {
           _bankDisconnected = isQrBankDisconnected(e);
           _error = qrFailure(e);
@@ -76,10 +109,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
     } finally {
       if (mounted) {
         setState(() => _busy = false);
-        if (_again) {
-          _again = false;
-          await _load();
-        }
+        _resumeRefresh();
       }
     }
   }
@@ -92,9 +122,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
           builder: (_) => QrDecisionScreen(api: _api, row: row),
         ),
       );
-      if (mounted && ref.read(qrPaymentsProvider) == _api) {
-        await _load(submitted == true ? 0 : null);
-      }
+      _requestRefresh(firstPage: submitted == true);
       return;
     }
     final result = await Navigator.push<QrInvoice>(
@@ -109,7 +137,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
         SnackBar(content: Text('Перевод зачислен на ЛС ${result.account}')),
       );
     }
-    await _load(result == null ? null : 0);
+    _requestRefresh(firstPage: result != null);
   }
 
   @override
@@ -123,12 +151,12 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen>
             .watch(permissionStateProvider)
             .hasPermission(PermissionKey.financeReconcile);
     if (canDecide) {
-      watchFinance(ref.watch(financeApiProvider), () async {
-        if (ModalRoute.isCurrentOf(context) != false) await _load();
-      });
+      final api = ref.watch(financeApiProvider);
+      api.startFinanceSync();
+      watchFinance(api, _requestRefresh);
     }
     ref.listen(isOfflineProvider, (_, offline) {
-      if (!offline) _load();
+      if (!offline) _requestRefresh();
     });
     final warning = !valid
         ? 'Сеанс изменился или нет права сверять переводы.'
