@@ -131,6 +131,30 @@ class SnapshotLoader<T extends Object> {
   }
 }
 
+enum AccountDeleteResult {
+  cancelled('Создание лицевого счёта отменено'),
+  queued('Удаление лицевого счёта ожидает отправки'),
+  changed('Лицевой счёт изменился. Проверьте его в списке и подтвердите действие заново.'),
+  awaitingConfirmation('Отправка уже началась. Дождитесь сверки с сервером и проверьте лицевой счёт.'),
+  hasDependents('У лицевого счёта есть связанные операции. Сначала проверьте их в очереди.');
+
+  const AccountDeleteResult(this.message);
+  final String message;
+}
+
+extension AccountCreationChange on PendingChangeDb {
+  bool get isAccountCreation => entityType == 'account' && actionType == 'create';
+
+  bool get isUnsentAccountCreation {
+    if (!isAccountCreation || (entityId ?? 0) >= 0 || syncStatus != 'pending' ||
+        lastAttemptAt != null || (retryCount ?? 0) > 0) {
+      return false;
+    }
+    final body = SyncRepository.decodePayload(this);
+    return body.isNotEmpty && !body.containsKey(SyncRepository.firstAttemptField);
+  }
+}
+
 class SyncRepository {
   final AppDatabase _db;
   final bool _isRsoOnly;
@@ -2589,9 +2613,71 @@ class SyncRepository {
     await (_db.delete(_db.pendingChanges)..where((t) => t.id.equals(id))).go();
   }
 
+  Future<PendingChangeDb?> accountCreation(int tempId) {
+    return (_db.select(_db.pendingChanges)
+          ..where((t) => t.entityType.equals('account') & t.entityId.equals(tempId) &
+              t.actionType.equals('create') & t.syncStatus.isNotIn(const ['synced', 'resolved']))
+          ..limit(1))
+        .getSingleOrNull();
+  }
+
+  /// Отмена и claimPending конкурируют за одну запись. После первой попытки
+  /// даже pending может означать, что сервер уже принял POST.
+  Future<AccountDeleteResult> cancelAccountCreation(PendingChangeDb expected) => transaction(() async {
+    _ensureActive();
+    final id = expected.entityId ?? 0;
+    final current = await getPendingChangeById(expected.id);
+    if (id >= 0 || current == null || !current.isAccountCreation || current.entityId != id) {
+      return AccountDeleteResult.changed;
+    }
+    if (!current.isUnsentAccountCreation) return AccountDeleteResult.awaitingConfirmation;
+    if (current != expected) return AccountDeleteResult.changed;
+    if (await _hasAccountDependents(current.id, id)) return AccountDeleteResult.hasDependents;
+
+    await OfflineCacheStore(_db).deleteRecord(OfflineCollections.account, '$id');
+    await deletePendingChange(current.id);
+    _ensureActive();
+    return AccountDeleteResult.cancelled;
+  });
+
+  Future<bool> _hasAccountDependents(int creationId, int tempId) async {
+    final changes = await (_db.select(_db.pendingChanges)
+          ..where((t) => t.id.isNotValue(creationId) &
+              t.syncStatus.isNotIn(const ['synced', 'resolved']) &
+              ((t.entityType.equals('account') & t.entityId.equals(tempId)) |
+                  t.payload.cast<String>().contains('$tempId'))))
+        .get();
+    for (final row in changes) {
+      if (row.entityType == 'account' && row.entityId == tempId ||
+          unresolvedOutboxIds('', decodePayload(row)).contains(tempId)) {
+        return true;
+      }
+    }
+    // Учитываем те же ссылки, которые получат новый ID в resolveOutboxId.
+    // Число в примечании или сумме само по себе зависимостью не является.
+    final outbox = await (_db.select(_db.offlineOutbox)
+          ..where((t) => t.status.isNotIn(const [OutboxStatus.synced, 'cancelled']) &
+              (t.docId.equals(tempId) | t.endpoint.contains('$tempId') | t.payloadJson.contains('$tempId'))))
+        .get();
+    for (final row in outbox) {
+      if (row.docId == tempId ||
+          unresolvedOutboxIds(row.endpoint, OfflineOutboxRepository.decodePayload(row)).contains(tempId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Competes with [claimPending] in the same database. Only the exact row
   /// displayed before confirmation may be discarded, including its payload.
-  Future<bool> cancelPendingChange(PendingChangeDb expected) => transaction(() async {
+  Future<bool> cancelPendingChange(PendingChangeDb expected) async {
+    if (expected.isAccountCreation) {
+      return await cancelAccountCreation(expected) == AccountDeleteResult.cancelled;
+    }
+    return _cancelPendingChange(expected);
+  }
+
+  Future<bool> _cancelPendingChange(PendingChangeDb expected) => transaction(() async {
     _ensureActive();
     final current = await getPendingChangeById(expected.id);
     if (current == null || current != expected ||
@@ -2617,8 +2703,6 @@ class SyncRepository {
         if (payload['temp_photo_id'] case final int temp) {
           await discardOfflinePhoto(temp);
         }
-      case 'account' when current.actionType == 'create' && id < 0:
-        await OfflineCacheStore(_db).deleteRecord(OfflineCollections.account, '$id');
     }
     await deletePendingChange(current.id);
     return true;
@@ -2681,6 +2765,15 @@ class SyncRepository {
 
   Future<bool> _requeue(PendingChangeDb row, {String? reviewedVersion}) async {
     Value<Uint8List?> payload = const Value.absent();
+    // У старых созданий ЛС lastAttemptAt мог быть единственным следом
+    // отправки. Сохраняем его смысл до сброса расписания повтора.
+    if (row.isAccountCreation) {
+      final body = decodePayload(row);
+      if (!body.containsKey(firstAttemptField)) {
+        body[firstAttemptField] = row.createdAt.toUtc().toIso8601String();
+        payload = Value(encodePayload(body));
+      }
+    }
     if (row.syncStatus == 'conflict') {
       if (row.actionType != 'update' || reviewedVersion == null ||
           DateTime.tryParse(reviewedVersion) == null) {
@@ -2794,7 +2887,8 @@ class SyncRepository {
     // The server may already have accepted a create whose response was lost.
     // Never change its body under the same key. Queue a dependent PUT instead.
     if (pendingCreate == null || pendingCreate.lastAttemptAt != null ||
-        pendingCreate.syncStatus != 'pending') {
+        pendingCreate.syncStatus != 'pending' ||
+        pendingCreate.isAccountCreation && !pendingCreate.isUnsentAccountCreation) {
       return false;
     }
     final payload = decodePayload(pendingCreate)..addAll(changes);
@@ -2808,6 +2902,7 @@ class SyncRepository {
   /// Убрать из очереди все неотправленные действия над записью — например,
   /// запись, созданную без сети, удалили, так и не отправив.
   Future<int> dropPendingFor(String entityType, int entityId) async {
+    if (entityType == 'account' && entityId < 0) return 0;
     return (_db.delete(_db.pendingChanges)
           ..where((t) =>
               t.entityType.equals(entityType) &
