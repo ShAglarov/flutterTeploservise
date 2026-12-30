@@ -135,7 +135,9 @@ void main() {
       checkError();
       expect(requests.where((r) => r.path == documents), hasLength(1));
       unavailable = false;
+      final beforeRetry = requests.length;
       await tap(t, find.text('Повторить загрузку'));
+      expect(requests.skip(beforeRetry).map((r) => r.path), [documents]);
       expect(find.text('Платёжных документов нет'), findsOneWidget);
       expect(requests.where((r) => r.path == documents), hasLength(2));
       expect(requests.every((r) => r.method == 'GET'), isTrue);
@@ -148,7 +150,9 @@ void main() {
       await start(t, const SubsidiesScreen());
       checkError();
       unavailable = false;
+      final beforeRetry = requests.length;
       await tap(t, find.text('Повторить'));
+      expect(requests.skip(beforeRetry).map((r) => r.path), [subsidies]);
       expect(find.text('Житель 0'), findsOneWidget);
       unavailable = true;
       final more = find.byKey(const Key('subsidies_load_more_btn'));
@@ -156,7 +160,9 @@ void main() {
       checkError();
       expect(find.text('Житель 0'), findsOneWidget);
       unavailable = false;
+      final beforeMore = requests.length;
       await tap(t, more);
+      expect(requests.skip(beforeMore).map((r) => r.path), [subsidies]);
       expect(find.text('Житель 1'), findsOneWidget);
       expect(find.text(ErrorMessageMapper.noInternet), findsNothing);
       expect(
