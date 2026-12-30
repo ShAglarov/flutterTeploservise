@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,10 +15,9 @@ import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/whatsapp_broadcast_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
-
-import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 
 import 'cohesion_announcement_houses.dart';
 import 'offline/fake_adapter.dart';
@@ -64,6 +64,7 @@ FakeReply _page(int total, List<Map<String, dynamic>> items) =>
 class _Server {
   final api = FakeAdapter();
   final rights = _Rights();
+  final _pending = <RequestOptions>{};
   late final Dio dio = fakeDio(api);
   final pages = <(int?, int)>[];
   final previews = <Map>[];
@@ -141,7 +142,16 @@ class _Server {
     });
     dio.interceptors.add(
       InterceptorsWrapper(
+        onRequest: (r, h) {
+          _pending.add(r);
+          h.next(r);
+        },
+        onError: (e, h) {
+          _pending.remove(e.requestOptions);
+          h.next(e);
+        },
         onResponse: (r, h) async {
+          _pending.remove(r.requestOptions);
           if (r.requestOptions.uri.path == _preview && delayed != null) {
             await delayed!.future;
           }
@@ -167,39 +177,58 @@ class _Server {
         child: MaterialApp(theme: AppTheme.lightTheme, home: home),
       ),
     );
+    await settle(t);
+  }
+
+  Future<void> tap(WidgetTester t, Finder f) async {
+    await t.ensureVisible(f);
+    await settle(t);
+    await t.tap(f);
+    await settle(t);
+  }
+
+  Future<void> event(WidgetTester t, String entity) async {
+    final container = ProviderScope.containerOf(
+      t.element(find.byType(WhatsappBroadcastScreen)),
+      listen: false,
+    );
+    container
+        .read(realtimeEventBusProvider)
+        .publish(
+          RealtimeDomainEvent(
+            entityType: entity,
+            action: RealtimeAction.update,
+            rawAction: 'update',
+            receivedAt: DateTime.now(),
+          ),
+        );
+    await t.pump();
+    await settle(t);
+  }
+
+  Future<void> settle(WidgetTester t) async {
+    if (kIsWeb) {
+      // In Chrome, reading Dio's response stream can resume on the browser
+      // event loop. Flutter's simulated clock alone never yields to that loop.
+      final end = t.binding.clock.fromNowBy(const Duration(seconds: 15));
+      do {
+        await t.pump(const Duration(milliseconds: 100));
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        await t.pump();
+        if (t.binding.clock.now().isAfter(end)) {
+          fail(
+            'Не завершились кадры или запросы: ${_pending.map((r) => r.path)}',
+          );
+        }
+      } while (t.binding.hasScheduledFrame || _pending.isNotEmpty);
+    }
     await t.pumpAndSettle();
   }
 }
 
 Finder _key(String k) => find.byKey(Key(k));
-Future<void> _tap(WidgetTester t, Finder f) async {
-  await t.ensureVisible(f);
-  await t.pumpAndSettle();
-  await t.tap(f);
-  await t.pumpAndSettle();
-}
-
 bool _launchable(WidgetTester t) =>
     t.widget<FilledButton>(_key('wa_launch_campaign_btn')).onPressed != null;
-
-Future<void> _event(WidgetTester t, String entity) async {
-  final container = ProviderScope.containerOf(
-    t.element(find.byType(WhatsappBroadcastScreen)),
-    listen: false,
-  );
-  container
-      .read(realtimeEventBusProvider)
-      .publish(
-        RealtimeDomainEvent(
-          entityType: entity,
-          action: RealtimeAction.update,
-          rawAction: 'update',
-          receivedAt: DateTime.now(),
-        ),
-      );
-  await t.pump();
-  await t.pumpAndSettle();
-}
 
 void main() {
   for (final deferred in [false, true]) {
@@ -221,14 +250,14 @@ void main() {
             t,
             const AnnouncementEditorScreen(initialTargetType: 'location'),
           );
-          await _tap(t, find.text('Выбрать дома...'));
+          await srv.tap(t, find.text('Выбрать дома...'));
           for (final id in [11, 12]) {
-            await _tap(t, find.text('Мира, $id'));
+            await srv.tap(t, find.text('Мира, $id'));
           }
-          await _tap(t, find.text('Выбрать (2)'));
+          await srv.tap(t, find.text('Выбрать (2)'));
           await t.enterText(find.byType(TextFormField).first, 'Ремонт');
           await t.enterText(find.byType(TextFormField).last, 'Уведомление');
-          await _tap(t, _key('announcement_editor_whatsapp_btn'));
+          await srv.tap(t, _key('announcement_editor_whatsapp_btn'));
         }
         expect(find.text('Объявление · 2 дома'), findsOneWidget);
         expect(srv.api.calls.where((c) => c.startsWith('POST')), isEmpty);
@@ -239,7 +268,7 @@ void main() {
           expect(req.extra[offlineBypassExtraKey], true);
           expect(req.queryParameters['limit'], 250);
         }
-        await _tap(t, _key('wa_send_safe_btn'));
+        await srv.tap(t, _key('wa_send_safe_btn'));
         expect(srv.previews.single['account_ids'], srv.expected);
         expect(srv.previews.single['campaign_purpose'], 'announcement');
         expect(
@@ -248,20 +277,20 @@ void main() {
         );
         expect(srv.launches, isEmpty);
         expect(_launchable(t), true);
-        await _tap(t, _key('wa_launch_campaign_btn'));
+        await srv.tap(t, _key('wa_launch_campaign_btn'));
         expect(srv.launches.single['account_ids'], srv.expected);
         expect(srv.launches.single['preview_token'], 'verified');
         expect(srv.api.calls.any((r) => r.contains('/announcements')), false);
         expect(find.text('Подтверждённая кампания'), findsOneWidget);
         expect(find.text('В очереди'), findsOneWidget);
         srv.historyReady = true;
-        await _event(t, 'whatsapp_campaign');
+        await srv.event(t, 'whatsapp_campaign');
         expect(find.text('Завершена'), findsOneWidget);
         expect(find.text('В очереди'), findsNothing);
         expect(srv.launches, hasLength(1));
-        await _tap(t, find.text('По месяцам'));
+        await srv.tap(t, find.text('По месяцам'));
         expect(_key('wa_monthly_send_missing_btn'), findsNothing);
-        await _tap(t, find.text('Рассылки (1)'));
+        await srv.tap(t, find.text('Рассылки (1)'));
         expect(find.text('Подтверждённая кампания'), findsOneWidget);
       },
     );
@@ -272,14 +301,14 @@ void main() {
   ) async {
     final srv = _Server();
     await srv.open(t, WhatsappBroadcastScreen(announcementAudience: _houses));
-    await _tap(t, _key('wa_send_safe_btn'));
+    await srv.tap(t, _key('wa_send_safe_btn'));
     expect(_launchable(t), true);
     srv.lastHouse = _page(1, [_row(999, 13)]);
-    await _event(t, 'account');
+    await srv.event(t, 'account');
     expect(_launchable(t), false);
     expect(srv.launches, isEmpty);
     Navigator.of(t.element(_key('wa_launch_campaign_btn'))).pop();
-    await t.pumpAndSettle();
+    await srv.settle(t);
     expect(_key('wa_send_safe_btn'), findsNothing);
   });
   testWidgets('Адресат все дома остаётся явным при входе из редактора', (
@@ -287,11 +316,11 @@ void main() {
   ) async {
     final srv = _Server();
     await srv.open(t, const AnnouncementEditorScreen());
-    await _tap(t, _key('announcement_editor_whatsapp_btn'));
+    await srv.tap(t, _key('announcement_editor_whatsapp_btn'));
     expect(find.text('Объявление · Все дома'), findsOneWidget);
     expect(srv.pages, [(null, 0)]);
     expect(srv.launches, isEmpty);
-    await _tap(t, _key('wa_send_safe_btn'));
+    await srv.tap(t, _key('wa_send_safe_btn'));
     expect(srv.previews.single.containsKey('account_ids'), false);
     expect(srv.launches, isEmpty);
   });
@@ -335,7 +364,7 @@ void main() {
       t,
       const AnnouncementEditorScreen(initialTargetType: 'location'),
     );
-    await _tap(t, _key('announcement_editor_whatsapp_btn'));
+    await srv.tap(t, _key('announcement_editor_whatsapp_btn'));
     expect(find.byType(WhatsappBroadcastScreen), findsNothing);
     expect(srv.api.calls, isEmpty);
   });
@@ -353,12 +382,12 @@ void main() {
         WhatsappBroadcastScreen(announcementAudience: selected),
       );
       expect(_key('wa_check_999'), findsNothing);
-      await _tap(t, _key('wa_check_8'));
+      await srv.tap(t, _key('wa_check_8'));
       expect(_key('wa_send_safe_btn'), findsNothing);
-      await _tap(t, _key('wa_check_8'));
-      await _tap(t, _key('wa_send_safe_btn'));
+      await srv.tap(t, _key('wa_check_8'));
+      await srv.tap(t, _key('wa_send_safe_btn'));
       expect(srv.previews.single['account_ids'], [8]);
-      await _tap(t, _key('wa_launch_campaign_btn'));
+      await srv.tap(t, _key('wa_launch_campaign_btn'));
       expect(srv.launches.single['account_ids'], [8]);
     },
   );
@@ -373,7 +402,7 @@ void main() {
       expect(srv.previews.single['account_ids'], srv.expected);
       srv.rights.revoke();
       srv.delayed!.complete();
-      await t.pumpAndSettle();
+      await srv.settle(t);
       expect(_launchable(t), false);
       expect(srv.launches, isEmpty);
     },
@@ -383,18 +412,18 @@ void main() {
     (t) async {
       final srv = _Server();
       await srv.open(t, WhatsappBroadcastScreen(announcementAudience: _houses));
-      await _tap(t, _key('wa_check_1'));
-      await _tap(t, _key('wa_send_safe_btn'));
+      await srv.tap(t, _key('wa_check_1'));
+      await srv.tap(t, _key('wa_send_safe_btn'));
       expect(srv.previews.single['account_ids'], srv.expected.skip(1).toList());
       expect(_launchable(t), true);
       srv.lastHouse = const FakeReply(403, {
         'detail': 'Дом больше не доступен',
       });
       srv.rights.limitHouses();
-      await t.pumpAndSettle();
+      await srv.settle(t);
       expect(_launchable(t), false);
       Navigator.of(t.element(_key('wa_launch_campaign_btn'))).pop();
-      await t.pumpAndSettle();
+      await srv.settle(t);
       expect(_key('wa_send_safe_btn'), findsNothing);
       expect(srv.pages.last, (12, 0));
       expect(srv.launches, isEmpty);
@@ -405,7 +434,7 @@ void main() {
   ) async {
     final srv = _Server()..badSample = true;
     await srv.open(t, WhatsappBroadcastScreen(announcementAudience: _houses));
-    await _tap(t, _key('wa_send_safe_btn'));
+    await srv.tap(t, _key('wa_send_safe_btn'));
     expect(_launchable(t), false);
     expect(srv.launches, isEmpty);
   });
