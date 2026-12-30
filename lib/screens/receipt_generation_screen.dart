@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/cashier_detail_models.dart';
 import '../services/base_api_service.dart';
+import '../utils/billing_read_scope.dart';
 import '../services/offline_cache_interceptor.dart' show offlineCacheExtraKey;
 import '../widgets/house_selection_dialog.dart';
 import '../widgets/house_kind_filter.dart';
@@ -80,6 +81,18 @@ List<Map<String, dynamic>> resolveBatchReceiptItemInfoQrs(
   }).toList();
 }
 
+enum _LookupState { loading, failed, empty, ready }
+
+class _ReceiptLookup {
+  _ReceiptLookup(this.label);
+  final String label;
+  int version = 0;
+  _LookupState state = _LookupState.loading;
+  bool get ready => state == _LookupState.ready;
+}
+
+enum _MissingParameters { retry, useDefaults }
+
 /// Экран «Настройки → Биллинг и начисления → Квитанции».
 ///
 /// - Адаптивный Split View (`>= 960px`: слева `410px` настройки, справа живой
@@ -111,12 +124,13 @@ class _ReceiptGenerationScreenState
   Map<String, dynamic>? _selectedOrg;
   // Эти четыре макета входят в приложение. Отсутствие ответа справочника
   // при прерванной загрузке не мешает выбрать их для локальной печати.
-  List<Map<String, dynamic>> _templates = const [
+  static const _builtInTemplates = <Map<String, dynamic>>[
     {'key': 'standard', 'label': 'Подробная'},
     {'key': 'compact', 'label': 'Компактная'},
     {'key': 'epd43', 'label': 'ЕПД'},
     {'key': 'bank', 'label': 'Банковская'},
   ];
+  List<Map<String, dynamic>> _templates = _builtInTemplates;
   String _selectedTemplate = 'standard';
 
   String _generationType = 'by_house'; // by_house | by_account
@@ -137,12 +151,10 @@ class _ReceiptGenerationScreenState
   bool _batchLoading = false;
   int _batchRequest = 0;
   int _statsRequest = 0;
-  int _locationsRequest = 0;
-  int _orgsRequest = 0;
-  int _periodsRequest = 0;
-  int _templatesRequest = 0;
-  int _refreshRequest = 0;
-  bool _refreshing = false;
+  final _housesRead = _ReceiptLookup('Дома');
+  final _orgsRead = _ReceiptLookup('Реквизиты');
+  final _periodsRead = _ReceiptLookup('Периоды');
+  final _templatesRead = _ReceiptLookup('Шаблоны');
   bool _previewRequested = false;
   String? _batchError;
   List<Map<String, dynamic>> _batchItems = const [];
@@ -153,6 +165,9 @@ class _ReceiptGenerationScreenState
 
   bool _busy = false;
   String? _busyAction; // 'print' | 'download'
+
+  late final _scope = ref.read(billingReadScopeProvider);
+  bool get _inScope => mounted && ref.read(billingReadScopeProvider) == _scope;
 
   @override
   void initState() {
@@ -175,23 +190,34 @@ class _ReceiptGenerationScreenState
     );
   }
 
-  Future<void> _refreshPreview(List<RealtimeDomainEvent> events) async {
-    final request = ++_refreshRequest;
+  void _refreshPreview(List<RealtimeDomainEvent> events) {
+    if (!_inScope) return;
     bool affects(String scope) => events.any((e) => e.matchesEntity(scope));
     final periods = events.any((e) => e.matchesEntity('payment_document') &&
         (e.isBulkReload || e.action != RealtimeAction.update ||
          e.entityData?.containsKey('period_date') == true));
-    setState(() => _refreshing = true);
-    await Future.wait([
-      if (affects('org_requisites') || affects('organization')) _loadOrgs(),
-      if (affects('receipt_template') || affects('org_requisites')) _loadTemplates(),
-      if (affects('saved_location')) _loadLocations(),
-      if (periods) _loadPeriods(refreshStats: false),
-    ]);
-    if (!mounted || request != _refreshRequest) return;
-    setState(() => _refreshing = false);
-    _loadStats();
-    if (_previewRequested) _loadBatchPreview(silent: true);
+    ++_batchRequest;
+    _batchSelection = null;
+    if (_batchLoading) setState(() => _batchLoading = false);
+    if (affects('org_requisites') || affects('organization')) _loadOrgs();
+    if (affects('receipt_template') || affects('org_requisites')) _loadTemplates();
+    if (affects('saved_location')) _loadLocations();
+    if (periods) {
+      _loadPeriods();
+    } else {
+      _loadStats();
+    }
+    _refreshBatchIfReady();
+  }
+
+  // With related events in different orders, never replace a previously
+  // selected payee or period by server defaults during revalidation.
+  void _refreshBatchIfReady() {
+    if (!_previewRequested || _batchSelection == _selection) return;
+    if (_orgsRead.state == _LookupState.loading && _selectedOrg != null) return;
+    if (_periodsRead.state == _LookupState.loading && _selectedPeriod != null) return;
+    if (_housesRead.state == _LookupState.loading && _houseId != null) return;
+    _loadBatchPreview(silent: true);
   }
 
   @override
@@ -203,8 +229,9 @@ class _ReceiptGenerationScreenState
   }
 
   Future<void> _loadPrintPrefs() async {
+    final original = _prefs;
     final prefs = await ref.read(printServiceProvider).loadPreferences();
-    if (mounted) {
+    if (_inScope && identical(original, _prefs) && !_previewRequested && !_busy) {
       setState(() {
         _prefs = prefs;
         _perPage = prefs.batchPerPage;
@@ -234,104 +261,144 @@ class _ReceiptGenerationScreenState
     await ref.read(printServiceProvider).savePreferences(next);
   }
 
-  Future<void> _loadTemplates() async {
-    final request = ++_templatesRequest;
-    try {
-      final resp = await ref.read(dioProvider).get('/receipts/templates');
-      if (request == _templatesRequest && mounted && resp.data is List) {
-        final list = (resp.data as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        setState(() {
-          if (list.isNotEmpty) _templates = list;
-          if (list.isNotEmpty &&
-              !list.any((t) => t['key'] == _selectedTemplate)) {
-            _selectedTemplate = list.first['key']?.toString() ?? 'standard';
-          }
-        });
+  // The same lookup can be retried while a previous response is in flight.
+  // Never wait on an unrelated directory or reset another field's choice.
+  Future<void> _loadLookup<T>(
+    _ReceiptLookup lookup,
+    Future<List<T>> Function() read,
+    void Function(List<T>) apply,
+  ) async {
+    if (!_inScope) return;
+    final version = ++lookup.version;
+    bool current() => _inScope && version == lookup.version;
+    setState(() {
+      lookup.state = _LookupState.loading;
+      if (lookup == _periodsRead) {
+        ++_statsRequest;
+        _stats = {};
+        _statsFailed = false;
       }
-    } catch (_) {}
+    });
+    try {
+      final rows = await read();
+      if (!current()) return;
+      setState(() {
+        apply(rows);
+        lookup.state = rows.isEmpty ? _LookupState.empty : _LookupState.ready;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() => lookup.state = _LookupState.failed);
+    }
+
+    // A changed default invalidates an already requested preview. This also
+    // covers early account selection while the first lookups are pending.
+    if (lookup == _periodsRead ||
+        (lookup == _housesRead && _statsLocation != _houseId)) {
+      _loadStats();
+    }
+    _refreshBatchIfReady();
   }
 
-  Future<void> _loadLocations() async {
-    final request = ++_locationsRequest;
-    try {
-      final locs = await firstHouseMenuPage(ref.read(dioProvider));
-      if (request != _locationsRequest || !mounted) return;
-      final selectedId = _selectedLocation?['id'] as int?;
-      if (locs.length >= houseMenuLimit && selectedId != null &&
-          !locs.any((row) => row['id'] == selectedId)) {
-        try {
-          final house = await ref.read(locationServiceProvider).getSavedLocation(selectedId);
-          if (house.isOffBalance != true) locs.add({'id': house.id, 'name': house.name});
-        } on DioException catch (error) {
-          if (!const {403, 404, 410}.contains(error.response?.statusCode)) rethrow;
-        }
+  Future<void> _loadTemplates() => _loadLookup(_templatesRead, () async {
+    final resp = await _scope.dio.get('/receipts/templates');
+    final rows = List<Map<String, dynamic>>.from(resp.data as List);
+    if (rows.any((row) => (row['key'] ?? '').toString().trim().isEmpty)) {
+      throw const FormatException('Нет кода шаблона');
+    }
+    return rows;
+  }, (rows) {
+    final byKey = {for (final row in _builtInTemplates) row['key']: row};
+    for (final row in rows) {
+      byKey[row['key'].toString()] = row;
+    }
+    _templates = byKey.values.toList();
+    if (!byKey.containsKey(_selectedTemplate)) _selectedTemplate = 'standard';
+  });
+
+  Future<void> _loadLocations() => _loadLookup(_housesRead, () async {
+    final request = _housesRead.version;
+    final locs = await firstHouseMenuPage(_scope.dio);
+    if (!_inScope || request != _housesRead.version) return locs;
+    final selectedId = _selectedLocation?['id'] as int?;
+    if (locs.length >= houseMenuLimit && selectedId != null &&
+        !locs.any((row) => row['id'] == selectedId)) {
+      try {
+        final house = await ref.read(locationServiceProvider).getSavedLocation(selectedId);
+        if (house.isOffBalance != true) locs.add({'id': house.id, 'name': house.name});
+      } on DioException catch (error) {
+        if (!const {403, 404, 410}.contains(error.response?.statusCode)) rethrow;
       }
-      if (request != _locationsRequest || !mounted) return;
-      for (final loc in locs) {
-        loc['address'] ??= loc['name'] ?? 'Дом #${loc['id']}';
+    }
+    for (final loc in locs) {
+      loc['address'] ??= loc['name'] ?? 'Дом #${loc['id']}';
+    }
+    locs.sort((a, b) => (a['address'] as String).compareTo(b['address'] as String));
+    return locs;
+  }, (locs) {
+    _allLocations = locs;
+    final id = _selectedLocation?['id'];
+    if (id != null) {
+      _selectedLocation = locs.where((item) => item['id'] == id).firstOrNull;
+      if (_selectedLocation == null && _generationType == 'by_house') {
+        _invalidatePreview();
+        _batchError = 'Дом больше недоступен. Выберите другой дом.';
       }
-      locs.sort((a, b) => (a['address'] as String).compareTo(b['address'] as String));
-      setState(() {
-        _allLocations = locs;
-        final id = _selectedLocation?['id'];
-        if (id != null) {
-          _selectedLocation = locs.where((item) => item['id'] == id).firstOrNull;
-          if (_selectedLocation == null && _generationType == 'by_house') {
-            ++_batchRequest;
-            _batchLoading = false;
-            _batchItems = const [];
-            _batchError = 'Дом больше недоступен. Выберите другой дом.';
-          }
-        }
-      });
-    } catch (_) {}
-  }
+    }
+  });
 
-  Future<void> _loadOrgs() async {
-    final request = ++_orgsRequest;
-    try {
-      final resp = await ref.read(dioProvider).get('/org-requisites/');
-      if (request != _orgsRequest || !mounted || resp.data is! List) return;
-      final list = (resp.data as List)
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-      setState(() {
-        _orgs = list;
-        final id = _selectedOrg?['id'];
-        _selectedOrg = list.where((o) => o['id'] == id).firstOrNull ??
-            list.where((o) => o['is_default'] == 1 || o['is_default'] == true).firstOrNull ??
-            list.firstOrNull;
-      });
-    } catch (_) {}
-  }
+  Future<void> _loadOrgs() => _loadLookup(_orgsRead, () async {
+    final resp = await _scope.dio.get('/org-requisites/');
+    final rows = List<Map<String, dynamic>>.from(resp.data as List);
+    if (rows.any((row) => row['id'] is! int) ||
+        rows.map((row) => row['id']).toSet().length != rows.length) {
+      throw const FormatException('Неверные реквизиты');
+    }
+    return rows;
+  }, (rows) {
+    _orgs = rows;
+    final id = _selectedOrg?['id'];
+    _selectedOrg = id == null
+        ? rows.where((o) => o['is_default'] == 1 || o['is_default'] == true).firstOrNull ?? rows.firstOrNull
+        : rows.where((o) => o['id'] == id).firstOrNull;
+  });
 
-  Future<void> _loadPeriods({bool refreshStats = true}) async {
-    final request = ++_periodsRequest;
-    try {
-      final resp = await ref.read(dioProvider).get('/payment-documents/periods');
-      if (request != _periodsRequest || !mounted || resp.data is! List) return;
-      final list = (resp.data as List).map((e) => e.toString()).toList();
-      setState(() {
-        _periods = list;
-        if (!list.contains(_selectedPeriod)) _selectedPeriod = list.firstOrNull;
-      });
-      if (refreshStats) await _loadStats();
-    } catch (_) {}
-  }
+  Future<void> _loadPeriods() => _loadLookup(_periodsRead, () async {
+    final resp = await _scope.dio.get('/payment-documents/periods');
+    final periods = (resp.data as List).cast<String>().toSet().toList();
+    if (periods.any((p) => !RegExp(r'^\d{4}-(0[1-9]|1[0-2])(?:-|$)').hasMatch(p))) {
+      throw const FormatException('Неверный период');
+    }
+    return periods;
+  }, (rows) {
+    _periods = rows;
+    if (_selectedPeriod == null) {
+      _selectedPeriod = rows.firstOrNull;
+    } else if (!rows.contains(_selectedPeriod)) {
+      _selectedPeriod = null;
+    }
+  });
 
-  String? _periodYmParam() {
-    final p = _selectedPeriod;
-    if (p == null || p.isEmpty) return null;
-    // Backend принимает YYYY-MM (или YYYY-MM-DD -> берём первые 7 символов).
-    return p.length >= 7 ? p.substring(0, 7) : p;
-  }
+  String? _periodYmParam() =>
+      _periodsRead.ready ? _selectedPeriod?.substring(0, 7) : null;
+
+  Map<String, dynamic>? get _activeOrg => _orgsRead.ready ? _selectedOrg : null;
+  int? get _orgId => _activeOrg?['id'] as int?;
+  int? get _houseId => _generationType == 'by_house' ? (_selectedLocation?['id'] as int?) : null;
+  int? _statsLocation;
+  Object? _batchSelection;
+  Object get _selection => (
+    _periodYmParam(), _orgId, _selectedTemplate, _houseId,
+    _generationType, _accountIdCtrl.text.trim(), _onlyDebtors, _effectivePerPage,
+  );
 
   Future<void> _loadStats() async {
+    if (!_inScope) return;
     final request = ++_statsRequest;
+    final period = _periodYmParam();
+    _statsLocation = _houseId;
+    bool current() => _inScope && request == _statsRequest &&
+        period == _periodYmParam() && _statsLocation == _houseId;
     // Дом и месяц могли смениться. Нельзя подписывать новым выбором
     // статистику предыдущего запроса даже на время ожидания.
     setState(() {
@@ -340,17 +407,16 @@ class _ReceiptGenerationScreenState
     });
     try {
       final params = <String, dynamic>{};
-      if (_selectedLocation != null) params['location_id'] = _selectedLocation!['id'];
-      final ym = _periodYmParam();
-      if (ym != null) params['period'] = ym;
+      if (_houseId != null) params['location_id'] = _houseId;
+      if (period != null) params['period'] = period;
       final resp = await ref
           .read(dioProvider)
           .get('/receipts/stats', queryParameters: params);
-      if (request != _statsRequest || !mounted) return;
+      if (!current()) return;
       final data = Map<String, dynamic>.from(resp.data as Map);
       setState(() => _stats = data);
     } catch (_) {
-      if (request == _statsRequest && mounted) {
+      if (current()) {
         setState(() => _statsFailed = true);
       }
     }
@@ -367,11 +433,12 @@ class _ReceiptGenerationScreenState
   }
 
   Future<void> _loadBatchPreview({bool silent = false}) async {
-    if (_generationType == 'by_house' && _selectedLocation == null) return;
+    if (!_inScope || (_generationType == 'by_house' && _selectedLocation == null)) return;
     if (_generationType == 'by_account' && _accountIdCtrl.text.trim().isEmpty) {
       return;
     }
     final request = ++_batchRequest;
+    _batchSelection = _selection;
 
     setState(() {
       _previewRequested = true;
@@ -385,7 +452,7 @@ class _ReceiptGenerationScreenState
         'template': _selectedTemplate,
         'only_debtors': _generationType == 'by_house' && _onlyDebtors,
         if (_periodYmParam() != null) 'period': _periodYmParam(),
-        if (_selectedOrg != null) 'org_id': _selectedOrg!['id'],
+        if (_orgId != null) 'org_id': _orgId,
         if (_generationType == 'by_house')
           'location_id': _selectedLocation!['id']
         else
@@ -394,7 +461,7 @@ class _ReceiptGenerationScreenState
       final resp = await ref
           .read(dioProvider)
           .get('/receipts/batch-data', queryParameters: params);
-      if (!mounted || request != _batchRequest) return;
+      if (!_inScope || request != _batchRequest || _selection != _batchSelection) return;
       final data = Map<String, dynamic>.from(resp.data as Map);
       final items = ((data['items'] as List?) ?? const [])
           .whereType<Map>()
@@ -440,7 +507,7 @@ class _ReceiptGenerationScreenState
         _batchLoading = false;
       });
     } catch (e) {
-      if (!mounted || request != _batchRequest) return;
+      if (!_inScope || request != _batchRequest || _selection != _batchSelection) return;
       setState(() {
         _batchError = ErrorMessageMapper.map(e);
         _batchItems = const [];
@@ -470,6 +537,64 @@ class _ReceiptGenerationScreenState
     };
   }
 
+  Object get _printSelection => (
+    _selection, _batchRequest, _orientation, _cutLines, _customPageRange,
+    _pageFromCtrl.text, _pageToCtrl.text, _periodsRead.version, _orgsRead.version,
+    _periodsRead.state, _orgsRead.state,
+    houseVersion: _generationType == 'by_house' ? _housesRead.version : null,
+  );
+
+  Future<bool> _confirmPrintParameters() async {
+    if (!_inScope) return false;
+    if (_generationType == 'by_house' && (_houseId == null || !_housesRead.ready)) {
+      _showSnack('Выберите доступный дом для формирования квитанций', isError: true);
+      return false;
+    }
+    final period = _periodYmParam() == null;
+    final org = _orgId == null;
+    if (!period && !org) return true;
+    final expected = _printSelection;
+    final missing = [
+      if (period) 'расчётный период',
+      if (org) 'реквизиты организации',
+    ].join(' и ');
+    final choice = await showDialog<_MissingParameters>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Проверьте параметры квитанций'),
+        content: Text('Сервер выберет $missing. Данные в PDF могут отличаться от предпросмотра.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, _MissingParameters.retry),
+            child: const Text('Повторить загрузку'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, _MissingParameters.useDefaults),
+            child: const Text('Использовать параметры сервера'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || !_inScope || choice == null || ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
+    if (_printSelection != expected) {
+      _showSnack('Параметры изменились. Проверьте выбор ещё раз.', isWarning: true);
+      return false;
+    }
+    if (choice == _MissingParameters.retry) {
+      if (period) _loadPeriods();
+      if (org) _loadOrgs();
+      return false;
+    }
+    return true;
+  }
+
   Future<Uint8List?> _fetchPdfBytes() async {
     final dio = ref.read(dioProvider);
     final params = <String, dynamic>{
@@ -478,7 +603,7 @@ class _ReceiptGenerationScreenState
       'orientation': _orientation,
       'cut_lines': _cutLines,
       if (_periodYmParam() != null) 'period': _periodYmParam(),
-      if (_selectedOrg != null) 'org_id': _selectedOrg!['id'],
+      if (_orgId != null) 'org_id': _orgId,
     };
 
     if (_generationType == 'by_account') {
@@ -534,16 +659,16 @@ class _ReceiptGenerationScreenState
   }
 
   Future<void> _handlePrintBatch() async {
-    if (_busy || _refreshing || _batchLoading) return;
-    setState(() {
-      _busy = true;
-      _busyAction = 'print';
-    });
+    if (_busy || !_inScope || _batchLoading) return;
+    setState(() => _busy = true);
     try {
+      final expected = _printSelection;
+      if (!await _confirmPrintParameters() || !_inScope || expected != _printSelection) return;
+      setState(() => _busyAction = 'print');
       final (_, _, isLandscape) = _gridSpec();
       final fileName = _buildFilename();
       final bytes = await _fetchPdfBytes();
-      if (bytes == null || !mounted) return;
+      if (bytes == null || !_inScope || expected != _printSelection) return;
       final result = await ref
           .read(printServiceProvider)
           .printPdf(
@@ -553,14 +678,14 @@ class _ReceiptGenerationScreenState
             printer: _selectedPrinter,
             format: isLandscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
           );
-      if (!mounted) return;
+      if (!_inScope) return;
       _showSnack(
         result.message,
         isError: result.isFailed,
         isWarning: result.usedFallback || result.isCancelled,
       );
     } catch (e) {
-      if (mounted) {
+      if (_inScope) {
         _showSnack(
           ErrorMessageMapper.map(
             e,
@@ -581,25 +706,25 @@ class _ReceiptGenerationScreenState
   }
 
   Future<void> _handleDownloadPdf() async {
-    if (_busy || _refreshing || _batchLoading) return;
-    setState(() {
-      _busy = true;
-      _busyAction = 'download';
-    });
+    if (_busy || !_inScope || _batchLoading) return;
+    setState(() => _busy = true);
     try {
+      final expected = _printSelection;
+      if (!await _confirmPrintParameters() || !_inScope || expected != _printSelection) return;
+      setState(() => _busyAction = 'download');
       final fileName = _buildFilename();
       final bytes = await _fetchPdfBytes();
-      if (bytes == null || !mounted) return;
+      if (bytes == null || !_inScope || expected != _printSelection) return;
       final saved = await FileExportHelper.exportBytes(
         bytes: bytes,
         fileName: fileName,
         mimeType: 'application/pdf',
         subject: 'Квитанции ЖКУ',
       );
-      if (!mounted) return;
+      if (!_inScope) return;
       _showSnack(saved != null ? 'Сохранено: $saved' : 'PDF квитанций сформирован');
     } catch (e) {
-      if (mounted) _showSnack(ErrorMessageMapper.map(e), isError: true);
+      if (_inScope) _showSnack(ErrorMessageMapper.map(e), isError: true);
     } finally {
       if (mounted) {
         setState(() {
@@ -635,9 +760,11 @@ class _ReceiptGenerationScreenState
   }
 
   void _showHouseSearch() async {
+    if (!_inScope || !_housesRead.ready) return;
+    final version = _housesRead.version;
     if (_allLocations.length >= houseMenuLimit) {
       final picked = await pickActiveHouse(context);
-      if (mounted && picked != null) {
+      if (_inScope && version == _housesRead.version && picked != null) {
         setState(() => _selectedLocation = picked);
         _loadStats();
         _loadBatchPreview();
@@ -653,6 +780,7 @@ class _ReceiptGenerationScreenState
         locations: _allLocations,
         selectedId: _selectedLocation?['id'] as int?,
         onSelected: (loc) {
+          if (!_inScope || version != _housesRead.version) return;
           setState(() => _selectedLocation = loc);
           _loadStats();
           _loadBatchPreview();
@@ -712,6 +840,12 @@ class _ReceiptGenerationScreenState
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(billingReadScopeProvider) != _scope) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Сеанс изменился. Откройте раздел заново.')),
+      );
+    }
     return LayoutBuilder(builder: (context, constraints) {
       final isSplit = constraints.maxWidth >= 960;
       final compactBar = constraints.maxWidth < 400;
@@ -826,6 +960,24 @@ class _ReceiptGenerationScreenState
     return color;
   }
 
+  Widget _lookupStatus(_ReceiptLookup lookup, VoidCallback retry) {
+    final status = switch (lookup.state) {
+      _LookupState.loading => 'загрузка…',
+      _LookupState.failed => 'не удалось загрузить',
+      _LookupState.empty => lookup == _templatesRead ? 'только встроенные' : 'список пуст',
+      _LookupState.ready => '',
+    };
+    return Row(children: [
+      Expanded(child: Text('${lookup.label} · $status')),
+      if (lookup.state != _LookupState.loading)
+        IconButton(
+          tooltip: 'Обновить · ${lookup.label}',
+          icon: const Icon(Icons.refresh_rounded),
+          onPressed: retry,
+        ),
+    ]);
+  }
+
   Widget _buildConfigForm(BuildContext context, {required bool showActionButtons}) {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -866,6 +1018,7 @@ class _ReceiptGenerationScreenState
                     _generationType = v;
                     _invalidatePreview();
                   });
+                  if (_statsLocation != _houseId) _loadStats();
                   if (v == 'by_house' && _selectedLocation != null) {
                     _loadBatchPreview();
                   }
@@ -874,7 +1027,9 @@ class _ReceiptGenerationScreenState
               const SizedBox(height: 12),
 
               // Период
-              if (_periods.isNotEmpty) ...[
+              if (!_periodsRead.ready)
+                _lookupStatus(_periodsRead, _loadPeriods)
+              else ...[
                 DropdownButtonFormField<String>(
                   key: ValueKey('receipts_period_$_selectedPeriod'),
                   initialValue: _selectedPeriod,
@@ -889,6 +1044,7 @@ class _ReceiptGenerationScreenState
                       DropdownMenuItem(value: p, child: Text(formatPeriodRu(p))),
                   ],
                   onChanged: (v) {
+                    if (!_inScope || !_periodsRead.ready || !_periods.contains(v)) return;
                     setState(() => _selectedPeriod = v);
                     _loadStats();
                     _loadBatchPreview();
@@ -898,7 +1054,9 @@ class _ReceiptGenerationScreenState
               ],
 
               // Организация
-              if (_orgs.isNotEmpty) ...[
+              if (!_orgsRead.ready)
+                _lookupStatus(_orgsRead, _loadOrgs)
+              else ...[
                 DropdownButtonFormField<int>(
                   key: ValueKey('receipts_org_${_selectedOrg?['id']}'),
                   initialValue: _selectedOrg?['id'] as int?,
@@ -925,6 +1083,7 @@ class _ReceiptGenerationScreenState
                       ),
                   ],
                   onChanged: (v) {
+                    if (!_inScope || !_orgsRead.ready || !_orgs.any((o) => o['id'] == v)) return;
                     setState(() {
                       _selectedOrg = _orgs.firstWhere((o) => o['id'] == v);
                     });
@@ -935,7 +1094,9 @@ class _ReceiptGenerationScreenState
               ],
 
               // Дом или Л/С
-              if (_generationType == 'by_house')
+              if (_generationType == 'by_house' && !_housesRead.ready)
+                _lookupStatus(_housesRead, _loadLocations)
+              else if (_generationType == 'by_house')
                 InkWell(
                   key: const Key('receipts_select_house_btn'),
                   onTap: _showHouseSearch,
@@ -989,6 +1150,8 @@ class _ReceiptGenerationScreenState
               const SizedBox(height: 10),
 
               // Шаблон квитанции (передаётся в API!)
+              if (!_templatesRead.ready)
+                _lookupStatus(_templatesRead, _loadTemplates),
               if (_templates.isNotEmpty) ...[
                 DropdownButtonFormField<String>(
                   key: ValueKey('receipts_tpl_$_selectedTemplate'),
@@ -1013,7 +1176,7 @@ class _ReceiptGenerationScreenState
                       ),
                   ],
                   onChanged: (v) {
-                    if (v == null) return;
+                    if (v == null || !_inScope || !_templates.any((t) => t['key'] == v)) return;
                     setState(() {
                       _selectedTemplate = v;
                       _previewPage = 1;
@@ -1260,7 +1423,6 @@ class _ReceiptGenerationScreenState
         : Color.lerp(green, Colors.black, 0.34)!;
     final blocked =
         _busy ||
-        _refreshing ||
         _batchLoading ||
         (_generationType == 'by_account' && _batchItems.isEmpty);
     return Row(
@@ -1344,7 +1506,7 @@ class _ReceiptGenerationScreenState
           ),
           if (count > 0 && _generationType == 'by_account')
             Text(
-              'Л/С ${_accountIdCtrl.text.trim()} · ${_selectedPeriod == null ? 'Текущий период' : formatPeriodRu(_selectedPeriod)}',
+              'Л/С ${_accountIdCtrl.text.trim()} · ${_periodYmParam() == null ? 'Период сервера' : formatPeriodRu(_selectedPeriod)}',
             ),
           if (count > 0)
             ReviewStatusBadge(
@@ -1501,13 +1663,13 @@ class _ReceiptGenerationScreenState
                                 const SizedBox(height: 2),
                                 if (_selectedTemplate == 'bank') ...[
                                   Text(
-                                    'Получатель: ${_selectedOrg?['org_name'] ?? 'УК'}',
+                                    'Получатель: ${_activeOrg?['org_name'] ?? 'УК'}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: fs - 0.4, fontWeight: FontWeight.w700),
                                   ),
                                   Text(
-                                    'ИНН ${_selectedOrg?['inn'] ?? '—'} · БИК ${_selectedOrg?['bik'] ?? '—'}',
+                                    'ИНН ${_activeOrg?['inn'] ?? '—'} · БИК ${_activeOrg?['bik'] ?? '—'}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: fs - 0.7, color: Colors.black87),

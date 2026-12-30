@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../utils/billing_read_scope.dart';
 import '../services/list_revalidation.dart';
+import '../services/offline_cache_interceptor.dart' show offlineCacheExtraKey;
 import '../widgets/house_selection_dialog.dart';
 import '../utils/app_theme.dart';
 import '../utils/offset_page.dart';
@@ -69,6 +71,9 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     _applySearch();
   }
 
+  late final _scope = ref.read(billingReadScopeProvider);
+  bool get _inScope => mounted && ref.read(billingReadScopeProvider) == _scope;
+
   @override
   void initState() {
     super.initState();
@@ -78,6 +83,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
       const {'subsidy', 'account'},
       readsFromServer: true,
       onEvents: (events) {
+        if (!_inScope) return;
         final onlySubsidies = events.isNotEmpty &&
             _searchQuery.isEmpty &&
             events.every((e) => e.entityType == 'subsidy' && !e.isBulkReload);
@@ -98,7 +104,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
             }
             current = patched;
           }
-          if (ok && !_isLoading && !_isLoadingMore) {
+          if (ok && !_isLoading && !_isLoadingMore && _error == null) {
             _listRead?.cancel();
             ++_loadVersion;
             setState(() => _page = _page.patched(current));
@@ -111,14 +117,37 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     );
   }
 
+  int _statsVersion = 0;
+  bool _statsLoading = false;
+  String? _statsNotice;
+
   Future<void> _loadStatsOnly() async {
-    final version = _loadVersion;
+    if (!_inScope || _searchQuery.isNotEmpty || _statusFilter != null) return;
+    final version = ++_statsVersion;
+    setState(() {
+      _statsLoading = true;
+      _statsNotice = null;
+    });
     try {
-      final resp = await ref.read(dioProvider).get('/subsidies/stats');
-      if (mounted && version == _loadVersion && resp.data is Map) {
-        setState(() => _stats = Map<String, dynamic>.from(resp.data as Map));
+      final resp = await _scope.dio.get('/subsidies/stats');
+      if (!_inScope || version != _statsVersion) return;
+      final data = Map<String, dynamic>.from(resp.data as Map);
+      if (data['total_count'] is! num ||
+          (data['total_amount'] != null && data['total_amount'] is! num)) {
+        throw const FormatException('Нет итогов по субсидиям');
       }
-    } catch (_) {}
+      setState(() {
+        _stats = data;
+        _statsLoading = false;
+        _statsNotice = resp.extra[offlineCacheExtraKey] == true ? 'Сводка с устройства' : null;
+      });
+    } catch (_) {
+      if (!_inScope || version != _statsVersion) return;
+      setState(() {
+        _statsLoading = false;
+        _statsNotice = _stats.isEmpty ? 'Сводка недоступна' : 'Сводка устарела';
+      });
+    }
   }
 
   Future<void> _loadDictionaries() async {
@@ -128,7 +157,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
         dio.get('/subsidies/sources'),
         dio.get('/subsidies/statuses'),
       ]);
-      if (!mounted) return;
+      if (!_inScope) return;
       final srcData = results[0].data;
       final stData = results[1].data;
       setState(() {
@@ -169,13 +198,19 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   String? _loadMoreError;
   ListRevalidation? _listRead;
   int _loadVersion = 0;
-  Future<void> _load({bool silent = false, bool append = false}) async {
+  Future<void> _load({
+    bool silent = false,
+    bool append = false,
+    bool refreshStats = true,
+  }) async {
+    if (!_inScope) return;
     if (append && (_isLoadingMore || _isLoading || !_page.canLoadMore)) {
       return;
     }
     _listRead?.cancel();
     final refresh = _listRead = ListRevalidation();
     final version = ++_loadVersion;
+    if (!append && refreshStats) unawaited(_loadStatsOnly());
     if (append) {
       setState(() {
         _isLoadingMore = true;
@@ -201,10 +236,11 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
       final initial = await dio.get('/subsidies/', queryParameters: params,
           options: append ? null : refresh.options());
       refresh.apply(initial, (resp) {
-        if (!mounted || version != _loadVersion) return;
+        if (!_inScope || version != _loadVersion) return;
         final page = List<Map<String, dynamic>>.from(resp.data['items']);
         final total = (resp.data['total'] as num?)?.toInt();
         setState(() {
+          if (!append) _error = null;
           _page = _page.merge(
             page,
             serverTotal: total,
@@ -217,10 +253,8 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
           _loadMoreError = null;
         });
       });
-      // Сбой вспомогательного GET не должен скрыть доступный список.
-      if (!append && mounted && version == _loadVersion) await _loadStatsOnly();
     } catch (e) {
-      if (mounted && version == _loadVersion) {
+      if (_inScope && version == _loadVersion) {
         setState(() {
           if (append) {
             _isLoadingMore = false;
@@ -237,6 +271,12 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(billingReadScopeProvider) != _scope) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Сеанс изменился. Откройте раздел заново.')),
+      );
+    }
     final accent = AppTheme.accent(context);
     final screenW = MediaQuery.sizeOf(context).width;
     final textScale =
@@ -277,10 +317,28 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
         child: IosAdaptiveBody(
           child: Column(
             children: [
-              if (_stats.isNotEmpty &&
-                  !filtered &&
-                  MediaQuery.sizeOf(context).height >= 450)
-                _buildStatsBar(context),
+              if (!filtered) ...[
+                if (_statsLoading || _statsNotice != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Row(children: [
+                      Icon(_statsLoading ? Icons.sync : Icons.info_outline,
+                          size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(
+                        _statsLoading ? 'Обновляем сводку…' : _statsNotice!,
+                      )),
+                      if (_statsNotice != null)
+                        IconButton(
+                          tooltip: 'Обновить сводку',
+                          onPressed: _loadStatsOnly,
+                          icon: const Icon(Icons.refresh_rounded),
+                        ),
+                    ]),
+                  ),
+                if (_stats.isNotEmpty && MediaQuery.sizeOf(context).height >= 450)
+                  _buildStatsBar(context),
+              ],
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
                 child: Row(
@@ -381,7 +439,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                               title: 'Ошибка загрузки',
                               subtitle: _error!,
                               action: FilledButton.icon(
-                                onPressed: _load,
+                                onPressed: () => _load(refreshStats: false),
                                 icon: const Icon(Icons.refresh_rounded, size: 18),
                                 label: const Text('Повторить'),
                               ),

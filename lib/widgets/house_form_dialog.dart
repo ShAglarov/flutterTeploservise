@@ -19,6 +19,7 @@ import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/billing_read_scope.dart';
 import '../utils/building_form_data.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/gis_validators.dart';
@@ -39,6 +40,17 @@ import 'live_conflict_guard.dart';
 import '../repositories/sync_repository.dart';
 import '../providers/connectivity_provider.dart';
 import '../utils/offline_write.dart';
+
+final houseDocumentPickerProvider = Provider<Future<PlatformFile?> Function()>((_) {
+  return () async {
+    final result = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'xls', 'xlsx'],
+      withData: kIsWeb,
+    );
+    return result?.files.firstOrNull;
+  };
+});
 
 class HouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
@@ -130,6 +142,16 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   String? _selectedManagementCompanyName;
   List<Map<String, dynamic>> _documents = [];
   bool _isUploadingDoc = false;
+  late final _documentScope = ref.read(billingReadScopeProvider);
+  bool get _documentAccess => mounted &&
+      _documentScope == ref.read(billingReadScopeProvider);
+  int _documentsRequest = 0;
+  bool _documentsLoaded = false;
+  bool _documentsLoading = false;
+  bool _documentsFailed = false;
+  String? _documentChange;
+  int? _deletingDocument;
+
 
   // «Копировать из» → запоминаем источник для переноса ЛС после сохранения.
   SavedLocationResponse? _copySource;
@@ -904,19 +926,57 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     );
   }
 
-  Future<void> _loadDocuments(int locationId) async {
+  Future<void> _loadDocuments(int locationId, {String? change}) async {
+    if (!_documentAccess || locationId != widget.initialLocation?.id) return;
+    final request = ++_documentsRequest;
+    bool current() => _documentAccess && request == _documentsRequest &&
+        locationId == widget.initialLocation?.id;
+    setState(() {
+      _documentsLoading = true;
+      _documentsFailed = false;
+      if (change != null) _documentChange = change;
+    });
     try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.get('/house-documents/by-location/$locationId');
-      if (mounted) {
-        setState(() {
-          _documents = List<Map<String, dynamic>>.from(resp.data);
-        });
-      }
-    } catch (_) {}
+      final resp = await _documentScope.dio.get('/house-documents/by-location/$locationId');
+      if (!current()) return;
+      final rows = List<Map<String, dynamic>>.from(resp.data as List);
+      setState(() {
+        _documents = rows;
+        _documentsLoaded = true;
+        _documentsLoading = false;
+        _documentChange = null;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _documentsLoading = false;
+        _documentsFailed = true;
+      });
+    }
+  }
+
+  Widget _documentStatus() {
+    final refresh = _documentsLoaded || _documentChange != null;
+    final message = _documentsLoading
+        ? (refresh ? 'Обновляем список документов…' : 'Загружаем документы…')
+        : (refresh ? 'Не удалось обновить список документов' : 'Не удалось загрузить список документов');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      child: Column(children: [
+        if (_documentChange != null) Text(_documentChange!, textAlign: TextAlign.center),
+        Text(message, textAlign: TextAlign.center),
+        if (_documentsFailed)
+          TextButton.icon(
+            onPressed: () => _loadDocuments(widget.initialLocation!.id),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Обновить список'),
+          ),
+      ]),
+    );
   }
 
   Future<void> _uploadDocument() async {
+    if (!_documentAccess || _isUploadingDoc) return;
     final locationId = widget.initialLocation?.id;
     if (locationId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -928,15 +988,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       return;
     }
 
-    final result = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'xls', 'xlsx'],
-      withData: kIsWeb,
-    );
-    if (result == null || result.files.isEmpty) return;
-
-    final file = result.files.first;
-    if ((kIsWeb ? file.bytes == null : file.path == null) || !mounted) return;
+    final file = await ref.read(houseDocumentPickerProvider)();
+    if (file == null || !mounted || !_documentAccess || locationId != widget.initialLocation?.id) return;
+    if (file.bytes == null && (kIsWeb || file.path == null)) return;
 
     final dio = ref.read(dioProvider);
     final meta = await showHouseDocumentUploadDialog(
@@ -944,7 +998,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       dio,
       initialTitle: file.name,
     );
-    if (meta == null || !mounted) return;
+    if (meta == null || !_documentAccess || locationId != widget.initialLocation?.id) return;
 
     setState(() => _isUploadingDoc = true);
 
@@ -953,31 +1007,33 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         'location_id': locationId,
         'document_type': meta['document_type'] ?? 'other',
         'title': meta['title'] ?? file.name,
-        'file': kIsWeb
+        'file': file.bytes != null
             ? MultipartFile.fromBytes(file.bytes!, filename: file.name)
             : await MultipartFile.fromFile(file.path!, filename: file.name),
       };
       if ((meta['description'] ?? '').isNotEmpty) {
         formMap['description'] = meta['description'];
       }
+      if (!_documentAccess || locationId != widget.initialLocation?.id) return;
       final formData = FormData.fromMap(formMap);
       final saved = await dio.post('/house-documents/upload', data: formData);
-      await _loadDocuments(locationId);
-      if (mounted) {
+      if (mounted && _documentAccess && locationId == widget.initialLocation?.id) {
+        final message = saved.extra['offline_queued'] == true
+            ? 'Документ сохранён и будет отправлен при появлении связи'
+            : 'Документ загружен';
+        _loadDocuments(locationId, change: message);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(saved.extra['offline_queued'] == true
-                ? 'Документ сохранён и будет отправлен при появлении связи'
-                : 'Документ загружен'),
+            content: Text(message),
             backgroundColor: AppTheme.green(context),
           ),
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && _documentAccess) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Ошибка загрузки: $e'),
+            content: Text(ErrorMessageMapper.map(e)),
             backgroundColor: AppTheme.red(context),
           ),
         );
@@ -989,7 +1045,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
   Future<void> _confirmAndDeleteDocument(Map<String, dynamic> doc) async {
     final docId = doc['id'];
-    if (docId is! int) return;
+    if (docId is! int || !_documentAccess || _deletingDocument != null) return;
     final docName = (doc['title'] ?? doc['filename'] ?? 'Документ').toString();
     final confirmed = await showIosConfirmDialog(
       context,
@@ -1000,33 +1056,44 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!confirmed || !mounted) return;
+    if (!confirmed || !_documentAccess || _deletingDocument != null ||
+        !_documents.any((row) => row['id'] == docId)) {
+      return;
+    }
     await _deleteDocument(docId);
   }
 
   Future<void> _deleteDocument(int docId) async {
+    final locId = widget.initialLocation?.id;
+    if (locId == null || !_documentAccess) return;
+    setState(() => _deletingDocument = docId);
     try {
-      final dio = ref.read(dioProvider);
-      await dio.delete('/house-documents/$docId');
-      final locId = widget.initialLocation?.id;
-      if (locId != null) await _loadDocuments(locId);
-      if (mounted) {
+      final result = await _documentScope.dio.delete('/house-documents/$docId');
+      if (mounted && _documentAccess && locId == widget.initialLocation?.id) {
+        final message = result.extra['offline_queued'] == true
+            ? 'Удаление будет отправлено при появлении связи'
+            : 'Документ удалён';
+        // Never offer a second DELETE when only the follow-up GET failed.
+        _documents = _documents.where((row) => row['id'] != docId).toList();
+        _loadDocuments(locId, change: message);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('Документ удалён'),
+            content: Text(message),
             backgroundColor: AppTheme.green(context),
           ),
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && _documentAccess) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Ошибка удаления: $e'),
+            content: Text(ErrorMessageMapper.map(e)),
             backgroundColor: AppTheme.red(context),
           ),
         );
       }
+    } finally {
+      if (mounted) setState(() => _deletingDocument = null);
     }
   }
 
@@ -1774,6 +1841,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         perms.hasPermission(PermissionKey.savedLocationRead) &&
         perms.hasPermission(PermissionKey.savedLocationUpdate));
     final assigning = hasRso && _copySourceId != null;
+    final sameSession = widget.initialLocation == null ||
+        ref.watch(billingReadScopeProvider) == _documentScope;
 
     return IosDialogShell(
       maxWidth: 740,
@@ -1797,7 +1866,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                 1: hasGisIssues
                     ? 'ГИС · ошибка'
                     : 'ГИС ($_gisFilledCount/$_gisTotalCount)',
-                2: _documents.isNotEmpty
+                2: sameSession && _documents.isNotEmpty
                     ? 'Файлы (${_documents.length})'
                     : (isVeryNarrow ? 'Файлы' : 'Файлы и работы'),
               },
@@ -2331,7 +2400,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                       children: [
                         _SectionHeader(
                           'Документы дома',
-                          trailing: _documents.isNotEmpty
+                          trailing: sameSession && _documents.isNotEmpty
                               ? IosStatusPill(
                                   label: '${_documents.length}',
                                   color: accentText,
@@ -2344,7 +2413,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                             child: SizedBox(
                               width: double.infinity,
                               child: FilledButton.tonalIcon(
-                                onPressed: _isUploadingDoc ||
+                                onPressed: !sameSession || _isUploadingDoc ||
                                         widget.initialLocation == null
                                     ? null
                                     : _uploadDocument,
@@ -2394,7 +2463,11 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                               ),
                             ),
                           ),
-                          if (_documents.isNotEmpty) ...[
+                          if (!sameSession)
+                            const Text('Сеанс изменился. Откройте дом заново.')
+                          else if (_documentsLoading || _documentsFailed)
+                            _documentStatus(),
+                          if (sameSession && _documents.isNotEmpty) ...[
                             Divider(
                               color: AppTheme.glassBorder(context),
                               height: 0.75,
@@ -2406,7 +2479,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                               _buildDocumentRow(_documents[i]),
                               if (i < _documents.length - 1) _buildDivider(),
                             ],
-                          ] else if (widget.initialLocation != null) ...[
+                          ] else if (sameSession && _documentsLoaded &&
+                              !_documentsLoading && !_documentsFailed) ...[
                             Padding(
                               padding:
                                   const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -2454,7 +2528,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                                 ),
                               ),
                             ),
-                          ] else ...[
+                          ] else if (widget.initialLocation == null) ...[
                             Padding(
                               padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
                               child: Row(
@@ -3788,7 +3862,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
             size: 32,
             iconSize: 17,
             tooltip: 'Удалить документ',
-            onPressed: () => _confirmAndDeleteDocument(doc),
+            onPressed: _deletingDocument == null ? () => _confirmAndDeleteDocument(doc) : null,
           ),
         ],
       ),

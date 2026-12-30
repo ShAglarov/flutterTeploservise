@@ -430,6 +430,25 @@ void main() {
     );
   }
 
+  testWidgets('3.07 На 320 при недоступной сводке видны субсидии и повтор', (t) async {
+    routes['/subsidies/'] = (_) => {
+      'items': [
+        {'id': 10, 'resident': 'Абонент 10', 'amount_total': 15},
+      ],
+      'total': 1,
+    };
+    routes['/subsidies/stats'] = (_) => [];
+    await start(t, const SubsidiesScreen(), size: _small);
+    expect(find.text('Абонент 10').hitTestable(), findsOneWidget);
+    expect(find.text('Сводка недоступна').hitTestable(), findsOneWidget);
+    routes['/subsidies/stats'] = (_) => {'total_count': 1, 'total_amount': 15};
+    await _tap(t, find.byTooltip('Обновить сводку'));
+    expect(find.text('Сводка недоступна'), findsNothing);
+    expect(find.text('Всего: 1 субсидий'), findsOneWidget);
+    expect(requests.where((r) => r.path == '/subsidies/'), hasLength(1));
+    expect(requests.where((r) => r.path == '/subsidies/stats'), hasLength(2));
+  });
+
   for (final (screen, path, count) in const <(Widget, String, int)>[
     (ArchivesScreen(), '/archives/by-period', 201),
     (SubsidiesScreen(), '/subsidies/', 101),
