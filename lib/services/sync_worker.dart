@@ -15,6 +15,7 @@ import '../models/management_company_models.dart';
 import 'base_api_service.dart';
 import 'boiler_house_service.dart';
 import 'comment_service.dart';
+import 'comment_replay_access.dart';
 import 'equipment_service.dart';
 import 'heating_network_service.dart';
 import 'incident_service.dart';
@@ -38,6 +39,7 @@ final syncWorkerProvider = Provider<SyncWorker>((ref) {
     locationService: ref.watch(locationServiceProvider),
     mcService: ref.watch(managementCompanyServiceProvider),
     commentService: ref.watch(commentServiceProvider),
+    commentAccess: commentReplayAccess(ref),
     heatingNetworkService: ref.watch(heatingNetworkServiceProvider),
     equipmentService: ref.watch(equipmentServiceProvider),
     cacheStore: ref.watch(offlineCacheStoreProvider),
@@ -67,6 +69,11 @@ class _DependencyNotReady implements Exception {
   const _DependencyNotReady();
 }
 
+class _CommentNotSent implements Exception {
+  const _CommentNotSent({required this.denied});
+  final bool denied;
+}
+
 /// Background worker that processes the PendingChanges queue.
 ///
 /// OFFLINE (фаза 4):
@@ -84,6 +91,7 @@ class SyncWorker {
   final LocationService _locationService;
   final ManagementCompanyService _mcService;
   final CommentService _commentService;
+  final CommentReplayAccess? commentAccess;
   final HeatingNetworkService? _heatingNetworkService;
   final EquipmentService? _equipmentService;
   final OfflineCacheStore _cacheStore;
@@ -124,6 +132,7 @@ class SyncWorker {
     required LocationService locationService,
     required ManagementCompanyService mcService,
     required CommentService commentService,
+    this.commentAccess,
     HeatingNetworkService? heatingNetworkService,
     EquipmentService? equipmentService,
     required OfflineCacheStore cacheStore,
@@ -341,13 +350,27 @@ class SyncWorker {
 
   Future<_Outcome> _processChange(PendingChangeDb change) async {
     final attemptAt = _now();
+    final original = change;
+    final comment = change.entityType == 'incident_comment' ||
+        change.entityType == 'incident' && change.actionType == 'comment';
     try {
+      if (comment) {
+        // Без POST не начинаем отсчёт срока повтора, в том числе при
+        // подтверждённом запрете и ожидании постоянного ID инцидента.
+        final body = SyncRepository.decodePayload(change);
+        final author = await _commentAuthor(body);
+        final allowed = _commentAllowed(author, body);
+        if (allowed == false) throw const _CommentNotSent(denied: true);
+        final parent = change.entityId ?? (body['incident_id'] as int?);
+        if (allowed == null || parent == null || parent <= 0) return _Outcome.deferred;
+      }
       if (change.entityType != 'heating_network_batch') {
         final locked = await _repository.claimPending(change.id, attemptAt);
         if (locked == null) return _Outcome.deferred;
         change = locked;
       }
       if (_disposed) {
+        if (comment) throw const _CommentNotSent(denied: false);
         await _repository.updatePendingStatus(change.id, 'pending');
         return _Outcome.deferred;
       }
@@ -400,6 +423,11 @@ class SyncWorker {
       await _repository.updatePendingStatus(change.id, 'synced', clearError: true);
       logDebug('✅ [SyncWorker] Synced ${change.entityType} ${change.actionType} (ID: ${change.id})');
       return _Outcome.sent;
+    } on _CommentNotSent catch (blocked) {
+      await _repository.holdUnsentComment(
+        original, change, reason: blocked.denied ? commentReviewMessage : null,
+      );
+      return blocked.denied ? _Outcome.rejected : _Outcome.deferred;
     } on _DependencyNotReady {
       await _repository.updatePendingStatus(change.id, 'pending');
       return _Outcome.deferred;
@@ -803,19 +831,34 @@ class SyncWorker {
     }
   }
 
+  Future<int?> _commentAuthor(Map<String, dynamic> payload) async {
+    final tempId = payload['temp_comment_id'] as int?;
+    return payload['user_id'] as int? ??
+        (tempId == null ? null : await _repository.localCommentAuthor(tempId));
+  }
+
+  bool? _commentAllowed(int? author, Map<String, dynamic> payload) {
+    if (_disposed) return null;
+    return commentAccess?.call(author, payload['organization_id'] as int?);
+  }
+
   Future<void> _processCommentChange(PendingChangeDb change, Map<String, dynamic> payload) async {
     final incidentId = change.entityId ?? (payload['incident_id'] as int?);
-    if (incidentId == null || incidentId == 0) return;
-    if (incidentId < 0) throw const _DependencyNotReady();
     final text = payload['text'] as String? ?? '';
     if (text.trim().isEmpty) return;
+    final tempId = payload['temp_comment_id'] as int?;
+    final author = await _commentAuthor(payload);
+    final allowed = _commentAllowed(author, payload);
+    if (allowed != true || incidentId == null || incidentId <= 0) {
+      throw _CommentNotSent(denied: allowed == false);
+    }
     final real = await _commentService.postComment(
       incidentId,
       text,
       idempotencyKey: _idemKey,
       clientMessageId: _idemKey,
     );
-    final tempId = payload['temp_comment_id'] as int?;
+    if (_commentAllowed(author, payload) != true) throw const _DependencyNotReady();
     if (tempId != null) {
       await _repository.replaceOfflineComment(tempId, real);
     } else {

@@ -86,6 +86,7 @@ import '../widgets/house_form_dialog.dart';
 import '../widgets/house_footprint_dialog.dart';
 import '../widgets/house_detail/house_detail_sheet.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
+import '../providers/incident_access.dart';
 import '../services/boiler_house_service.dart';
 import '../services/equipment_service.dart';
 import '../providers/incident_writes.dart';
@@ -636,13 +637,23 @@ class MapScreenState extends ConsumerState<MapScreen>
     super.initState();
     _registryMap = ref.read(registryMapTargetProvider);
     _registryMap.show = _openRegistryHouse;
+    ref.listenManual(canReadIncidentsProvider, (_, allowed) {
+      if (!allowed) {
+        _selectedTemporaryRepairIncident = null;
+        _indexedIncidentsRef = null;
+        _activeIncidentsByHouseCache = const {};
+        _activeIncidentsByBoilerCache = const {};
+      }
+    });
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
     final initialQuery = ref.read(mapSearchQueryProvider);
     if (initialQuery.isNotEmpty) {
       _searchController.text = initialQuery;
     }
     Future.microtask(() {
-      ref.read(unreadCountsProvider.notifier).fetchAll();
+      if (mounted && ref.read(canReadIncidentChatProvider)) {
+        ref.read(unreadCountsProvider.notifier).fetchAll();
+      }
     });
     // MapData уже подписан на 3 Drift-потока (boilerHouses, savedLocations, incidents) —
     // НЕ дёргаем ref.invalidate(mapDataProvider) на каждое WS-событие, чтобы не вызывать
@@ -2952,9 +2963,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final canWrite = ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.heatingNetworkWrite);
-    final canCreateIncident = ref
-        .read(permissionStateProvider)
-        .hasPermission(PermissionKey.incidentCreate);
+    final canCreateIncident = ref.read(canCreateIncidentProvider);
     final edState = ref.read(networkEditorProvider);
     final edCtrl = ref.read(networkEditorProvider.notifier);
 
@@ -3062,9 +3071,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     final canWrite = ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.heatingNetworkWrite);
-    final canCreateIncident = ref
-        .read(permissionStateProvider)
-        .hasPermission(PermissionKey.incidentCreate);
+    final canCreateIncident = ref.read(canCreateIncidentProvider);
     final edCtrl = ref.read(networkEditorProvider.notifier);
 
     final mapDataNow = ref.read(mapDataProvider);
@@ -3129,6 +3136,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   /// Переход из шторки участка теплотрассы к созданию инцидента с автоподбором
   /// затронутых домов вниз по графу теплосети.
   void _openCreateIncidentFromSegment(PipeSegmentModel seg) {
+    if (!ref.read(canCreateIncidentProvider)) return;
     final mid = polylineMidpoint(seg.coordinates);
     final defaultTitle = seg.contour == PipeContour.dhw
         ? 'Отключение ГВС (порыв на теплотрассе)'
@@ -3151,6 +3159,7 @@ class MapScreenState extends ConsumerState<MapScreen>
 
   /// Переход из шторки узла / ТК к созданию инцидента с автоподбором домов по графу.
   void _openCreateIncidentFromNode(NetworkNodeModel node) {
+    if (!ref.read(canCreateIncidentProvider)) return;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => IncidentFormScreen(
@@ -4055,7 +4064,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                         );
                       },
                     ),
-                  Consumer(
+                  if (permState.canReadIncidents) Consumer(
                     builder: (context, ref, _) {
                       // M11 & M12: разделяем текущие активные и будущие запланированные,
                       // а при загрузке/ошибке показываем нейтральную индикацию вместо зелёной.
@@ -4072,7 +4081,8 @@ class MapScreenState extends ConsumerState<MapScreen>
                       final activeCount =
                           (unresolved?.length ?? 0) - scheduledCount;
 
-                      final unreadCounts = ref.watch(unreadCountsProvider);
+                      final unreadCounts = ref.watch(canReadIncidentChatProvider)
+                          ? ref.watch(unreadCountsProvider) : const <int, int>{};
                       final int totalUnread;
                       if (unresolved != null) {
                         final openIds = unresolved.map((i) => i.id).toSet();
@@ -4117,13 +4127,14 @@ class MapScreenState extends ConsumerState<MapScreen>
                         unreadChatCount: totalUnread,
                         compact: isShortWide,
                         onTap: () {
+                          if (!ref.read(canReadIncidentsProvider)) return;
                           Navigator.push(
                             context,
                             MaterialPageRoute(
                               builder: (context) => const IncidentListScreen(),
                             ),
                           ).then((_) {
-                            if (mounted) {
+                            if (context.mounted && ref.read(canReadIncidentChatProvider)) {
                               ref.read(unreadCountsProvider.notifier).fetchAll();
                             }
                           });
@@ -5711,7 +5722,7 @@ class MapScreenState extends ConsumerState<MapScreen>
     if (_selectedSegmentUuid != null && !_isSegmentSheetOpen) {
       return _buildPipeSegmentCallout(mapVisualData, canWriteNetwork);
     }
-    if (_selectedTemporaryRepairIncident != null) {
+    if (_selectedTemporaryRepairIncident != null && ref.read(canReadIncidentsProvider)) {
       return _buildTemporaryRepairCallout(
         mapVisualData,
         canWriteNetwork: canWriteNetwork,
@@ -5871,7 +5882,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _resolveTemporaryRepairFromMap(IncidentResponse inc) async {
-    if (_resolvingTempRepair) return;
+    if (_resolvingTempRepair || !ref.read(canReadIncidentsProvider)) return;
     setState(() => _resolvingTempRepair = true);
     try {
       final outcome = await resolveIncidentRepair(ref, inc.id);
@@ -7166,7 +7177,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                               ],
                             ),
                           ),
-                          PopupMenuItem(
+                          if (ref.read(canReadIncidentsProvider)) PopupMenuItem(
                             value: 'incidents',
                             child: Row(
                               children: [
@@ -7374,7 +7385,7 @@ class MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
           ),
-          CustomSlidableAction(
+          if (ref.read(canReadIncidentsProvider)) CustomSlidableAction(
             onPressed: (_) => _showBoilerHouseIncidents(bh),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -7579,7 +7590,7 @@ class MapScreenState extends ConsumerState<MapScreen>
                               ],
                             ),
                           ),
-                          PopupMenuItem(
+                          if (ref.read(canReadIncidentsProvider)) PopupMenuItem(
                             value: 'incidents',
                             child: Row(
                               children: [
@@ -7768,7 +7779,7 @@ class MapScreenState extends ConsumerState<MapScreen>
               ],
             ),
           ),
-          CustomSlidableAction(
+          if (ref.read(canReadIncidentsProvider)) CustomSlidableAction(
             onPressed: (_) => _showLocationIncidents(loc),
             backgroundColor: Colors.transparent,
             padding: EdgeInsets.zero,
@@ -8087,6 +8098,7 @@ class MapScreenState extends ConsumerState<MapScreen>
       },
       onOpenDigitalTwin: _openBoilerDigitalTwin,
       onCreateIncident: (targetBh) {
+        if (!ref.read(canCreateIncidentProvider)) return;
         Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => IncidentFormScreen(
@@ -8211,6 +8223,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _showBoilerHouseIncidents(BoilerHouseResponse bh) {
+    if (!ref.read(canReadIncidentsProvider)) return;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -8403,6 +8416,7 @@ class MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _showLocationIncidents(SavedLocationResponse loc) {
+    if (!ref.read(canReadIncidentsProvider)) return;
     Navigator.push(
       context,
       MaterialPageRoute(

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
+import 'incident_access.dart';
 import '../models/equipment_models.dart';
 import '../models/incident_models.dart';
 import '../models/heating_network_models.dart';
@@ -1325,13 +1326,33 @@ class IncidentFormController extends _$IncidentFormController {
     String? ifUnmodifiedSince,
     bool Function(Object error)? onConflict,
   }) async {
+    final outcome = await saveWithOutcome(
+      ifUnmodifiedSince: ifUnmodifiedSince,
+      onConflict: onConflict,
+    );
+    if (outcome == WriteOutcome.queued) {
+      showGlobalSnack(offlineSavedMessage, color: Colors.orange);
+    }
+    return outcome != null;
+  }
+
+  /// Дом показывает собственное уведомление по результату закрытия диалога.
+  Future<WriteOutcome?> saveWithOutcome({
+    String? ifUnmodifiedSince,
+    bool Function(Object error)? onConflict,
+  }) async {
+    if (state.isSaving) return null;
+    final owner = ref;
+    final session = TenantService.sessionGeneration;
+    bool current() => owner.mounted && session == TenantService.sessionGeneration;
+    bool canCreate() => current() && ref.read(canCreateIncidentProvider);
     debugPrint('🔘 [save] ENTER id=${state.id} boilerHouseId=${state.boilerHouseId} title="${state.title}" '
         'affectedHouses=${state.affectedHouseIds.length} supplyFullyStopped=${state.supplyFullyStopped} '
         'inactiveBoilers=${state.inactiveBoilers}');
     if (state.title.trim().isEmpty) {
       debugPrint('🔘 [save] FAIL: title is empty');
       state = state.copyWith(errorMessage: 'Укажите тип или название инцидента');
-      return false;
+      return null;
     }
 
     // Инцидент БЕЗ остановки услуг — нормальный случай, а не ошибка.
@@ -1340,7 +1361,7 @@ class IncidentFormController extends _$IncidentFormController {
     if (state.boilerHouseId != null && state.affectedHouseIds.isEmpty) {
       debugPrint('🔘 [save] FAIL: affectedHouseIds empty for boiler house incident');
       state = state.copyWith(errorMessage: 'Выберите затронутые дома');
-      return false;
+      return null;
     }
 
     // Завершение раньше начала: сервер такое принимает, а инцидент сразу
@@ -1353,15 +1374,19 @@ class IncidentFormController extends _$IncidentFormController {
       state = state.copyWith(
         errorMessage: 'Время завершения должно быть позже времени начала',
       );
-      return false;
+      return null;
     }
 
+    if (state.id == null && !canCreate()) {
+      state = state.copyWith(errorMessage: 'Нет доступа к созданию инцидентов');
+      return null;
+    }
     // Offline permission check
     final canWrite = ref.read(writeAccessProvider);
     if (!canWrite) {
       debugPrint('🔘 [save] FAIL: canWrite=false (offline, no permission)');
       state = state.copyWith(errorMessage: offlineNotPermittedMessage);
-      return false;
+      return null;
     }
 
     debugPrint('🔘 [save] All checks passed, proceeding to network request...');
@@ -1522,16 +1547,20 @@ class IncidentFormController extends _$IncidentFormController {
         if (canQueue && photos.isNotEmpty &&
             !ref.read(permissionStateProvider).hasPermission(PermissionKey.photoCreate)) {
           state = state.copyWith(isSaving: false, errorMessage: 'Нет прав на добавление фото');
-          return false;
+          return null;
         }
         outcome = await offlineAwareWrite(
           preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: canQueue,
-          online: () async => createdIncident = await service.createIncident(create),
+          online: () async {
+            if (!canCreate()) throw StateError('Нет доступа к созданию инцидентов');
+            createdIncident = await service.createIncident(create);
+          },
           offline: () => syncRepo.transaction(() async {
             // Hold publication until every attachment is durable. Otherwise
             // the new server id can arrive before the first photo is queued.
+            if (!canCreate()) throw StateError('Нет доступа к созданию инцидентов');
             final id = await syncRepo.saveIncidentOffline(create: create);
             for (final path in photos) {
               final file = queuedPhotos[path];
@@ -1543,13 +1572,16 @@ class IncidentFormController extends _$IncidentFormController {
                 await syncRepo.savePhotoOffline(incidentId: id, sourcePath: path);
               }
             }
+            if (!canCreate()) throw StateError('Нет доступа к созданию инцидентов');
           }),
         );
 
+        if (!current()) return null;
         // Загружаем pending фото после успешного создания инцидента
         if (createdIncident != null) {
           final parent = createdIncident!.id;
           for (final photoPath in photos) {
+            if (!current()) return null;
             try {
               final webPhoto = queuedPhotos[photoPath];
               final key = _uuid.v4();
@@ -1568,12 +1600,8 @@ class IncidentFormController extends _$IncidentFormController {
           }
         }
       }
-      if (outcome == WriteOutcome.queued) {
-        showGlobalSnack(
-          offlineSavedMessage,
-          color: Colors.orange,
-        );
-      } else if (outcome == WriteOutcome.sent) {
+      if (!current()) return null;
+      if (outcome == WriteOutcome.sent) {
         // Синхронизируем Цифровой двойник, обзорную телеметрию и верификацию после создания/редактирования
         try {
           ref.read(telemetryOverviewProvider.notifier).refresh();
@@ -1596,23 +1624,26 @@ class IncidentFormController extends _$IncidentFormController {
       }
       _webPendingPhotos.clear();
       state = state.copyWith(isSaving: false, pendingPhotoPaths: []);
-      return true;
+      return outcome;
     } on OfflineWriteNotPermitted {
+      if (!current()) return null;
       state = state.copyWith(isSaving: false, errorMessage: offlineNotPermittedMessage);
-      return false;
+      return null;
     } on DioException catch (e) {
+      if (!current()) return null;
       if (onConflict != null && onConflict(e)) {
         state = state.copyWith(isSaving: false, errorMessage: null);
-        return false;
+        return null;
       }
       final statusCode = e.response?.statusCode;
       final detail = e.response?.data;
       logDebug('❌ [IncidentFormController] DioException: $statusCode, data: $detail');
       state = state.copyWith(isSaving: false, errorMessage: 'Ошибка $statusCode: $detail');
-      return false;
+      return null;
     } catch (e) {
+      if (!current()) return null;
       state = state.copyWith(isSaving: false, errorMessage: 'Ошибка сохранения: $e');
-      return false;
+      return null;
     }
   }
 

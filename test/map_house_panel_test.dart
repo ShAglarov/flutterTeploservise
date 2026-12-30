@@ -56,7 +56,9 @@ class _Unread extends UnreadCountsNotifier {
 
 class _Permissions extends PermissionStateNotifier {
   @override
-  PermissionSnapshot build() => const PermissionSnapshot();
+  PermissionSnapshot build() => const PermissionSnapshot(
+    isLoaded: true, permissions: {PermissionKey.incidentRead: true},
+  );
 }
 
 class _Directory extends Fake implements SyncRepository {
@@ -182,6 +184,7 @@ Future<void> _openPanel(
             (_, _) => const PermissionSnapshot(
               isLoaded: true,
               permissions: {
+                PermissionKey.incidentRead: true,
                 PermissionKey.savedLocationRead: true,
                 PermissionKey.savedLocationUpdate: true,
               },

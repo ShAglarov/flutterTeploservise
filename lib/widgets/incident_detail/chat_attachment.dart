@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 import 'package:universal_io/universal_io.dart';
 
+import '../../providers/incident_access.dart';
+import '../incident_read_gate.dart';
 import '../../models/incident_models.dart';
 import '../../services/comment_service.dart';
 import '../../services/file_export_helper.dart';
@@ -97,12 +99,13 @@ class _ChatAttachmentState extends ConsumerState<ChatAttachment> {
   }
 
   Future<void> _open() async {
-    if (_loading) return;
+    if (_loading || !ref.read(canReadIncidentChatProvider)) return;
     final session = TenantService.sessionGeneration;
     final comment = widget.comment;
     bool active() =>
         mounted &&
         session == TenantService.sessionGeneration &&
+        ref.read(canReadIncidentChatProvider) &&
         widget.comment.id == comment.id &&
         widget.comment.incidentId == comment.incidentId;
     final name = safeFileName(
@@ -131,11 +134,18 @@ class _ChatAttachmentState extends ConsumerState<ChatAttachment> {
         await Navigator.push(
           context,
           MaterialPageRoute<void>(
-            builder: (_) => PrivateDocumentViewerScreen(
-              title: name,
-              filename: name,
-              mimeType: pdf ? 'application/pdf' : mime,
-              loadBytes: () async => bytes,
+            builder: (_) => IncidentReadGate(
+              chat: true,
+              session: session,
+              child: PrivateDocumentViewerScreen(
+                title: name,
+                filename: name,
+                mimeType: pdf ? 'application/pdf' : mime,
+                loadBytes: () async {
+                  if (!active()) throw StateError('Нет доступа к вложению');
+                  return bytes;
+                },
+              ),
             ),
           ),
         );
@@ -149,6 +159,7 @@ class _ChatAttachmentState extends ConsumerState<ChatAttachment> {
           name: preview ? 'preview.m4a' : name,
           mime: preview ? 'audio/mp4' : mime,
           video: comment._video,
+          active: active,
         );
         if (!export || !active()) return;
         if (preview) bytes = await _load(comment);
@@ -311,6 +322,7 @@ class _ChatAttachmentState extends ConsumerState<ChatAttachment> {
 
   @override
   Widget build(BuildContext context) {
+    if (!ref.watch(canReadIncidentChatProvider)) return const SizedBox.shrink();
     final comment = widget.comment;
     final icon = comment._audio
         ? Icons.audio_file_rounded

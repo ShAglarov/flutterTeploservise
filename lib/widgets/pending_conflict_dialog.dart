@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'incident_queue_preview.dart';
 import '../database/database.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
@@ -179,47 +180,57 @@ Future<void> retryOutboxWithReview(
         changes.isNotEmpty;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Сравнение правок'),
-        scrollable: true,
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(item.title),
-            if (cashier)
-              const Text(
-                'Сверьте баланс кассы в карточке документа. '
-                'Повторно принять платёж можно только после проверки.',
-              ),
-            if (current is Map) ...[
-              for (final key in changes.keys.where(
-                (k) => current[k] != changes[k],
-              )) ...[
-                const Divider(),
-                Text('$key', style: Theme.of(ctx).textTheme.titleSmall),
-                Text('На сервере — ${current[key] ?? 'нет значения'}'),
-                Text('На устройстве — ${changes[key] ?? 'нет значения'}'),
-              ],
-            ] else
-              Text('${conflict['detail'] ?? 'Данные на сервере изменены'}'),
-            if (!canRetry)
-              const Text(
-                'Проверьте запись в её разделе. Автоматическая замена недоступна.',
+      builder: (ctx) => Consumer(builder: (_, dialogRef, _) {
+        if (!dialogRef.canPreviewOutbox(item)) {
+          return AlertDialog(
+            title: Text(dialogRef.outboxPreview(item)),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
+            ],
+          );
+        }
+        return AlertDialog(
+          title: const Text('Сравнение правок'),
+          scrollable: true,
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(item.title),
+              if (cashier)
+                const Text(
+                  'Сверьте баланс кассы в карточке документа. '
+                  'Повторно принять платёж можно только после проверки.',
+                ),
+              if (current is Map) ...[
+                for (final key in changes.keys.where(
+                  (k) => current[k] != changes[k],
+                )) ...[
+                  const Divider(),
+                  Text('$key', style: Theme.of(ctx).textTheme.titleSmall),
+                  Text('На сервере — ${current[key] ?? 'нет значения'}'),
+                  Text('На устройстве — ${changes[key] ?? 'нет значения'}'),
+                ],
+              ] else
+                Text('${conflict['detail'] ?? 'Данные на сервере изменены'}'),
+              if (!canRetry)
+                const Text(
+                  'Проверьте запись в её разделе. Автоматическая замена недоступна.',
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Закрыть'),
+            ),
+            if (canRetry)
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Применить мои изменения'),
               ),
           ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Закрыть'),
-          ),
-          if (canRetry)
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Применить мои изменения'),
-            ),
-        ],
-      ),
+        );
+      }),
     );
     if (!context.mounted ||
         confirmed != true ||

@@ -1,4 +1,5 @@
 import '../models/permission_key.dart';
+import '../providers/incident_access.dart';
 import 'mobile_push_service.dart';
 import 'permission_service.dart';
 
@@ -25,9 +26,7 @@ Future<IncidentPushTarget?> incidentPushTarget(
   final chat = type == 'new_comment';
   final rights = await permissions();
   if (!current() ||
-      !rights.isLoaded ||
-      !rights.hasPermission(PermissionKey.incidentRead) ||
-      (chat && !rights.hasPermission(PermissionKey.incidentCommentRead))) {
+      !(chat ? rights.canReadIncidentChat : rights.canReadIncidents)) {
     return null;
   }
   return (incidentId: id, chat: chat);

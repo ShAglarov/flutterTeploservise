@@ -52,7 +52,7 @@ class _Repository extends SyncRepository {
   Stream<List<BoilerHouseResponse>> watchAllBoilerHouses() =>
       const Stream.empty();
   @override
-  Stream<List<IncidentResponse>> watchAllIncidents() => const Stream.empty();
+  Stream<List<IncidentResponse>> watchAllIncidents({bool includeComments = true}) => const Stream.empty();
   @override
   Stream<List<NetworkNodeModel>> watchActiveNetworkNodes() =>
       const Stream.empty();

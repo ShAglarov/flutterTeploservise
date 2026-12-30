@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../providers/incident_access.dart';
+import '../../utils/offline_write.dart';
 import '../../finance/advances/assist_links.dart';
 import '../../models/api_models.dart';
 import '../../models/boiler_house_models.dart';
@@ -332,17 +334,19 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     BuildContext sheetCtx,
     SavedLocationResponse loc,
   ) async {
+    if (!ref.read(canCreateIncidentProvider)) return;
+    final session = TenantService.sessionGeneration;
     if (onCreateIncident != null) {
       await onCreateIncident!(loc);
       return;
     }
-    final result = await showDialog<bool>(
+    final result = await showDialog<WriteOutcome>(
       context: sheetCtx,
       builder: (dlgCtx) => HouseIncidentFormDialog(house: loc),
     );
-    if (result == true && sheetCtx.mounted) {
+    if (result != null && sheetCtx.mounted && session == TenantService.sessionGeneration) {
       ScaffoldMessenger.of(sheetCtx).showSnackBar(
-        const SnackBar(content: Text('Инцидент создан')),
+        SnackBar(content: Text(result == WriteOutcome.queued ? offlineSavedMessage : 'Инцидент создан')),
       );
     }
   }
@@ -489,13 +493,15 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
       }
     }
 
-    final boilerActiveIncidents = linkedBH == null
+    final canRead = ref.watch(canReadIncidentsProvider);
+    final canCreate = ref.watch(canCreateIncidentProvider);
+    final boilerActiveIncidents = !canRead || linkedBH == null
         ? const <IncidentResponse>[]
         : data.incidents
             .where((inc) => inc.boilerHouseId == linkedBH!.id && inc.isActiveNow)
             .toList();
 
-    final houseAllIncidents = data.incidents
+    final houseAllIncidents = !canRead ? const <IncidentResponse>[] : data.incidents
         .where((inc) =>
             (inc.affectedHouseIds?.any(ids.contains) ?? false) ||
             (inc.affectedHouseDetails
@@ -562,8 +568,8 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
           location: loc,
           incidents: houseAllIncidents,
           boilerHouse: linkedBH,
-          onCreateIncident: () => _handleCreateIncident(sheetCtx, loc),
-          onOpenJournal: () {
+          onCreateIncident: canCreate ? () => _handleCreateIncident(sheetCtx, loc) : null,
+          onOpenJournal: !canRead ? null : () {
             Navigator.pop(sheetCtx);
             onOpenLocationIncidents(loc);
           },
@@ -575,6 +581,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
           accountsCount: accountsCount,
           houseActiveIncidentsCount: houseActiveIncidents.length,
           houseTotalIncidentsCount: houseAllIncidents.length,
+          canReadIncidents: canRead,
           canCreateAnnouncement: canCreateAnnouncement,
           canUpdateLocation: canUpdateLocation,
         );
@@ -585,11 +592,11 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                 location: loc,
                 activeIncidents: boilerActiveIncidents,
                 houseActiveIncidents: houseActiveIncidents,
-                onOpenIncidents: () {
+                onOpenIncidents: !canRead ? null : () {
                   Navigator.pop(sheetCtx);
                   onOpenBoilerIncidents(linkedBH!);
                 },
-                onOpenHouseIncidents: () {
+                onOpenHouseIncidents: !canRead ? null : () {
                   Navigator.pop(sheetCtx);
                   onOpenLocationIncidents(loc);
                 },
@@ -627,7 +634,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                 iconColor: houseIconColor,
                 onClose: () => Navigator.pop(sheetCtx),
                 actions: [
-                  IosCircleIconButton(
+                  if (canCreate) IosCircleIconButton(
                     icon: Icons.add_alert_outlined,
                     tooltip: 'Создать инцидент',
                     iconColor: Theme.of(sheetCtx).colorScheme.primary,
@@ -651,10 +658,12 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                           _copyAddress(sheetCtx, loc.name);
                           break;
                         case 'incidents':
+                          if (!ref.read(canReadIncidentsProvider)) return;
                           Navigator.pop(sheetCtx);
                           onOpenLocationIncidents(loc);
                           break;
                         case 'export_pdf':
+                          if (!ref.read(canReadIncidentsProvider)) return;
                           showHouseIncidentsPdfSheet(
                             sheetCtx,
                             location: loc,
@@ -693,7 +702,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                           ],
                         ),
                       ),
-                      const PopupMenuItem(
+                      if (canRead) const PopupMenuItem(
                         value: 'incidents',
                         child: Row(
                           children: [
@@ -807,7 +816,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                                 flex: 10,
                                 child: Column(
                                   children: [
-                                    incidentsCard,
+                                    if (canRead) incidentsCard,
                                     if (boilerCard != null) ...[
                                       const SizedBox(height: 16),
                                       boilerCard,
@@ -839,7 +848,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                       children: [
                         infoCard,
                         const SizedBox(height: 14),
-                        incidentsCard,
+                        if (canRead) incidentsCard,
                         const SizedBox(height: 14),
                         quickActions,
                         if (boilerCard != null) ...[
@@ -866,6 +875,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     required int accountsCount,
     required int houseActiveIncidentsCount,
     required int houseTotalIncidentsCount,
+    required bool canReadIncidents,
     required bool canCreateAnnouncement,
     required bool canUpdateLocation,
   }) {
@@ -966,7 +976,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
               );
             },
           ),
-        IosNavTile(
+        if (canReadIncidents) IosNavTile(
           icon: Icons.warning_amber_rounded,
           iconColor: houseActiveIncidentsCount > 0 ? red : orange,
           title: 'Инциденты по дому',

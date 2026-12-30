@@ -17,6 +17,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../providers/incident_access.dart';
 import '../../models/boiler_house_models.dart';
 import '../../models/equipment_models.dart';
 import '../../models/incident_models.dart';
@@ -258,7 +259,7 @@ class _BoilerHouseDetailSheetState
 
     final canEditBh = perms.hasPermission(PermissionKey.boilerHouseUpdate);
     final canDeleteBh = perms.hasPermission(PermissionKey.boilerHouseDelete);
-    final canCreateInc = perms.hasPermission(PermissionKey.incidentCreate);
+    final canCreateInc = ref.watch(canCreateIncidentProvider);
     final canReadNetwork = perms.hasPermission(PermissionKey.heatingNetworkRead);
     final canWriteNetwork = perms.hasPermission(PermissionKey.heatingNetworkWrite);
     final canReadEquipment = perms.hasPermission(PermissionKey.equipmentRead) ||
@@ -1038,7 +1039,7 @@ class _BoilerHouseDetailSheetState
                                     icon: const Icon(Icons.add_rounded, size: 17),
                                     label: const Text('Создать'),
                                   ),
-                                if (widget.onOpenAllIncidents != null)
+                                if (perms.canReadIncidents && widget.onOpenAllIncidents != null)
                                   TextButton(
                                     onPressed: () {
                                       Navigator.of(context).pop();

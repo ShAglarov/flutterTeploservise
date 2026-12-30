@@ -131,6 +131,17 @@ void main() {
     },
   );
 
+  test('Чату нужны оба права чтения из загруженного снимка', () async {
+    for (final snapshot in const [
+      PermissionSnapshot(isLoaded: true, permissions: {'incident_comment.read': true}),
+      PermissionSnapshot(isLoaded: true, permissions: {'incident.read': true}),
+      PermissionSnapshot(isLoaded: true, isAdmin: true),
+      PermissionSnapshot(permissions: {'incident.read': true, 'incident_comment.read': true}),
+    ]) {
+      expect(await tap(event, snapshot), isNull);
+    }
+  });
+
   test('смена профиля в процессе загрузки прав прерывает переход', () async {
     var current = true;
     final response = Completer<PermissionSnapshot>();

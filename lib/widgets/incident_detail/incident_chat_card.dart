@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../providers/incident_access.dart';
 import '../../models/incident_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/chat_providers.dart';
@@ -38,7 +39,9 @@ class IncidentChatCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) =>
-      _IncidentChatCardBody(ChatDraftStorage.watchScope(ref, incidentId));
+      ref.watch(canReadIncidentChatProvider)
+          ? _IncidentChatCardBody(ChatDraftStorage.watchScope(ref, incidentId))
+          : const SizedBox.shrink();
 }
 
 class _IncidentChatCardBody extends ConsumerStatefulWidget {
@@ -71,6 +74,7 @@ class _IncidentChatCardState extends ConsumerState<_IncidentChatCardBody> {
   }
 
   void _openFullScreenChat() {
+    if (!ref.read(canReadIncidentChatProvider)) return;
     Navigator.push(
       context,
       MaterialPageRoute(

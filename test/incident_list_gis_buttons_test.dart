@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
@@ -54,11 +55,13 @@ List<dynamic> _overridesFor({
           permissions: {
             PermissionKey.dataImport: canImport,
             PermissionKey.dataExport: canExport,
+            PermissionKey.incidentRead: true,
             PermissionKey.incidentCreate: true,
           },
         ),
       ),
     ),
+    isOfflineProvider.overrideWithValue(false),
     unreadCountsProvider.overrideWith(_FixedUnreadNotifier.new),
     incidentScheduleManagerProvider.overrideWithValue(_NoopScheduleManager()),
     allIncidentsProvider.overrideWith((_) => Stream.value(incidents)),

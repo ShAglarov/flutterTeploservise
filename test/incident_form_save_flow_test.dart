@@ -7,7 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/telemetry_models.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/boiler_digital_twin_provider.dart';
@@ -17,20 +19,36 @@ import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/incident_form_screen.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/utils/offline_write.dart';
+import 'package:teploservice_flutter/widgets/house_detail/house_detail_sheet.dart';
+import 'package:teploservice_flutter/widgets/house_detail/house_incidents_card.dart';
+import 'package:teploservice_flutter/widgets/house_incident_form_dialog.dart';
+
+import 'offline/fake_adapter.dart';
 
 class _Map extends MapData {
+  _Map([this.house]);
+  final SavedLocationResponse? house;
   @override
-  MapDataState build() => MapDataState();
+  MapDataState build() => MapDataState(locations: [?house]);
 }
 
 class _Permissions extends PermissionStateNotifier {
   @override
-  PermissionSnapshot build() => const PermissionSnapshot();
+  PermissionSnapshot build() => const PermissionSnapshot(isLoaded: true);
+
+  void allowCreate(bool value) => state = PermissionSnapshot(
+    isLoaded: true, permissions: {
+      PermissionKey.incidentRead: true,
+      PermissionKey.incidentCreate: value,
+    },
+  );
 }
 
 class _Overview extends TelemetryOverviewNotifier {
@@ -48,6 +66,14 @@ class _Summary extends IncidentVerificationsSummaryNotifier {
 }
 
 class _Local extends Fake implements SyncRepository {
+  final queuedCreates = <IncidentCreate>[];
+  @override
+  Future<T> transaction<T>(Future<T> Function() body) => body();
+  @override
+  Future<int> saveIncidentOffline({IncidentCreate? create, IncidentUpdate? update}) async {
+    queuedCreates.add(create!);
+    return -1;
+  }
   final queued = <IncidentUpdate>[];
   final versions = <String?>[];
   late final done = Completer<void>();
@@ -198,6 +224,10 @@ class _Fixture {
       tester.element(find.byType(IncidentFormScreen)),
       listen: false,
     );
+    if (create) {
+      (container.read(permissionStateProvider.notifier) as _Permissions).allowCreate(true);
+      await tester.pump();
+    }
     if (original.isGisWithdrawn) return;
     await tester.ensureVisible(find.text('В работе'));
     await tester.tap(find.text('В работе'));
@@ -248,6 +278,86 @@ class _Fixture {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  testWidgets('Права создания недостаточно без права записи в автономном режиме', (tester) async {
+    await f.open(tester, create: true, offline: true, allowOfflineEdit: false);
+    final controller = f.container.read(incidentFormControllerProvider(null).notifier);
+    expect(await controller.save(), isFalse);
+    expect(f.local.queuedCreates, isEmpty);
+    expect(f.service.creates, isEmpty);
+  });
+
+  for (final queued in [true, false]) {
+    testWidgets('Дом проверяет право и показывает одно уведомление, queued=$queued', (tester) async {
+      final house = SavedLocationResponse(
+        id: 8, name: 'Победы, 2', latitude: 42, longitude: 47, createdAt: '2026-01-01',
+      );
+      final adapter = FakeAdapter();
+      final dio = fakeDio(adapter);
+      addTearDown(dio.close);
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => OrganizationFunction.uk),
+          permissionStateProvider.overrideWith(_Permissions.new),
+          mapDataProvider.overrideWith(() => _Map(house)),
+          housePhotosProvider.overrideWith((ref, id) => Stream.value(const [])),
+          usersProvider.overrideWithValue(const AsyncData([])),
+          usersMapProvider.overrideWithValue(const AsyncData({})),
+          telemetryOverviewProvider.overrideWith(_Overview.new),
+          incidentVerificationsSummaryProvider.overrideWith(_Summary.new),
+          incidentServiceProvider.overrideWithValue(f.service),
+          syncRepositoryProvider.overrideWithValue(f.local),
+          isOfflineProvider.overrideWithValue(queued),
+          canEditOfflineProvider.overrideWithValue(queued),
+        ],
+        child: MaterialApp(navigatorKey: nav, home: const Scaffold()),
+      ));
+      final context = nav.currentContext!;
+      final container = ProviderScope.containerOf(context, listen: false);
+      final permissions = container.read(permissionStateProvider.notifier) as _Permissions;
+      permissions.allowCreate(false);
+      unawaited(showHouseDetailSheet(
+        context, initialLocation: house, onEditLocation: (_) {},
+        onDeleteLocation: (_) {}, onOpenBoilerIncidents: (_) {},
+        onOpenLocationIncidents: (_) {},
+      ));
+      await tester.pumpAndSettle();
+      final add = find.byTooltip('Создать инцидент');
+      expect(add, findsNothing);
+      HouseIncidentsCard card() => tester.widget(find.byType(HouseIncidentsCard));
+      expect(card().onCreateIncident, isNull);
+      permissions.allowCreate(true);
+      await tester.pumpAndSettle();
+      expect(add, findsWidgets);
+      final stale = card().onCreateIncident!;
+      permissions.allowCreate(false);
+      stale();
+      await tester.pumpAndSettle();
+      expect(find.byType(HouseIncidentFormDialog), findsNothing);
+      expect(f.service.creates, isEmpty);
+      expect(f.local.queuedCreates, isEmpty);
+      expect(adapter.requests.where((r) => r.method == 'POST'), isEmpty);
+      permissions.allowCreate(true);
+      await tester.pumpAndSettle();
+      card().onCreateIncident!();
+      await tester.pumpAndSettle();
+      expect(find.byType(HouseIncidentFormDialog), findsOneWidget);
+      await tester.tap(find.text('Сохранить'));
+      await tester.pump();
+      if (!queued) f.service.done.complete(f.updated);
+      await tester.pumpAndSettle();
+      expect(f.service.creates, hasLength(queued ? 0 : 1));
+      expect(f.local.queuedCreates, hasLength(queued ? 1 : 0));
+      expect(find.byType(HouseIncidentFormDialog), findsNothing);
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(find.text(queued ? offlineSavedMessage : 'Инцидент создан'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+    });
+  }
 
   testWidgets('Снятие ответственного не меняет выбранных получателей', (t) async {
     f = _Fixture(
@@ -688,6 +798,21 @@ void main() {
       await f.closed(tester);
     },
   );
+
+  for (final offline in [false, true]) {
+    testWidgets('Отзыв создания при открытой форме блокирует запись, offline=$offline', (tester) async {
+      await f.open(tester, create: true, offline: offline);
+      (f.container.read(permissionStateProvider.notifier) as _Permissions).allowCreate(false);
+      final controller = f.container.read(incidentFormControllerProvider(null).notifier);
+      expect(await controller.save(), isFalse);
+      await tester.pump();
+      await tester.tap(find.text('Сохранить'), warnIfMissed: false);
+      await tester.pump();
+      expect(f.service.creates, isEmpty);
+      expect(f.local.queuedCreates, isEmpty);
+      expect(f.result, isEmpty);
+    });
+  }
 
   testWidgets('Новый инцидент возвращает результат после создания', (
     tester,

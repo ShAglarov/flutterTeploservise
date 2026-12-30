@@ -5,6 +5,8 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/equipment_models.dart';
@@ -69,12 +71,18 @@ void main() {
             IncidentService(Dio(), repo, DeviceIdService(SecureStorageService())),
           ),
           isOfflineProvider.overrideWithValue(true),
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(
+              isLoaded: true, permissions: {PermissionKey.incidentCreate: true},
+            ),
+          ),
           writeAccessProvider.overrideWithValue(true),
           canEditOfflineProvider.overrideWithValue(true),
         ],
       );
       addTearDown(container.dispose);
 
+      container.listen(incidentFormControllerProvider(null), (_, _) {});
       final ctrl = container.read(incidentFormControllerProvider(null).notifier);
       // Сначала выбираем котельную и котёл, затем сбрасываем котельную в null
       ctrl.updateBoilerHouse(7);
@@ -115,12 +123,18 @@ void main() {
             IncidentService(Dio(), repo, DeviceIdService(SecureStorageService())),
           ),
           isOfflineProvider.overrideWithValue(true),
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(
+              isLoaded: true, permissions: {PermissionKey.incidentCreate: true},
+            ),
+          ),
           writeAccessProvider.overrideWithValue(true),
           canEditOfflineProvider.overrideWithValue(true),
         ],
       );
       addTearDown(container.dispose);
 
+      container.listen(incidentFormControllerProvider(null), (_, _) {});
       final ctrl = container.read(incidentFormControllerProvider(null).notifier);
       ctrl.updateTitle('Жалоба на работу УК (освещение двора)');
 
@@ -373,12 +387,18 @@ void main() {
             IncidentService(Dio(), repo, DeviceIdService(SecureStorageService())),
           ),
           isOfflineProvider.overrideWithValue(true),
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(
+              isLoaded: true, permissions: {PermissionKey.incidentCreate: true},
+            ),
+          ),
           writeAccessProvider.overrideWithValue(true),
           canEditOfflineProvider.overrideWithValue(true),
         ],
       );
       addTearDown(container.dispose);
 
+      container.listen(incidentFormControllerProvider(null), (_, _) {});
       final ctrl = container.read(incidentFormControllerProvider(null).notifier);
       ctrl.updateBoilerHouse(42);
       ctrl.updateTitle('Снижение мощности Котла №1');

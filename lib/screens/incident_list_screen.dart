@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
+import '../providers/incident_access.dart';
+import '../widgets/incident_read_gate.dart';
 import '../finance/purchases/incident_block.dart';
 import '../models/incident_models.dart';
 import '../utils/incident_alarm_groups.dart';
@@ -35,7 +37,7 @@ import 'boiler_digital_twin_screen.dart';
 import 'incident_detail_screen.dart';
 import 'incident_form_screen.dart';
 
-class IncidentListScreen extends ConsumerStatefulWidget {
+class IncidentListScreen extends StatelessWidget {
   final int? locationId;
   final String? locationName;
   final int? boilerHouseId;
@@ -50,10 +52,18 @@ class IncidentListScreen extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<IncidentListScreen> createState() => _IncidentListScreenState();
+  Widget build(BuildContext context) => IncidentReadGate(child: _IncidentListBody(this));
 }
 
-class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
+class _IncidentListBody extends ConsumerStatefulWidget {
+  const _IncidentListBody(this.scope);
+  final IncidentListScreen scope;
+
+  @override
+  ConsumerState<_IncidentListBody> createState() => _IncidentListScreenState();
+}
+
+class _IncidentListScreenState extends ConsumerState<_IncidentListBody> {
   final TextEditingController _searchController = TextEditingController();
   final _changingStatus = <int>{};
   final _expandedAlarms = <int>{};
@@ -68,15 +78,22 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   @override
   void initState() {
     super.initState();
-    _scopeLocationId = widget.locationId;
-    _scopeLocationName = widget.locationName;
-    _scopeBoilerHouseId = widget.boilerHouseId;
-    _scopeBoilerHouseName = widget.boilerHouseName;
+    // Riverpod приостанавливает watch под следующим маршрутом. Убираем
+    // текст превью и у скрытого журнала до возврата из карточки.
+    ref.listenManual(canReadIncidentChatProvider, (_, allowed) {
+      if (!allowed && mounted) setState(() {});
+    });
+    _scopeLocationId = widget.scope.locationId;
+    _scopeLocationName = widget.scope.locationName;
+    _scopeBoilerHouseId = widget.scope.boilerHouseId;
+    _scopeBoilerHouseName = widget.scope.boilerHouseName;
     // Синхронизируем поле поиска с глобальным состоянием фильтра,
     // чтобы скрытый запрос не мог оставить журнал пустым при пустом поле.
     _searchController.text = ref.read(incidentFilterProvider).searchQuery;
     Future.microtask(() {
-      ref.read(unreadCountsProvider.notifier).fetchAll();
+      if (mounted && ref.read(canReadIncidentChatProvider)) {
+        ref.read(unreadCountsProvider.notifier).fetchAll();
+      }
     });
   }
 
@@ -129,15 +146,20 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   }
 
   Future<void> _refresh() async {
-    if (_isRefreshing) return;
+    if (_isRefreshing || !ref.read(canReadIncidentsProvider)) return;
     setState(() => _isRefreshing = true);
     try {
       if (!ref.read(isOfflineProvider)) {
         try {
           await ref.read(incidentServiceProvider).getAllIncidents();
         } catch (_) {}
-        await ref.read(unreadCountsProvider.notifier).fetchAll();
-        _refreshTelemetryCaches(_scopeBoilerHouseId);
+        if (!mounted || !ref.read(canReadIncidentsProvider)) return;
+        if (ref.read(canReadIncidentChatProvider)) {
+          await ref.read(unreadCountsProvider.notifier).fetchAll();
+        }
+        if (mounted && ref.read(canReadIncidentsProvider)) {
+          _refreshTelemetryCaches(_scopeBoilerHouseId);
+        }
       }
     } finally {
       if (mounted) setState(() => _isRefreshing = false);
@@ -166,7 +188,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       if (_searchController.text != next) _searchController.text = next;
     });
     final perms = ref.watch(permissionStateProvider);
-    final canCreate = perms.hasPermission(PermissionKey.incidentCreate);
+    final canCreate = ref.watch(canCreateIncidentProvider);
     final canImportGis = perms.hasPermission(PermissionKey.dataImport);
     final canExportGis = perms.hasPermission(PermissionKey.dataExport);
 
@@ -741,7 +763,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     required bool canExportGis,
   }) {
     final cs = Theme.of(context).colorScheme;
-    final unreadCounts = ref.watch(unreadCountsProvider);
+    final unreadCounts = ref.watch(canReadIncidentChatProvider)
+        ? ref.watch(unreadCountsProvider) : const <int, int>{};
     final perms = ref.watch(permissionStateProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canReadBoilerHouse = hasRso &&
@@ -1181,7 +1204,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       );
     }
 
-    final unreadCounts = ref.watch(unreadCountsProvider);
+    final unreadCounts = ref.watch(canReadIncidentChatProvider)
+        ? ref.watch(unreadCountsProvider) : const <int, int>{};
 
     // В каждой группе сохраняем хронологию журнала. Срочные обращения
     // остаются наверху даже после прочтения чата или локального закрытия.
@@ -1363,6 +1387,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     required bool showPopupActions,
   }) {
     final inc = vm.raw;
+    final canChat = ref.read(canReadIncidentChatProvider);
     final perms = ref.read(permissionStateProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canUpdate = perms.hasPermission(PermissionKey.incidentUpdate);
@@ -1533,9 +1558,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       boilerHouseDetail: vm.boilerHouseDetail,
       affectedHousesText: houses,
       description: vm.descriptionText,
-      lastChatMessageText: vm.lastChatMessageText,
-      lastChatMessageAuthor: vm.lastChatMessageAuthor,
-      lastChatMessageTime: vm.lastChatMessageTime,
+      lastChatMessageText: canChat ? vm.lastChatMessageText : null,
+      lastChatMessageAuthor: canChat ? vm.lastChatMessageAuthor : null,
+      lastChatMessageTime: canChat ? vm.lastChatMessageTime : null,
       telemetryVerdict: vm.telemetryVerification?.verdict,
       telemetryRecoveryStatus: inc.isGisWithdrawn ? null : vm.telemetryVerification?.recoveryStatus,
       unreadChatCount: doneInJournal ? 0 : (unreadCounts[inc.id] ?? 0),
@@ -1796,12 +1821,17 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   }
 
   Future<void> _createIncident() async {
+    if (!ref.read(canReadIncidentsProvider) || !ref.read(canCreateIncidentProvider)) return;
+    final session = TenantService.sessionGeneration;
     final orgFn = ref.read(currentOrganizationFunctionProvider);
     final type = await IncidentTypePicker.show(
       context,
       organizationFunction: orgFn,
     );
-    if (type == null || !mounted) return;
+    if (type == null || !mounted || session != TenantService.sessionGeneration ||
+        !ref.read(canCreateIncidentProvider) || !ref.read(canReadIncidentsProvider)) {
+      return;
+    }
     await Navigator.push(
       context,
       MaterialPageRoute(
