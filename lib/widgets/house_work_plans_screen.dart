@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/house_work_catalog.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 import 'live_conflict_guard.dart';
@@ -58,25 +59,6 @@ class _PlanItem {
   bool get hasData => filledMonthsCount > 0;
 }
 
-/// Узел каталога работ.
-class _CatalogNode {
-  final String code;
-  final String title;
-  final String uuid;
-  final bool isParent;
-  final int depth;
-  final List<_CatalogNode> children;
-
-  _CatalogNode({
-    required this.code,
-    required this.title,
-    required this.uuid,
-    required this.isParent,
-    required this.depth,
-    List<_CatalogNode>? children,
-  }) : children = children ?? [];
-}
-
 class HouseWorkPlansScreen extends ConsumerStatefulWidget {
   final int locationId;
   final String houseName;
@@ -95,8 +77,7 @@ class HouseWorkPlansScreen extends ConsumerStatefulWidget {
 class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
     with RealtimeScreenMixin<HouseWorkPlansScreen> {
   List<_PlanItem> _items = [];
-  List<_CatalogNode> _catalogRoots = [];
-  Map<String, _CatalogNode> _catalogFlat = {};
+  HouseWorkCatalog _catalog = const HouseWorkCatalog.empty();
   bool _loading = true;
   bool _saving = false;
   bool _dirty = false;
@@ -192,16 +173,12 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
       ]);
       if (!mounted || request != _request) return;
       final plansData = responses[0].data as Map<String, dynamic>;
-      final catalogData = responses[1].data as Map<String, dynamic>;
 
       final items = (plansData['items'] as List)
           .map((e) => _PlanItem.fromJson(e as Map<String, dynamic>))
           .toList();
 
-      final catalogItems =
-          (catalogData['items'] as List).cast<Map<String, dynamic>>();
-
-      _buildTree(catalogItems);
+      _catalog = HouseWorkCatalog.fromResponse(responses[1].data);
       _templateMonths = (plansData['template_months'] as List?)?.cast<int>() ?? [];
 
       if (_dirty) {
@@ -234,42 +211,6 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
         if (!silent || _items.isEmpty) _error = _errorText(e);
       });
     }
-  }
-
-  void _buildTree(List<Map<String, dynamic>> items) {
-    final flat = <String, _CatalogNode>{};
-    final roots = <_CatalogNode>[];
-
-    for (final item in items) {
-      final code = item['c'] as String;
-      final title = item['t'] as String;
-      final uuid = item['u'] as String;
-      final isParent = item['p'] == true;
-
-      final depth = '.'.allMatches(code).length;
-
-      final node = _CatalogNode(
-        code: code,
-        title: title,
-        uuid: uuid,
-        isParent: isParent,
-        depth: depth,
-      );
-      flat[code] = node;
-
-      final parts = code.split('.').where((s) => s.isNotEmpty).toList();
-      if (parts.length > 1) {
-        final parentCode = '${parts.sublist(0, parts.length - 1).join('.')}.';
-        final parent = flat[parentCode];
-        if (parent != null) {
-          parent.children.add(node);
-          continue;
-        }
-      }
-      roots.add(node);
-    }
-    _catalogRoots = roots;
-    _catalogFlat = flat;
   }
 
   Set<String> get _selectedUuids => _items.map((w) => w.workUuid).toSet();
@@ -909,8 +850,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
         ),
       ),
       builder: (ctx) => _CatalogPicker(
-        roots: _catalogRoots,
-        flat: _catalogFlat,
+        catalog: _catalog,
         selectedUuids: _selectedUuids,
         onToggle: (uuid, code, title) {
           _toggleWork(uuid, code, title);
@@ -1724,14 +1664,12 @@ class _MonthMultiDateDialogState extends State<_MonthMultiDateDialog> {
 
 /// Пикер каталога работ — модальный bottom sheet с деревом.
 class _CatalogPicker extends StatefulWidget {
-  final List<_CatalogNode> roots;
-  final Map<String, _CatalogNode> flat;
+  final HouseWorkCatalog catalog;
   final Set<String> selectedUuids;
   final void Function(String uuid, String code, String title) onToggle;
 
   const _CatalogPicker({
-    required this.roots,
-    required this.flat,
+    required this.catalog,
     required this.selectedUuids,
     required this.onToggle,
   });
@@ -1758,35 +1696,10 @@ class _CatalogPickerState extends State<_CatalogPicker> {
     super.dispose();
   }
 
-  List<_CatalogNode> _filtered(List<_CatalogNode> nodes) {
-    if (_searchQuery.isEmpty) return nodes;
-    return _filterTree(nodes);
-  }
-
-  List<_CatalogNode> _filterTree(List<_CatalogNode> nodes) {
-    final result = <_CatalogNode>[];
-    for (final node in nodes) {
-      final titleMatch = node.title.toLowerCase().contains(_searchQuery) ||
-          node.code.toLowerCase().contains(_searchQuery);
-      final childMatches = _filterTree(node.children);
-      if (titleMatch || childMatches.isNotEmpty) {
-        result.add(_CatalogNode(
-          code: node.code,
-          title: node.title,
-          uuid: node.uuid,
-          isParent: node.isParent,
-          depth: node.depth,
-          children: childMatches.isNotEmpty ? childMatches : node.children,
-        ));
-      }
-    }
-    return result;
-  }
-
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final filtered = _filtered(widget.roots);
+    final filtered = widget.catalog.search(_searchQuery);
     return DraggableScrollableSheet(
       initialChildSize: 0.85,
       minChildSize: 0.5,
@@ -1805,7 +1718,7 @@ class _CatalogPickerState extends State<_CatalogPicker> {
             child: IosSearchBar(
               controller: _searchController,
               hintText: 'Поиск работы...',
-              onChanged: (v) => setState(() => _searchQuery = v.toLowerCase()),
+              onChanged: (v) => setState(() => _searchQuery = v.trim()),
             ),
           ),
           Expanded(
@@ -1835,7 +1748,7 @@ class _CatalogPickerState extends State<_CatalogPicker> {
     );
   }
 
-  Widget _buildNode(_CatalogNode node, int indent) {
+  Widget _buildNode(HouseWorkNode node, int indent) {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final isExpanded =
