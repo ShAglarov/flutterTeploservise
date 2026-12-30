@@ -7,6 +7,7 @@ import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../services/location_service.dart';
 import '../repositories/offline_accounts.dart';
+import '../repositories/sync_repository.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../providers/pending_count_provider.dart';
@@ -1979,51 +1980,76 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   /// Удаление с подтверждением: вместе со счётом уходят его платёжные
   /// документы и история операций, восстановить это из интерфейса нельзя.
   Future<bool> _confirmDelete(Map<String, dynamic> account) async {
-    final number = gisPremiseRowTitle(account) ?? account['account_number'] ?? '—';
-    final fio = account['fio'] ?? 'без имени';
-
-    final confirmed = await showIosConfirmDialog(
-      context,
-      title: 'Удалить лицевой счёт?',
-      message: '$number · $fio\n\n'
-          'Вместе со счётом удалятся его начисления и история операций '
-          'кассира. Отменить это из приложения нельзя.',
-      confirmLabel: 'Удалить',
-      isDestructive: true,
-      icon: Icons.delete_outline_rounded,
-    );
-    if (!confirmed) return false;
-
     final id = account['id'] as int?;
-    if (id == null) return false;
+    if (id == null || id == 0) return false;
+    final session = TenantService.sessionGeneration;
+    final accounts = ref.read(offlineAccountsProvider);
+    bool current() => session == TenantService.sessionGeneration &&
+        identical(accounts, ref.read(offlineAccountsProvider));
 
     try {
-      // OFFLINE: созданный без сети счёт удаляется только локально.
-      final outcome = id < 0
-          ? await ref.read(offlineAccountsProvider).delete(id).then((_) => WriteOutcome.sent)
-          : await offlineAwareWrite(
-              preferQueue: true,
-              isOffline: ref.read(isOfflineProvider),
-              canEditOffline: ref.read(canEditOfflineProvider),
-              online: () => ref.read(locationServiceProvider).deleteAccount(id),
-              offline: () => ref.read(offlineAccountsProvider).delete(id),
-            );
-      if (mounted) {
+      final creation = id < 0 ? await accounts.creationSnapshot(id) : null;
+      if (!mounted || !current()) return false;
+      if (id < 0 && (creation == null || !creation.isUnsentAccountCreation)) {
+        final result = creation == null
+            ? AccountDeleteResult.changed
+            : AccountDeleteResult.awaitingConfirmation;
+        _toast(result.message, AppTheme.orange(context));
+        if (creation == null) await _loadAccounts();
+        return false;
+      }
+
+      final details = creation == null ? account : SyncRepository.decodePayload(creation);
+      final number = gisPremiseRowTitle(details) ?? details['account_number'] ?? '—';
+      final fio = details['fio'] ?? 'без имени';
+      final confirmed = await showIosConfirmDialog(
+        context,
+        title: id < 0 ? 'Отменить создание лицевого счёта?' : 'Удалить лицевой счёт?',
+        message: id < 0
+            ? '$number · $fio\n\nДо начала отправки можно удалить локальную запись.'
+            : '$number · $fio\n\nВместе со счётом удалятся его начисления и история операций '
+                'кассира. Отменить это из приложения нельзя.',
+        confirmLabel: id < 0 ? 'Отменить создание' : 'Удалить',
+        cancelLabel: id < 0 ? 'Оставить' : 'Отмена',
+        isDestructive: true,
+        icon: Icons.delete_outline_rounded,
+      );
+      if (!confirmed || !mounted || !current()) return false;
+      if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountDelete)) {
+        _toast('Нет права на удаление лицевых счетов', AppTheme.red(context));
+        return false;
+      }
+      if (creation != null) {
+        final result = await accounts.delete(id, expectedCreation: creation);
+        if (!mounted || !current()) return false;
+        final cancelled = result == AccountDeleteResult.cancelled;
+        _toast(result.message, cancelled ? AppTheme.green(context) : AppTheme.orange(context));
+        if (cancelled || result == AccountDeleteResult.changed) await _loadAccounts();
+        return false;
+      }
+      final outcome = await offlineAwareWrite(
+        preferQueue: true,
+        isOffline: ref.read(isOfflineProvider),
+        canEditOffline: ref.read(canEditOfflineProvider),
+        online: () => ref.read(locationServiceProvider).deleteAccount(id),
+        offline: () => accounts.delete(id),
+      );
+      if (mounted && current()) {
         _toast(
           outcome == WriteOutcome.queued
-              ? 'Лицевой счёт удалён. $offlineSavedMessage'
+              ? AccountDeleteResult.queued.message
               : 'Лицевой счёт удалён',
           outcome == WriteOutcome.queued
               ? AppTheme.orange(context)
               : AppTheme.green(context),
         );
+        await _loadAccounts();
       }
-      await _loadAccounts();
       // false: список уже перезагружен, Dismissible не должен сам убирать
       // карточку — иначе индексы разъедутся с новыми данными.
       return false;
     } catch (e) {
-      if (mounted) _toast(_deleteErrorText(e), AppTheme.red(context));
+      if (mounted && current()) _toast(_deleteErrorText(e), AppTheme.red(context));
       return false;
     }
   }

@@ -225,6 +225,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
   }
 
   Future<void> _deletePendingChange(PendingChangeDb change) async {
+    if (warnIfAccountAlreadySent(context, change)) return;
     final repo = ref.read(syncRepositoryProvider);
     final ok = await showDialog<bool>(
       context: context,

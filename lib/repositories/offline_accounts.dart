@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/database.dart' show PendingChangeDb;
 import '../models/location_models.dart';
 import '../services/offline_cache_store.dart';
 import 'sync_repository.dart';
@@ -56,6 +57,10 @@ class OfflineAccounts {
     final changes = update.toJson();
     // Версия с сервера, поверх которой правим (до наложения правки).
     final row = await _store.getRecord(OfflineCollections.account, '$id');
+    if (id < 0 && row == null) {
+      // Диалог правки мог остаться открытым после отмены создания.
+      throw StateError(AccountDeleteResult.changed.message);
+    }
     final base = id > 0 ? (row?['updated_at'] ?? row?['created_at']) : null;
     await _store.mergeRecord(OfflineCollections.account, '$id', <String, dynamic>{
       ...changes,
@@ -72,18 +77,26 @@ class OfflineAccounts {
     );
   });
 
-  Future<void> delete(int id) async {
-    await _store.deleteRecord(OfflineCollections.account, '$id');
-    // Неотправленные правки удалённого счёта больше не нужны, а созданный
-    // без сети счёт на сервере и не появлялся.
-    await _repo.dropPendingFor('account', id);
-    if (id > 0) {
+  Future<PendingChangeDb?> creationSnapshot(int id) => _repo.accountCreation(id);
+
+  Future<AccountDeleteResult> delete(int id, {PendingChangeDb? expectedCreation}) async {
+    if (id < 0) {
+      final expected = expectedCreation ?? await creationSnapshot(id);
+      if (expected == null || expected.entityId != id) return AccountDeleteResult.changed;
+      return _repo.cancelAccountCreation(expected);
+    }
+    // Подтверждение отмены никогда не разрешает DELETE с серверным ID.
+    if (id == 0 || expectedCreation != null) return AccountDeleteResult.changed;
+    return _repo.transaction(() async {
+      await _store.deleteRecord(OfflineCollections.account, '$id');
+      await _repo.dropPendingFor('account', id);
       await _repo.enqueueChange(
         entityType: 'account',
         entityId: id,
         actionType: 'delete',
         payload: const {},
       );
-    }
+      return AccountDeleteResult.queued;
+    });
   }
 }

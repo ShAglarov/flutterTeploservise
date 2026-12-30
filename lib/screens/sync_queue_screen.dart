@@ -45,6 +45,14 @@ final syncQueueSummaryProvider = Provider.autoDispose((ref) {
 const stopCheckingConfirmation = 'Приложение перестанет проверять результат. '
     'Если сервер уже сохранил операцию, она останется в системе.';
 
+bool warnIfAccountAlreadySent(BuildContext context, PendingChangeDb change) {
+  if (!change.isAccountCreation || change.isUnsentAccountCreation) return false;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(AccountDeleteResult.awaitingConfirmation.message)),
+  );
+  return true;
+}
+
 /// Both queue views capture the repository before showing the dialog. A
 /// replacement session may have a completely different row with the same id.
 Future<void> discardConfirmedChange(
@@ -55,8 +63,12 @@ Future<void> discardConfirmedChange(
 ) async {
   var message = 'Состояние операции изменилось. Запись не удалена.';
   try {
-    if (identical(repo, ref.read(syncRepositoryProvider)) &&
-        await repo.cancelPendingChange(change)) {
+    final current = identical(repo, ref.read(syncRepositoryProvider));
+    if (current && change.isAccountCreation) {
+      final result = await repo.cancelAccountCreation(change);
+      if (result == AccountDeleteResult.cancelled) return;
+      message = result.message;
+    } else if (current && await repo.cancelPendingChange(change)) {
       final id = change.entityId ?? 0;
       if (context.mounted && change.entityType == 'incident' && id > 0 &&
           identical(repo, ref.read(syncRepositoryProvider)) && !ref.read(isOfflineProvider)) {
@@ -950,6 +962,7 @@ class _ChangeTile extends ConsumerWidget {
   }
 
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
+    if (warnIfAccountAlreadySent(context, change)) return;
     final repo = ref.read(syncRepositoryProvider);
     final payload = SyncRepository.decodePayload(change);
     final entity = _entityNames[change.entityType] ?? change.entityType;
