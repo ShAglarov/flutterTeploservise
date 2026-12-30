@@ -6,13 +6,16 @@ import '../models/permission_key.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 
-/// Route arguments contain only the topic and period. The server calculates the
-/// figures from the current user's scope even when opened from a nested form.
+/// Only the server supplies figures. The local house label is never sent to AI.
 @immutable
 class FinanceInsightRequest {
   const FinanceInsightRequest(
     this.topic, {
     this.year,
+    this.houseId,
+    this.houseLabel,
+    this.reportVersion,
+    this.horizonDays,
     this.from,
     this.to,
     this.fromMenu = false,
@@ -20,13 +23,30 @@ class FinanceInsightRequest {
   static const route = '/finance/insights';
   final String topic;
   final bool fromMenu;
-  final int? year;
+  final int? year, houseId, reportVersion, horizonDays;
+  final String? houseLabel;
   final DateTime? from, to;
 
   bool allowed(PermissionSnapshot access) {
     final has = access.hasPermission;
-    if (!access.isLoaded) return false;
+    if (!access.isLoaded ||
+        (houseLabel != null && houseId == null) ||
+        (houseId != null && (topic != 'building_year' || houseId! <= 0)) ||
+        (reportVersion != null &&
+            (reportVersion! < 1 ||
+                year == null ||
+                !const {
+                  'annual',
+                  'activity',
+                  'building_year',
+                }.contains(topic) ||
+                (topic == 'building_year' && houseId == null))) ||
+        (horizonDays != null &&
+            (topic != 'calendar' || !const {7, 30}.contains(horizonDays)))) {
+      return false;
+    }
     return switch (topic) {
+      'calendar' ||
       'overview' ||
       'journal' ||
       'reports' ||
@@ -59,13 +79,18 @@ class FinanceGuide extends ConsumerWidget {
     required this.hint,
     required this.steps,
     this.year,
+    this.houseId,
+    this.houseLabel,
+    this.reportVersion,
+    this.horizonDays,
     this.showAi = true,
     this.from,
     this.to,
   });
   final String topic, title, hint;
   final List<String> steps;
-  final int? year;
+  final int? year, houseId, reportVersion, horizonDays;
+  final String? houseLabel;
   final DateTime? from, to;
   final bool showAi;
 
@@ -78,6 +103,10 @@ class FinanceGuide extends ConsumerWidget {
     final request = FinanceInsightRequest(
       topic,
       year: year,
+      houseId: houseId,
+      houseLabel: houseLabel,
+      reportVersion: reportVersion,
+      horizonDays: horizonDays,
       from: from,
       to: to,
     );

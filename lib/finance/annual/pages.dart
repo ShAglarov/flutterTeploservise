@@ -136,6 +136,7 @@ extension _Pages on _ArchiveState {
               ),
               FinanceGuide(
                 topic: 'annual',
+                reportVersion: latest?['version'] as int?,
                 year: report.year,
                 title: 'Как собрать отчётность УК',
                 hint: 'Выберите год вверху и проверьте реквизиты УК.',
