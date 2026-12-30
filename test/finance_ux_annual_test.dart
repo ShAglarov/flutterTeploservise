@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodCall, MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/finance/annual/screens.dart';
@@ -17,6 +18,7 @@ class _AnnualApi extends FinanceApi {
 
   final posts = <_Json>[];
   final downloads = <String>[];
+  Uint8List? workbook;
   List<String> issues = [];
   _Json suggested = {};
 
@@ -112,6 +114,7 @@ class _AnnualApi extends FinanceApi {
   @override
   Future<Uint8List> bytes(String path, {Map<String, dynamic>? query}) async {
     downloads.add(path);
+    if (path.endsWith('/xlsx') && workbook != null) return workbook!;
     throw DioException(requestOptions: RequestOptions(path: path));
   }
 }
@@ -316,6 +319,60 @@ void main() {
       expect(api.posts.single['fields']['inn'], '12345');
     },
   );
+
+  for (final draft in [true, false]) {
+    testWidgets(
+      'Скачать Excel из истории и комплекта, ${draft ? 'черновик' : 'подготовленная версия'}',
+      (tester) async {
+        final api = await _open(tester);
+        final data = Uint8List.fromList([80, 75, 3, 4, 12, 0, 0, 0]);
+        api.workbook = data;
+        const picker = MethodChannel('miguelruivo.flutter.plugins.filepicker');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final saves = <MethodCall>[];
+        messenger.setMockMethodCallHandler(picker, (call) async {
+          saves.add(call);
+          return saves.length == 1 ? null : 'saved.xlsx';
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(picker, null));
+        expect(find.text('Скачать Excel'), findsNothing);
+        if (draft) {
+          await _tap(tester, 'Сохранить черновик');
+        } else {
+          await _tap(tester, 'Проверить');
+          await _tap(tester, 'Сохранить подготовленную версию');
+        }
+        final postCount = api.posts.length;
+        expect(
+          find.textContaining('Правки в ней не меняют версию'),
+          findsOneWidget,
+        );
+        await _tap(tester, 'Скачать Excel');
+        expect(find.textContaining('Копия сохранена'), findsNothing);
+        await _tap(tester, 'Комплект');
+        await _tap(tester, 'Скачать Excel');
+        expect(find.textContaining('Откройте её в Excel'), findsOneWidget);
+        expect(
+          api.downloads,
+          List.filled(2, '/annual/versions/42/export/xlsx'),
+        );
+        expect(saves, hasLength(2));
+        for (final call in saves) {
+          expect(call.method, 'save');
+          expect(
+            call.arguments['fileName'],
+            'Отчётность_2025_v1${draft ? '_черновик' : ''}.xlsx',
+          );
+          expect(call.arguments['bytes'], data);
+          expect(call.arguments['allowedExtensions'], ['xlsx']);
+        }
+        await _write(tester, 'inn', '123');
+        expect(find.text('Скачать Excel'), findsNothing);
+        expect(find.textContaining('Чтобы скачать Excel'), findsOneWidget);
+        expect(api.posts, hasLength(postCount));
+      },
+    );
+  }
 
   for (final dark in [false, true]) {
     testWidgets(

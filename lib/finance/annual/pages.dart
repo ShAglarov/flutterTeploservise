@@ -112,6 +112,26 @@ extension _Pages on _ArchiveState {
                       ),
                     ],
                   ),
+                  if (session.export &&
+                      !_offline &&
+                      _recovery == null &&
+                      !_stale) ...[
+                    if (!hasChanges &&
+                        latest != null &&
+                        latest['year'] == report.year) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 10,
+                        children: _downloads(latest),
+                      ),
+                    ] else if (_editable) ...[
+                      const SizedBox(height: 6),
+                      const _Caption(
+                        'Чтобы скачать Excel или PDF с этими данными, сохраните черновик или подготовленную версию.',
+                      ),
+                    ],
+                  ],
                 ],
               ),
               FinanceGuide(
@@ -123,7 +143,7 @@ extension _Pages on _ArchiveState {
                   'Уточните у бухгалтера форму отчётности и состав приложений.',
                   'Возьмите суммы из регистров бухучёта. В каждой форме можно вставить таблицу. Движения кассы не определяют выручку, прибыль и баланс.',
                   'Добавьте пояснения и подтвердите полноту внизу «Комплекта». Исправьте замечания на вкладке «Проверка».',
-                  'Сохраните версию. Выгрузка доступна в «Истории» при наличии прав. Подписание и подача выполняются отдельно.',
+                  'Сохраните версию. В «Истории» выберите Excel для редактирования копии или PDF для печати. Подписание и подача выполняются отдельно.',
                 ],
               ),
               _composition(report),
@@ -494,6 +514,39 @@ extension _Pages on _ArchiveState {
     );
   }
 
+  List<Widget> _downloads(_Json entry) {
+    final version = 'за ${entry['year']} год, версия ${entry['version']}';
+    return [
+      Tooltip(
+        message: 'Скачать PDF для печати $version',
+        child: OutlinedButton.icon(
+          onPressed: () => _export(entry, 'pdf'),
+          icon: const Icon(CupertinoIcons.arrow_down_to_line, size: 18),
+          label: const Wrap(
+            spacing: 5,
+            children: [Text('Скачать'), Text('PDF')],
+          ),
+        ),
+      ),
+      Tooltip(
+        message: 'Скачать редактируемую копию Excel $version',
+        child: OutlinedButton.icon(
+          onPressed: () => _export(entry, 'xlsx'),
+          icon: const Icon(CupertinoIcons.table, size: 18),
+          label: Wrap(
+            spacing: 8,
+            runSpacing: 3,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text('Скачать Excel'),
+              Text('XLSX', style: Theme.of(context).textTheme.labelSmall),
+            ],
+          ),
+        ),
+      ),
+    ];
+  }
+
   Widget _history(_Report report) {
     final entries = [...report.history]
       ..sort((a, b) {
@@ -522,7 +575,9 @@ extension _Pages on _ArchiveState {
               else if (_offline)
                 const _Caption('Для выгрузки подключитесь к сети.')
               else ...[
-                const Text('PDF для печати, XLSX для сверки в таблице.'),
+                const Text(
+                  'PDF для печати. Копию Excel можно редактировать. Правки в ней не меняют версию в Pulse.',
+                ),
                 const SizedBox(height: 6),
                 const _Caption(_exportHelp),
               ],
@@ -583,20 +638,7 @@ extension _Pages on _ArchiveState {
                     spacing: 12,
                     runSpacing: 10,
                     children: [
-                      if (session.export && !_offline)
-                        for (final ext in ['pdf', 'xlsx'])
-                          Tooltip(
-                            message:
-                                'Скачать ${ext.toUpperCase()} за ${entry['year']} год, версия ${entry['version']}',
-                            child: OutlinedButton.icon(
-                              onPressed: () => _export(entry, ext),
-                              icon: const Icon(
-                                CupertinoIcons.arrow_down_to_line,
-                                size: 18,
-                              ),
-                              label: Text(ext.toUpperCase()),
-                            ),
-                          ),
+                      if (session.export && !_offline) ..._downloads(entry),
                       if (entry['id'] == report.latest)
                         TextButton.icon(
                           onPressed: () => _go(0),
