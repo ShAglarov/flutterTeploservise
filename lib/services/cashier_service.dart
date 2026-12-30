@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/cashier_detail_models.dart';
+import '../utils/api_json.dart' show asDoubleOrNull;
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
 
@@ -251,8 +252,10 @@ class CashierService {
     String? txGroupId,
     int? operationId,
   }) async {
+    final key = (docId: docId, txGroupId: txGroupId, operationId: operationId);
+    if (!key.isValid) throw const FormatException('Проверьте выбранную операцию.');
     final params = <String, dynamic>{};
-    if (txGroupId != null && txGroupId.isNotEmpty) {
+    if (txGroupId != null) {
       params['tx_group_id'] = txGroupId;
     }
     if (operationId != null) {
@@ -263,11 +266,15 @@ class CashierService {
       queryParameters: params.isEmpty ? null : params,
     );
     final data = Map<String, dynamic>.from(resp.data as Map);
-    // A cached copy predates possible changes to payees and QR status.
-    if (resp.extra[offlineCacheExtraKey] == true) {
-      ReceiptDataModel.suppressOfflinePaymentQr(data);
+    // У операции нельзя подставлять totals.paid всего документа из старого ответа.
+    if (key.isOperation && asDoubleOrNull(data['total_paid'])?.isFinite != true) {
+      throw const FormatException('Нет суммы выбранной оплаты.');
     }
-    return ReceiptDataModel.fromJson(data);
+    final receipt = ReceiptDataModel.fromJson(data);
+    if (!key.matches(receipt)) {
+      throw const FormatException('Получен чек другого документа или операции.');
+    }
+    return resp.extra[offlineCacheExtraKey] == true ? receipt.cachedReceipt : receipt;
   }
 
   Future<Uint8List> downloadServerReceiptPdf(int docId) async {

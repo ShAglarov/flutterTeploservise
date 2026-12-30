@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
@@ -6,10 +9,12 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../finance/receipts/payment_reversal.dart';
 import '../../finance/receipts/payment_sources.dart';
 import '../../models/cashier_detail_models.dart';
+import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../services/cashier_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/offline_cache_store.dart';
+import '../../services/permission_service.dart';
 import '../../services/print_service.dart';
 import '../../services/receipt_pdf_generator.dart';
 import '../../services/realtime_event_bus.dart';
@@ -23,6 +28,10 @@ import '../../widgets/ios_ui.dart';
 import '../../widgets/print_preview_pane.dart';
 import '../../widgets/printer_selector_bar.dart';
 import '../qr_payments/invoice_status.dart';
+
+final receiptPdfExporterProvider = Provider<PdfFallbackExporter>(
+  (ref) => FileExportHelper.exportBytes,
+);
 
 /// Диалог выдачи и печати чека об оплате:
 /// - 7 шаблонов экономии бумаги (`1/4 А4`, `1/2 А4`, `2 копии 1/2`, `2 копии А4`, `А4`, `80 мм`, `58 мм`);
@@ -67,6 +76,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   late final (int?, int) _session;
   int _request = 0;
   bool _removed = false;
+  bool _accessLost = false;
+  bool get _blocked => _removed || _accessLost;
   ReceiptDataModel? _data;
   String? _invalidatedReference;
   bool _loading = true;
@@ -81,14 +92,17 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   Printer? _selectedPrinter;
   final TextEditingController _cashierCtrl = TextEditingController();
 
+  CashierDocumentDetails? get _details =>
+      widget.fallbackDetails?.id == widget.docId ? widget.fallbackDetails : null;
+
   bool get _showPaymentLink => !widget.fromFinance && !_loading &&
       _data?.receiptScope == 'operation' && _data?.paymentId != null &&
-      _data?.isOfflinePending != true;
+      _data?.isOfflineReceipt != true;
 
   Widget _invoiceStatus() {
     final receipt = _data;
-    final details = widget.fallbackDetails;
-    if (!_loading && !_removed && _error == null && receipt != null &&
+    final details = _details;
+    if (!_loading && !_blocked && _error == null && receipt != null &&
         receipt.docId == widget.docId && receipt.totalDebt >= 0.005 &&
         receipt.qrReference == null && ModalRoute.isCurrentOf(context) != false) {
       final message = receipt.qrString?.isNotEmpty == true
@@ -104,8 +118,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
         );
       }
     }
-    if (_loading || _removed || _error != null || receipt == null ||
-        receipt.isOfflinePending || receipt.qrReference == null ||
+    if (_loading || _blocked || _error != null || receipt == null ||
+        receipt.isOfflineReceipt || receipt.qrReference == null ||
         receipt.docId != widget.docId || receipt.totalDebt < 0.005 ||
         details == null || details.accountId == null ||
         details.accountNumber == null || details.accountNumber != receipt.accountNumber ||
@@ -133,6 +147,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       onRejected: (message) {
         if (!_loading && _data == receipt) {
           setState(() {
+            ++_request;
             _data = null;
             _error = message;
           });
@@ -161,6 +176,23 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   int? get _activeOperationId =>
       _hasExplicitOperation ? widget.initialOperationId : widget.latestPaymentOperationId;
 
+  String get _initialMode =>
+      _hasExplicitOperation || widget.preloadedData?.receiptScope == 'operation'
+          ? 'operation' : 'document';
+
+  ReceiptRequest get _selection => (
+    docId: widget.docId,
+    txGroupId: _scopeMode == 'operation'
+        ? (_canSwitchScope ? _activeTxGroupId : widget.preloadedData?.txGroupId)
+        : null,
+    operationId: _scopeMode == 'operation'
+        ? (_canSwitchScope ? _activeOperationId : widget.preloadedData?.operationId)
+        : null,
+  );
+
+  bool _isCurrent(int request) => mounted && !_blocked && request == _request &&
+      ref.read(cashierSessionProvider) == _session;
+
   ReceiptDataModel? get _effectiveData {
     final d = _data;
     if (d == null) return null;
@@ -180,15 +212,22 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     // Техобслуживание + ОДН), иначе последовательная оплата услуг по одной
     // обрезала чек до последней услуги (только ОДН).
     // Режим конкретной операции открывается только при явном выборе операции.
-    _scopeMode = _hasExplicitOperation ? 'operation' : 'document';
-    _init();
+    _scopeMode = _initialMode;
+    ref.listenManual(permissionStateProvider, (before, rights) {
+      if (!rights.hasPermission(PermissionKey.accountRead) &&
+          (rights.isLoaded || before?.hasPermission(PermissionKey.accountRead) == true)) {
+        _blockReceipt(accessLost: true);
+      }
+    }, fireImmediately: true);
+    _loadPrintPrefs();
+    _loadReceipt(preloaded: widget.preloadedData);
     subscribeRealtime(
       const {'payment_document', 'cashier_operation', 'receipt_reconcile',
         'org_requisites', 'organization', 'account', 'saved_location', 'receipt_template'},
       where: (event) {
         if (event.isBulkReload) return true;
         if (event.entityType == 'payment_document') return event.affectsId(widget.docId);
-        final account = widget.fallbackDetails?.accountId;
+        final account = _details?.accountId;
         if (event.entityType == 'account' && account != null) return event.affectsId(account);
         final doc = event.entityData?['payment_document_id'] ?? event.changes?['payment_document_id'] ??
             (event.parentType == 'payment_document' ? event.parentId : null);
@@ -198,18 +237,50 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       onEvents: (events) {
         if (events.any((e) => e.action == RealtimeAction.delete &&
             e.entityType == 'payment_document' && e.affectsId(widget.docId))) {
-          ++_request;
-          setState(() {
-            _removed = true;
-            _loading = false;
-            _data = null;
-            _error = 'Документ удалён на другом устройстве. Печать недоступна.';
-          });
-        } else if (!_removed) {
+          _blockReceipt(accessLost: false);
+        } else if (!_blocked) {
           _loadReceipt(remote: true);
         }
       },
     );
+  }
+
+  void _blockReceipt({required bool accessLost}) {
+    ++_request;
+    setState(() {
+      if (accessLost) {
+        _accessLost = true;
+      } else {
+        _removed = true;
+      }
+      _loading = false;
+      _data = null;
+      _error = _accessLost
+          ? 'Нет доступа к чеку. Печать и сохранение недоступны.'
+          : 'Документ удалён на другом устройстве. Печать недоступна.';
+    });
+  }
+
+  @override
+  void didUpdateWidget(CashierReceiptDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.docId != oldWidget.docId) {
+      _removed = false;
+      _invalidatedReference = null;
+    }
+    if (widget.docId != oldWidget.docId ||
+        widget.initialTxGroupId != oldWidget.initialTxGroupId ||
+        widget.initialOperationId != oldWidget.initialOperationId ||
+        widget.latestPaymentTxGroupId != oldWidget.latestPaymentTxGroupId ||
+        widget.latestPaymentOperationId != oldWidget.latestPaymentOperationId ||
+        widget.preloadedData != oldWidget.preloadedData) {
+      _scopeMode = _initialMode;
+      _loadReceipt(preloaded: widget.preloadedData);
+    } else if (_scopeMode == 'document' &&
+        (widget.hasPendingOfflinePayments != oldWidget.hasPendingOfflinePayments ||
+         widget.fallbackDetails != oldWidget.fallbackDetails)) {
+      _loadReceipt();
+    }
   }
 
   @override
@@ -242,126 +313,137 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     );
   }
 
-  Future<void> _init() async {
-    if (widget.preloadedData != null) {
-      if (mounted) {
-        setState(() {
-          _data = widget.preloadedData;
-          _loading = false;
-        });
-      }
-      await _loadPrintPrefs();
-      return;
-    }
-    await Future.wait([
-      _loadPrintPrefs(),
-      _loadReceipt(),
-    ]);
-  }
-
-  Future<ReceiptDataModel> _buildOfflineReceiptFallback({
-    Map<String, dynamic>? orgOverride,
-  }) async {
-    final fallback = widget.fallbackDetails!;
-    Map<String, dynamic>? orgReq = orgOverride;
-    if (orgReq == null) {
-      try {
-        orgReq = await ref.read(offlineCacheStoreProvider).getDefaultOrgRequisites();
-      } catch (_) {}
+  Future<ReceiptDataModel> _monthFromDetails(CashierDocumentDetails details) async {
+    final pending = widget.hasPendingOfflinePayments;
+    Map<String, dynamic>? org;
+    try {
+      org = await ref.read(offlineCacheStoreProvider).getDefaultOrgRequisites();
+    } catch (_) {
+      // Реквизиты не обязательны для чека без платёжного QR.
     }
     return ReceiptDataModel.fromLocalDetails(
-      fallback,
-      orgRequisites: orgReq,
+      details,
+      orgRequisites: org,
       allowPaymentQr: false,
-      isOfflinePending: true,
-    );
+      isOfflinePending: pending,
+    ).cachedReceipt;
   }
 
-  Future<void> _loadReceipt({bool remote = false}) async {
-    if (_removed) return;
+  Future<void> _loadReceipt({bool remote = false, ReceiptDataModel? preloaded}) async {
+    if (_blocked || ref.read(cashierSessionProvider) != _session) return;
     final request = ++_request;
+    final key = _selection;
+    final operation = _scopeMode == 'operation';
+    final details = _details;
+    final canUseMonth = !operation && !remote && details != null;
+    final offline = ref.read(isOfflineProvider);
     setState(() {
+      _data = null;
       _loading = true;
       _error = null;
     });
-    final isOffline = ref.read(isOfflineProvider);
-    final useOp = _scopeMode == 'operation' && _canSwitchScope;
-
-    // Если офлайн или по документу есть неотправленные локальные оплаты
-    // и запрашивается сводный чек — строим честный чек с локальными суммами
-    // и штампом «Принято офлайн».
-    if (widget.fallbackDetails != null &&
-        (isOffline || (widget.hasPendingOfflinePayments && !useOp))) {
-      final local = await _buildOfflineReceiptFallback();
-      if (mounted && request == _request) {
-        setState(() {
-          _data = local;
-          _loading = false;
-        });
-      }
-      return;
-    }
-
     try {
-      final data = await ref.read(cashierServiceProvider).getReceiptData(
-            widget.docId,
-            txGroupId: useOp ? _activeTxGroupId : null,
-            operationId: useOp ? _activeOperationId : null,
+      ReceiptDataModel result;
+      // Отдельный заранее сформированный бланк без переключателя (старый
+      // вызов) не содержит ключ операции. Перезапрашивать его как месяц нельзя.
+      final standalone = preloaded != null && operation && !_canSwitchScope &&
+          !key.isOperation && preloaded.docId == key.docId;
+      if (preloaded != null) {
+        result = preloaded;
+      } else if (canUseMonth && (offline || widget.hasPendingOfflinePayments)) {
+        result = await _monthFromDetails(details);
+      } else {
+        if (operation != key.isOperation) throw const FormatException();
+        try {
+          // OfflineCacheInterceptor ищет точную копию по пути и параметрам.
+          // Сводные данные карточки допустимы только для режима «Весь месяц».
+          result = await ref.read(cashierServiceProvider).getReceiptData(
+            key.docId, txGroupId: key.txGroupId, operationId: key.operationId,
           );
-      if (mounted && request == _request) {
-        // A delayed or cached receipt must never restore a QR that the bank
-        // has already closed or put on review.
-        final stale = data.qrReference != null &&
-            data.qrReference == _invalidatedReference && data.qrString?.isNotEmpty == true;
-        setState(() {
-          _data = stale ? null : data;
-          _error = stale ? 'Чек устарел. Обновите данные перед печатью.' : null;
-          _loading = false;
-        });
-      }
-    } catch (e) {
-      if (!mounted || request != _request) return;
-      if (!remote && isNetworkError(e) && widget.fallbackDetails != null) {
-        final local = await _buildOfflineReceiptFallback();
-        if (mounted && request == _request) {
-          setState(() {
-            _data = local;
-            _loading = false;
-          });
+        } catch (error) {
+          if (!_isCurrent(request)) return;
+          if (!canUseMonth || !isNetworkError(error)) rethrow;
+          result = await _monthFromDetails(details);
         }
+      }
+      if (!_isCurrent(request) || key != _selection) return;
+      final stale = result.qrReference != null &&
+          result.qrReference == _invalidatedReference && result.qrString?.isNotEmpty == true;
+      if ((!standalone && !key.matches(result)) || result.receiptScope != _scopeMode ||
+          stale || (remote && result.isOfflineReceipt)) {
+        throw const FormatException();
+      }
+      final local = offline || ref.read(isOfflineProvider) || result.isOfflineReceipt;
+      setState(() {
+        _data = local ? result.cachedReceipt : result;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!_isCurrent(request) || key != _selection) return;
+      if (e is DioException && const {401, 403}.contains(e.response?.statusCode)) {
+        _blockReceipt(accessLost: true);
         return;
       }
-      if (mounted && request == _request) {
-        setState(() {
-          _data = null;
-          _error = ErrorMessageMapper.map(e);
-          _loading = false;
-        });
-      }
+      setState(() {
+        _data = null;
+        _loading = false;
+        _error = operation
+            ? 'Чек выбранной оплаты недоступен. Повторите запрос при подключении.'
+            : e is FormatException
+                ? 'Чек устарел. Обновите данные перед печатью.'
+                : ErrorMessageMapper.map(e);
+      });
     }
   }
+
+  Widget _receiptError() => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(_error!, textAlign: TextAlign.center),
+          if (!_blocked) ...[
+            const SizedBox(height: 10),
+            FilledButton.tonal(onPressed: _loadReceipt, child: const Text('Повторить')),
+            if (_scopeMode == 'operation' && _canSwitchScope)
+              TextButton(
+                onPressed: _busy ? null : () {
+                  setState(() => _scopeMode = 'document');
+                  _loadReceipt();
+                },
+                child: const Text('Открыть чек за весь месяц'),
+              ),
+          ],
+        ],
+      ),
+    ),
+  );
 
   Future<void> _updatePrefs(PrintPreferences next) async {
     setState(() => _prefs = next);
     await ref.read(printServiceProvider).savePreferences(next);
   }
 
+  Future<Uint8List> _render(ReceiptDataModel data) => ReceiptPdfGenerator.generate(
+    data: data,
+    layout: _prefs.receiptLayout,
+    style: _activeStyle,
+    sector: _prefs.receiptSector,
+    cutLines: _prefs.cutLines,
+  );
+
   Future<void> _handlePrint() async {
     final activeData = _effectiveData;
-    if (_busy || _loading || activeData == null) return;
+    if (_busy || _loading || activeData == null || !_isCurrent(_request)) return;
     setState(() {
       _busy = true;
       _busyAction = 'print';
     });
     try {
-      final bytes = await ReceiptPdfGenerator.generate(
-        data: activeData,
-        layout: _prefs.receiptLayout,
-        style: _activeStyle,
-        sector: _prefs.receiptSector,
-        cutLines: _prefs.cutLines,
-      );
-      if (!mounted) return;
+      final request = _request;
+      final bytes = await _render(activeData);
+      if (!_isCurrent(request) || _data == null) return;
       final safeNum =
           activeData.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
       final printSvc = ref.read(printServiceProvider);
@@ -422,22 +504,17 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
 
   Future<void> _handleSavePdf() async {
     final activeData = _effectiveData;
-    if (_busy || _loading || activeData == null) return;
+    if (_busy || _loading || activeData == null || !_isCurrent(_request)) return;
     setState(() {
       _busy = true;
       _busyAction = 'save';
     });
     try {
-      final bytes = await ReceiptPdfGenerator.generate(
-        data: activeData,
-        layout: _prefs.receiptLayout,
-        style: _activeStyle,
-        sector: _prefs.receiptSector,
-        cutLines: _prefs.cutLines,
-      );
-      if (!mounted) return;
+      final request = _request;
+      final bytes = await _render(activeData);
+      if (!_isCurrent(request) || _data == null) return;
       final safeNum = activeData.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
-      final saved = await FileExportHelper.exportBytes(
+      final saved = await ref.read(receiptPdfExporterProvider)(
         bytes: bytes,
         fileName:
             'receipt_${safeNum}_${_activeStyle.code}_${_prefs.receiptLayout.code}.pdf',
@@ -481,6 +558,17 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       });
       return const SizedBox.shrink();
     }
+    ref.listen<bool>(isOfflineProvider, (_, offline) {
+      if (_blocked || _loading || ref.read(cashierSessionProvider) != _session) return;
+      if (offline && _data != null && !_data!.isOfflineReceipt) {
+        setState(() {
+          ++_request;
+          _data = _data!.cachedReceipt;
+        });
+      } else if (!offline && (_data?.isOfflineReceipt == true || _error != null)) {
+        _loadReceipt();
+      }
+    });
     final size = MediaQuery.sizeOf(context);
     final isMobile = size.width < 680;
     if (isMobile) {
@@ -530,7 +618,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                       ],
                     ),
                   ),
-                  if (_canSwitchScope)
+                  if (_canSwitchScope && !_blocked)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: SegmentedButton<String>(
@@ -573,22 +661,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _error != null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(_error!, textAlign: TextAlign.center),
-                                const SizedBox(height: 10),
-                                FilledButton.tonal(
-                                  onPressed: _loadReceipt,
-                                  child: const Text('Повторить'),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
+                      ? _receiptError()
                       : isWide
                           ? Row(
                               children: [
@@ -729,7 +802,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             _invoiceStatus(),
             if (_showPaymentLink) CashPaymentLink(paymentId: _data!.paymentId!),
             // Строка 2 (если есть переключение оплаты / месяца) — на всю ширину
-            if (_canSwitchScope)
+            if (_canSwitchScope && !_blocked)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
                 child: SizedBox(
@@ -810,22 +883,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _error != null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(_error!, textAlign: TextAlign.center),
-                                const SizedBox(height: 10),
-                                FilledButton.tonal(
-                                  onPressed: _loadReceipt,
-                                  child: const Text('Повторить'),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
+                      ? _receiptError()
                       : _mobileTab == 0
                           ? SingleChildScrollView(
                               padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
@@ -1032,16 +1090,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       ReceiptDisplayStyle.detailed => hasPayment ? 'ЧЕК' : 'КВИТАНЦИЯ',
     };
     final cashier = (d.cashierName ?? '').trim();
-    final svcs = d.services.where((s) {
-      if (d.receiptScope == 'operation' && hasPayment) {
-        return s.paid >= 0.005;
-      }
-      return s.breakdown != null || s.debtStart.abs() >= 0.005 ||
-          s.charged.abs() >= 0.005 ||
-          s.recalc.abs() >= 0.005 ||
-          s.paid.abs() >= 0.005 ||
-          s.debtEnd.abs() >= 0.005;
-    }).toList();
+    final svcs = d.visibleServices;
     final bankParts = <String>[
       if ((d.org['bank_name'] ?? '').trim().isNotEmpty)
         'Банк: ${d.org['bank_name']!.trim()}',
@@ -1145,7 +1194,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 12, color: muted),
             ),
-            if (d.isOfflinePending) ...[
+            if (d.isOfflineReceipt) ...[
               const SizedBox(height: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1155,7 +1204,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                   border: Border.all(color: Colors.orange.shade400),
                 ),
                 child: Text(
-                  'ПРИНЯТО ОФЛАЙН (ОЖИДАЕТ СИНХРОНИЗАЦИИ)',
+                  d.offlineStamp,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 11,
@@ -1599,7 +1648,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                       '${hasPayment ? 'Остаток' : 'К оплате'}: ${formatRubForUi(d.totalDebt)}',
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                     ),
-                    if (d.isOfflinePending)
+                    if (d.isOfflineReceipt)
                       const Text(
                         'QR создан без сети. Сверьте перевод с выпиской вручную.',
                         textAlign: TextAlign.center,
@@ -1658,7 +1707,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     if (d.receiptScope != 'operation' || !_canSwitchScope) {
       return const SizedBox.shrink();
     }
-    final docPaid = d.documentTotalPaid ?? widget.fallbackDetails?.totals.paid ?? 0.0;
+    final docPaid = d.documentTotalPaid ?? _details?.totals.paid ?? 0.0;
     if (docPaid <= d.totalPaid + 0.005) {
       return const SizedBox.shrink();
     }
@@ -1724,7 +1773,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   }
 
   Widget _chargeDetails(ReceiptDataModel d) {
-    final lines = _visibleServicesForPreview(d).where((s) => s.breakdown != null);
+    final lines = d.visibleServices.where((s) => s.breakdown != null);
     if (lines.isEmpty) return const SizedBox.shrink();
     return IosGlassCard(
       margin: const EdgeInsets.symmetric(vertical: 8),
@@ -1752,7 +1801,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   }
 
   Widget _buildControlsColumn(BuildContext context) {
-    final d = _data!;
+    final d = _effectiveData!;
+    final services = d.visibleServices;
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
@@ -1792,7 +1842,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                       ),
                     ),
                   ),
-                  if (d.isOfflinePending)
+                  if (d.isOfflineReceipt)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
@@ -1819,9 +1869,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                   ),
                 ),
               ],
-              if (_visibleServicesForPreview(d).isNotEmpty) ...[
+              if (services.isNotEmpty) ...[
                 const SizedBox(height: 4),
-                for (final s in _visibleServicesForPreview(d))
+                for (final s in services)
                   Row(
                     children: [
                       Expanded(
@@ -2384,30 +2434,13 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     };
   }
 
-  List<ReceiptServiceLine> _visibleServicesForPreview(ReceiptDataModel d) {
-    if (d.receiptScope == 'operation') {
-      final paidOnes = d.services.where((s) => s.paid >= 0.005).toList();
-      if (paidOnes.isNotEmpty) return paidOnes;
-    }
-    final nonZero = d.services
-        .where((s) =>
-            s.breakdown != null ||
-            s.debtStart.abs() >= 0.005 ||
-            s.charged.abs() >= 0.005 ||
-            s.recalc.abs() >= 0.005 ||
-            s.paid.abs() >= 0.005 ||
-            s.debtEnd.abs() >= 0.005)
-        .toList();
-    return nonZero.isNotEmpty ? nonZero : d.services;
-  }
-
   /// Таблица услуг в WYSIWYG-превью (1-в-1 как в печатном PDF: Услуга | Долг на начало | Начислено | Оплачено | Итого).
   Widget _miniServicesTable(
     ReceiptDataModel d, {
     required bool compact,
     bool numbered = false,
   }) {
-    final svcs = _visibleServicesForPreview(d);
+    final svcs = d.visibleServices;
     if (svcs.isEmpty) return const SizedBox.shrink();
 
     final hasRecalc = svcs.any((s) => s.recalc.abs() >= 0.005) ||
@@ -2571,9 +2604,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
           ),
           if (badge != null)
             Text(badge, style: TextStyle(fontSize: fs - 1, color: Colors.grey.shade700)),
-          if (d.isOfflinePending)
+          if (d.isOfflineReceipt)
             Text(
-              'ПРИНЯТО ОФЛАЙН',
+              d.offlineStamp,
               style: TextStyle(fontSize: fs - 0.5, fontWeight: FontWeight.w800, color: Colors.deepOrange),
             ),
           const Divider(height: 6),
@@ -2656,9 +2689,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              if (d.targetedPayment && d.services.any((s) => s.paid >= 0.005))
+                              if (d.targetedPayment && d.visibleServices.any((s) => s.paid >= 0.005))
                                 () {
-                                  final paidSvcs = d.services.where((s) => s.paid >= 0.005).toList();
+                                  final paidSvcs = d.visibleServices.where((s) => s.paid >= 0.005).toList();
                                   final names = paidSvcs.map((s) => s.label).join(', ');
                                   final chg = paidSvcs.fold<double>(0, (acc, s) => acc + s.charged);
                                   return Text(
@@ -2816,7 +2849,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     final fs = compact ? 7.2 : 9.2;
     final hasPayment = d.totalPaid >= 0.005;
     final hasDebt = d.totalDebt >= 0.005;
-    final svcs = d.services.where((s) => hasPayment ? s.paid >= 0.005 : s.debtEnd.abs() >= 0.005).toList();
+    final svcs = d.visibleServices;
     return Container(
       key: const Key('preview_style_compact'),
       margin: const EdgeInsets.all(3),
@@ -3349,9 +3382,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     final fs = compact ? 6.7 : 8.6;
     final hasPayment = d.totalPaid >= 0.005;
     final hasDebt = d.totalDebt >= 0.005;
-    final svcs = d.services
-        .where((s) => hasPayment ? s.paid >= 0.005 : s.debtEnd.abs() >= 0.005)
-        .toList();
+    final svcs = d.visibleServices;
     final mainSum = hasPayment ? d.totalPaid : (hasDebt ? d.totalDebt : 0.0);
 
     return Container(

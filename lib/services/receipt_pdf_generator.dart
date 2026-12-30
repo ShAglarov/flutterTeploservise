@@ -530,7 +530,7 @@ class ReceiptPdfGenerator {
     final bankLine = _bankFooterLine(data.org);
     final ppd = data.effectivePaymentPeriodDisplay;
     final hasDebt = data.totalDebt >= 0.005;
-    final svcs = _visibleServices(data);
+    final svcs = data.visibleServices;
 
     doc.addPage(
       pw.Page(
@@ -578,9 +578,9 @@ class ReceiptPdfGenerator {
               textAlign: pw.TextAlign.center,
               style: pw.TextStyle(fontSize: fs - 0.5, color: _muted),
             ),
-            if (data.isOfflinePending) ...[
+            if (data.isOfflineReceipt) ...[
               pw.SizedBox(height: 3),
-              _offlineStampPdf(fs - 0.5),
+              _offlineStampPdf(data, fs - 0.5),
             ],
             pw.SizedBox(height: 3.5),
             if (isEpdStyle) ...[
@@ -967,23 +967,6 @@ class ReceiptPdfGenerator {
     );
   }
 
-  static List<ReceiptServiceLine> _visibleServices(ReceiptDataModel data) {
-    if (data.receiptScope == 'operation') {
-      final paidOnes = data.services.where((s) => s.paid >= 0.005).toList();
-      if (paidOnes.isNotEmpty) return paidOnes;
-    }
-    final nonZero = data.services
-        .where((s) =>
-            s.breakdown != null ||
-            s.debtStart.abs() >= 0.005 ||
-            s.charged.abs() >= 0.005 ||
-            s.recalc.abs() >= 0.005 ||
-            s.paid.abs() >= 0.005 ||
-            s.debtEnd.abs() >= 0.005)
-        .toList();
-    return nonZero.isNotEmpty ? nonZero : data.services;
-  }
-
   static String _bankFooterLine(Map<String, String> org) {
     final parts = <String>[];
     final bank = (org['bank_name'] ?? org['bank'] ?? '').trim();
@@ -1006,7 +989,7 @@ class ReceiptPdfGenerator {
   }) {
     final fs = fullPage ? 9.2 : (compact ? 6.2 : 7.8);
     final titleFs = fullPage ? 12.0 : (compact ? 7.6 : 9.4);
-    final svcs = _visibleServices(data);
+    final svcs = data.visibleServices;
     final hasRecalc = svcs.any((s) => s.recalc.abs() >= 0.005) ||
         data.totalRecalc.abs() >= 0.005;
     final tableFs = fullPage
@@ -1141,9 +1124,9 @@ class ReceiptPdfGenerator {
               ),
             ],
           ),
-          if (data.isOfflinePending) ...[
+          if (data.isOfflineReceipt) ...[
             pw.SizedBox(height: 3),
-            _offlineStampPdf(fs - 0.4),
+            _offlineStampPdf(data, fs - 0.4),
           ],
           pw.SizedBox(height: compact ? 3 : 5),
 
@@ -1495,7 +1478,7 @@ class ReceiptPdfGenerator {
     final hasPayment = data.totalPaid >= 0.005;
     final hasDebt = data.totalDebt >= 0.005;
     final ppd = data.effectivePaymentPeriodDisplay;
-    final svcs = _visibleServices(data);
+    final svcs = data.visibleServices;
     final cashier = (data.cashierName ?? '').trim();
     final bankShort = <String>[
       if ((data.org['inn'] ?? '').isNotEmpty) 'ИНН ${data.org['inn']}',
@@ -1550,9 +1533,9 @@ class ReceiptPdfGenerator {
               ),
             ],
           ),
-          if (data.isOfflinePending) ...[
+          if (data.isOfflineReceipt) ...[
             pw.SizedBox(height: 2.5),
-            _offlineStampPdf(fs - 0.5),
+            _offlineStampPdf(data, fs - 0.5),
           ],
           pw.SizedBox(height: compact ? 3 : 5),
 
@@ -1782,7 +1765,7 @@ class ReceiptPdfGenerator {
   static pw.Widget _epd43Sector(ReceiptDataModel data, double w, double h) {
     final small = h < 240;
     final fs = small ? 5.2 : 6.1;
-    final services = _visibleServices(data);
+    final services = data.visibleServices;
     final width = w - 8;
     final topHeight = small ? 116.0 : (h * 0.47).clamp(128.0, 170.0);
     final qrWidth = small || w < 220 ? 77.0 : 90.0;
@@ -1854,7 +1837,7 @@ class ReceiptPdfGenerator {
                   '${data.area == null ? '' : ' · ${data.area} м²'}'),
               text('${data.org['name'] ?? ''} · ИНН ${data.org['inn'] ?? '—'}'),
               if (bank.isNotEmpty) text(bank),
-              if (data.isOfflinePending) _offlineStampPdf(fs),
+              if (data.isOfflineReceipt) _offlineStampPdf(data, fs),
               pw.SizedBox(height: 1),
               pw.Table(
                 border: pw.TableBorder.all(color: _tableBorder, width: 0.35),
@@ -1908,7 +1891,7 @@ class ReceiptPdfGenerator {
   }) {
     final fs = fullPage ? 8.8 : (compact ? 5.8 : 7.4);
     final titleFs = fullPage ? 10.8 : (compact ? 6.9 : 8.6);
-    final svcs = _visibleServices(data);
+    final svcs = data.visibleServices;
     final hasRecalc = svcs.any((s) => s.recalc.abs() >= 0.005) ||
         data.totalRecalc.abs() >= 0.005;
     final tableFs = fullPage ? 7.8 : (compact ? 4.9 : 6.4);
@@ -2030,9 +2013,9 @@ class ReceiptPdfGenerator {
               ),
             ],
           ),
-          if (data.isOfflinePending) ...[
+          if (data.isOfflineReceipt) ...[
             pw.SizedBox(height: 2),
-            _offlineStampPdf(fs - 0.5),
+            _offlineStampPdf(data, fs - 0.5),
           ],
           pw.SizedBox(height: compact ? 2.5 : 4),
 
@@ -2309,7 +2292,7 @@ class ReceiptPdfGenerator {
     final hasPayment = data.totalPaid >= 0.005;
     final hasDebt = data.totalDebt >= 0.005;
     final ppd = data.effectivePaymentPeriodDisplay;
-    final svcs = _visibleServices(data);
+    final svcs = data.visibleServices;
     final cashier = (data.cashierName ?? '').trim();
     final sumVal = hasPayment ? data.totalPaid : (hasDebt ? data.totalDebt : 0.0);
 
@@ -2454,9 +2437,9 @@ class ReceiptPdfGenerator {
                       ),
                     ],
                   ),
-                  if (data.isOfflinePending) ...[
+                  if (data.isOfflineReceipt) ...[
                     pw.SizedBox(height: 2),
-                    _offlineStampPdf(fs - 0.6),
+                    _offlineStampPdf(data, fs - 0.6),
                   ],
                   pw.SizedBox(height: compact ? 2 : 3.5),
 
@@ -2695,7 +2678,7 @@ class ReceiptPdfGenerator {
     final hasPayment = data.totalPaid >= 0.005;
     final hasDebt = data.totalDebt >= 0.005;
     final ppd = data.effectivePaymentPeriodDisplay;
-    final svcs = _visibleServices(data);
+    final svcs = data.visibleServices;
     final cashier = (data.cashierName ?? '').trim();
     final mainSum = hasPayment ? data.totalPaid : (hasDebt ? data.totalDebt : 0.0);
     final itemCount = ppd?.items.length ?? 0;
@@ -2762,9 +2745,9 @@ class ReceiptPdfGenerator {
                 color: _muted,
               ),
             ),
-          if (data.isOfflinePending) ...[
+          if (data.isOfflineReceipt) ...[
             pw.SizedBox(height: 2),
-            _offlineStampPdf(fs - 0.5),
+            _offlineStampPdf(data, fs - 0.5),
           ],
           pw.SizedBox(height: 2),
           pw.Text(
@@ -3364,14 +3347,14 @@ class ReceiptPdfGenerator {
     );
   }
 
-  static pw.Widget _offlineStampPdf(double fs) {
+  static pw.Widget _offlineStampPdf(ReceiptDataModel data, double fs) {
     return pw.Container(
       padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       decoration: pw.BoxDecoration(
         border: pw.Border.all(color: PdfColors.orange800, width: 0.8),
       ),
       child: pw.Text(
-        'ПРИНЯТО ОФЛАЙН (ОЖИДАЕТ СИНХРОНИЗАЦИИ)',
+        data.offlineStamp,
         textAlign: pw.TextAlign.center,
         style: pw.TextStyle(
           fontSize: fs,
