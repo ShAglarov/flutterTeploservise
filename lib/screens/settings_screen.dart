@@ -16,6 +16,7 @@ import '../finance/advances/assist_links.dart';
 import '../finance/finance_home.dart';
 import '../providers/app_update_provider.dart';
 import '../providers/auth_providers.dart';
+import '../providers/navigation_session.dart';
 import '../providers/user_presence_provider.dart';
 import '../providers/work_location_requests.dart';
 import '../widgets/work_location_result.dart';
@@ -628,12 +629,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _handleLogout() async {
     // OFFLINE: предупреждает, если есть неотправленные изменения.
+    final session = ref.read(navigationSessionProvider);
     final confirmed = await confirmLogout(context, ref);
-
-    if (confirmed == true && mounted) {
-      await ref.read(authProvider.notifier).logout();
-      if (mounted) Navigator.pop(context);
-    }
+    if (!mounted || !confirmed || !session.current(ref)) return;
+    await ref.read(authProvider.notifier).logout();
   }
 
   Future<void> _handleFullSync(BuildContext hostContext) async {

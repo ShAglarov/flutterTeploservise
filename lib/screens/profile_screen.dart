@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/api_models.dart';
 import '../models/permission_key.dart';
 import '../providers/auth_providers.dart';
+import '../providers/navigation_session.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/device_id_service.dart';
 import '../services/tenant_service.dart';
@@ -199,12 +200,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   Future<void> _handleLogout() async {
     // OFFLINE: предупреждает, если есть неотправленные изменения.
+    final session = ref.read(navigationSessionProvider);
     final confirmed = await confirmLogout(context, ref);
-
-    if (confirmed == true && mounted) {
-      await ref.read(authProvider.notifier).logout();
-      if (mounted) Navigator.pop(context);
-    }
+    if (!mounted || !confirmed || !session.current(ref)) return;
+    await ref.read(authProvider.notifier).logout();
   }
 
   Future<void> _showFullscreenAvatar(APIUserResponse user) async {
