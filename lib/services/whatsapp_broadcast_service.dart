@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/whatsapp_broadcast_models.dart';
 import 'base_api_service.dart';
+import 'list_revalidation.dart';
 import 'snapshot_pagination.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_mutation_router.dart' show offlineQueuedExtraKey;
@@ -394,13 +395,19 @@ class WhatsappBroadcastService {
   }
 
   Future<List<WhatsappCampaignItem>> listCampaigns({
+    ListRevalidation? revalidation,
     int skip = 0,
     int limit = 30,
   }) async {
     final resp = await _dio.get(
       '/whatsapp/campaigns',
+      options: revalidation?.options(),
       queryParameters: {'skip': skip, 'limit': limit},
     );
+    return parseCampaigns(resp);
+  }
+
+  static List<WhatsappCampaignItem> parseCampaigns(Response<dynamic> resp) {
     final raw = (resp.data as Map)['items'] as List? ?? const [];
     return raw
         .whereType<Map>()

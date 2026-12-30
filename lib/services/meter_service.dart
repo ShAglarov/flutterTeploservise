@@ -16,6 +16,7 @@ import '../utils/offline_write.dart';
 import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 import 'file_export_helper.dart';
+import 'list_revalidation.dart';
 import 'snapshot_pagination.dart';
 import 'tenant_service.dart';
 
@@ -175,6 +176,7 @@ class MeterService {
   }
 
   Future<MeterListPage> listMeters({
+    ListRevalidation? revalidation,
     int? locationId,
     int? accountId,
     String? meterKind,
@@ -194,6 +196,7 @@ class MeterService {
   }) async {
     final resp = await _dio.get<Map<String, dynamic>>(
       '/meters/',
+      options: revalidation?.options(),
       queryParameters: {
         'location_id': ?locationId,
         'account_id': ?accountId,

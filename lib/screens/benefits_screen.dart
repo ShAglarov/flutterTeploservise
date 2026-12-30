@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../services/list_revalidation.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
 import '../utils/error_message_mapper.dart';
@@ -75,6 +76,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
             current = patched;
           }
           if (ok && !_isLoading) {
+            _listRead?.cancel();
             ++_loadVersion;
             setState(() => _benefits = current);
             return;
@@ -100,9 +102,20 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
   bool _hasMore = false;
   bool _isLoadingMore = false;
   String? _loadMoreError;
+  ListRevalidation? _listRead;
+  int _localDelta = 0;
+
+  @override
+  void dispose() {
+    _listRead?.cancel();
+    super.dispose();
+  }
+
   int _loadVersion = 0;
   Future<void> _load({bool silent = false, bool append = false}) async {
     if (append && (_isLoadingMore || _isLoading || !_hasMore)) return;
+    _listRead?.cancel();
+    final refresh = _listRead = ListRevalidation();
     final version = ++_loadVersion;
     if (append) {
       setState(() {
@@ -120,28 +133,32 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{
-        'skip': append ? _benefits.length : 0,
+        'skip': append ? (_benefits.length - _localDelta).clamp(0, 1 << 30) : 0,
         'limit': _pageSize,
       };
       if (_filterCategory != null) params['category'] = _filterCategory;
-      final resp = await dio.get('/benefits/', queryParameters: params);
-      if (!mounted || version != _loadVersion) return;
-      if (resp.statusCode == 200) {
-        final page = (resp.data as List).cast<Map<String, dynamic>>();
-        setState(() {
-          if (append) {
-            final existingIds = _benefits.map((b) => b['id']).toSet();
-            final deduped =
-                page.where((b) => !existingIds.contains(b['id'])).toList();
-            _benefits = [..._benefits, ...deduped];
-            _hasMore = page.length >= _pageSize && deduped.isNotEmpty;
-          } else {
-            _benefits = page;
-            _hasMore = page.length >= _pageSize;
-          }
-          _loadMoreError = null;
-        });
-      }
+      final initial = await dio.get('/benefits/', queryParameters: params,
+          options: append ? null : refresh.options());
+      refresh.apply(initial, (resp) {
+        if (!mounted || version != _loadVersion) return;
+        if (resp.statusCode == 200) {
+          final page = (resp.data as List).cast<Map<String, dynamic>>();
+          setState(() {
+            if (append) {
+              final existingIds = _benefits.map((b) => b['id']).toSet();
+              final deduped =
+                  page.where((b) => !existingIds.contains(b['id'])).toList();
+              _benefits = [..._benefits, ...deduped];
+              _hasMore = page.length >= _pageSize && deduped.isNotEmpty;
+            } else {
+              _benefits = page;
+              _localDelta = refresh.localDelta;
+              _hasMore = page.length - _localDelta >= _pageSize;
+            }
+            _loadMoreError = null;
+          });
+        }
+      });
     } catch (e) {
       if (!mounted || version != _loadVersion) return;
       if (append) {

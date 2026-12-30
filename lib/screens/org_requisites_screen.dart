@@ -9,6 +9,7 @@ import '../services/sber_connection_service.dart';
 import '../services/tenant_service.dart';
 import 'qr_payments/sber_connection_screen.dart';
 import '../services/base_api_service.dart';
+import '../services/list_revalidation.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
@@ -43,9 +44,19 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
     );
   }
 
+  ListRevalidation? _listRead;
+
+  @override
+  void dispose() {
+    _listRead?.cancel();
+    super.dispose();
+  }
+
   int _liveRequest = 0;
 
   Future<void> _load({bool silent = false}) async {
+    _listRead?.cancel();
+    final refresh = _listRead = ListRevalidation();
     final load = ++_liveRequest;
     if (!silent) {
       setState(() {
@@ -57,25 +68,28 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/org-requisites/');
-      if (!mounted || load != _liveRequest) return;
-      if (resp.statusCode == 200 && resp.data is List) {
-        final rawList = resp.data as List;
-        setState(() {
-          _items = rawList
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
-          _error = null;
-          _isLoading = false;
-        });
-      } else {
-        final message = 'Неожиданный ответ сервера (${resp.statusCode})';
-        setState(() {
-          _error = message;
-          _isLoading = false;
-        });
-      }
+      final initial = await dio.get('/org-requisites/',
+          options: refresh.options());
+      refresh.apply(initial, (resp) {
+        if (!mounted || load != _liveRequest) return;
+        if (resp.statusCode == 200 && resp.data is List) {
+          final rawList = resp.data as List;
+          setState(() {
+            _items = rawList
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+            _error = null;
+            _isLoading = false;
+          });
+        } else if (identical(resp, initial)) {
+          final message = 'Неожиданный ответ сервера (${resp.statusCode})';
+          setState(() {
+            _error = message;
+            _isLoading = false;
+          });
+        }
+      });
     } catch (e) {
       if (!mounted || load != _liveRequest) return;
       final message = _formatApiError(e);

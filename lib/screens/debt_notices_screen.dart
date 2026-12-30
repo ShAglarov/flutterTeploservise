@@ -15,6 +15,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
 import '../services/base_api_service.dart';
+import '../services/list_revalidation.dart';
 import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -245,6 +246,15 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   // ── Режим множественного выбора ──
   bool _selectionMode = false;
   final Set<int> _selectedIds = {};
+  ListRevalidation? _listRead;
+  int _localDelta = 0;
+
+  @override
+  void dispose() {
+    _listRead?.cancel();
+    super.dispose();
+  }
+
   int _request = 0;
   int _accountsRequest = 0;
   bool _refreshing = false;
@@ -368,6 +378,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
             }
           }
           if (ok) {
+            _listRead?.cancel();
             setState(() {
               _notices = current;
               RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
@@ -454,6 +465,8 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
 
   Future<void> _load({bool silent = false, bool append = false}) async {
     if (append && (_isLoadingMore || _isLoading || !_hasMore)) return;
+    _listRead?.cancel();
+    final refresh = _listRead = ListRevalidation();
     final request = ++_request;
     _refreshing = true;
     if (!silent && !append) {
@@ -472,36 +485,40 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     try {
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{
-        'skip': append ? _notices.length : 0,
+        'skip': append ? (_notices.length - _localDelta).clamp(0, 1 << 30) : 0,
         'limit': _pageSize,
       };
       if (_filterType != null) params['notice_type'] = _filterType;
       if (_filterStatus != null) params['status'] = _filterStatus;
-      final resp = await dio.get('/debt-notices/', queryParameters: params);
-      if (!mounted || request != _request) return;
-      if (resp.statusCode == 200) {
-        final page = (resp.data as List).cast<Map<String, dynamic>>();
-        setState(() {
-          _error = null;
-          _loadMoreError = null;
-          if (append) {
-            final existingIds = _notices.map((n) => n['id']).toSet();
-            final deduped =
-                page.where((n) => !existingIds.contains(n['id'])).toList();
-            _notices = [..._notices, ...deduped];
-            _hasMore = page.length >= _pageSize && deduped.isNotEmpty;
-          } else {
-            _notices = page;
-            _hasMore = page.length >= _pageSize;
-          }
-          RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
-            _selectedIds,
-            _notices,
-            (n) => n['id'] as int?,
-          );
-          if (_selectedIds.isEmpty) _selectionMode = false;
-        });
-      }
+      final initial = await dio.get('/debt-notices/', queryParameters: params,
+          options: append ? null : refresh.options());
+      refresh.apply(initial, (resp) {
+        if (!mounted || request != _request) return;
+        if (resp.statusCode == 200) {
+          final page = (resp.data as List).cast<Map<String, dynamic>>();
+          setState(() {
+            _error = null;
+            _loadMoreError = null;
+            if (append) {
+              final existingIds = _notices.map((n) => n['id']).toSet();
+              final deduped =
+                  page.where((n) => !existingIds.contains(n['id'])).toList();
+              _notices = [..._notices, ...deduped];
+              _hasMore = page.length >= _pageSize && deduped.isNotEmpty;
+            } else {
+              _notices = page;
+              _localDelta = refresh.localDelta;
+              _hasMore = page.length - _localDelta >= _pageSize;
+            }
+            RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
+              _selectedIds,
+              _notices,
+              (n) => n['id'] as int?,
+            );
+            if (_selectedIds.isEmpty) _selectionMode = false;
+          });
+        }
+      });
     } catch (e) {
       if (!mounted || request != _request) return;
       if (append) {

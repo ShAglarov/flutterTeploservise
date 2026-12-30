@@ -61,6 +61,13 @@ final dioProvider = Provider<Dio>((ref) {
     () => ref.read(offlineCacheStoreProvider),
     () => !ref.mounted || ref.read(isOfflineProvider),
     isActive: currentServer,
+    requireListOwner: true,
+    sessionKey: () => (
+      refreshCoordinator.generation,
+      TenantService.sessionGeneration,
+      ref.read(offlineIdentityProvider),
+      ref.read(permissionStateProvider),
+    ),
     revalidate: (request) async {
       if (ref.mounted) await dio.fetch<dynamic>(request);
     },
