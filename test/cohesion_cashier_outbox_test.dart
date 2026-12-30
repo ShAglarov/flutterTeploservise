@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -31,6 +33,7 @@ void main() {
   late FakeAdapter server;
   late OfflineCacheStore cache;
   late bool cached;
+  late bool offline;
   late OutboxActorScope actor;
 
   setUp(() {
@@ -39,13 +42,14 @@ void main() {
     actor = owner;
     cache = OfflineCacheStore(db, organizationId: 7);
     cached = false;
+    offline = false;
     server = FakeAdapter();
     server.on(
       'GET',
       '/api/v1/payment-documents/42/details',
       (_) => const FakeReply(200, {
         'id': 42,
-        'totals': {'debt_end': 2000},
+        'totals': {'debt_end': 2000, 'paid': 0},
         'services': [
           {'key': 'heating', 'debt_end': 2000},
         ],
@@ -56,7 +60,12 @@ void main() {
       '/api/v1/payment-documents/',
       (_) => const FakeReply(200, {
         'items': [
-          {'id': 42, 'total_debt_end': 2000, 'account_number': '12345'},
+          {
+            'id': 42,
+            'total_debt_end': 2000,
+            'total_paid': 0,
+            'account_number': '12345',
+          },
         ],
         'total': 1,
       }),
@@ -131,7 +140,7 @@ void main() {
               },
             ),
           ),
-          isOfflineProvider.overrideWithValue(false),
+          isOfflineProvider.overrideWithValue(offline),
           canReadOfflineProvider.overrideWithValue(false),
           canEditOfflineProvider.overrideWithValue(true),
           serverReachabilityProvider.overrideWith(
@@ -391,8 +400,180 @@ void main() {
     }
   }
 
+  test(
+    'Из чужой базы нельзя прочитать ни синтетическую оплату, ни журнал',
+    () async {
+      await cache.ensureOwner(90);
+      await add(user: 90);
+      await cache.putRecords(OfflineCollections.cashierOperation, [
+        const OfflineRecord('1', {
+          'id': 1,
+          'payment_document_id': 42,
+          'client_tx_id': 'other',
+        }, parentId: 42),
+      ]);
+      final expected = OfflineCacheStore(
+        db,
+        organizationId: 7,
+        identity: (user: 42, org: 7, suffix: '_u42', folder: '7_42'),
+      );
+      expect(await expected.pendingCashierOperations(docId: 42), isEmpty);
+      expect(await expected.cashierOperations(docId: 42), isEmpty);
+      expect(await expected.watchCashierKeys(42, 42).first, isEmpty);
+      expect(await expected.watchCashierKeys(42, 90).first, isEmpty);
+      final actual = OfflineCacheStore(
+        db,
+        organizationId: 7,
+        identity: (user: 90, org: 7, suffix: '_u90', folder: '7_90'),
+      );
+      expect(await actual.watchCashierKeys(42, 90).first, {'other'});
+      expect(await actual.cashierOperations(docId: 42), hasLength(2));
+    },
+  );
+
+  test(
+    'Сводка снимает локальную прибавку при обновлении только журнала',
+    () async {
+      await cache.ensureOwner(42);
+      await add();
+      final changes = StreamIterator(
+        repo.watchSummary(organizationId: 7, userId: 42),
+      );
+      addTearDown(changes.cancel);
+      expect(await changes.moveNext(), isTrue);
+      expect(changes.current.pendingAmount, 500);
+      final next = changes.moveNext();
+      await cache.putRecords(OfflineCollections.cashierOperation, [
+        const OfflineRecord('1', {
+          'id': 1,
+          'payment_document_id': 42,
+          'client_tx_id': 'tx1',
+        }, parentId: 42),
+      ]);
+      expect(await next.timeout(const Duration(seconds: 3)), isTrue);
+      expect(changes.current.pendingAmount, 0);
+    },
+  );
+
+  test(
+    'Подтверждённый ключ только в /details исключается из журнала и квитанции',
+    () async {
+      await cache.ensureOwner(42);
+      await add();
+      await cache.putRecords(OfflineCollections.paymentDocument, [
+        const OfflineRecord('42', {
+          'id': 42,
+          'account_id': 1,
+          'total_debt_end': 1500,
+          'total_paid': 500,
+          'paid_heating': 500,
+          'debt_heating_end': 1500,
+        }),
+      ]);
+      await cache.putHttp(
+        'GET test.local/payment-documents/42/details?',
+        '/payment-documents/42/details',
+        jsonEncode({
+          'id': 42,
+          'totals': {'debt_end': 1500, 'paid': 500},
+          'ledger': [
+            {'doc_id': 42, 'client_tx_id': 'tx1'},
+          ],
+        }),
+        200,
+      );
+      expect(await cache.cashierOperations(docId: 42), isEmpty);
+      expect(await cache.watchCashierKeys(42, 42).first, {'tx1'});
+      final receipt =
+          (await OfflineResolver.resolve(
+                cache,
+                '/payment-documents/42/receipt-data',
+                {},
+              ))
+              as Map;
+      expect(receipt['total_paid'], 500);
+      expect(receipt['total_debt_end'], 1500);
+    },
+  );
+
+  testWidgets('Отсутствие total_paid в списке требует сверки деталей', (
+    t,
+  ) async {
+    await add();
+    server.on(
+      'GET',
+      '/api/v1/payment-documents/',
+      (_) => const FakeReply(200, {
+        'items': [
+          {'id': 42, 'total_debt_end': 1500, 'account_number': '12345'},
+        ],
+        'total': 1,
+      }),
+    );
+    server.on(
+      'GET',
+      '/api/v1/payment-documents/42/details',
+      (_) => const FakeReply(200, {
+        'id': 42,
+        'totals': {'debt_end': 1500, 'paid': 500},
+        'ledger': [
+          {'doc_id': 42, 'client_tx_id': 'tx1'},
+        ],
+      }),
+    );
+    await open(t, const PaymentDocumentsScreen());
+    checkDebt(t, true, 1500);
+    expect(server.calls.where((r) => r.endsWith('42/details')), hasLength(1));
+    expect(find.textContaining('в очереди:'), findsNothing);
+    await close(t);
+  });
+
+  testWidgets(
+    'После сбоя во время отправки новый снимок без ключа требует сверки',
+    (t) async {
+      offline = true;
+      refreshed();
+      final item = await add(
+        payload: {
+          'paid_heating': 500,
+          '_cashier_version': 'v1',
+          '_cashier_base': {'paid': 0, 'debt_end': 2000},
+        },
+      );
+      await cache.ensureOwner(42);
+      await cache.putRecords(OfflineCollections.paymentDocument, [
+        const OfflineRecord('42', {
+          'id': 42,
+          'updated_at': 'v2',
+          'total_debt_end': 1500,
+          'total_paid': 500,
+          'paid_heating': 500,
+          'debt_heating_end': 1500,
+        }),
+      ]);
+      await repo.claim(item.id);
+      expect(await repo.resetStuckSyncing(), 1);
+      expect((await repo.getById(item.id))?.status, OutboxStatus.pending);
+      await open(t, const PaymentDocumentsScreen());
+      checkDebt(t, true, 1500);
+      expect(find.textContaining('На сверке'), findsOneWidget);
+      expect(server.calls.where((r) => r.endsWith('42/details')), isEmpty);
+      final receipt =
+          (await OfflineResolver.resolve(
+                cache,
+                '/payment-documents/42/receipt-data',
+                {},
+              ))
+              as Map;
+      expect(receipt['total_paid'], 500);
+      expect(receipt['total_debt_end'], 1500);
+      await close(t);
+    },
+  );
+
   for (final failure in ['кэш', 'обрыв', 'повтор страницы', 'чужой документ']) {
     testWidgets('Неполная проверка не удваивает оплату. $failure', (t) async {
+      await cache.ensureOwner(42);
       final item = await add();
       await repo.markPendingRetry(item.id, retryCount: 1);
       cached = failure == 'кэш';
@@ -408,6 +589,8 @@ void main() {
         server.requests.where((r) => r.path.endsWith('/operations')).length,
         lessThanOrEqualTo(2),
       );
+      final keys = await cache.confirmedCashierKeys([item], 42);
+      expect(keys[42] ?? const <String>{}, isNot(contains('tx1')));
       await close(t);
     });
   }
@@ -420,6 +603,7 @@ void main() {
     testWidgets(
       '$name. Сверка на второй странице и повторная отрисовка без повторных GET',
       (t) async {
+        await cache.ensureOwner(42);
         refreshed();
         final item = await add();
         await repo.markSyncing(item.id);
@@ -443,9 +627,61 @@ void main() {
           server.requests.where((r) => r.path.endsWith('/42/details')),
           hasLength(1),
         );
+        expect((await cache.confirmedCashierKeys([item], 42))[42], {
+          'other-key',
+          'tx1',
+        });
+        expect(await cache.pendingCashierOperations(docId: 42), isEmpty);
         await repo.markSynced(item.id);
         await t.pumpAndSettle();
         checkDebt(t, list, 1500);
+        await close(t);
+      },
+    );
+
+    testWidgets(
+      '$name. markSynced без журнала требует обновления старого остатка',
+      (t) async {
+        final item = await add();
+        await open(t, page);
+        checkDebt(t, list, 1500);
+        await repo.markSynced(item.id);
+        await t.pumpAndSettle();
+        expect(find.textContaining('Остаток требует сверки'), findsWidgets);
+        refreshed();
+        await t.tap(find.byTooltip('Обновить').first);
+        await t.pumpAndSettle();
+        checkDebt(t, list, 1500);
+        expect(find.textContaining('Остаток требует сверки'), findsNothing);
+        await close(t);
+      },
+    );
+
+    testWidgets(
+      '$name. Подтверждение до обновления документа оставляет предупреждение',
+      (t) async {
+        await cache.ensureOwner(42);
+        final item = await add(
+          payload: {
+            'paid_heating': 500,
+            '_cashier_base': {'paid': 0, 'debt_end': 2000},
+          },
+        );
+        await open(t, page);
+        checkDebt(t, list, 1500);
+        await cache.putRecords(OfflineCollections.cashierOperation, [
+          const OfflineRecord('1', {
+            'id': 1,
+            'payment_document_id': 42,
+            'client_tx_id': 'tx1',
+          }, parentId: 42),
+        ]);
+        await t.pumpAndSettle();
+        expect(find.textContaining('Остаток требует сверки'), findsWidgets);
+        await repo.markSynced(item.id);
+        await t.pumpAndSettle();
+        expect(find.textContaining('Остаток требует сверки'), findsWidgets);
+        expect(find.textContaining('Платёж удалён'), findsNothing);
         await close(t);
       },
     );

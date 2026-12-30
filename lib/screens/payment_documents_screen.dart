@@ -3999,6 +3999,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                 ],
                               ),
                       ),
+                    if (outbox.waitingForBalance)
+                      Text(
+                        'Остаток требует сверки. Обновите документ.',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: red),
+                      ),
                     for (final item in [...outbox.review, ...outbox.checking])
                       Text(
                         CashierOutbox.isPayment(item)

@@ -336,7 +336,24 @@ class OfflineOutboxRepository {
     required int userId,
   }) {
     final cache = OfflineCacheStore(_db, organizationId: organizationId);
-    return watchActiveItems(organizationId: organizationId, userId: userId).asyncMap(
+    final rows = Stream<List<OfflineOutboxDb>>.multi((events) {
+      var current = const <OfflineOutboxDb>[];
+      final commands = watchActiveItems(organizationId: organizationId, userId: userId)
+          .listen((items) {
+        current = items;
+        events.add(items);
+      }, onError: events.addError, onDone: events.close);
+      final keys = _db.tableUpdates(TableUpdateQuery.onAllTables([
+        _db.cachedRecords, _db.httpCacheEntries, _db.syncMetadata,
+      ])).listen((_) {
+        if (current.any(CashierOutbox.isPayment)) events.add(current);
+      }, onError: events.addError);
+      events.onCancel = () async {
+        await commands.cancel();
+        await keys.cancel();
+      };
+    });
+    return rows.asyncMap(
       (items) async {
         final confirmed = await cache.confirmedCashierKeys(items.where(CashierOutbox.isPayment), userId);
         var pending = 0;
@@ -458,14 +475,23 @@ class OfflineOutboxRepository {
   }
 
   /// Сбрасывает «застрявшие» в `syncing` записи после аварийного закрытия приложения.
-  Future<int> resetStuckSyncing() {
+  Future<int> resetStuckSyncing() => _db.transaction(() async {
+    // POST мог завершиться на сервере до закрытия приложения.
+    await (_db.update(_db.offlineOutbox)
+          ..where((t) => t.status.equals(OutboxStatus.syncing) &
+              t.operationType.isIn(const [
+                OutboxOperationType.cashierPayment, OutboxOperationType.cashierPayAuto,
+              ])))
+        .write(const OfflineOutboxCompanion(
+      lastErrorRu: Value('Отправка прервана. Требуется сверка с сервером.'),
+    ));
     return (_db.update(_db.offlineOutbox)
           ..where((t) => t.status.equals(OutboxStatus.syncing)))
         .write(OfflineOutboxCompanion(
       status: const Value(OutboxStatus.pending),
       updatedAt: Value(DateTime.now().toUtc()),
     ));
-  }
+  });
 
   /// Atomic claim prevents a stale list read from undoing a cancellation.
   Future<bool> claim(int id) async {

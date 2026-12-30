@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
+import '../database/offline_identity.dart';
 import '../models/cashier_outbox.dart';
 import '../models/location_models.dart' show HouseBuildingKind, HouseDirectorySort, noBoilerBalanceReason, houseBalance;
 import '../utils/address_search_helper.dart';
@@ -20,6 +21,7 @@ final offlineCacheStoreProvider = Provider<OfflineCacheStore>((ref) {
   return OfflineCacheStore(
     ref.watch(databaseProvider),
     organizationId: ref.watch(currentOrganizationProvider),
+    identity: ref.watch(offlineIdentityProvider),
     isRsoOnly: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.isRsoOnly)),
   );
 });
@@ -172,7 +174,12 @@ class OfflineCacheStore {
 
   final int? organizationId;
   final bool isRsoOnly;
-  OfflineCacheStore(this._db, {this.organizationId, this.isRsoOnly = false});
+  final OfflineIdentity? identity;
+  OfflineCacheStore(this._db, {this.organizationId, this.isRsoOnly = false, this.identity});
+
+  bool acceptsCashier(int userId) =>
+      userId > 0 && organizationId != null &&
+      (identity == null || identity!.user == userId && identity!.org == organizationId);
 
   // Состояние дома обновляется независимо от снимков ЛС и ПД. Заглушки
   // при неполной синхронизации не содержат достоверной привязки.
@@ -554,11 +561,14 @@ class OfflineCacheStore {
     _db.syncMetadata,
   )..where((r) => r.syncKey.equals(_ownerKey))).getSingleOrNull())?.lastActionId;
 
+  Future<bool> ownsCashierData(int userId) async =>
+      acceptsCashier(userId) && await _ownerId() == userId;
+
   /// Исключаем оплаты, подтверждённые снимком сервера до получения
   /// ответа на POST. Полный журнал кассы для печати дома не загружаем.
   Future<List<OfflineOutboxDb>> pendingCashierOperations({int? docId}) async {
     final userId = await _ownerId();
-    if (userId == null || userId <= 0 || organizationId == null) return [];
+    if (userId == null || !acceptsCashier(userId)) return [];
     final q = _db.select(_db.offlineOutbox)
       ..where(
         (r) =>
@@ -575,45 +585,80 @@ class OfflineCacheStore {
     for (final op in pending) {
       if (op.docId != null) (byDoc[op.docId!] ??= []).add(op);
     }
-    return [
-      for (final doc in byDoc.keys)
-        ...CashierOutbox.forDocument(byDoc[doc]!, docId: doc,
-            confirmed: confirmed[doc] ?? const {}).pending,
-    ]..sort((a, b) => a.id.compareTo(b.id));
+    final result = <OfflineOutboxDb>[];
+    for (final doc in byDoc.keys) {
+      final rows = CashierOutbox.forDocument(byDoc[doc]!, docId: doc,
+          confirmed: confirmed[doc] ?? const {}).pending;
+      // После прерванной отправки обновлённый документ без журнала
+      // недостаточен для повторного зачёта денег в автономной квитанции.
+      final snapshot = rows.any(CashierOutbox.isPayment)
+          ? await getRecord(OfflineCollections.paymentDocument, '$doc') : null;
+      for (final row in rows) {
+        if (snapshot != null && CashierOutbox.isPayment(row)) {
+          final payload = _decode(row.payloadJson) ?? const <String, dynamic>{};
+          if ((payload['_cashier_base'] != null || row.lastErrorRu != null || row.retryCount > 0) &&
+              !CashierOutbox.canProjectWithoutJournal(row, payload,
+                  paid: snapshot['total_paid'], debt: snapshot['total_debt_end'],
+                  version: snapshot['updated_at']?.toString(), offline: true)) {
+            continue;
+          }
+        }
+        result.add(row);
+      }
+    }
+    return result..sort((a, b) => a.id.compareTo(b.id));
   }
 
   Future<Map<int, Set<String>>> confirmedCashierKeys(
     Iterable<OfflineOutboxDb> items, int userId,
   ) async {
-    final ids = {for (final item in items) ?item.docId}.toList();
-    if (ids.isEmpty || userId <= 0 || await _ownerId() != userId) return {};
+    final ids = {
+      for (final item in items)
+        if (item.userId == userId && item.organizationId == organizationId) ?item.docId,
+    };
+    return _confirmationKeys(ids.toList(), userId);
+  }
+
+  // Ключ может сначала прийти в точном ответе /details, а строка
+  // cashier_operation — только при следующем обновлении журнала.
+  Future<Map<int, Set<String>>> _confirmationKeys(List<int> ids, int userId) async {
+    if (ids.isEmpty || !await ownsCashierData(userId)) return {};
     final result = <int, Set<String>>{};
     for (var i = 0; i < ids.length; i += 500) {
-      final rows = await _cashierRows(ids.skip(i).take(500)).get();
+      final batch = ids.skip(i).take(500);
+      final rows = await (_db.select(_db.cachedRecords)..where((row) =>
+          row.collection.equals(OfflineCollections.cashierOperation) &
+          row.parentId.isIn(batch))).get();
       for (final row in rows) {
         final doc = row.parentId!;
         (result[doc] ??= {}).addAll(
           CashierOutbox.confirmedKeys(_decode(row.body) ?? const {}, doc),
         );
       }
+      final paths = {for (final doc in batch) '/payment-documents/$doc/details': doc};
+      final details = await (_db.select(_db.httpCacheEntries)..where((r) =>
+          r.path.isIn(paths.keys) & r.statusCode.equals(200))).get();
+      for (final row in details) {
+        final doc = paths[row.path]!;
+        final raw = _decode(row.body);
+        if (raw != null && raw['id'] == doc) {
+          (result[doc] ??= {}).addAll(CashierOutbox.confirmedKeys(raw, doc));
+        }
+      }
     }
     return result;
   }
 
-  Selectable<CachedRecordDb> _cashierRows(Iterable<int> ids) =>
-      _db.select(_db.cachedRecords)..where((row) =>
-          row.collection.equals(OfflineCollections.cashierOperation) &
-          row.parentId.isIn(ids));
-
   /// Подтверждение в локальном журнале может опередить ответ на POST.
   Stream<Set<String>> watchCashierKeys(int docId, int userId) {
-    return _cashierRows([docId]).watch().asyncMap((rows) async {
-      if (userId <= 0 || await _ownerId() != userId) return <String>{};
-      return {
-        for (final row in rows)
-          ...CashierOutbox.confirmedKeys(_decode(row.body) ?? const {}, docId),
-      };
-    });
+    if (!acceptsCashier(userId)) return Stream.value(const <String>{});
+    return _db.customSelect(
+      'SELECT 1',
+      readsFrom: {_db.syncMetadata, _db.cachedRecords, _db.httpCacheEntries},
+    ).watch().asyncMap((_) async {
+      final keys = await _db.transaction(() => _confirmationKeys([docId], userId));
+      return keys[docId] ?? <String>{};
+    }).distinct((a, b) => a.length == b.length && a.containsAll(b));
   }
 
   /// Операции, принятые кассиром на этом устройстве, дополняют снимок
@@ -623,6 +668,10 @@ class OfflineCacheStore {
       _db.transaction(() => _cashierOperations(docId));
 
   Future<List<Map<String, dynamic>>> _cashierOperations(int? docId) async {
+    if (identity != null) {
+      final owner = await _ownerId();
+      if (owner == null || !acceptsCashier(owner)) return [];
+    }
     final rows = await getRecords(OfflineCollections.cashierOperation, parentId: docId);
     final pending = await pendingCashierOperations(docId: docId);
     for (final item in pending) {

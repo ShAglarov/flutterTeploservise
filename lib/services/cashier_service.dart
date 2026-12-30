@@ -7,7 +7,6 @@ import 'package:uuid/uuid.dart';
 import '../models/cashier_detail_models.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
-import 'retry_interceptor.dart';
 
 final cashierServiceProvider = Provider<CashierService>((ref) {
   return CashierService(ref.watch(dioProvider));
@@ -58,21 +57,34 @@ class CashierService {
     int docId, {
     int limit = 200,
     int offset = 0,
-    bool fresh = false,
+  }) async => CashierOperationsPage.fromJson(
+    await getOperationsSnapshot(docId, limit: limit, offset: offset, fresh: false),
+  );
+
+  /// При сверке проверяем принадлежность и полноту ответа до записи в Drift.
+  Future<Map<String, dynamic>> getOperationsSnapshot(
+    int docId, {
+    int limit = 200,
+    required int offset,
+    required bool fresh,
   }) async {
     final resp = await _dio.get(
       '/payment-documents/$docId/operations',
       queryParameters: {'limit': limit, 'offset': offset},
-      options: fresh ? Options(extra: {offlineSkipFallbackExtraKey: true}) : null,
+      options: fresh ? Options(extra: {
+        offlineBypassExtraKey: true, offlineNoStoreExtraKey: true,
+      }) : null,
     );
     final raw = Map<String, dynamic>.from(resp.data as Map);
     if (fresh && (resp.extra[offlineCacheExtraKey] == true ||
         raw['operations'] is! List || raw['total'] is! int || raw['offset'] is! int ||
         raw['truncated'] is! bool || (raw['operations'] as List).any((op) =>
-            op is! Map || op['payment_document_id'] != null && op['payment_document_id'] != docId))) {
+            op is! Map || op['source'] == 'offline_outbox' ||
+            op['payment_document_id'] != null && op['payment_document_id'] != docId ||
+            op['doc_id'] != null && op['doc_id'] != docId))) {
       throw StateError('Не удалось проверить журнал операций документа.');
     }
-    return CashierOperationsPage.fromJson(raw);
+    return raw;
   }
 
   /// Read-only предпросмотр «Было → Стало» для любой кассирской операции.

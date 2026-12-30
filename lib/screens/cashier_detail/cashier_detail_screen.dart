@@ -416,7 +416,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     setState(() => _downloadingPdf = true);
     try {
       final outbox = projectCashierDetails(ref, details, watch: false);
-      if (outbox.checking.isNotEmpty) {
+      if (outbox.needsCheck) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Проверьте результат платежа перед печатью.'),
         ));
@@ -683,7 +683,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     _receiptDialogOpen = true;
     try {
       final outbox = projectCashierDetails(ref, d, watch: false);
-      if (outbox.checking.isNotEmpty) {
+      if (outbox.needsCheck) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Проверьте результат платежа перед печатью.'),
         ));
@@ -806,8 +806,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                               canUpdate: perms.hasPermission(PermissionKey.accountUpdate),
                               inBottomSheet: true,
                               isDocumentDeleted: _deletedRemotely,
-                              refreshRequired: _refreshRequired || outbox.checking.isNotEmpty,
-                              retryRefresh: _refreshFailed || outbox.checking.isNotEmpty ? _refreshAfterOperation : null,
+                              refreshRequired: _refreshRequired || outbox.needsCheck,
+                              retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
                               onOperationSuccess: _refreshAfterSuccess,
                               onConflictReload: _refreshAfterOperation,
                               onOpenReceipt: _openReceiptDialog,
@@ -1464,8 +1464,17 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         ? OfflineFreshnessBadge(cachedAt: _cachedAt, onRefresh: _loadDetails)
         : null;
     final pendingOps = outbox.visible;
-    final pendingCard = pendingOps.isNotEmpty
-        ? _buildPendingOutboxCard(context, pendingOps, outbox.checking)
+    final pendingCard = pendingOps.isNotEmpty || outbox.waitingForBalance
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (outbox.waitingForBalance)
+                Text('Остаток требует сверки. Обновите документ.',
+                    style: TextStyle(color: AppTheme.red(context), fontWeight: FontWeight.w600)),
+              if (pendingOps.isNotEmpty)
+                _buildPendingOutboxCard(context, pendingOps, outbox.checking),
+            ],
+          )
         : null;
 
     final stored = effectiveDetails.raw['charge_breakdown'];
@@ -1494,7 +1503,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           resource == null || !MeterUiHelper.resourceCodes.contains(resource) ||
           month == null || docMonth == null || month.year != docMonth.year ||
           month.month != docMonth.month || accountId == null ||
-          _refreshRequired || ref.read(isOfflineProvider) ||
+          _refreshRequired || outbox.needsCheck || ref.read(isOfflineProvider) ||
           !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
         return;
       }
@@ -1838,8 +1847,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   canCreate: canCreate,
                   canUpdate: canUpdate,
                   isDocumentDeleted: _deletedRemotely,
-                  refreshRequired: _refreshRequired || outbox.checking.isNotEmpty,
-                  retryRefresh: _refreshFailed || outbox.checking.isNotEmpty ? _refreshAfterOperation : null,
+                  refreshRequired: _refreshRequired || outbox.needsCheck,
+                  retryRefresh: _refreshFailed || outbox.needsCheck ? _refreshAfterOperation : null,
                   onOperationSuccess: _refreshAfterSuccess,
                   onConflictReload: _refreshAfterOperation,
                   onOpenReceipt: _openReceiptDialog,

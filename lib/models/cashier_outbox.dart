@@ -9,11 +9,14 @@ class CashierOutbox {
     this.pending = const [],
     this.review = const [],
     this.checking = const [],
+    this.waitingForBalance = false,
   });
 
   final List<OfflineOutboxDb> pending;
   final List<OfflineOutboxDb> review;
   final List<OfflineOutboxDb> checking;
+  final bool waitingForBalance;
+  bool get needsCheck => waitingForBalance || checking.isNotEmpty;
 
   List<OfflineOutboxDb> get visible =>
       [...pending, ...checking, ...review]
@@ -22,6 +25,30 @@ class CashierOutbox {
   static bool isPayment(OfflineOutboxDb item) =>
       item.operationType == OutboxOperationType.cashierPayment ||
       item.operationType == OutboxOperationType.cashierPayAuto;
+
+  static bool canProjectWithoutJournal(
+    OfflineOutboxDb op,
+    Map<String, dynamic> payload, {
+    required Object? paid,
+    required Object? debt,
+    required String? version,
+    required bool offline,
+  }) {
+    if (paid == null) return false;
+    if (paid == 0 ||
+        version != null && version == payload['_cashier_version']) {
+      return true;
+    }
+    final base = payload['_cashier_base'];
+    return offline &&
+        op.status == OutboxStatus.pending &&
+        op.retryCount == 0 &&
+        op.lastErrorRu == null &&
+        op.nextRetryAt == null &&
+        base is Map &&
+        base['paid'] == paid &&
+        base['debt_end'] == debt;
+  }
 
   static int _cents(dynamic value) {
     final amount = asDoubleOrNull(value);

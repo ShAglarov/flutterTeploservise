@@ -1065,6 +1065,7 @@ void main() {
         ProviderScope(
           overrides: [
             databaseProvider.overrideWithValue(db),
+            offlineCacheStoreProvider.overrideWithValue(OfflineCacheStore(db, organizationId: 10)),
             dioProvider.overrideWithValue(fakeDio(adapter)),
             outboxActorScopeProvider.overrideWithValue(
               const OutboxActorScope(organizationId: 10, userId: 7),

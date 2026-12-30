@@ -7,6 +7,7 @@ import '../models/cashier_outbox.dart';
 import '../models/permission_key.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../services/cashier_service.dart';
+import '../services/offline_cache_interceptor.dart';
 import '../services/offline_cache_store.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
@@ -45,8 +46,12 @@ final _verify = FutureProvider.autoDispose
         return incomplete;
       }
       final service = ref.watch(cashierServiceProvider);
+      final cache = ref.watch(offlineCacheStoreProvider);
+      final path = '/payment-documents/$doc/operations';
+      final token = cache.version(path);
       bool current() =>
           ref.mounted &&
+          cache.version(path) == token &&
           session == ref.read(tenantSessionProvider) &&
           identical(actor, ref.read(outboxActorScopeProvider)) &&
           ref
@@ -68,11 +73,12 @@ final _verify = FutureProvider.autoDispose
         int? total;
         var offset = 0;
         while (!keys.containsAll(wanted)) {
-          final page = await service.getOperations(
+          final raw = await service.getOperationsSnapshot(
             doc,
             offset: offset,
             fresh: true,
           );
+          final page = CashierOperationsPage.fromJson(raw);
           if (!current() ||
               page.docId != doc ||
               page.offset != offset ||
@@ -86,8 +92,20 @@ final _verify = FutureProvider.autoDispose
             if (op.isPendingLocal || op.id <= 0 || !seen.add(op.id)) {
               return incomplete;
             }
-            if (op.clientTxId != null) keys.add(op.clientTxId!);
           }
+          // Store only validated pages so a wrong-doc response cannot be
+          // associated with this document by the normal HTTP interceptor.
+          final valid = await cache.saveIfCurrent(path, token, () async {
+            if (cache.organizationId == actor.organizationId &&
+                await cache.ownsCashierData(actor.userId) &&
+                current()) {
+              await OfflineResolver.absorb(cache, path, const {}, raw);
+            }
+          });
+          if (!valid || !current()) return incomplete;
+          keys.addAll(
+            page.operations.map((op) => op.clientTxId).whereType<String>(),
+          );
           offset += page.count;
           if (offset == total && !page.truncated) break;
           if (page.count == 0 || offset >= total) return incomplete;
@@ -99,6 +117,33 @@ final _verify = FutureProvider.autoDispose
       }
     });
 
+// A command can disappear before its new document reaches this screen.
+// Remember the projected balance only while this actor is viewing this doc.
+typedef _Balance = ({Object? paid, Object? debt});
+final _observed = Provider.autoDispose
+    .family<Map<String, ({int id, _Balance balance})>, (int, bool)>((ref, _) {
+      ref.watch(tenantSessionProvider);
+      ref.watch(outboxActorScopeProvider);
+      ref.watch(offlineOutboxRepositoryProvider);
+      ref.watch(offlineCacheStoreProvider);
+      return {};
+    });
+
+final _synced = FutureProvider.autoDispose.family<bool, (int, String)>((
+  ref,
+  query,
+) async {
+  final actor = ref.watch(outboxActorScopeProvider);
+  final item = await ref
+      .watch(offlineOutboxRepositoryProvider)
+      .getById(query.$1);
+  return item != null &&
+      item.status == OutboxStatus.synced &&
+      item.idempotencyKey == query.$2 &&
+      item.organizationId == actor.organizationId &&
+      item.userId == actor.userId;
+});
+
 final cashierOutboxProvider = Provider.autoDispose
     .family<CashierOutbox, _Source>((ref, source) {
       final raw = source.snapshot;
@@ -108,57 +153,127 @@ final cashierOutboxProvider = Provider.autoDispose
           ? ref.watch(outboxDocItemsProvider(id))
           : ref.watch(outboxActiveItemsProvider);
       final items = queue.asData?.value;
-      if (items == null || items.isEmpty) return const CashierOutbox();
+      if (items == null) return const CashierOutbox();
       final actor = ref.watch(outboxActorScopeProvider);
-      final confirmed = CashierOutbox.confirmedKeys(raw, id);
-      CashierOutbox project({Set<String> checking = const {}}) =>
-          CashierOutbox.forDocument(
-            items,
-            docId: id,
-            actor: actor,
-            confirmed: confirmed,
-            checkingKeys: checking,
-          );
-      final initial = project();
-      if (initial.pending.isEmpty) return initial;
-
-      final local = ref.watch(_journalKeys(id));
-      confirmed.addAll(local.asData?.value ?? const <String>{});
-      final remaining = project();
-      final payments = remaining.pending.where(CashierOutbox.isPayment);
-      if (payments.isEmpty) return remaining;
-      if (local.isLoading) {
-        return project(
-          checking: {for (final op in payments) op.idempotencyKey},
-        );
+      final cache = ref.watch(offlineCacheStoreProvider);
+      if (cache.identity != null &&
+          (cache.organizationId != actor.organizationId ||
+              !cache.acceptsCashier(actor.userId))) {
+        return const CashierOutbox();
       }
-      // Equal amounts do not identify duplicate payments. A matching original
-      // document revision is safe even if the device has lost its connection.
-      final paid = raw['totals'] is Map
-          ? raw['totals']['paid']
-          : raw['total_paid'];
-      if ((paid ?? 0) == 0) return remaining;
-      final version = raw['updated_at']?.toString();
-      final wanted = <String>{};
-      for (final op in payments) {
-        final payload = OfflineOutboxRepository.decodePayload(op);
-        if (version != null && payload['_cashier_version'] == version) continue;
-        if (ref.watch(isOfflineProvider) &&
-            op.status == OutboxStatus.pending &&
-            op.retryCount == 0 &&
-            op.lastErrorRu == null &&
-            op.nextRetryAt == null) {
-          continue;
+      final observed = ref.watch(_observed((id, source.details)));
+      if (items.isEmpty && observed.isEmpty) return const CashierOutbox();
+      final rawKeys = CashierOutbox.confirmedKeys(raw, id);
+      final confirmed = {...rawKeys};
+      final totals = raw['totals'];
+      final balance = (
+        paid: totals is Map ? totals['paid'] : raw['total_paid'],
+        debt: totals is Map ? totals['debt_end'] : raw['total_debt_end'],
+      );
+      final initial = CashierOutbox.forDocument(
+        items,
+        docId: id,
+        actor: actor,
+        confirmed: confirmed,
+      );
+      final payments = initial.pending.where(CashierOutbox.isPayment).toList();
+      final active = {for (final item in payments) item.idempotencyKey};
+      final rejected = {for (final item in initial.review) item.idempotencyKey};
+      var waiting = false;
+      for (final key in observed.keys.toList()) {
+        final previous = observed[key]!;
+        if (rawKeys.contains(key) ||
+            rejected.contains(key) ||
+            balance != previous.balance &&
+                balance.paid != null &&
+                balance.paid != 0) {
+          observed.remove(key);
+        } else if (!active.contains(key)) {
+          // A local cancellation is a deletion, not a confirmed payment.
+          final synced = ref.watch(_synced((previous.id, key))).asData?.value;
+          if (synced == false) {
+            observed.remove(key);
+          } else {
+            waiting = true;
+          }
         }
-        wanted.add(op.idempotencyKey);
       }
-      if (wanted.isEmpty) return remaining;
-      final checked = ref
-          .watch(_verify((source, jsonEncode(wanted.toList()..sort()))))
-          .asData
-          ?.value;
-      if (checked != null) confirmed.addAll(checked.keys);
-      return project(checking: checked?.complete == true ? const {} : wanted);
+      final checking = <String>{};
+      if (payments.isNotEmpty) {
+        final local = ref.watch(_journalKeys(id));
+        confirmed.addAll(local.asData?.value ?? const <String>{});
+        final version = raw['updated_at']?.toString();
+        final wanted = <String>{};
+        final uncertainBalance = <String>{};
+        for (final op in payments) {
+          final key = op.idempotencyKey;
+          final payload = OfflineOutboxRepository.decodePayload(op);
+          final base = payload['_cashier_base'];
+          final sameRevision =
+              version != null && payload['_cashier_version'] == version;
+          final original =
+              base is Map &&
+              base['paid'] == balance.paid &&
+              base['debt_end'] == balance.debt;
+          if (balance.paid == null ||
+              balance.paid == 0 ||
+              original ||
+              sameRevision) {
+            uncertainBalance.add(key);
+          }
+          if (confirmed.contains(key)) continue;
+          if (local.isLoading || local.hasError) {
+            checking.add(key);
+            continue;
+          }
+          // Missing paid is not a zero. After a crash the command may be
+          // pending again even when its first POST succeeded.
+          if (CashierOutbox.canProjectWithoutJournal(
+            op,
+            payload,
+            paid: balance.paid,
+            debt: balance.debt,
+            version: version,
+            offline: ref.watch(isOfflineProvider),
+          )) {
+            continue;
+          }
+          wanted.add(key);
+        }
+        if (wanted.isNotEmpty) {
+          final checked = ref
+              .watch(_verify((source, jsonEncode(wanted.toList()..sort()))))
+              .asData
+              ?.value;
+          if (checked != null) confirmed.addAll(checked.keys);
+          if (checked?.complete != true) checking.addAll(wanted);
+        }
+        for (final op in payments) {
+          final key = op.idempotencyKey;
+          if (!confirmed.contains(key)) {
+            if (!checking.contains(key) || uncertainBalance.contains(key)) {
+              observed[key] = (id: op.id, balance: balance);
+            }
+          } else if (uncertainBalance.contains(key) ||
+              observed.containsKey(key)) {
+            observed[key] = (id: op.id, balance: balance);
+            waiting = true;
+          }
+        }
+      }
+      final projection = CashierOutbox.forDocument(
+        items,
+        docId: id,
+        actor: actor,
+        confirmed: confirmed,
+        checkingKeys: checking,
+      );
+      return CashierOutbox(
+        pending: projection.pending,
+        review: projection.review,
+        checking: projection.checking,
+        waitingForBalance: waiting,
+      );
     });
 
 CashierOutbox projectCashierDetails(
