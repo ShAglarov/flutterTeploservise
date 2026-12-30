@@ -1500,18 +1500,29 @@ class DataSyncService {
 
     Future<void> refreshTelemetry() async {
       final service = _ref.read(telemetryServiceProvider);
+      final allowed = permissions.hasPermission(PermissionKey.boilerHouseRead);
+      bool current() {
+        ensureActive();
+        return _ref.mounted && identical(service, _ref.read(telemetryServiceProvider)) &&
+            _ref.read(permissionStateProvider).hasPermission(PermissionKey.boilerHouseRead) == allowed;
+      }
       await pool.each(await service.getCachedOverview(), (row) async {
-        if (!permissions.hasPermission(PermissionKey.boilerHouseRead)) {
-          await service.clearCachedLatest(row.boilerHouseId);
+        ensureActive();
+        if (!allowed) {
+          await service.clearCachedLatest(row.boilerHouseId, isCurrent: current);
           return;
         }
         try {
-          final twin = await service.fetchDigitalTwin(row.boilerHouseId);
-          if (twin.latest == null) await service.clearCachedLatest(row.boilerHouseId);
+          final twin = await service.fetchDigitalTwin(row.boilerHouseId, isCurrent: current);
+          if (twin.latest != null || twin.config.activeScenarioCode != null) return;
         } on DioException catch (e) {
           if (!_unavailable(e)) rethrow;
-          await service.clearCachedLatest(row.boilerHouseId);
+          if (e.response?.statusCode == 403) {
+            await service.clearCachedLatest(row.boilerHouseId, isCurrent: current);
+            return;
+          }
         }
+        await service.clearCachedLatest(row.boilerHouseId, through: row.measuredAt, isCurrent: current);
       });
     }
 

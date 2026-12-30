@@ -2,10 +2,11 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
+import '../database/saved_location_mapping.dart';
 import '../models/legal_decision_version.dart';
 import '../database/offline_identity.dart';
 import '../models/cashier_outbox.dart';
-import '../models/location_models.dart' show HouseBuildingKind, HouseDirectorySort, noBoilerBalanceReason, houseBalance;
+import '../models/location_models.dart' show HouseBuildingKind, HouseDirectorySort, noBoilerBalanceReason;
 import '../utils/address_search_helper.dart';
 import '../utils/app_logger.dart';
 import 'offline_blob_store.dart';
@@ -1397,50 +1398,19 @@ class OfflineCacheStore {
     for (final loc in rows) {
       final id = loc.backendId;
       if (id == null || id == 0 || loc.isStub) continue;
-      final balance = houseBalance(
-        isRsoOnly: isRsoOnly,
-        boilerHouseId: loc.boilerHouseId,
-        isOffBalance: loc.isOffBalance,
-        manual: loc.offBalanceManual,
-        reason: loc.offBalanceReason,
-        since: loc.offBalanceSince,
-      );
-      final name = loc.name ?? '';
-      final fallbackTs = (loc.updatedAt ?? DateTime.now().toUtc()).toIso8601String();
-      result.add(<String, dynamic>{
-        'id': id,
-        'location_u_u_i_d': loc.locationUUID,
-        'location_uuid': loc.locationUUID,
-        'name': name,
-        'latitude': loc.latitude ?? 0.0,
-        'longitude': loc.longitude ?? 0.0,
-        'floors': loc.floors,
-        'entrances_count': loc.entrancesCount,
-        'cadastral_number': loc.cadastralNumber,
-        'is_off_balance': balance.off,
-        'off_balance_since': balance.since,
-        'off_balance_reason': balance.reason,
-        'off_balance_manual': loc.offBalanceManual,
-        'rooms': loc.rooms,
-        'total_area': loc.totalArea,
-        'residents_count': loc.residentsCount,
-        'year_built': loc.yearBuilt,
-        'boiler_house_id': loc.boilerHouseId,
-        'management_company_id': loc.managementCompany,
-        'management_company_name': loc.managementCompanyName,
-        'accounts_count': loc.accounts,
-        'provides_heating': loc.providesHeating,
-        'provides_hot_water': loc.providesHotWater,
-        'tariff': loc.tariff,
-        'gis_house_kind': loc.gisHouseKind,
-        'gis_unique_number': loc.gisUniqueNumber,
-        if (loc.additionalDataJson != null) 'additional_data': _decode(loc.additionalDataJson!),
-        'fias_house_guid': loc.fiasHouseGuid,
-        'fias_a_o_guid': loc.fiasAOGuid,
-        'fias_ao_guid': loc.fiasAOGuid,
-        'created_at': fallbackTs,
-        'updated_at': loc.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
-      });
+      final house = savedLocationResponse(loc, isRsoOnly: isRsoOnly);
+      // Сохранённые отдельными запросами коллекции здесь не загружены.
+      final json = house.toJson()
+        ..remove('photos')
+        ..remove('accounts')
+        ..remove('user_id')
+        ..remove('tariffs_count')
+        ..remove('can_delete')
+        ..['location_u_u_i_d'] = house.locationUUID
+        ..['fias_a_o_guid'] = house.fiasAOGuid
+        ..['tariff'] = loc.tariff;
+      if (house.additionalData == null) json.remove('additional_data');
+      result.add(json);
     }
     return result;
   }
