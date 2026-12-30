@@ -5,16 +5,15 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../database/offline_identity.dart';
+import '../../models/boiler_house_models.dart';
 import '../../models/import_policy_models.dart';
 import '../../providers/connectivity_provider.dart';
+import '../../providers/import_directory_provider.dart';
 import '../../services/offline_mutation_router.dart';
 import 'offline_import_checks.dart';
 import '../../models/permission_key.dart';
 import '../../services/account_dossier_360_service.dart';
 import '../../services/accounts_bulk_service.dart';
-import '../../services/base_api_service.dart';
-import '../../services/snapshot_pagination.dart';
 import '../../services/data_import_service.dart';
 import '../../services/data_sync_service.dart';
 import '../../services/file_export_helper.dart';
@@ -23,12 +22,10 @@ import '../../services/import_center_service.dart';
 import '../../services/import_xls_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/sync_service.dart';
-import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/gis_dictionaries.dart';
 import '../../utils/network_errors.dart' show isNetworkError;
-import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/upload_file.dart';
 import '../../widgets/copyable_reasons.dart';
 import '../../widgets/debt_backfill_dialog.dart';
@@ -82,18 +79,51 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<ImportCenterScreen> createState() => _ImportCenterScreenState();
+  ConsumerState<ImportCenterScreen> createState() => _ImportScopeState();
 }
 
-class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
-    with RealtimeScreenMixin<ImportCenterScreen> {
+// Новый сотрудник начинает с пустой формы. Файлы и параметры, с которыми
+// открыли маршрут, относятся только к исходному сеансу.
+class _ImportScopeState extends ConsumerState<ImportCenterScreen> {
+  late final _initialScope = ref.read(importScopeProvider);
+  bool _changed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = ref.watch(importScopeProvider);
+    if (scope != _initialScope) _changed = true;
+    if (_changed && (widget.journalAppealsImport != null || widget.lockedLocationId != null)) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('Сессия изменилась. Откройте импорт заново.')),
+      );
+    }
+    return _ImportBody(widget, scope, !_changed, key: ValueKey(scope));
+  }
+}
+
+class _ImportBody extends ConsumerStatefulWidget {
+  const _ImportBody(this.config, this.scope, this.useInitial, {required super.key});
+  final ImportCenterScreen config;
+  final ImportScope scope;
+  final bool useInitial;
+
+  @override
+  ConsumerState<_ImportBody> createState() => _ImportCenterScreenState();
+}
+
+class _ImportCenterScreenState extends ConsumerState<_ImportBody> {
+  ImportCenterScreen get _config => widget.config;
+  bool get _active => mounted && ref.read(importScopeProvider) == widget.scope;
   static const _houseRowsShown = 20;
   late ImportScenario _scenario;
   late String _gisExtraKind;
 
-  ImportPolicySchema _schema = ImportPolicySchema.fallback();
-  ImportOverviewStats? _overview;
+  final _fallback = ImportPolicySchema.fallback();
+  late ImportPolicySchema _schema = _fallback;
   List<BoilerHouseOption> _boilerHouses = const [];
+  bool _receivedBoilers = false;
+  int _selectionVersion = 0;
 
   final Map<String, ImportUpdatePolicy> _policiesByScenario = {};
   final Map<String, List<SavedPolicyProfile>> _profilesByScenario = {};
@@ -177,49 +207,32 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   @override
   void initState() {
     super.initState();
-    _scenario = widget.initialScenario;
-    _gisExtraKind = widget.initialGisExtraKind;
-    _selectedBoilerHouseId = widget.initialBoilerHouseId;
-    if (widget.initialPeriod != null) {
-      final p = widget.initialPeriod!;
+    _scenario = _config.initialScenario;
+    _gisExtraKind = _config.initialGisExtraKind;
+    _selectedBoilerHouseId = widget.useInitial ? _config.initialBoilerHouseId : null;
+    if (widget.useInitial && _config.initialPeriod != null) {
+      final p = _config.initialPeriod!;
       _selectedPeriod = DateTime(p.year, p.month, 1);
     }
-    if (widget.initialFiles != null) {
-      for (final f in widget.initialFiles!) {
+    if (widget.useInitial && _config.initialFiles != null) {
+      for (final f in _config.initialFiles!) {
         _files[f.key] = f;
       }
     }
-    _xlsFile2 = widget.initialXlsFile2;
-    if (widget.initialPeriod == null &&
+    _xlsFile2 = widget.useInitial ? _config.initialXlsFile2 : null;
+    if (_config.initialPeriod == null &&
         _scenario == ImportScenario.billingXls &&
         _files.isNotEmpty) {
       _applyAutoPeriodFromMainXls();
     }
-    _policiesByScenario[_scenario.scenarioTag] = _defaultPolicyFor(_scenario);
     if (_journalMode) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _prepareJournalImport();
+        if (_active) _prepareJournalImport();
       });
       return;
     }
+    _watchBoilers();
     _bootstrap();
-    subscribeRealtime(
-      {
-        'payment_document',
-        'account',
-        'saved_location',
-        'boiler_house',
-        'tariff',
-        'system',
-      },
-      onEvents: (_) {
-        if (!_busy && !_busyDryRun && !_busyReconcileOnly) {
-          _loadOverview();
-          _loadBoilerHouses();
-        }
-      },
-      readsFromServer: true,
-    );
   }
 
   void _applyAutoPeriodFromMainXls() {
@@ -434,30 +447,27 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   Future<void> _bootstrap() async {
     await Future.wait([
-      _loadBoilerHouses(),
-      _loadSchema(),
-      _loadOverview(),
       _loadSavedForScenario(_scenario),
       if (_scenario == ImportScenario.billingXls &&
           (_files.isNotEmpty || _xlsFile2 != null))
-        _inspectSelectedXlsFiles(allowAutoPeriod: widget.initialPeriod == null),
+        _inspectSelectedXlsFiles(allowAutoPeriod: _config.initialPeriod == null),
     ]);
   }
 
   bool get _journalMode =>
-      widget.journalAppealsImport != null &&
-      widget.lockedSingleScenario &&
+      _config.journalAppealsImport != null &&
+      _config.lockedSingleScenario &&
       _isAppealsImport &&
       _files.length == 1;
 
-  Future<void> _prepareJournalImport() async {
-    final sync = widget.journalAppealsImport!;
+  Future<void> _prepareJournalImport({bool retry = false}) async {
+    final sync = _config.journalAppealsImport!;
     if (!sync.allowed(PermissionKey.dataImport) || ref.read(isOfflineProvider)) {
       return;
     }
     // У оператора с выбранной котельной может не быть доступа ко всему
     // справочнику. Доступ к самой котельной проверяет сервер.
-    final selected = widget.initialBoilerHouseId;
+    final selected = _config.initialBoilerHouseId;
     if (selected != null && selected > 0) {
       await _startJournalImport(selected);
       return;
@@ -467,24 +477,25 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _busy = true;
       _selectedBoilerHouseId = null;
     });
-    await _loadBoilerHouses();
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _boilerHouses = _boilerHouses.where((b) => b.id > 0).toList();
-      if (_boilerHouses.isEmpty) {
-        _error = 'Нет доступных котельных. Проверьте подключение и доступ к справочнику.';
-      }
-    });
-    if (_boilerHouses.length == 1) {
-      await _startJournalImport(_boilerHouses.single.id);
+    if (retry) ref.invalidate(gisBoilerHousesProvider);
+    try {
+      await ref.read(gisBoilerHousesProvider.future);
+    } catch (_) {
+      // При ошибке остаётся ручной повтор без отправки файла.
+    }
+    if (!_active) return;
+    setState(() => _busy = false);
+    final rows = ref.read(gisBoilerHousesProvider).asData?.value;
+    if (rows != null && rows.length == 1) {
+      await _startJournalImport(rows.single.id);
     }
   }
 
   Future<void> _startJournalImport(int id) async {
-    final sync = widget.journalAppealsImport!;
-    if (_journalStarted ||
+    final sync = _config.journalAppealsImport!;
+    if (!_active || _journalStarted ||
         id <= 0 ||
+        (_config.initialBoilerHouseId != id && !_available({id})) ||
         !sync.allowed(PermissionKey.dataImport) ||
         ref.read(isOfflineProvider)) {
       return;
@@ -524,12 +535,14 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   Widget _journalAppeals(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    ref.watch(tenantSessionProvider);
-    ref.watch(currentOrganizationProvider);
-    ref.watch(offlineIdentityProvider);
-    final authorized = widget.journalAppealsImport!.allowed(PermissionKey.dataImport);
+    final authorized = _config.journalAppealsImport!.allowed(PermissionKey.dataImport);
     final offline = ref.watch(isOfflineProvider);
     final selected = _selectedBoilerHouseId;
+    final needsDirectory = authorized && !offline && !_journalStarted &&
+        (_config.initialBoilerHouseId ?? 0) <= 0;
+    final directory = needsDirectory ? ref.watch(gisBoilerHousesProvider) : null;
+    final loading = _busy || directory?.isLoading == true;
+    if (directory != null) _boilerHouses = _options(directory);
     return Scaffold(
       appBar: AppBar(title: const Text('Загрузка обращений')),
       body: IosAdaptiveBody(
@@ -556,7 +569,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   const Text('Когда Pulse AI завершит разбор, суть в журнале обновится автоматически.'),
                 ],
               ] else ...[
-                if (_busy) ...[
+                if (loading) ...[
                   Text(_journalStarted ? 'Загружаем обращения и формируем суть…' : 'Загружаем котельные…'),
                   const SizedBox(height: 8),
                   ValueListenableBuilder<double>(
@@ -579,11 +592,14 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       onTap: () => _startJournalImport(house.id),
                     ),
                 ],
-                if (!_busy && !_journalStarted && !offline && _boilerHouses.isEmpty)
+                if (!loading && !_journalStarted && !offline && _boilerHouses.isEmpty) ...[
+                  if (needsDirectory)
+                    const Text('Нет доступных котельных. Проверьте подключение и доступ к справочнику.'),
                   OutlinedButton(
-                    onPressed: _prepareJournalImport,
+                    onPressed: () => _prepareJournalImport(retry: true),
                     child: const Text('Продолжить загрузку'),
                   ),
+                ],
               ],
             ],
             if (!_busy) ...[
@@ -599,54 +615,58 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     );
   }
 
-  Future<void> _loadSchema() async {
-    try {
-      final loaded =
-          await ref.read(importCenterServiceProvider).getPolicySchema();
-      if (!mounted) return;
-      setState(() => _schema = loaded);
-    } catch (_) {
-      // Используем встроенный fallback.
-    }
+  List<BoilerHouseOption> _options(AsyncValue<List<BoilerHouseResponse>> state) => [
+    for (final house in state.asData?.value ?? const <BoilerHouseResponse>[])
+      BoilerHouseOption(
+        id: house.id,
+        name: house.address.trim().isEmpty ? 'Котельная #${house.id}' : house.address.trim(),
+      ),
+  ]..sort((a, b) {
+    final names = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    return names != 0 ? names : a.id.compareTo(b.id);
+  });
+
+  bool _available(Set<int> ids) {
+    if (ids.isEmpty) return true;
+    final current = ref.read(gisBoilerHousesProvider);
+    return !current.isLoading &&
+        current.asData?.value.map((b) => b.id).toSet().containsAll(ids) == true;
   }
 
-  Future<void> _loadOverview() async {
-    try {
-      final stats =
-          await ref.read(importCenterServiceProvider).getStatusOverview();
-      if (!mounted) return;
-      setState(() => _overview = stats);
-    } catch (_) {
-      // Необязательный индикатор.
-    }
-  }
-
-  Future<void> _loadBoilerHouses() async {
-    try {
-      final rows = await readDirectoryRows(
-        ref.read(dioProvider),
-        '/boiler-houses/',
-        isCurrent: () => mounted,
-      );
-      final list = rows
-          .map(
-            (e) => BoilerHouseOption(
-              id: (e['id'] as num).toInt(),
-              name: e['address']?.toString() ?? 'Котельная #${e['id']}',
-            ),
-          )
-          .toList()
-        ..sort((a, b) => a.name.compareTo(b.name));
-      if (!mounted) return;
+  void _watchBoilers() {
+    ref.listenManual(gisBoilerHousesProvider, (_, next) {
+      if (!_active) return;
       setState(() {
-        _boilerHouses = list;
-        if (_selectedBoilerHouseId == null && list.length == 1) {
-          _selectedBoilerHouseId = list.first.id;
+        _boilerHouses = _options(next);
+        if (next.isLoading) return;
+        if (!_receivedBoilers && !ref.read(permissionStateProvider).isLoaded) return;
+        final ids = _boilerHouses.map((b) => b.id).toSet();
+        final selected = _selectedBoilerHouseId;
+        if (!_receivedBoilers && selected == null && ids.length == 1) {
+          _selectedBoilerHouseId = ids.single;
+        }
+        _receivedBoilers = true;
+        var removed = selected != null && !ids.contains(selected);
+        if (removed) _selectedBoilerHouseId = null;
+        _policiesByScenario.updateAll((tag, policy) {
+          final map = policy.missing.houseBoilerMap;
+          if (ids.containsAll(map.values)) return policy;
+          if (tag == _scenario.scenarioTag) removed = true;
+          final valid = Map.of(map)..removeWhere((_, id) => !ids.contains(id));
+          return policy.copyWith(missing: policy.missing.copyWith(houseBoilerMap: valid));
+        });
+        final preview = _result;
+        final stalePreview = preview != null && preview.dryRun &&
+            preview.createdHouses.any((house) =>
+                house.boilerHouseId != null && !ids.contains(house.boilerHouseId));
+        if (removed || stalePreview || _itemOverrides.missingHouseActions.values.any((action) =>
+            action.boilerHouseId != null && !ids.contains(action.boilerHouseId))) {
+          _selectionVersion++;
+          if (_result?.dryRun != false) _invalidatePreview();
+          _error = 'Котельная больше недоступна. Проверьте выбор и повторите проверку.';
         }
       });
-    } catch (_) {
-      // Ошибку списка котельных не считаем фатальной.
-    }
+    }, fireImmediately: true);
   }
 
   Future<void> _loadSavedForScenario(ImportScenario sc) async {
@@ -659,8 +679,6 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _profilesByScenario[tag] = profiles;
       if (last != null) {
         _policiesByScenario[tag] = last;
-      } else {
-        _policiesByScenario.putIfAbsent(tag, () => _defaultPolicyFor(sc));
       }
     });
   }
@@ -733,7 +751,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   }
 
   void _revealActiveStep() {
-    if (widget.lockedSingleScenario) return;
+    if (_config.lockedSingleScenario) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final chip = _activeStepKey.currentContext;
       if (!mounted || chip == null) return;
@@ -1002,7 +1020,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     bool skipConfirm = false,
     ItemOverrides? overridesOverride,
   }) async {
-    if (_busy) return null;
+    if (!_active || _busy) return null;
     if (_files.isEmpty) {
       setState(() => _error = 'Выберите файл для загрузки');
       return null;
@@ -1026,6 +1044,38 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       itemOverrides: activeOverrides.isNotEmpty ? activeOverrides : null,
       clearItemOverrides: activeOverrides.isEmpty,
     );
+
+    final version = _selectionVersion;
+    final selected = _selectedBoilerHouseId;
+    final ids = <int>{
+      ?selected,
+      ...policy.missing.houseBoilerMap.values,
+      for (final action in activeOverrides.missingHouseActions.values)
+        ?action.boilerHouseId,
+    };
+    bool canProceed() {
+      if (!_active) return false;
+      final rights = ref.read(permissionStateProvider);
+      final allowed = rights.hasPermission(PermissionKey.dataImport) ||
+          (_scenario == ImportScenario.billingXls &&
+              rights.hasPermission(PermissionKey.accountImport)) ||
+          (_scenario == ImportScenario.accountsTable &&
+              rights.hasPermission(PermissionKey.accountCreate));
+      if (!rights.isLoaded || !allowed) {
+        setState(() => _error = 'Нет доступа к импорту.');
+        return false;
+      }
+      if (!dryRun && ref.read(isOfflineProvider)) {
+        setState(() => _error = 'Для загрузки нужен интернет.');
+        return false;
+      }
+      if (_selectionVersion != version || _selectedBoilerHouseId != selected || !_available(ids)) {
+        setState(() => _error = 'Проверьте доступность выбранных котельных.');
+        return false;
+      }
+      return true;
+    }
+    if (!canProceed()) return null;
 
     final hasOverrideHouseBoiler = activeOverrides.missingHouseActions.values
         .any((a) => a.isCreate && a.boilerHouseId != null);
@@ -1060,8 +1110,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               files: _files.values.toList(),
               policy: policy,
               dryRun: isDryRun,
-              boilerHouseId: _selectedBoilerHouseId,
-              forceLocationId: widget.lockedLocationId,
+              boilerHouseId: selected,
+              forceLocationId: _config.lockedLocationId,
               registryName: _supportsRegistryName && !isReconcileOnly
                   ? _registryName.text
                   : null,
@@ -1116,7 +1166,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           isDryRun: true,
           isReconcileOnly: false,
         );
-        if (!mounted) return null;
+        if (!_active) return null;
+        if (!canProceed()) {
+          setState(() => _busy = _busyDryRun = false);
+          return null;
+        }
         if (preflight.raw[offlineQueuedExtraKey] == true) {
           _showQueuedCheck();
           return null;
@@ -1185,6 +1239,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       return null;
     }
 
+    // Пользователь мог подтверждать загрузку, пока обновлялся справочник.
+    if (!canProceed()) return null;
     final startedAt = TimeOfDay.now();
     setState(() {
       _busy = true;
@@ -1201,7 +1257,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         isDryRun: dryRun,
         isReconcileOnly: reconcileOnly,
       );
-      if (!mounted) return result;
+      if (!_active) return null;
+      if (dryRun && !canProceed()) return null;
       if (appealSync != null && !appealSync.allowed(PermissionKey.dataImport)) {
         return null;
       }
@@ -1220,11 +1277,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       });
 
       if (!dryRun && !reconcileOnly) {
+        ref.invalidate(importOverviewStatsProvider);
         if (appealSync != null) {
           appealSync.afterImport(result);
           return result;
         }
-        _loadOverview();
         final scopes = ImportCenterService.reloadScopes(_scenario, result, policy);
         // Фоново очищаем локальный кэш и подтягиваем инкрементальный срез,
         // не блокируя отображение уже полученного результата импорта.
@@ -1495,6 +1552,29 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     }
   }
 
+  Future<bool?> _showApplyDialog({required WidgetBuilder builder}) {
+    final owner = widget.scope;
+    return showDialog<bool>(
+      context: context,
+      builder: (_) => Consumer(
+        builder: (ctx, dialogRef, _) {
+          if (dialogRef.watch(importScopeProvider) == owner && _active) {
+            return builder(ctx);
+          }
+          return AlertDialog(
+            content: const Text('Сессия изменилась. Загрузка отменена.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Закрыть'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Future<bool> _confirmApplyIfNeeded(
     ImportUpdatePolicy policy, {
     List<XlsDiagnosticItem> criticalDiagnostics = const [],
@@ -1502,8 +1582,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     // Для обращений ImportCenterService не отправляет политику ПД и
     // использует fill_empty_only=false. Всегда подтверждаем реальную запись.
     if (_isAppealsImport) {
-      final confirmed = await showDialog<bool>(
-        context: context,
+      final confirmed = await _showApplyDialog(
         builder: (ctx) => AlertDialog(
           key: const ValueKey('import_apply_confirm_dialog'),
           scrollable: true,
@@ -1565,8 +1644,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final multiHouseSameBoiler = plannedTotal == plannedNewHouses.length &&
         distinctBoilers.length == 1 && distinctBoilers.first != null;
 
-    final ok = await showDialog<bool>(
-      context: context,
+    final ok = await _showApplyDialog(
       builder: (ctx) {
         final orange = AppTheme.orange(ctx);
         final red = AppTheme.red(ctx);
@@ -1927,7 +2005,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           await Navigator.of(context).push(
             MaterialPageRoute<void>(builder: (_) => const OperationJobsScreen()),
           );
-          if (mounted) await _loadOverview();
+          if (_active) ref.invalidate(importOverviewStatsProvider);
         },
       );
 
@@ -1955,6 +2033,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final red = AppTheme.red(context);
     final perms = ref.watch(permissionStateProvider);
     if (_journalMode) return _journalAppeals(context);
+    final offline = ref.watch(isOfflineProvider);
+    _schema = offline ? _fallback : ref.watch(importPolicySchemaProvider).asData?.value ?? _fallback;
+    final overview = offline ? null : ref.watch(importOverviewStatsProvider).asData?.value;
     final canDelete = _scenario == ImportScenario.accountsTable
         ? perms.hasPermission(PermissionKey.accountDelete)
         : false;
@@ -1964,7 +2045,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         perms.hasPermission(PermissionKey.receiptReconcileScan);
     final canMeterGis = perms.hasPermission(PermissionKey.meterGisExchange);
 
-    final title = widget.customTitle ?? 'Центр импорта данных';
+    final title = _config.customTitle ?? 'Центр импорта данных';
 
     final tools = <IconButton>[
       if (canMeterGis)
@@ -2015,7 +2096,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     };
     final titleStyle = compact
         ? TextStyle(
-            fontSize: widget.lockedSingleScenario ? 18 : 16.5,
+            fontSize: _config.lockedSingleScenario ? 18 : 16.5,
           )
         : null;
     final stepStyle = TextStyle(
@@ -2023,7 +2104,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       fontWeight: FontWeight.w500,
       color: secondaryText,
     );
-    final showStep = !widget.lockedSingleScenario;
+    final showStep = !_config.lockedSingleScenario;
     final compactSpacing = canPop ? 4.0 : 16.0;
     const compactTitleRightGap = 8.0;
     double? toolbarHeight;
@@ -2119,12 +2200,12 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
             controller: _scrollController,
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
             children: [
-              if (!widget.lockedSingleScenario) ...[
+              if (!_config.lockedSingleScenario) ...[
                 _stepPipelineBar(cs, accent),
                 const SizedBox(height: 12),
               ],
-              if (_overview != null) ...[
-                _overviewBanner(_overview!, cs, accent),
+              if (overview != null) ...[
+                _overviewBanner(overview, cs, accent),
                 const SizedBox(height: 12),
               ],
               if (_scenario == ImportScenario.accountsTable ||
@@ -2132,7 +2213,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                 _step2ModeSwitch(),
                 const SizedBox(height: 12),
               ],
-              if (!widget.lockedSingleScenario &&
+              if (!_config.lockedSingleScenario &&
                   (_scenario == ImportScenario.gisPortalBundle ||
                       _scenario == ImportScenario.gisExtraTemplates)) ...[
                 _step3ModeSwitch(),
@@ -2144,7 +2225,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                 OfflineImportChecks(
                   key: ValueKey((_scenario, _gisExtraKind)),
                   scenario: _scenario, kind: _gisExtraKind,
-                  lockedLocationId: widget.lockedLocationId,
+                  lockedLocationId: _config.lockedLocationId,
                   onOpen: (files, second, period, registryName) async {
                     if (!await _confirmSourceChange('Сохранённая проверка') || !mounted || _busy) {
                       return;
@@ -2299,28 +2380,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         setState(() => _itemOverrides = next),
                     onRecalculatePreview: () => _run(dryRun: true),
                     onApply: () => _run(dryRun: false),
-                    onOpenFullScreen: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ImportPreviewFullScreenPage(
-                          title: _scenario.title,
-                          initialResult: _result!,
-                          initialOverrides: _itemOverrides,
-                          boilerHouses: _boilerHouses,
-                          defaultBoilerHouseId: _selectedBoilerHouseId,
-                          onOverridesChanged: (next) {
-                            if (mounted) setState(() => _itemOverrides = next);
-                          },
-                          onRecalculatePreview: (ovr) {
-                            if (mounted) setState(() => _itemOverrides = ovr);
-                            return _run(dryRun: true, overridesOverride: ovr);
-                          },
-                          onApply: (ovr) async {
-                            if (mounted) setState(() => _itemOverrides = ovr);
-                            await _run(dryRun: false, overridesOverride: ovr);
-                          },
-                        ),
-                      ),
-                    ),
+                    onOpenFullScreen: _openPreview,
                   ),
                 ],
               ],
@@ -2333,9 +2393,50 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     );
   }
 
+  void _openPreview() {
+    final version = _selectionVersion;
+    final owner = widget.scope;
+    bool valid() => _active && version == _selectionVersion && _result != null;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => Consumer(
+          builder: (_, pageRef, _) {
+            if (pageRef.watch(importScopeProvider) != owner || !valid()) {
+              return Scaffold(
+                appBar: AppBar(),
+                body: const Center(child: Text('Данные изменились. Повторите проверку файла.')),
+              );
+            }
+            final options = pageRef.watch(gisBoilerHousesProvider);
+            return ImportPreviewFullScreenPage(
+              title: _scenario.title,
+              initialResult: _result!,
+              initialOverrides: _itemOverrides,
+              boilerHouses: _options(options),
+              defaultBoilerHouseId: _selectedBoilerHouseId,
+              onOverridesChanged: (next) {
+                if (valid()) setState(() => _itemOverrides = next);
+              },
+              onRecalculatePreview: (ovr) async {
+                if (!valid()) return null;
+                setState(() => _itemOverrides = ovr);
+                return _run(dryRun: true, overridesOverride: ovr);
+              },
+              onApply: (ovr) async {
+                if (!valid()) return;
+                setState(() => _itemOverrides = ovr);
+                await _run(dryRun: false, overridesOverride: ovr);
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   bool get _showMissingHouseCard =>
       _scenario != ImportScenario.gisExtraTemplates &&
-      widget.lockedLocationId == null;
+      _config.lockedLocationId == null;
 
   bool get _showPolicyMatrix =>
       !(_scenario == ImportScenario.gisExtraTemplates &&
@@ -3277,7 +3378,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               for (final k in _gisExtraKinds)
                 DropdownMenuItem(value: k.$1, child: Text(k.$2)),
             ],
-            onChanged: (_busy || widget.lockedSingleScenario)
+            onChanged: (_busy || _config.lockedSingleScenario)
                 ? null
                 : (v) async {
                     if (v == null || v == _gisExtraKind) return;
@@ -3821,7 +3922,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                     ),
                   if (res.missingHousesTotal > shownMissing.length)
                     Text('Показано ${shownMissing.length} из ${res.missingHousesTotal}.'),
-                  if (!widget.lockedSingleScenario) ...[
+                  if (!_config.lockedSingleScenario) ...[
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -4111,7 +4212,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           // Переход к следующему шагу после успешного Apply
           if (!res.dryRun &&
               !res.reconcileOnly &&
-              !widget.lockedSingleScenario &&
+              !_config.lockedSingleScenario &&
               _nextScenario != null) ...[
             const Divider(height: 22),
             Align(

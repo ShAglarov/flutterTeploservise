@@ -6,12 +6,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../database/offline_identity.dart';
 import '../models/import_policy_models.dart';
+import '../providers/import_directory_provider.dart';
 import '../utils/upload_file.dart';
 import 'accounts_bulk_service.dart';
 import 'base_api_service.dart';
 import 'data_import_service.dart';
 import 'gis_service.dart';
 import 'import_xls_service.dart';
+import 'realtime_event_bus.dart';
 
 final importPolicyStorageProvider = Provider<ImportPolicyStorage>((ref) {
   return ImportPolicyStorage(scope: ref.watch(offlineIdentityProvider).folder);
@@ -29,15 +31,20 @@ final importCenterServiceProvider = Provider<ImportCenterService>((ref) {
 
 final importPolicySchemaProvider =
     FutureProvider.autoDispose<ImportPolicySchema>((ref) async {
-  ref.watch(offlineIdentityProvider);
+  ref.watch(importScopeProvider);
   return ref.watch(importCenterServiceProvider).getPolicySchema();
-});
+}, retry: (_, _) => null);
 
 final importOverviewStatsProvider =
     FutureProvider.autoDispose<ImportOverviewStats>((ref) async {
-  ref.watch(offlineIdentityProvider);
+  ref.watch(importScopeProvider);
+  final updates = ref.watch(realtimeEventBusProvider).onEntitiesCoalesced(
+    {'payment_document', 'account', 'saved_location', 'boiler_house', 'tariff', 'system'},
+    readsFromServer: true,
+  ).listen((_) => ref.invalidateSelf());
+  ref.onDispose(updates.cancel);
   return ref.watch(importCenterServiceProvider).getStatusOverview();
-});
+}, retry: (_, _) => null);
 
 /// Хранилище последних настроек политики и пользовательских профилей
 /// в [SharedPreferences] (работает на Web, iOS, macOS, Windows).
