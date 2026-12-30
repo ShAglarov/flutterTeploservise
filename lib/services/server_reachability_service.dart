@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../utils/app_logger.dart';
 import '../utils/constants.dart';
 import 'realtime_service.dart';
+import 'server_manager.dart';
 
 /// Проверка по запросу пользователя после изменения маршрута VPN.
 /// Не использует токены, старый сокет или состояние фонового мониторинга.
@@ -128,7 +129,10 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
 
   Timer? _probeTimer;
   Timer? _debounceTimer;
-  Future<bool>? _inFlightProbe;
+  Timer? _attemptTimer;
+  String _baseUrl = AppConstants.baseUrl;
+  int _attempt = 0;
+  Completer<bool>? _inFlightProbe;
   Dio? _probeDio;
   StreamSubscription<bool>? _wsSub;
   StreamSubscription<List<ConnectivityResult>>? _connSub;
@@ -156,6 +160,21 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   @override
   ServerReachability build() {
     _disposed = false;
+    // ChangeNotifier публикует адрес синхронно, до первого входа на новом
+    // сервере. Слушаем его без перестройки потоков для подписчиков WebSocket.
+    ServerManagerNotifier? manager;
+    try {
+      manager = ref.read(serverManagerProvider);
+    } catch (_) {
+      // Изолированный монитор без ProviderScope приложения.
+    }
+    if (manager != null) {
+      final servers = manager;
+      _baseUrl = servers.state.currentBaseUrl;
+      void changed() => _selectServer(servers.state.currentBaseUrl);
+      servers.addListener(changed);
+      ref.onDispose(() => servers.removeListener(changed));
+    }
     if (_httpProbeSucceededController.isClosed) {
       _httpProbeSucceededController = StreamController<void>.broadcast();
     }
@@ -170,8 +189,7 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
       _debounceTimer?.cancel();
       _wsSub?.cancel();
       _connSub?.cancel();
-      _probeDio?.close(force: true);
-      _probeDio = null;
+      _invalidateProbe();
       if (!httpCtrl.isClosed) httpCtrl.close();
       if (!ifaceCtrl.isClosed) ifaceCtrl.close();
     });
@@ -197,6 +215,7 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
           final hasNetwork = initial.any((r) => r != ConnectivityResult.none);
           _hasNetworkInterface = hasNetwork;
           if (!hasNetwork) {
+            _invalidateProbe();
             _debounceTimer?.cancel();
             _consecutiveFailures = _failureThreshold;
             _set(ServerReachability.unreachable);
@@ -238,6 +257,7 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
 
     if (!hasNetwork) {
       // Мгновенный drop в unreachable без задержек и порогов.
+      _invalidateProbe();
       _debounceTimer?.cancel();
       _debounceTimer = null;
       _consecutiveFailures = _failureThreshold;
@@ -357,42 +377,116 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
     probeNow();
   }
 
-  /// Немедленная проверка `/api/v1/health/ping`. Параллельные вызовы разделяют один Future.
-  Future<bool> probeNow({bool force = false}) {
-    if (!force && _inFlightProbe != null) return _inFlightProbe!;
-    return _inFlightProbe ??= _probe().whenComplete(() => _inFlightProbe = null);
-  }
-
-  /// At startup there is no confirmed connection to protect from flapping.
-  /// Bound even a hung browser fetch, then keep checking in the background.
-  Future<bool> probeStartupFast({Duration timeout = const Duration(seconds: 2)}) {
-    if (state == ServerReachability.reachable) return Future.value(true);
-    if (!_hasNetworkInterface) return Future.value(false);
-    final running = _inFlightProbe;
-    if (running != null) {
-      return running.timeout(timeout, onTimeout: () {
-        if (_disposed || state == ServerReachability.reachable) return !_disposed;
-        _resetProbeDio();
-        _set(ServerReachability.unreachable);
-        _ensureProbeTimer();
-        return false;
-      });
+  void _selectServer(String url) {
+    if (_disposed || url == _baseUrl) return;
+    _baseUrl = url;
+    _invalidateProbe();
+    _probeTimer?.cancel();
+    _probeTimer = null;
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    _lastProbeAt = null;
+    _lastSuccessAt = null;
+    _consecutiveFailures = 0;
+    if (!_hasNetworkInterface) {
+      _set(ServerReachability.unreachable);
+      _ensureProbeTimer();
+      return;
     }
-    return _inFlightProbe ??= _probe(startupTimeout: timeout)
-        .whenComplete(() => _inFlightProbe = null);
+    _set(ServerReachability.unknown);
+    if (_inFlightProbe == null) unawaited(_startProbe(startup: true));
   }
 
-  Future<bool> _probe({Duration? startupTimeout}) async {
+  void _finishProbe(bool result) {
+    _attemptTimer?.cancel();
+    _attemptTimer = null;
+    final pending = _inFlightProbe;
+    _inFlightProbe = null;
+    pending?.complete(result);
+  }
+
+  void _invalidateProbe() {
+    _attempt++;
+    _resetProbeDio();
+    // Освобождаем ожидающих даже при зависшем fetch в браузере.
+    _finishProbe(false);
+  }
+
+  bool _expireProbe(String url, int attempt) {
+    if (!_current(url, attempt)) return false;
+    _invalidateProbe();
+    if (state == ServerReachability.reachable) return true;
+    _consecutiveFailures = _failureThreshold;
+    _set(ServerReachability.unreachable);
+    _ensureProbeTimer();
+    return false;
+  }
+
+  bool _current(String url, int attempt) =>
+      !_disposed && url == _baseUrl && attempt == _attempt;
+
+  /// Параллельные вызовы делят одну пробу до смены адреса или явного повтора.
+  Future<bool> probeNow({bool force = false}) {
+    if (_disposed || !_hasNetworkInterface) return Future.value(false);
+    if (force) {
+      _debounceTimer?.cancel();
+      _debounceTimer = null;
+      _invalidateProbe();
+    }
+    return _inFlightProbe?.future ??
+        _startProbe(startup: force && state == ServerReachability.unknown);
+  }
+
+  Future<bool> _startProbe({bool startup = false}) {
+    final url = _baseUrl;
+    final attempt = ++_attempt;
+    final pending = _inFlightProbe = Completer<bool>();
+    if (startup) {
+      _attemptTimer = Timer(_probeTimeout, () => _expireProbe(url, attempt));
+    }
+    _probe(url, attempt, startup).then((result) {
+      if (_current(url, attempt)) _finishProbe(result);
+    }, onError: (Object error, StackTrace stack) {
+      if (!_current(url, attempt)) return;
+      _attemptTimer?.cancel();
+      _attemptTimer = null;
+      _inFlightProbe = null;
+      pending.completeError(error, stack);
+    });
+    return pending.future;
+  }
+
+  /// При вытеснении пробы кнопкой повтора вход ждёт последнюю попытку
+  /// в пределах исходного срока. Таймаут старого запроса не закрывает новый.
+  Future<bool> probeStartupFast({Duration timeout = const Duration(seconds: 2)}) async {
+    final deadline = Stopwatch()..start();
+    var superseded = false;
+    while (!_disposed && _hasNetworkInterface) {
+      if (state == ServerReachability.reachable) return true;
+      final remaining = timeout - deadline.elapsed;
+      if (remaining <= Duration.zero) return false;
+      final url = _baseUrl;
+      final running = _inFlightProbe?.future ?? _startProbe(startup: true);
+      final attempt = _attempt;
+      final result = await running.timeout(remaining, onTimeout: () {
+        return !superseded && _expireProbe(url, attempt);
+      });
+      if (_current(url, attempt)) return result;
+      superseded = true;
+      if (_inFlightProbe == null) {
+        return !_disposed && state == ServerReachability.reachable;
+      }
+    }
+    return false;
+  }
+
+  Future<bool> _probe(String url, int attempt, bool startup) async {
     _lastProbeAt = _clock();
     final previousSuccess = _lastSuccessAt;
-    final ping = _pingOverride != null ? _pingOverride() : _ping();
-    final ok = startupTimeout == null ? await ping : await ping.timeout(startupTimeout, onTimeout: () {
-      _resetProbeDio();
-      return false;
-    });
-    if (_disposed || !_hasNetworkInterface) return false;
+    final ok = await (_pingOverride?.call() ?? _ping(url, attempt));
+    if (!_current(url, attempt) || !_hasNetworkInterface) return false;
     if (!ok && previousSuccess != _lastSuccessAt) return true;
-    if (!ok && startupTimeout != null) {
+    if (!ok && startup) {
       _consecutiveFailures = _failureThreshold;
       _set(ServerReachability.unreachable);
       _ensureProbeTimer();
@@ -450,6 +544,7 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
       connectTimeout: _probeTimeout,
       receiveTimeout: _probeTimeout,
       sendTimeout: _probeTimeout,
+      followRedirects: false,
       validateStatus: (_) => true,
     ));
   }
@@ -463,8 +558,7 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   /// При обрыве старого keep-alive сокета (смена IP VPN, выход из сна) сбрасывает
   /// `_probeDio` и один раз повторяет на свежем TCP-соединении, чтобы не выдавать
   /// ложный «Плохая связь».
-  Future<bool> _ping() async {
-    final baseUrl = AppConstants.baseUrl.replaceAll(RegExp(r'/+$'), '');
+  Future<bool> _ping(String baseUrl, int attempt) async {
     try {
       return await _pingOnce(_ensureProbeDio(), baseUrl);
     } on DioException catch (e) {
@@ -472,18 +566,18 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
       // один раз на чистом соединении.
       final isStaleSocket = e.type == DioExceptionType.connectionError ||
           e.type == DioExceptionType.unknown;
-      if (isStaleSocket) {
+      if (isStaleSocket && _current(baseUrl, attempt)) {
         _resetProbeDio();
         try {
           return await _pingOnce(_ensureProbeDio(), baseUrl);
         } catch (_) {
-          _resetProbeDio();
+          if (_current(baseUrl, attempt)) _resetProbeDio();
           return false;
         }
       }
       return false;
     } catch (_) {
-      _resetProbeDio();
+      if (_current(baseUrl, attempt)) _resetProbeDio();
       return false;
     }
   }

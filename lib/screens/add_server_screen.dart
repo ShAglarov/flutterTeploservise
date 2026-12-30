@@ -7,7 +7,13 @@ import '../widgets/ios_ui.dart';
 class AddServerScreen extends ConsumerStatefulWidget {
   final ServerEntry? editingServer;
 
-  const AddServerScreen({super.key, this.editingServer});
+  final Future<(bool, String)> Function(String) checkConnection;
+
+  const AddServerScreen({
+    super.key,
+    this.editingServer,
+    this.checkConnection = ServerManagerNotifier.checkConnection,
+  });
 
   @override
   ConsumerState<AddServerScreen> createState() => _AddServerScreenState();
@@ -17,6 +23,7 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
   final _nameController = TextEditingController();
   final _urlController = TextEditingController();
 
+  int _checkAttempt = 0;
   bool _isChecking = false;
   bool? _checkResult;
   String _checkMessage = '';
@@ -61,9 +68,10 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
       _checkMessage = 'Проверка соединения...';
     });
 
-    final (success, message) = await ServerManagerNotifier.checkConnection(url);
+    final attempt = ++_checkAttempt;
+    final (success, message) = await widget.checkConnection(url);
 
-    if (mounted) {
+    if (mounted && attempt == _checkAttempt) {
       setState(() {
         _isChecking = false;
         _checkResult = success;
@@ -342,6 +350,8 @@ class _AddServerScreenState extends ConsumerState<AddServerScreen> {
                                 textInputAction: TextInputAction.done,
                                 onChanged: (_) {
                                   setState(() {
+                                    _checkAttempt++;
+                                    _isChecking = false;
                                     _checkResult = null;
                                     _checkMessage = '';
                                   });

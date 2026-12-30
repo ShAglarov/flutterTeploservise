@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:dio/dio.dart';
+import 'server_reachability_service.dart' show probeVpnServer;
 
 /// Опциональный override URL API через `--dart-define=API_BASE_URL=http://127.0.0.1:8000/api/v1`
 /// для локальной разработки и отладки без изменения сохранённого списка серверов.
@@ -293,43 +293,10 @@ class ServerManagerNotifier extends ChangeNotifier {
   /// Проверить соединение с сервером
   static Future<(bool success, String message)> checkConnection(
       String url) async {
-    final normalizedURL = ServerEntry.normalizeURL(url);
-
-    try {
-      final dio = Dio(BaseOptions(
-        connectTimeout: const Duration(seconds: 10),
-        receiveTimeout: const Duration(seconds: 10),
-      ));
-
-      final response = await dio.get('$normalizedURL/');
-
-      if (response.statusCode != null &&
-          response.statusCode! >= 200 &&
-          response.statusCode! < 500) {
-        return (true, 'Сервер доступен (HTTP ${response.statusCode})');
-      } else {
-        return (
-          false,
-          'Сервер вернул ошибку: HTTP ${response.statusCode}'
-        );
-      }
-    } on DioException catch (e) {
-      switch (e.type) {
-        case DioExceptionType.connectionTimeout:
-        case DioExceptionType.receiveTimeout:
-          return (false, 'Превышено время ожидания ответа');
-        case DioExceptionType.connectionError:
-          return (false, 'Не удалось подключиться к серверу');
-        default:
-          // Для 404 и других HTTP ответов — сервер доступен
-          if (e.response != null) {
-            return (true, 'Сервер доступен (HTTP ${e.response!.statusCode})');
-          }
-          return (false, 'Ошибка сети: ${e.message}');
-      }
-    } catch (e) {
-      return (false, 'Ошибка: $e');
-    }
+    final ok = await probeVpnServer(ServerEntry.normalizeURL(url));
+    return ok
+        ? (true, 'Сервер доступен')
+        : (false, 'Сервер не подтвердил готовность. Проверьте адрес и соединение.');
   }
 
   Future<void> _saveServers(List<ServerEntry> servers) async {
