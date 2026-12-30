@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../utils/app_theme.dart';
 
+/// Плоский маркер для совместимости со старой картой. На рабочей карте
+/// отрисовка и выбор обоих типов зданий совмещены в Boiler3DBuildingLayer.
 class BoilerHouseMarkerWidget extends StatelessWidget {
   final bool hasIncident;
   final bool isDisabled;
@@ -75,6 +77,7 @@ class BoilerHouseMarkerWidget extends StatelessWidget {
   }
 }
 
+/// Плоская метка дома для старого интерфейса без 3D-слоя.
 class LocationMarkerWidget extends StatelessWidget {
   const LocationMarkerWidget({super.key});
 

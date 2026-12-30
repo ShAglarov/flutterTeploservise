@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import '../services/incident_schedule_manager.dart';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -453,12 +453,12 @@ class MapScreenState extends ConsumerState<MapScreen>
   late MapDataState _visibleMapData;
   BoilerHoverScope? _selectedScope;
 
+  /// Пакетный режим проверяется отдельно. У редактора есть только явный
+  /// подбор контура одной точки в черновик через _onAutoDetectDraftBuilding.
+  @visibleForTesting
   Future<void> showHouseFootprintDialog() async {
-    final perms = ref.read(permissionStateProvider);
-    if (!perms.hasPermission(PermissionKey.savedLocationRead) ||
-        !perms.hasPermission(PermissionKey.savedLocationUpdate)) {
-      return;
-    }
+    if (!HouseFootprintDialog.canRun(ref.read(permissionStateProvider))) return;
+    final session = TenantService.sessionGeneration;
     if (ref.read(isOfflineProvider)) {
       _showOnlineOnly('Автоподбор 3D-контуров');
       return;
@@ -484,12 +484,26 @@ class MapScreenState extends ConsumerState<MapScreen>
       }
       return;
     }
-    if (!mounted || !identical(repo, ref.read(syncRepositoryProvider))) return;
+    if (!mounted || session != TenantService.sessionGeneration ||
+        !identical(repo, ref.read(syncRepositoryProvider)) || ref.read(isOfflineProvider) ||
+        !HouseFootprintDialog.canRun(ref.read(permissionStateProvider))) {
+      return;
+    }
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => HouseFootprintDialog(houses: houses),
     );
+  }
+
+  bool _canDetectDraftBuilding(NetworkEditorState editor, PermissionSnapshot permissions, bool hasRso) {
+    if (!editor.isActive || !editor.isDrawingAny3DBuilding || editor.isSaving) return false;
+    if (editor.tool == NetworkEditorTool.drawHouseBuilding) {
+      return permissions.allowsAction(editor.editingBuildingHouseId == null
+          ? PermissionKey.savedLocationCreate : PermissionKey.savedLocationUpdate);
+    }
+    return hasRso && permissions.allowsAction(editor.editingBuildingBoilerHouseId == null
+        ? PermissionKey.boilerHouseCreate : PermissionKey.boilerHouseUpdate);
   }
 
   Future<void> _onAutoDetectDraftBuilding() async {
@@ -507,6 +521,23 @@ class MapScreenState extends ConsumerState<MapScreen>
     }
 
     final edState = ref.read(networkEditorProvider);
+    final session = TenantService.sessionGeneration;
+    final service = ref.read(boilerHouseServiceProvider);
+    bool currentDraft() {
+      if (!mounted || session != TenantService.sessionGeneration ||
+          ref.read(isOfflineProvider) || !identical(service, ref.read(boilerHouseServiceProvider))) {
+        return false;
+      }
+      final current = ref.read(networkEditorProvider);
+      return _canDetectDraftBuilding(current, ref.read(permissionStateProvider),
+              ref.read(currentOrganizationFunctionProvider).hasRso) &&
+          current.tool == edState.tool &&
+          current.editingBuildingHouseId == edState.editingBuildingHouseId &&
+          current.editingBuildingBoilerHouseId == edState.editingBuildingBoilerHouseId &&
+          current.draftBuildingPoints == edState.draftBuildingPoints &&
+          current.draftBuildingHeightM == edState.draftBuildingHeightM;
+    }
+    if (!currentDraft()) return;
     LatLng targetPt = _mapController.camera.center;
     String? targetAddressHint;
     if (edState.editingBuildingBoilerHouseId != null) {
@@ -529,21 +560,20 @@ class MapScreenState extends ConsumerState<MapScreen>
       targetPt = edState.draftBuildingPoints.first;
     }
 
+    // Удалённый во время правки объект нельзя подбирать по центру карты.
+    if ((edState.editingBuildingBoilerHouseId != null || edState.editingBuildingHouseId != null) &&
+        targetAddressHint == null) {
+      return;
+    }
     setState(() => _isAutoDetectingDraftBuilding = true);
     try {
-      final res = await ref.read(boilerHouseServiceProvider).detectBuildingFootprintAt(
+      final res = await service.detectBuildingFootprintAt(
             targetPt.latitude,
             targetPt.longitude,
             addressHint: targetAddressHint,
+            isCurrent: currentDraft,
           );
-      if (!mounted) return;
-      final current = ref.read(networkEditorProvider);
-      if (!current.isActive || current.tool != edState.tool ||
-          current.editingBuildingHouseId != edState.editingBuildingHouseId ||
-          current.editingBuildingBoilerHouseId != edState.editingBuildingBoilerHouseId ||
-          current.draftBuildingPoints != edState.draftBuildingPoints) {
-        return;
-      }
+      if (!mounted || !currentDraft()) return;
       if (res.found && res.polygon != null && res.polygon!.length >= 3) {
         HapticFeedback.mediumImpact();
         ref.read(networkEditorProvider.notifier).setDraftBuildingPolygon(
@@ -568,7 +598,7 @@ class MapScreenState extends ConsumerState<MapScreen>
         );
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && currentDraft()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('Не удалось получить контур с карты — отметьте углы вручную'),
@@ -4308,7 +4338,8 @@ class MapScreenState extends ConsumerState<MapScreen>
               onSelectHouseKind: (kind) =>
                   ref.read(networkEditorProvider.notifier).setDraftHouseKind(kind),
               onFinishBoilerBuilding: _onFinishBoilerBuilding,
-              onAutoDetectBuilding: _onAutoDetectDraftBuilding,
+              onAutoDetectBuilding: _canDetectDraftBuilding(editorState, permState, hasRso)
+                  ? _onAutoDetectDraftBuilding : null,
               isAutoDetectingBuilding: _isAutoDetectingDraftBuilding,
               floatingActionAbovePanel: RepaintBoundary(
                 child: _buildBottomRightMapControls(

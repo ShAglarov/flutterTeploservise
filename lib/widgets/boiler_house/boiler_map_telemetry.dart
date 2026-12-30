@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/telemetry_models.dart';
 
-/// Общая строка для слоя карты и отдельной плашки в карточке.
+/// Подпись над котельной в 3D-слое и текст отдельной плашки.
 String mapTelemetryCaption(TelemetryOverviewModel reading) {
   if (!reading.isLive) return reading.sourceLabel;
   final status = switch (reading.overallStatus) {
@@ -18,6 +18,8 @@ String mapTelemetryCaption(TelemetryOverviewModel reading) {
       : '${TelemetryFormat.numRu(temperature)}° · $status';
 }
 
+/// Самостоятельная плашка для проверки вариантов подписи. На рабочей
+/// карте строку [mapTelemetryCaption] выводит 3D-слой.
 class BoilerMapTelemetryChip extends StatelessWidget {
   const BoilerMapTelemetryChip({super.key, required this.reading});
 

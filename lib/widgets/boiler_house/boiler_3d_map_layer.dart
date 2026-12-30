@@ -16,6 +16,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsProperties;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 
@@ -435,7 +436,9 @@ House3DScreenGeometry computeHouse3DScreenGeometry({
   );
 }
 
-/// Точный hit-test по 3D-домам (МКД и частным домам).
+/// Автономный расчёт для списка домов без котельных. Сохранён для
+/// совместимости и проверки геометрии. На общей карте порядок перекрытия
+/// учитывает [Boiler3DBuildingLayerState.hitTestBuilding].
 SavedLocationResponse? findHouse3DAtScreenPoint({
   required Offset screenPoint,
   required MapCamera camera,
@@ -485,7 +488,8 @@ SavedLocationResponse? findHouse3DAtScreenPoint({
   return best;
 }
 
-/// Точный hit-test по 3D-зданиям котельных (кровля + стены + основание + буфер вокруг центра).
+/// Автономный расчёт для списка котельных без домов. Для выбора на карте
+/// используйте [Boiler3DBuildingLayerState.hitTestBuilding] по готовой сцене.
 BoilerHouseResponse? findBoiler3DAtScreenPoint({
   required Offset screenPoint,
   required MapCamera camera,
@@ -1832,6 +1836,61 @@ class _OverlayPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final grid = RoofLabelGrid();
     if (w.isDrawingBuilding) _paintDraftBuilding(canvas, size, grid);
+    for (final (item, rect, _, text) in _placedLabels(size, grid)) {
+      final boiler = item.geometry is Boiler3DScreenGeometry;
+      final highlighted = item.selected || item.direct;
+      final reading = item.telemetry;
+      final bg = switch (item.status) {
+        'full' => const Color(0xFFF44336),
+        'partial' => const Color(0xFFD4510A),
+        _ when highlighted =>
+          boiler
+              ? HeatingNetworkPalette.boiler3dNormal
+              : const Color(0xFF047857),
+        _ => isDark ? const Color(0xFF0F172A) : Colors.white,
+      };
+      final border = reading != null
+          ? TelemetryFormat.statusColor(
+              reading.isLive ? reading.overallStatus : 'offline',
+              isDark ? Brightness.dark : Brightness.light,
+            )
+          : item.selected
+          ? HeatingNetworkPalette.selectionGlowLight
+          : Colors.white.withValues(alpha: isDark ? .22 : .7);
+      final pill = RRect.fromRectAndRadius(rect, const Radius.circular(7));
+      canvas.drawRRect(
+        pill.shift(const Offset(0, 1.3)),
+        Paint()..color = const Color(0x29000000),
+      );
+      canvas.drawRRect(pill, Paint()..color = bg.withValues(alpha: .94));
+      canvas.drawRRect(
+        pill,
+        Paint()
+          ..color = border
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = item.selected || reading != null ? 1.4 : .85,
+      );
+      text.paint(canvas, rect.center - Offset(text.width, text.height) / 2);
+    }
+  }
+
+  // Подпись принадлежит тому же зданию и занимает тот же прямоугольник,
+  // что и на холсте. Скрытые за другими надписями показания не озвучиваем.
+  @override
+  SemanticsBuilderCallback? get semanticsBuilder {
+    if (w.telemetry.isEmpty || w.isDrawingBuilding) return null;
+    return (size) => [
+      for (final (item, rect, label, _) in _placedLabels(size, RoofLabelGrid()))
+        if (item.telemetry != null)
+          CustomPainterSemantics(
+            key: ValueKey(item.id),
+            rect: rect.intersect(Offset.zero & size),
+            properties: SemanticsProperties(label: label, textDirection: TextDirection.ltr),
+          ),
+    ];
+  }
+
+  Iterable<(_MapItem, Rect, String, TextPainter)> _placedLabels(Size size, RoofLabelGrid grid) sync* {
     final labels = <_MapItem>[];
     for (final it in scene.items) {
       final g = it.geometry;
@@ -1845,15 +1904,6 @@ class _OverlayPainter extends CustomPainter {
               : camera.zoom >= (it.hovered ? 15.8 : 17.0));
       if (showLabel && !it.dimmed) labels.add(it);
     }
-    _paintLabels(canvas, size, labels, grid);
-  }
-
-  void _paintLabels(
-    Canvas canvas,
-    Size size,
-    List<_MapItem> labels,
-    RoofLabelGrid grid,
-  ) {
     int priority(_MapItem item) {
       final tel = item.telemetry;
       final alarm =
@@ -1930,37 +1980,7 @@ class _OverlayPainter extends CustomPainter {
         height,
       );
       if (!rect.overlaps(Offset.zero & size) || !grid.tryPlace(rect)) continue;
-      final bg = switch (item.status) {
-        'full' => const Color(0xFFF44336),
-        'partial' => const Color(0xFFD4510A),
-        _ when highlighted =>
-          boiler
-              ? HeatingNetworkPalette.boiler3dNormal
-              : const Color(0xFF047857),
-        _ => isDark ? const Color(0xFF0F172A) : Colors.white,
-      };
-      final border = reading != null
-          ? TelemetryFormat.statusColor(
-              reading.isLive ? reading.overallStatus : 'offline',
-              isDark ? Brightness.dark : Brightness.light,
-            )
-          : item.selected
-          ? HeatingNetworkPalette.selectionGlowLight
-          : Colors.white.withValues(alpha: isDark ? .22 : .7);
-      final pill = RRect.fromRectAndRadius(rect, const Radius.circular(7));
-      canvas.drawRRect(
-        pill.shift(const Offset(0, 1.3)),
-        Paint()..color = const Color(0x29000000),
-      );
-      canvas.drawRRect(pill, Paint()..color = bg.withValues(alpha: .94));
-      canvas.drawRRect(
-        pill,
-        Paint()
-          ..color = border
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = item.selected || reading != null ? 1.4 : .85,
-      );
-      text.paint(canvas, rect.center - Offset(text.width, text.height) / 2);
+      yield (item, rect, label, text);
     }
   }
 
