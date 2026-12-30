@@ -230,6 +230,11 @@ class _DeskState extends ConsumerState<_Desk>
       // A newer signal arrived during verification. Read the queue again,
       // without silently opening a replacement task.
       if (_pending) return;
+      if (task['source'] == 'rso' &&
+          !ref.read(permissionStateProvider).hasPermission('finance.read')) {
+        _reportDecision('Доступ к сверке изменился. Обновите список задач.');
+        return;
+      }
       await _openSource(task);
       if (!mounted ||
           !_active ||
@@ -274,6 +279,7 @@ class _DeskState extends ConsumerState<_Desk>
     final id = row['source_id'] as int;
     final navigator = Navigator.of(context);
     final route = switch (row['source']) {
+      'rso' => '/finance/rso',
       'obligation' => '/finance/obligations',
       'purchase' => '/finance/purchase',
       'receipt' => '/finance/payment',

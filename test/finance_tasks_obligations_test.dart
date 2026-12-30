@@ -16,6 +16,8 @@ const _root = '/tasks/obligations';
 
 class _Api extends FinanceApi {
   _Api() : super(Dio());
+  bool rso = false;
+  String? checked;
   final reads = <String>[];
   final paths = <RouteSettings>[];
   final writes = <(String, _Map)>[];
@@ -61,6 +63,7 @@ class _Api extends FinanceApi {
   Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
     reads.add(path);
     if (path == '/tasks') {
+      checked = query?['check'];
       return {
         ...context,
         'owner_id': 9,
@@ -70,13 +73,13 @@ class _Api extends FinanceApi {
         'settings': {'enabled': false},
         'items': <_Map>[
           {
-            'id': 'obligation-8-check-1',
-            'source': 'obligation',
+            'id': rso ? 'rso-8-review2-4' : 'obligation-8-check-1',
+            'source': rso ? 'rso' : 'obligation',
             'source_id': 8,
             'owner_id': 9,
             'due_on': '2026-04-04',
-            'title': 'Обязательство № 8',
-            'action': 'Сверить оплату',
+            'title': rso ? 'Сверка с РСО № 8 · задача 2' : 'Обязательство № 8',
+            'action': rso ? 'Открыть сверку с РСО' : 'Сверить оплату',
             'note': 'Сопоставьте с движением в журнале',
           },
         ],
@@ -173,10 +176,11 @@ Future<_Api> _open(
   bool manage = true,
   bool narrow = false,
   bool incoming = false,
+  bool rso = false,
   _Sync? sync,
   OrganizationFunction mode = OrganizationFunction.both,
 }) async {
-  final api = _Api();
+  final api = _Api()..rso = rso;
   if (incoming) api.item['kind'] = 'incoming';
   addTearDown(api.close);
   if (sync != null) {
@@ -193,7 +197,11 @@ Future<_Api> _open(
         currentOrganizationFunctionProvider.overrideWithBuild((_, _) => mode),
         permissionStateProvider.overrideWithBuild(
           (_, _) => PermissionSnapshot(
-            permissions: {'finance.read': read, 'finance.manage': manage},
+            permissions: {
+              'finance.read': read,
+              'finance.manage': manage,
+              'finance.reconcile': rso,
+            },
             isLoaded: true,
           ),
         ),
@@ -391,4 +399,29 @@ void main() {
     expect(api.writes.single.$2['kind'], 'obligation');
     expect(t.takeException(), isNull);
   });
+
+  testWidgets(
+    '№67. Сверка РСО открывает счёт после проверки версии и права чтения',
+    (t) async {
+      final api = await _open(
+        t,
+        home: const FinanceTasksScreen(),
+        rso: true,
+        manage: false,
+      );
+      await _tap(t, 'Открыть сверку с РСО');
+      expect(api.checked, 'rso-8-review2-4');
+      expect(api.paths.single.name, '/finance/rso');
+      expect(api.paths.single.arguments, 8);
+      final revoked = await _open(
+        t,
+        home: const FinanceTasksScreen(),
+        rso: true,
+        read: false,
+      );
+      await _tap(t, 'Открыть сверку с РСО');
+      expect(revoked.paths, isEmpty);
+      expect(find.textContaining('Доступ к сверке изменился'), findsOneWidget);
+    },
+  );
 }
