@@ -2,6 +2,7 @@ import 'dart:async';
 import 'request_trace.dart';
 import 'dart:convert';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'secure_storage_service.dart';
 import 'realtime_event_bus.dart';
@@ -251,16 +252,18 @@ class TokenRefreshCoordinator {
 
   // Refreshing a token keeps the same session. Logout, server changes and
   // login change this value even when a user logs back into the same account.
-  int _generation = 0;
+  final _generation = ValueNotifier<int>(0);
   bool _active = true;
   Future<void>? _clearing;
-  int get generation => _generation;
+  int get generation => _generation.value;
+  // WS must stop before asynchronous credential cleanup and the UI logout event.
+  ValueListenable<int> get sessionChanges => _generation;
   bool get active => _active;
 
   void invalidateSession() {
-    _generation++;
     _active = false;
     _refreshCompleter = null;
+    _generation.value++;
   }
 
   Future<void> prepareLogin() async {
@@ -269,21 +272,21 @@ class TokenRefreshCoordinator {
   }
 
   void activateSession() {
-    _generation++;
     _active = true;
     _refreshCompleter = null;
+    _generation.value++;
   }
 
   /// A simultaneous 401 can clear credentials only once. A new login waits
   /// for both storage operations, including deletion of the refresh token.
   Future<bool> rejectSession(int requestGeneration) async {
-    if (!_active || requestGeneration != _generation) return false;
+    if (!_active || requestGeneration != generation) return false;
     invalidateSession();
-    final rejected = _generation;
+    final rejected = generation;
     final clearing = _clearing = _storageService.clearAuthData();
     try {
       await clearing;
-      return rejected == _generation;
+      return rejected == generation;
     } finally {
       if (identical(_clearing, clearing)) _clearing = null;
     }

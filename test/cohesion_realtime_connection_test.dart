@@ -7,14 +7,42 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/realtime_transport.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/utils/constants.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 class _Storage extends SecureStorageService {
+  String? access = 'test';
+  String? refresh = 'test-refresh';
+  int writes = 0;
+  Completer<void>? clearing;
+
   @override
-  Future<String?> getAccessToken() async => 'test';
+  Future<String?> getAccessToken() async => access;
+
+  @override
+  Future<String?> getRefreshToken() async => refresh;
+
+  @override
+  Future<void> saveAccessToken(String token) async {
+    writes++;
+    access = token;
+  }
+
+  @override
+  Future<void> saveRefreshToken(String token) async {
+    writes++;
+    refresh = token;
+  }
+
+  @override
+  Future<void> clearAuthData() async {
+    await clearing?.future;
+    access = refresh = null;
+  }
 }
 
 class _Device extends DeviceIdService {
@@ -69,17 +97,28 @@ void main() {
   const platform = kIsWeb ? 'Web' : 'IO';
   late RealtimeService service;
   late TokenRefreshCoordinator session;
+  late _Storage storage;
+  late Dio refresh;
   late Dio tickets;
   late List<_Socket> spawned;
   late List<Duration> limits;
   late List<bool> states;
 
   setUp(() {
+    final oldBase = AppConstants.baseUrl;
+    final oldSocket = AppConstants.wsBaseUrl;
+    AppConstants.baseUrl = 'https://one.invalid/api/v1';
+    AppConstants.wsBaseUrl = 'wss://one.invalid/api/v1/sync/ws';
+    addTearDown(() {
+      AppConstants.baseUrl = oldBase;
+      AppConstants.wsBaseUrl = oldSocket;
+    });
     spawned = [];
     limits = [];
     states = [];
-    final storage = _Storage();
-    session = TokenRefreshCoordinator(storage);
+    storage = _Storage();
+    refresh = Dio(BaseOptions(baseUrl: AppConstants.baseUrl));
+    session = TokenRefreshCoordinator(storage, refreshDio: refresh);
     tickets = Dio()
       ..interceptors.add(
         InterceptorsWrapper(
@@ -109,6 +148,7 @@ void main() {
   tearDown(() {
     service.dispose();
     tickets.close();
+    refresh.close();
   });
 
   testWidgets('$platform: stalled ready releases startup at 15s and reconnects', (tester) async {
@@ -165,6 +205,206 @@ void main() {
     service.disconnect();
   });
 
+  testWidgets('$platform: rejection interrupts ready before storage clears', (tester) async {
+    var finished = false;
+    unawaited(service.connect().then((_) => finished = true));
+    await tester.pump(Duration.zero);
+    final old = spawned.single;
+    storage.clearing = Completer<void>();
+    final rejection = session.rejectSession(session.generation);
+    expect(session.active, isFalse);
+    expect(old.sink.closes, 1);
+    await tester.pump(Duration.zero);
+    expect(finished, isTrue);
+    old.handshake.complete();
+    unawaited(service.connect());
+    unawaited(service.reconnectNow());
+    await tester.pump(const Duration(seconds: 20));
+    expect(old.sink.frames, isEmpty);
+    expect(states, isNot(contains(true)));
+    expect(spawned, hasLength(1));
+    storage.clearing!.complete();
+    expect(await rejection, isTrue);
+  });
+
+  testWidgets('$platform: a new login owns the socket despite a late ready error', (tester) async {
+    unawaited(service.connect());
+    await tester.pump(Duration.zero);
+    final old = spawned.single;
+    session.activateSession();
+    unawaited(service.connect());
+    await tester.pump(Duration.zero);
+    expect(spawned, hasLength(2));
+    spawned.last.handshake.complete();
+    await tester.pump(Duration.zero);
+    old.handshake.completeError(StateError('old upgrade failed'));
+    await tester.pump(const Duration(seconds: 20));
+    expect(spawned, hasLength(2));
+    expect(old.sink.closes, 1);
+    expect(spawned.last.sink.closes, 0);
+    expect(states, [false, true]);
+    service.disconnect();
+  });
+
+  testWidgets('$platform: a delayed ticket cannot authorize a different server', (tester) async {
+    final release = Completer<void>();
+    var started = false;
+    tickets.interceptors.insert(
+      0,
+      InterceptorsWrapper(
+        onRequest: (request, handler) async {
+          started = true;
+          await release.future;
+          handler.next(request);
+        },
+      ),
+    );
+    final attempt = service.connect();
+    await tester.pump(Duration.zero);
+    expect(started, isTrue);
+    AppConstants.baseUrl = 'https://two.invalid/api/v1';
+    AppConstants.wsBaseUrl = 'wss://two.invalid/api/v1/sync/ws';
+    release.complete();
+    await tester.pump(Duration.zero);
+    await attempt;
+    expect(spawned, isEmpty);
+    expect(states, isNot(contains(true)));
+  });
+
+  testWidgets('$platform: force_logout from a stale address cannot revoke the current login', (
+    tester,
+  ) async {
+    final logouts = <String>[];
+    service.onForceLogout.listen(logouts.add);
+    unawaited(service.connect());
+    await tester.pump(Duration.zero);
+    final old = spawned.single;
+    old.handshake.complete();
+    await tester.pump(Duration.zero);
+    final generation = session.generation;
+    AppConstants.wsBaseUrl = 'wss://two.invalid/api/v1/sync/ws';
+    old.incoming.add(jsonEncode({'type': 'force_logout', 'msg_id': 'stale'}));
+    await tester.pump(const Duration(seconds: 20));
+    expect(logouts, isEmpty);
+    expect(session.generation, generation);
+    expect(session.active, isTrue);
+    expect(old.sink.closes, 1);
+    expect(old.sink.frames.where((frame) => frame['type'] == 'ack'), isEmpty);
+    expect(spawned, hasLength(1));
+  });
+
+  for (final phase in ['ready', 'timeout', 'backoff']) {
+    testWidgets('$platform: address change during $phase cancels only the old attempt', (
+      tester,
+    ) async {
+      unawaited(service.connect());
+      await tester.pump(Duration.zero);
+      final old = spawned.single;
+      if (phase == 'backoff') {
+        old.handshake.completeError(StateError('upgrade failed'));
+        await tester.pump(Duration.zero);
+      }
+      if (phase == 'ready') {
+        AppConstants.baseUrl = 'https://two.invalid/api/v1';
+        old.handshake.complete();
+      } else {
+        AppConstants.wsBaseUrl = 'wss://two.invalid/api/v1/sync/ws';
+      }
+      await tester.pump(const Duration(seconds: 20));
+      expect(old.sink.frames, isEmpty);
+      expect(old.sink.closes, 1);
+      expect(states, isNot(contains(true)));
+      expect(spawned, hasLength(1));
+      expect(session.active, isTrue);
+      unawaited(service.connect());
+      await tester.pump(Duration.zero);
+      expect(spawned, hasLength(2));
+      spawned.last.handshake.complete();
+      await tester.pump(Duration.zero);
+      expect(service.isConnected, isTrue);
+      service.disconnect();
+    });
+  }
+
+  testWidgets('$platform: force_logout invalidates an HTTP 401 refresh before its late 200', (
+    tester,
+  ) async {
+    unawaited(service.connect());
+    await tester.pump(Duration.zero);
+    final socket = spawned.single;
+    socket.handshake.complete();
+    await tester.pump(Duration.zero);
+    final delayed = Completer<void>();
+    var refreshing = false;
+    refresh.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) async {
+          refreshing = true;
+          await delayed.future;
+          handler.resolve(
+            Response(
+              requestOptions: request,
+              statusCode: 200,
+              data: {'access_token': 'late', 'refresh_token': 'late-refresh'},
+            ),
+          );
+        },
+      ),
+    );
+    final bus = RealtimeEventBus();
+    final http = Dio(BaseOptions(baseUrl: AppConstants.baseUrl));
+    addTearDown(() {
+      http.close();
+      bus.dispose();
+    });
+    var sends = 0;
+    http.interceptors.add(
+      AuthInterceptor(storage, bus, _Device(storage), refreshCoordinator: session, retryDio: http),
+    );
+    http.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          if (++sends > 1) {
+            handler.resolve(Response(requestOptions: request, statusCode: 200));
+            return;
+          }
+          handler.reject(
+            DioException.badResponse(
+              statusCode: 401,
+              requestOptions: request,
+              response: Response(requestOptions: request, statusCode: 401),
+            ),
+            true,
+          );
+        },
+      ),
+    );
+    final pending = expectLater(
+      http.get('/read'),
+      throwsA(isA<DioException>().having((e) => e.type, 'type', DioExceptionType.cancel)),
+    );
+    await tester.pump(Duration.zero);
+    expect(refreshing, isTrue);
+    final generation = session.generation;
+    bool? activeOnLogout;
+    service.onForceLogout.listen((_) {
+      activeOnLogout = session.active;
+      unawaited(storage.clearAuthData());
+    });
+    socket.incoming.add(jsonEncode({'type': 'force_logout', 'msg_id': 'stop'}));
+    await tester.pump(Duration.zero);
+    delayed.complete();
+    await tester.pump(Duration.zero);
+    await pending;
+    expect(activeOnLogout, isFalse);
+    expect(session.generation, generation + 1);
+    expect(storage.access, isNull);
+    expect(storage.writes, 0);
+    expect(storage.refresh, isNull);
+    expect(sends, 1);
+    expect(spawned, hasLength(1));
+  });
+
   for (final fail in [false, true]) {
     testWidgets('$platform: logout flushes ACK before closing, failure=$fail', (tester) async {
       final logouts = <String>[];
@@ -186,6 +426,7 @@ void main() {
       );
       await tester.pump(Duration.zero);
       expect(logouts, ['blocked']);
+      expect(session.active, isFalse);
       expect(socket.sink.frames.where((f) => f['type'] == 'ack').single['msg_ids'], [
         'earlier',
         'logout',
