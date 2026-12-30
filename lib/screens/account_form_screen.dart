@@ -146,9 +146,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     _accountType = gisAccountTypes.contains(a?.gisAccountType)
         ? a!.gisAccountType
         : null;
-    _premisesType = gisPremisesTypes.contains(a?.gisPremisesType)
-        ? a!.gisPremisesType
-        : null;
+    _premisesType = normalizeGisPremisesType(a?.gisPremisesType);
     _docType = gisDocumentTypes.contains(a?.gisDocType) ? a!.gisDocType : null;
     if (a != null) {
       final ctrlMap = <String, TextEditingController>{
@@ -183,7 +181,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         onSilentPatchCleanField: (field, val) {
           if (field == 'status') _status = _statuses.contains(val) ? val?.toString() : null;
           if (field == 'gis_account_type') _accountType = gisAccountTypes.contains(val) ? val?.toString() : null;
-          if (field == 'gis_premises_type') _premisesType = gisPremisesTypes.contains(val) ? val?.toString() : null;
+          if (field == 'gis_premises_type') _premisesType = normalizeGisPremisesType(val?.toString());
           if (field == 'gis_doc_type') _docType = gisDocumentTypes.contains(val) ? val?.toString() : null;
           final ctrl = ctrlMap[field];
           if (ctrl != null) {
@@ -316,7 +314,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               'gis_premises_number',
             if (_accountType == null && gisAccountTypes.contains(previous.gisAccountType))
               'gis_account_type',
-            if (_premisesType == null && gisPremisesTypes.contains(previous.gisPremisesType))
+            if (_premisesType == null && normalizeGisPremisesType(previous.gisPremisesType) != null)
               'gis_premises_type',
             if (!gisTenantAllowed(_accountType)) 'gis_is_tenant',
             if (_docType == null && gisDocumentTypes.contains(previous.gisDocType))
@@ -1509,6 +1507,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
       builder: (_) => AccountDetailsScreen(
         accountId: model.id,
         accountTitle: model.premiseTitle ?? 'ЛС ${model.accountNumber}',
+        accountNumber: model.accountNumber,
         premisesType: _premisesType,
       ),
     ));

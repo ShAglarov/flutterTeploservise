@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/screens/account_gis_screen.dart';
 import 'package:teploservice_flutter/screens/billing_screen.dart';
 import 'package:teploservice_flutter/screens/month_readiness_screen.dart';
 import 'package:teploservice_flutter/screens/resource_rules_screen.dart';
@@ -16,13 +17,18 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 
 import 'offline/fake_adapter.dart';
+import 'support/account_premises.dart';
 
 class _Permissions extends PermissionStateNotifier {
+  _Permissions({this.editPremises = false});
+  final bool editPremises;
+
   @override
-  PermissionSnapshot build() => const PermissionSnapshot(
+  PermissionSnapshot build() => PermissionSnapshot(
     isLoaded: true,
     permissions: {
       PermissionKey.accountCreate: true,
+      if (editPremises) PermissionKey.savedLocationUpdate: true,
       PermissionKey.accountRead: true,
       PermissionKey.meterRead: true,
       PermissionKey.scopeAllObjects: true,
@@ -136,12 +142,13 @@ void main() {
       );
   });
 
-  Future<void> start(WidgetTester t, Widget page) async {
+  Future<void> start(WidgetTester t, Widget page, {PremisesApi? premises}) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(360, 800);
     addTearDown(t.view.reset);
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     final dio = fakeDio(api);
+    premises?.attach(dio);
     addTearDown(dio.close);
     addTearDown(db.close);
     await t.pumpWidget(
@@ -150,7 +157,9 @@ void main() {
           databaseProvider.overrideWithValue(db),
           dioProvider.overrideWithValue(dio),
           isOfflineProvider.overrideWithValue(false),
-          permissionStateProvider.overrideWith(_Permissions.new),
+          permissionStateProvider.overrideWith(
+            () => _Permissions(editPremises: premises != null),
+          ),
         ],
         child: MaterialApp(home: page),
       ),
@@ -244,4 +253,39 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  for (final type in premisesGroups.keys) {
+    testWidgets('Проверка месяца различает помещение и общую проблему ЛС · $type', (t) async {
+      final premises = PremisesApi(type);
+      api.on('GET', path, (options) => FakeReply(200, {
+        ...sample,
+        ...options.queryParameters,
+        'issues': [
+          for (final code in ['gis_premise', 'balance'])
+            {
+              'account_id': 42,
+              'account_number': '007',
+              'location_id': 2,
+              'severity': 'error',
+              'code': code,
+              'message': 'Проверка $code',
+            },
+        ],
+      }));
+      await start(
+        t,
+        MonthReadinessScreen(month: DateTime(2026, 1), locationId: 2, scope: 'Дом'),
+        premises: premises,
+      );
+      await tap(t, find.textContaining('Проверка gis_premise'));
+      expect(find.byType(AccountGisScreen), findsOneWidget);
+      expect(premises.lookups.single.path, '/accounts/42');
+      await t.pageBack();
+      await t.pumpAndSettle();
+      premises.requests.clear();
+      await tap(t, find.textContaining('Проверка balance'));
+      expect(premises.lookups, isEmpty);
+      await premises.checkGroup(t, reads: 1);
+    });
+  }
 }
