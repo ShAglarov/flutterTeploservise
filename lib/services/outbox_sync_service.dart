@@ -278,6 +278,7 @@ class OutboxSyncService {
     OfflineOutboxDb item, {
     required bool bypassOffline,
   }) async {
+    String? provisionalAttempt;
     try {
       final payload = OfflineOutboxRepository.decodePayload(item);
       if (item.operationType == OutboxOperationType.incidentChatMessage &&
@@ -332,7 +333,11 @@ class OutboxSyncService {
         }
         if (!await _repository.claim(item.id)) return false;
         if (guarded && first == null) {
-          payload['_first_attempt_at'] = DateTime.now().toUtc().toIso8601String();
+          final stamp = DateTime.now().toUtc().toIso8601String();
+          if (isBillingCreationMutation(item.operationType, item.method)) {
+            provisionalAttempt = stamp;
+          }
+          payload['_first_attempt_at'] = stamp;
           await _repository.writePayload(item.id, payload);
         }
         return true;
@@ -349,13 +354,7 @@ class OutboxSyncService {
         return _OutboxOutcome.failedNeedsReview;
       }
       if (!_current(item)) {
-        await _repository.markPendingRetry(
-          item.id,
-          retryCount: item.retryCount,
-          lastErrorRu: item.lastErrorRu,
-          nextRetryAt: item.nextRetryAt,
-        );
-        return _OutboxOutcome.deferred;
+        return await _releaseClaim(item, provisionalAttempt);
       }
 
       if (item.operationType == OutboxOperationType.foreground) {
@@ -439,12 +438,42 @@ class OutboxSyncService {
       }
       if (deliveryPaused(e) ||
           (e is DioException && e.type == DioExceptionType.cancel && !_canSend)) {
-        await _repository.markPendingRetry(item.id, retryCount: item.retryCount,
-            lastErrorRu: item.lastErrorRu, nextRetryAt: item.nextRetryAt);
-        return _OutboxOutcome.deferred;
+        final beforeSend = deliveryPaused(e) && e is DioException &&
+            e.requestOptions.extra[wsCommandSentKey] != true;
+        return _releaseClaim(item, beforeSend ? provisionalAttempt : null);
       }
       return _handleFailure(item, e);
     }
+  }
+
+  Future<_OutboxOutcome> _releaseClaim(OfflineOutboxDb item, String? provisionalAttempt) async {
+    Future<void> release() => _repository.markPendingRetry(
+      item.id,
+      retryCount: item.retryCount,
+      lastErrorRu: item.lastErrorRu,
+      nextRetryAt: item.nextRetryAt,
+    );
+
+    if (provisionalAttempt == null) {
+      await release();
+    } else {
+      // Снимаем только собственную предварительную метку при доказанной
+      // отмене до передачи. Время любой предыдущей попытки неприкосновенно.
+      await _repository.transaction(() async {
+        final row = await _repository.getById(item.id);
+        if (row == null || row.status != OutboxStatus.syncing ||
+            row.idempotencyKey != item.idempotencyKey) {
+          return;
+        }
+        final saved = OfflineOutboxRepository.decodePayload(row);
+        if (saved['_first_attempt_at'] == provisionalAttempt) {
+          saved.remove('_first_attempt_at');
+          await _repository.writePayload(item.id, saved);
+        }
+        await release();
+      });
+    }
+    return _OutboxOutcome.deferred;
   }
 
   /// Сначала сверяем исход операции. Проверка не выполняет её повторно.

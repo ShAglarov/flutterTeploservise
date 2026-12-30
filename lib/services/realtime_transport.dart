@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../utils/platform_info.dart';
 import '../utils/network_errors.dart';
+import 'queue_authorization.dart';
 import 'realtime_cursor.dart'
     if (dart.library.js_interop) 'realtime_cursor_web.dart';
 import 'tenant_service.dart';
@@ -461,8 +462,11 @@ class RealtimeAdapter implements HttpClientAdapter {
     final headers = options.headers.map((k, v) => MapEntry(k.toLowerCase(), v));
     final auth = headers['authorization'];
     final length = int.tryParse('${headers['content-length']}');
-    Future<ResponseBody> http() =>
-        _http.fetch(options, requestStream, cancelFuture);
+    Future<ResponseBody> http() {
+      // Включая переход с WS после явного отказа до выполнения команды.
+      ensureDeliveryCurrent(options);
+      return _http.fetch(options, requestStream, cancelFuture);
+    }
     if (options.extra[httpOnlyExtraKey] == true ||
         !_socket.canRoute(uri) ||
         !uri.path.startsWith('/api/v1/') ||
@@ -505,6 +509,8 @@ class RealtimeAdapter implements HttpClientAdapter {
       if (options.cancelToken?.isCancelled == true) {
         throw options.cancelToken!.cancelError!;
       }
+      // Чтение requestStream могло пережить разрешение на отправку.
+      ensureDeliveryCurrent(options);
       if (!query) options.extra[wsCommandSentKey] = true;
       final frame = await _socket.request(
         {
