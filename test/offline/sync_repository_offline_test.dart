@@ -122,11 +122,44 @@ void main() {
 
     expect(await incident(tempId), isNull, reason: 'временная строка удалена');
     expect(await incident(900), isNotNull);
+    final reopened = SyncRepository(db);
+    expect(await reopened.resolveIncidentId(tempId), 900);
+    expect(await reopened.temporaryIncidentId(900), tempId);
+    expect((await reopened.watchIncidentById(tempId).first)?.id, 900);
     final comments = await (db.select(db.incidentComments)).get();
     expect(comments.single.incidentId, 900, reason: 'комментарий перевешен на настоящий id');
     final commentChange = (await repo.getPendingChanges())
         .firstWhere((c) => c.entityType == 'incident_comment');
     expect(commentChange.entityId, 900);
+  });
+
+  test('2.06 Откат подтверждения сохраняет временный ID и зависимости', () async {
+    final temp = await repo.saveIncidentOffline(create: create());
+    await repo.addCommentOffline(incidentId: temp, text: 'Ожидает');
+    final createChange = (await repo.getPendingChanges()).first;
+    final reply = IncidentResponse(id: 500, title: 'Порыв');
+    final seen = <int>[];
+    final sub = repo.watchIncidentId(temp).listen(seen.add);
+    addTearDown(sub.cancel);
+    await expectLater(repo.transaction(() async {
+      await repo.acknowledgeIncident(createChange, reply);
+      throw StateError('rollback');
+    }), throwsStateError);
+    expect(await repo.resolveIncidentId(temp), temp);
+    expect(await repo.temporaryIncidentId(500), isNull);
+    expect((await db.select(db.incidentComments).getSingle()).incidentId, temp);
+    expect(await incident(500), isNull);
+    expect(seen, isNot(contains(500)));
+    await repo.acknowledgeIncident(createChange, reply);
+    await repo.resolveTemporaryId('incident', temp, 500);
+    await expectLater(repo.resolveTemporaryId('incident', temp, 501), throwsFormatException);
+    expect(await repo.resolveIncidentId(temp), 500);
+    expect((await db.select(db.incidentComments).getSingle()).incidentId, 500);
+    // A login into another offline identity opens a different database.
+    await sub.cancel();
+    await db.close();
+    db = AppDatabase.forTesting(NativeDatabase.memory());
+    expect(await SyncRepository(db).resolveIncidentId(temp), temp);
   });
 
   test('очередь: зависимое уходит после того, от чего зависит', () async {

@@ -1346,6 +1346,13 @@ class IncidentFormController extends _$IncidentFormController {
     final session = TenantService.sessionGeneration;
     bool current() => owner.mounted && session == TenantService.sessionGeneration;
     bool canCreate() => current() && ref.read(canCreateIncidentProvider);
+    // Both entry points can outlive a change in the organization's function.
+    // Drop the hidden RSO fields before checking the boiler/house dependency.
+    if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
+      updateBoilerHouse(null);
+      updateStopHotWater(false);
+      updateStopHeating(false);
+    }
     debugPrint('🔘 [save] ENTER id=${state.id} boilerHouseId=${state.boilerHouseId} title="${state.title}" '
         'affectedHouses=${state.affectedHouseIds.length} supplyFullyStopped=${state.supplyFullyStopped} '
         'inactiveBoilers=${state.inactiveBoilers}');

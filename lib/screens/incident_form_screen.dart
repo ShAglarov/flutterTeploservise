@@ -416,11 +416,6 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     if (ref.read(provider).isSaving || conflict?.canSave == false) return;
     if (_formKey.currentState?.validate() != true) return;
     FocusScope.of(context).unfocus();
-    if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
-      controller.updateBoilerHouse(null);
-      controller.updateStopHotWater(false);
-      controller.updateStopHeating(false);
-    }
     final incident = widget.initialIncident;
     final status = ref.read(provider).status;
     if (incident != null && !incident.isClosedInApp &&

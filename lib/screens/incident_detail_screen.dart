@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/incident_access.dart';
+import '../providers/incident_identity.dart';
 import '../widgets/incident_read_gate.dart';
 import '../models/heating_network_models.dart';
 import '../finance/purchases/incident_block.dart';
@@ -60,12 +61,20 @@ class IncidentDetailScreen extends StatelessWidget {
   const IncidentDetailScreen({super.key, required this.incidentId});
 
   @override
-  Widget build(BuildContext context) =>
-      IncidentReadGate(child: _IncidentDetailBody(incidentId));
+  Widget build(BuildContext context) => IncidentReadGate(
+    child: Consumer(
+      key: ValueKey(incidentId),
+      builder: (_, ref, _) => _IncidentDetailBody(
+        incidentId,
+        ref.watch(resolvedIncidentIdProvider(incidentId)),
+      ),
+    ),
+  );
 }
 
 class _IncidentDetailBody extends ConsumerStatefulWidget {
-  const _IncidentDetailBody(this.incidentId);
+  const _IncidentDetailBody(this.originalId, this.incidentId);
+  final int originalId;
   final int incidentId;
 
   @override
@@ -149,11 +158,18 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody>
     super.initState();
     _unreadNotifier = ref.read(unreadCountsProvider.notifier);
     _detailScrollController.addListener(_checkChatVisibility);
+    _watchDeletion();
+  }
+
+  void _watchDeletion() {
+    final id = widget.incidentId;
+    _rtDeleteSub?.cancel();
+    if (id <= 0) return;
     _rtDeleteSub = ref
         .read(realtimeEventBusProvider)
-        .onEntity('incident', entityId: widget.incidentId)
+        .onEntity('incident', entityId: id)
         .listen((event) {
-      if (!mounted) return;
+      if (!mounted || id != widget.incidentId) return;
       if (event.entityType == 'incident' && event.action == RealtimeAction.delete) {
         _closeDeletedIncident();
       }
@@ -164,8 +180,12 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody>
   void didUpdateWidget(covariant _IncidentDetailBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
-      _emptyHousesExpanded = false;
-      _noBoilerExpanded = false;
+      if (_chatEntered) {
+        _unreadNotifier.leaveIncident(oldWidget.incidentId);
+        _chatEntered = false;
+      }
+      _watchDeletion();
+      _scheduleChatVisibilityCheck();
     }
   }
 
@@ -1016,7 +1036,8 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody>
     if (removedPage case final page?) return page;
     final canChat = ref.watch(canReadIncidentChatProvider);
     if (!canChat) _setChatVisible(false);
-    final incidentAsync = ref.watch(singleIncidentProvider(widget.incidentId));
+    final card = singleIncidentProvider(widget.originalId);
+    final incidentAsync = ref.watch(card);
     final currentIncident = incidentAsync.asData?.value;
     if (currentIncident != null) {
       if (preparingAppealBrief(currentIncident.gisBriefSource)) {
@@ -1027,9 +1048,13 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody>
         ref.watch(gisDeadlinePassedProvider(deadline));
       }
       _hadIncident = true;
-    } else if (_hadIncident && incidentAsync.hasValue && !_closedOnDelete) {
+    } else if (_hadIncident && incidentAsync.asData != null && !_closedOnDelete) {
+      final id = widget.incidentId;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _closeDeletedIncident(widget.incidentId < 0
+        if (!mounted || widget.incidentId != id || !ref.read(canReadIncidentsProvider)) return;
+        final latest = ref.read(card).asData;
+        if (latest == null || latest.value != null) return;
+        _closeDeletedIncident(id < 0
             ? 'Временная запись недоступна. Обновите журнал инцидентов.'
             : 'Инцидент был удалён');
       });
@@ -1239,6 +1264,7 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody>
         context: context,
         child: IosAmbientBackdrop(
         child: incidentAsync.when(
+        skipLoadingOnReload: widget.originalId != widget.incidentId,
         data: (incident) => RefreshIndicator(
           onRefresh: _refresh,
           child: incident == null
@@ -1615,7 +1641,7 @@ class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody>
                     subtitleColor: secondaryColor,
                     action: FilledButton.icon(
                       onPressed: () =>
-                          ref.refresh(singleIncidentProvider(widget.incidentId)),
+                          ref.refresh(card),
                       icon: const Icon(Icons.refresh_rounded, size: 18),
                       label: const Text('Повторить'),
                     ),

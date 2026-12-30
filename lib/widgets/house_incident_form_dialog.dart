@@ -128,11 +128,6 @@ class _HouseIncidentFormDialogState
     }
     if (!ref.read(canCreateIncidentProvider)) return;
     if (_formKey.currentState?.validate() ?? false) {
-      if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
-        controller.updateBoilerHouse(null);
-        controller.updateStopHotWater(false);
-        controller.updateStopHeating(false);
-      }
       final outcome = await controller.saveWithOutcome();
       if (outcome != null && mounted && ModalRoute.isCurrentOf(context) == true) {
         Navigator.pop(context, outcome);

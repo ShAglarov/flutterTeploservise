@@ -6,14 +6,17 @@ import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 
 import '../offline/fake_adapter.dart';
@@ -52,11 +55,7 @@ class _CountingIncidentService extends Fake implements IncidentService {
   int getAllCalls = 0;
 
   @override
-  Future<List<IncidentResponse>> getAllIncidents({
-    int skip = 0,
-    int limit = 1000,
-    String? status,
-  }) async {
+  Future<List<IncidentResponse>> getAllIncidents() async {
     getAllCalls++;
     return const [];
   }
@@ -84,6 +83,15 @@ void main() {
           offlineIdentityProvider.overrideWithBuild(
             (_, _) => (org: 1, user: 5, suffix: '_test', folder: 'test'),
           ),
+          permissionStateProvider.overrideWithBuild((_, _) => const PermissionSnapshot(
+            isLoaded: true,
+            permissions: {
+              PermissionKey.boilerHouseRead: true,
+              PermissionKey.savedLocationRead: true,
+              PermissionKey.incidentRead: true,
+              PermissionKey.heatingNetworkRead: true,
+            },
+          )),
           dioProvider.overrideWithValue(fakeDio(adapter)),
           databaseProvider.overrideWithValue(db),
           deviceIdServiceProvider.overrideWithValue(_StubDeviceIdService()),
@@ -119,8 +127,8 @@ void main() {
         final sub = container.listen(mapDataProvider, (_, _) {});
         addTearDown(sub.close);
 
-        // Даём завершиться ровно 1 начальной загрузке (_fetchInitialData)
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        // Wait for the actual initial collection requests, even on a busy CI host.
+        await container.read(syncRepositoryProvider).openingMap;
         expect(bhService.getAllCalls, 1, reason: 'ровно 1 начальный GET /boiler-houses');
         expect(locService.getAllCalls, 1, reason: 'ровно 1 начальный GET /locations');
         expect(incService.getAllCalls, 1, reason: 'ровно 1 начальный GET /incidents');

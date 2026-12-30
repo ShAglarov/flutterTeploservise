@@ -279,6 +279,64 @@ void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
 
+  for (final org in OrganizationFunction.values) {
+    testWidgets('2.06 Дом и полная форма одинаково сохраняют остановку услуг ($org)', (tester) async {
+      final house = SavedLocationResponse(
+        id: 8, name: 'Победы, 2', latitude: 42, longitude: 47, createdAt: '2026-01-01',
+      );
+      final nav = GlobalKey<NavigatorState>();
+      addTearDown(f.bus.dispose);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => org),
+          permissionStateProvider.overrideWith(_Permissions.new),
+          mapDataProvider.overrideWith(() => _Map(house)),
+          usersProvider.overrideWithValue(const AsyncData([])),
+          telemetryOverviewProvider.overrideWith(_Overview.new),
+          incidentVerificationsSummaryProvider.overrideWith(_Summary.new),
+          incidentServiceProvider.overrideWithValue(f.service),
+          syncRepositoryProvider.overrideWithValue(f.local),
+          realtimeEventBusProvider.overrideWithValue(f.bus),
+          isOfflineProvider.overrideWithValue(true),
+          canEditOfflineProvider.overrideWithValue(true),
+        ],
+        child: MaterialApp(navigatorKey: nav, home: const Scaffold()),
+      ));
+      final container = ProviderScope.containerOf(nav.currentContext!, listen: false);
+      (container.read(permissionStateProvider.notifier) as _Permissions).allowCreate(true);
+      for (final fromHouse in [true, false]) {
+        if (fromHouse) {
+          unawaited(showDialog<WriteOutcome>(
+            context: nav.currentContext!, builder: (_) => HouseIncidentFormDialog(house: house),
+          ));
+        } else {
+          unawaited(nav.currentState!.push(MaterialPageRoute<bool>(
+            builder: (_) => IncidentFormScreen(presetTitle: 'Инцидент по дому: ${house.name}'),
+          )));
+        }
+        await tester.pumpAndSettle();
+        final form = container.read(incidentFormControllerProvider(null).notifier);
+        if (!fromHouse) form.toggleHouse(house.id);
+        // The profile can change after the form was populated with RSO data.
+        form.updateBoilerHouse(7);
+        form.toggleBoiler(1, totalBoilers: 1);
+        expect(container.read(incidentFormControllerProvider(null)).stopHeating, isTrue);
+        await tester.tap(find.text('Сохранить'));
+        await tester.pumpAndSettle();
+        expect(f.local.queuedCreates, hasLength(fromHouse ? 1 : 2));
+        final request = f.local.queuedCreates.last;
+        expect(request.title, 'Инцидент по дому: ${house.name}');
+        expect(request.affectedHouseIds, [house.id]);
+        expect(request.boilerHouseId, org.hasRso ? 7 : null);
+        expect(request.inactiveBoilerNumbers, org.hasRso ? [1] : null);
+        expect(request.resourceHotWaterStopped, org.hasRso ? 1 : 0);
+        expect(request.resourceHeatingStopped, org.hasRso ? 1 : 0);
+        expect(request.supplyFullyStopped, org.hasRso);
+      }
+      expect(f.service.creates, isEmpty);
+    });
+  }
+
   testWidgets('Права создания недостаточно без права записи в автономном режиме', (tester) async {
     await f.open(tester, create: true, offline: true, allowOfflineEdit: false);
     final controller = f.container.read(incidentFormControllerProvider(null).notifier);

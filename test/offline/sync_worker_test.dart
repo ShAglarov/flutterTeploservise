@@ -294,6 +294,9 @@ void main() {
     expect(incidents.map((i) => i.backendId), [500], reason: 'без дубля под временным id');
     final comments = await db.select(db.incidentComments).get();
     expect(comments.map((c) => c.backendId), [77], reason: 'временный комментарий заменён');
+    expect(comments.single.incidentId, 500);
+    expect(await repo.resolveIncidentId(tempId), 500);
+    expect((await repo.watchIncidentById(tempId).first)?.lastComment?.id, 77);
   });
 
   test('Один таймаут не блокирует соседний инцидент и не нарушает порядок своих правок', () async {
@@ -478,6 +481,10 @@ void main() {
       expect(sent, hasLength(2));
       expect(sent.map((r) => r.headers['Idempotency-Key']).toSet(), {key});
       expect((sent.last.data as Map).containsKey(SyncRepository.idempotencyField), isFalse);
+      expect(sent.last.data, sent.first.data);
+      // IncidentCreate on this server has no incident-level UUID. Omitting it
+      // also preserves the body fingerprint of a pre-upgrade retry.
+      expect(sent.last.data, isNot(contains('local_uuid')));
     });
 
     test('правка уходит с If-Unmodified-Since, следующая — поверх новой версии', () async {
