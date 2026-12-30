@@ -542,6 +542,7 @@ class OfflineAuthVaultService {
           userJson: {...entry.userJson!, 'organization_function': function},
         );
         saved = await _saveAll(entries);
+        if (!saved) await _setBlocked(key, true);
       });
       return saved;
     } catch (_) {

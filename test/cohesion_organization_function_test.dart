@@ -61,13 +61,16 @@ class _Preferences extends InMemorySharedPreferencesStore {
 
 class _Storage extends SecureStorageService {
   final _values = <String, String>{};
+  bool failVault = false;
   @override
   Future<String?> getAccessToken() async => null;
   @override
   Future<String?> readSecret(String key) async => _values[key];
   @override
-  Future<void> writeSecret(String key, String value) async =>
-      _values[key] = value;
+  Future<void> writeSecret(String key, String value) async {
+    if (failVault) throw StateError('Хранилище недоступно');
+    _values[key] = value;
+  }
 }
 
 class _Cache extends Fake implements OfflineCacheStore {
@@ -403,6 +406,52 @@ void main() {
       await _verify(scope, _rso);
     },
   );
+
+  for (final fromProfile in [false, true]) {
+    test(
+      'Сбой записи режима в защищённый профиль исключает вход со старым доступом, GET = $fromProfile',
+      () async {
+        final api = _server(_uk)
+          ..on('GET', _profile, (_) => FakeReply(200, _user(_rso)));
+        final scope = _container(fakeDio(api), profile: true);
+        final vault = scope.read(offlineAuthVaultProvider);
+        final url = AppConstants.baseUrl;
+        final user = APIUserResponse.fromJson(_user(_uk));
+        await vault.saveOnlineLogin(
+          serverBaseUrl: url,
+          username: user.username,
+          password: 'local',
+          accessToken: 'offline',
+          organizationId: 7,
+          organizationFunction: 'uk',
+        );
+        await vault.updateUserProfile(serverBaseUrl: url, user: user);
+        final storage = scope.read(secureStorageServiceProvider) as _Storage;
+        storage.failVault = true;
+        if (fromProfile) {
+          expect(
+            (await scope.read(currentUserProvider.future)).organizationFunction,
+            'rso',
+          );
+        } else {
+          final mode = scope.read(currentOrganizationFunctionProvider.notifier);
+          expect(
+            await mode.publish(_rso, expected: mode.scope),
+            FunctionPublication.notSaved,
+          );
+        }
+        expect(scope.read(currentOrganizationFunctionProvider), _rso);
+        expect(scope.read(organizationFunctionSaveFailedProvider), isTrue);
+        storage.failVault = false;
+        final login = await vault.verifyOfflineLogin(
+          serverBaseUrl: url,
+          username: user.username,
+          password: 'local',
+        );
+        expect(login.status, OfflineLoginStatus.offlineNotPermitted);
+      },
+    );
+  }
 
   test(
     'Без свежего профиля автономный вход получает режим из события своей организации',

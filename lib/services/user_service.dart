@@ -340,10 +340,13 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
     await UserCacheService.saveUser(user);
     if (!current()) throw StateError('Сессия изменилась');
     // Обновляем профиль (вкл. can_edit_offline) в OfflineAuthVault для офлайн-входа.
-    await ref.read(offlineAuthVaultProvider).updateUserProfile(
-          serverBaseUrl: AppConstants.baseUrl,
-          user: user,
-        );
+    final vault = ref.read(offlineAuthVaultProvider);
+    final url = AppConstants.baseUrl;
+    await vault.updateUserProfile(serverBaseUrl: url, user: user);
+    if (user.organizationFunction != null && await vault.loginDisabled(url, user.username) &&
+        current() && ref.read(currentOrganizationFunctionProvider).apiValue == user.organizationFunction) {
+      ref.read(organizationFunctionSaveFailedProvider.notifier).update(true);
+    }
     // Офлайн-кэш другого пользователя этого устройства — удалить.
     if (!current()) throw StateError('Сессия изменилась');
     await ref.read(offlineCacheStoreProvider).ensureOwner(user.id);
