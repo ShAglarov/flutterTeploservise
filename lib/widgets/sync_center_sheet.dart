@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'incident_queue_preview.dart';
 import '../database/database.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/pending_count_provider.dart';
@@ -115,14 +116,16 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(isChat ? 'Удалить сообщение из очереди?' : 'Удалить операцию из очереди?'),
-          content: Text(
-            item.operationType == OutboxOperationType.foreground
+          content: Consumer(builder: (_, dialogRef, _) => Text(
+            !dialogRef.canPreviewOutbox(item)
+                ? 'Сообщение чата не будет отправлено. Локальные вложения будут удалены.'
+                : item.operationType == OutboxOperationType.foreground
                 ? '${item.title}\n\n$stopCheckingConfirmation'
                 : isChat
                 ? 'Сообщение «${item.title}» не будет отправлено на сервер.'
                 : '«${item.title}» будет отменено. Локальные вложения этой операции удалятся.',
             style: const TextStyle(fontSize: 13.5, height: 1.4),
-          ),
+          )),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -165,10 +168,10 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  item.title,
+                Consumer(builder: (_, dialogRef, _) => Text(
+                  dialogRef.outboxPreview(item),
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                ),
+                )),
                 if (item.amount != null) ...[
                   const SizedBox(height: 4),
                   Text(
@@ -455,7 +458,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      item.title,
+                      ref.outboxPreview(item),
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
@@ -495,7 +498,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
               ),
             ],
           ),
-          if (item.lastErrorRu != null &&
+          if (ref.canPreviewOutbox(item) && item.lastErrorRu != null &&
               item.lastErrorRu!.trim().isNotEmpty &&
               !isSyncing) ...[
             const SizedBox(height: 8),
@@ -571,18 +574,12 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
 
   Widget _buildLegacyChangeCard(BuildContext context, PendingChangeDb change) {
     final cs = Theme.of(context).colorScheme;
-    final payload = SyncRepository.decodePayload(change);
     final entity = _legacyEntityNames[change.entityType] ?? change.entityType;
     final action = _legacyActionNames[change.actionType] ?? change.actionType;
     final id = change.entityId ?? 0;
     final titleBuf = StringBuffer('$entity — $action');
     if (id > 0 && change.entityType == 'incident') titleBuf.write(' №$id');
-    final detail = (payload['text'] ??
-            payload['title'] ??
-            payload['name'] ??
-            payload['account_number'] ??
-            payload['fio'])
-        ?.toString();
+    final detail = ref.changePreview(change);
 
     final (Color color, IconData icon, String statusLabel) =
         switch (change.syncStatus) {
@@ -652,7 +649,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
               ),
             ],
           ),
-          if (change.lastError != null &&
+          if (ref.canPreviewChange(change) && change.lastError != null &&
               change.lastError!.trim().isNotEmpty &&
               !isSyncing) ...[
             const SizedBox(height: 8),

@@ -158,6 +158,11 @@ void main() {
     ) async {
       await _openJournal(tester, denied: denied);
       expect(_journal, findsNothing);
+      if (denied == PermissionKey.incidentRead) {
+        expect(_card, findsNothing);
+        expect(find.text('Нет доступа к инцидентам'), findsOneWidget);
+        return;
+      }
       await _tap(tester, _card);
       expect(find.text('Инцидент #21'), findsOneWidget);
       expect(_detail, findsNothing);

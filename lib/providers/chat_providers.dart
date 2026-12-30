@@ -9,7 +9,6 @@ import 'package:uuid/uuid.dart';
 import '../database/offline_identity.dart';
 import '../database/database.dart';
 import '../models/incident_models.dart';
-import '../models/permission_key.dart';
 import '../services/permission_service.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
@@ -18,11 +17,13 @@ import '../services/outbox_sync_service.dart';
 import '../services/realtime_service.dart';
 import '../services/server_reachability_service.dart';
 import '../services/user_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/chat_resilience.dart';
 import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import 'connectivity_provider.dart';
 import 'offline_edit_permission.dart';
+import 'incident_access.dart';
 
 part 'chat_providers.g.dart';
 
@@ -30,7 +31,7 @@ part 'chat_providers.g.dart';
 final chatFreshnessProvider =
     FutureProvider.autoDispose.family<DateTime?, int>((ref, incidentId) async {
   ref.watch(offlineIdentityProvider);
-  if (incidentId <= 0) return null;
+  if (incidentId <= 0 || !ref.watch(canReadIncidentChatProvider)) return null;
   return ref.watch(syncRepositoryProvider).getChatSyncedAt(incidentId);
 });
 
@@ -42,6 +43,7 @@ class IncidentChat extends _$IncidentChat {
   @override
   Stream<List<IncidentComment>> build(int incidentId) {
     ref.watch(offlineIdentityProvider);
+    if (!ref.watch(canReadIncidentChatProvider)) return Stream.value(const []);
     final syncRepo = ref.watch(syncRepositoryProvider);
     final outboxRepo = ref.watch(offlineOutboxRepositoryProvider);
     final scope = ref.watch(outboxActorScopeProvider.select(
@@ -68,6 +70,7 @@ class IncidentChat extends _$IncidentChat {
     // watch() могут убрать локальный пузырь до появления ответа сервера.
     // Если во время чтения пришли изменения, дочитываем последнее состояние.
     final session = ref;
+    bool active() => session.mounted && session.read(canReadIncidentChatProvider);
     var reading = false;
     var dirty = false;
     List<IncidentCommentDb>? lastRows;
@@ -75,7 +78,7 @@ class IncidentChat extends _$IncidentChat {
     var server = <IncidentComment>[];
     Future<void> readLocal() async {
       dirty = true;
-      if (reading || !session.mounted) return;
+      if (reading || !active()) return;
       reading = true;
       try {
         do {
@@ -88,9 +91,9 @@ class IncidentChat extends _$IncidentChat {
               userId: scope.userId,
               incidentId: incidentId,
             ).get();
-            if (!session.mounted) return;
+            if (!active()) return;
             final rows = await syncRepo.commentRowsForIncident(incidentId).get();
-            if (!session.mounted) return;
+            if (!active()) return;
             // Запись, ручная сверка и захват очереди часто дают одну и ту же
             // ленту. В чате pending и syncing показываются одними часами.
             // Сравниваем только в рамках этой подписки, БД не меняем.
@@ -115,9 +118,9 @@ class IncidentChat extends _$IncidentChat {
             lastQueue = queue;
           } catch (e, stack) {
             lastRows = null;
-            if (session.mounted) controller.addError(e, stack);
+            if (active()) controller.addError(e, stack);
           }
-        } while (dirty && session.mounted);
+        } while (dirty && active());
       } finally {
         reading = false;
       }
@@ -223,7 +226,7 @@ class IncidentChat extends _$IncidentChat {
     final session = ref;
     try {
       await catchUp();
-      if (session.mounted && !ref.read(isOfflineProvider)) {
+      if (session.mounted && session.read(canReadIncidentChatProvider) && !ref.read(isOfflineProvider)) {
         ref.read(realtimeServiceProvider).connect();
       }
     } catch (e) {
@@ -235,6 +238,7 @@ class IncidentChat extends _$IncidentChat {
   ///
   /// При ручном обновлении проверяем и пропуски до последнего известного ID.
   Future<int> catchUp({bool forceFull = false}) async {
+    if (!ref.read(canReadIncidentChatProvider)) return 0;
     if (forceFull) _readLocal?.call();
     if (incidentId < 0 || ref.read(isOfflineProvider)) return 0;
     final session = ref;
@@ -248,9 +252,9 @@ class IncidentChat extends _$IncidentChat {
         // Превью, WS и свой POST могут опередить пропущенный ответ коллеги.
         // Курсор передвигает только успешная загрузка истории.
         final after = forceFull ? null : await syncRepo.chatHistoryCursor(incidentId);
-        if (!session.mounted) return 0;
+        if (!session.mounted || !session.read(canReadIncidentChatProvider)) return 0;
         final fetched = await commentService.getComments(incidentId, afterId: after);
-        if (!session.mounted) return 0;
+        if (!session.mounted || !session.read(canReadIncidentChatProvider)) return 0;
         final saved = await syncRepo.applySnapshotIfCurrent(scope, version, () async {
           if (after == null) {
             await syncRepo.replaceChatHistory(incidentId, fetched);
@@ -258,7 +262,7 @@ class IncidentChat extends _$IncidentChat {
             await syncRepo.appendChatHistory(incidentId, after, fetched);
           }
         });
-        if (!session.mounted) return 0;
+        if (!session.mounted || !session.read(canReadIncidentChatProvider)) return 0;
         if (!saved) continue;
         if (forceFull || fetched.isNotEmpty) _readLocal?.call();
         ref.invalidate(chatFreshnessProvider(incidentId));
@@ -294,14 +298,34 @@ class IncidentChat extends _$IncidentChat {
       return WriteOutcome.sent;
     }
 
+    if (!ref.read(permissionStateProvider).canPostIncidentComment) {
+      throw StateError('Нет права отправлять сообщения в этот чат');
+    }
     final syncRepo = ref.read(syncRepositoryProvider);
     final me = ref.read(currentUserProvider).value;
     final session = ref;
+    final generation = TenantService.sessionGeneration;
     final initialScope = ref.read(outboxActorScopeProvider);
     final outboxRepo = ref.read(offlineOutboxRepositoryProvider);
-    final allowOffline = initialScope.organizationId > 0 && initialScope.userId > 0 &&
-        ref.read(canEditOfflineProvider) &&
-        ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentCommentCreate);
+    void verifySender() {
+      if (!session.mounted || generation != TenantService.sessionGeneration ||
+          !session.read(permissionStateProvider).canPostIncidentComment) {
+        throw StateError('Сеанс чата или права отправки изменились');
+      }
+      final actor = session.read(outboxActorScopeProvider);
+      final owner = session.read(offlineIdentityProvider);
+      if (actor.organizationId <= 0 ||
+          actor.userId <= 0 ||
+          owner.org != actor.organizationId ||
+          owner.user != actor.userId ||
+          actor.organizationId != initialScope.organizationId ||
+          actor.userId != initialScope.userId ||
+          me != null && me.id != actor.userId) {
+        throw StateError('Сменился автор сообщения');
+      }
+    }
+    verifySender();
+    final allowOffline = ref.read(canEditOfflineProvider);
     if ((incidentId < 0 || ref.read(isOfflineProvider)) && !allowOffline) {
       throw const OfflineWriteNotPermitted();
     }
@@ -312,7 +336,8 @@ class IncidentChat extends _$IncidentChat {
       await syncRepo.addCommentOffline(
         incidentId: incidentId,
         text: trimmed.isNotEmpty ? trimmed : '📎 ${attachmentName ?? 'Вложение'}',
-        userId: me?.id,
+        userId: initialScope.userId,
+        organizationId: initialScope.organizationId,
         authorName: me?.fullName ?? me?.username,
         authorAvatarUrl: me?.avatarUrl,
       );
@@ -338,7 +363,8 @@ class IncidentChat extends _$IncidentChat {
 
     Future<WriteOutcome> enqueueToOutbox() async {
       final scope = initialScope;
-      if (!allowOffline) throw const OfflineWriteNotPermitted();
+      verifySender();
+      if (!allowOffline || !session.read(canEditOfflineProvider)) throw const OfflineWriteNotPermitted();
       final preview = trimmed.isNotEmpty
           ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
           : '📎 ${resolvedFileName ?? 'Файл'}';
@@ -348,9 +374,10 @@ class IncidentChat extends _$IncidentChat {
           await outboxRepo.blobs.put(blobKey, attachmentBytes!,
               name: resolvedFileName, pinned: true);
         }
+        verifySender();
         await outboxRepo.enqueue(
           organizationId: scope.organizationId,
-          userId: scope.userId > 0 ? scope.userId : (me?.id ?? 0),
+          userId: scope.userId,
           idempotencyKey: clientMsgId,
           operationType: OutboxOperationType.incidentChatMessage,
           title: 'Чат #$incidentId: $preview',
@@ -362,7 +389,7 @@ class IncidentChat extends _$IncidentChat {
             'incident_id': incidentId,
             'text': trimmed,
             'client_message_id': clientMsgId,
-            'user_id': ?me?.id,
+            'user_id': scope.userId,
             'author_name': ?(me?.fullName ?? me?.username),
             'local_file_path': ?permanentFilePath,
             'attachment_name': ?resolvedFileName,
@@ -370,19 +397,28 @@ class IncidentChat extends _$IncidentChat {
           },
           docId: incidentId,
         );
+        verifySender();
       });
       if (session.mounted) _readLocal?.call();
       return WriteOutcome.queued;
     }
 
-    if (!session.mounted) throw StateError('Сессия чата завершена');
-    final isOffline = ref.read(isOfflineProvider);
-    if (allowOffline || isOffline || incidentId < 0) {
-      return enqueueToOutbox();
+    // Копия уже создана, но запись может быть запрещена за время копирования.
+    // Удаляем только свою копию, если транзакция не состоялась.
+    Future<void> removeCopy() async {
+      if (permanentFilePath == null) return;
+      try {
+        final file = File(permanentFilePath);
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
     }
 
-    final commentService = ref.read(commentServiceProvider);
     try {
+      verifySender();
+      if (allowOffline || ref.read(isOfflineProvider) || incidentId < 0) {
+        return await enqueueToOutbox();
+      }
+      final commentService = ref.read(commentServiceProvider);
       final IncidentComment newComment;
       if (hasFileBytes) {
         newComment = await commentService.postCommentWithAttachmentBytes(
@@ -411,32 +447,17 @@ class IncidentChat extends _$IncidentChat {
         );
       }
 
+      verifySender();
       await syncRepo.saveConfirmedComment(newComment);
       if (session.mounted) _readLocal?.call();
 
       // Успешно отправлено — локальная временная копия больше не нужна.
-      if (permanentFilePath != null) {
-        try {
-          final f = File(permanentFilePath);
-          if (await f.exists()) await f.delete();
-        } catch (_) {}
-      }
+      await removeCopy();
       return WriteOutcome.sent;
     } catch (e) {
-      // Обрыв сети / таймаут / 502-504 → НЕ теряем текст и файл, ставим в offline_outbox!
-      if (isNetworkError(e)) {
-        dev.log(
-          'ChatProvider: Network error while sending, queued to offline_outbox: $e',
-          name: 'Chat',
-        );
-        return enqueueToOutbox();
-      }
-      // Бизнес-ошибка сервера (400/403/422) — удаляем локальную копию и пробрасываем.
-      if (permanentFilePath != null) {
-        try {
-          final f = File(permanentFilePath);
-          if (await f.exists()) await f.delete();
-        } catch (_) {}
+      await removeCopy();
+      if (!allowOffline && isNetworkError(e)) {
+        throw const OfflineWriteNotPermitted();
       }
       dev.log('ChatProvider: Failed to send comment: $e', name: 'Chat');
       rethrow;
@@ -445,6 +466,9 @@ class IncidentChat extends _$IncidentChat {
 
   /// Повторная отправка ошибочного сообщения из `offline_outbox`.
   Future<void> retryPendingMessage(int outboxId) async {
+    if (!ref.read(permissionStateProvider).canPostIncidentComment) {
+      throw StateError('Нет права отправлять сообщения в этот чат');
+    }
     await ref.read(offlineOutboxRepositoryProvider).retryItem(outboxId);
     await ref.read(outboxSyncServiceProvider).syncNow();
   }

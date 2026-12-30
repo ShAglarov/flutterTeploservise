@@ -9,6 +9,7 @@ import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../models/location_directory.dart';
 import '../models/incident_models.dart';
+import 'incident_access.dart';
 import '../models/permission_key.dart';
 import '../repositories/sync_repository.dart';
 import '../services/boiler_house_service.dart';
@@ -216,13 +217,36 @@ class MapData extends _$MapData {
       ));
     }, onError: localReadFailed);
 
-    // 2. Subscribe to incidents stream for reactive pin coloring
-    final incSub = syncRepo.watchAllIncidents().listen((incidents) {
-      if (!owner.mounted) return;
-      _applyBatchUpdate((s) => _withRecomputedHighlights(
-        s.copyWith(incidents: incidents, isLoading: s.isLoading && _fetching != null),
-      ));
-    }, onError: localReadFailed);
+    // Меняем только слой инцидентов. Карте не нужны тексты чатов.
+    StreamSubscription<List<IncidentResponse>>? incSub;
+    var revision = 0;
+    void subscribeIncidents(bool allowed) {
+      final current = ++revision;
+      incSub?.cancel();
+      if (!allowed) {
+        incSub = null;
+        return;
+      }
+      incSub = syncRepo.watchAllIncidents(includeComments: false).listen((incidents) {
+        if (!owner.mounted || revision != current) return;
+        _applyBatchUpdate((s) => revision != current ? s : _withRecomputedHighlights(
+          s.copyWith(incidents: incidents, isLoading: s.isLoading && _fetching != null),
+        ));
+      }, onError: localReadFailed);
+    }
+    subscribeIncidents(ref.read(canReadIncidentsProvider));
+    ref.listen(canReadIncidentsProvider, (_, allowed) async {
+      subscribeIncidents(allowed);
+      if (!allowed) {
+        state = _withRecomputedHighlights(state.copyWith(incidents: const []));
+        return;
+      }
+      await _fetching;
+      if (owner.mounted && identity.user != null && !_isOfflineSafe() &&
+          owner.read(canReadIncidentsProvider) && !syncRepo.hasInstalledSnapshot('incident')) {
+        await _fetchInitialData(missingOnly: true);
+      }
+    });
 
     // 2.5. Подписка на граф тепловых сетей (в одном такте с домами и котельными)
     final netNodesSub = syncRepo.watchActiveNetworkNodes().listen((nodes) {
@@ -258,7 +282,7 @@ class MapData extends _$MapData {
       bhSub.cancel();
       directorySub.cancel();
       locSub.cancel();
-      incSub.cancel();
+      incSub?.cancel();
       netNodesSub.cancel();
       netSegsSub.cancel();
     });
@@ -405,7 +429,7 @@ class MapData extends _$MapData {
           section(() => owner.read(boilerHouseServiceProvider).getAllBoilerHouses()),
         if (needed('saved_location', PermissionKey.savedLocationRead))
           section(() => owner.read(locationServiceProvider).refreshMapLocations()),
-        if (needed('incident', PermissionKey.incidentRead))
+        if (permissions.canReadIncidents && needed('incident', PermissionKey.incidentRead))
           section(() => owner.read(incidentServiceProvider).getAllIncidents()),
         if (needed('heating_network', PermissionKey.heatingNetworkRead))
           section(() => owner.read(heatingNetworkServiceProvider).fetchFullNetwork()),

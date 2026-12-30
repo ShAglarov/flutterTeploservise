@@ -128,7 +128,7 @@ void main() {
             const PermissionSnapshot(
               version: 3,
               isLoaded: true,
-              permissions: {'incident.create': true},
+              permissions: {'incident.create': true, PermissionKey.incidentCommentCreate: true},
             ),
           );
       gate = container.read(backgroundProcessGateProvider);
@@ -143,7 +143,7 @@ void main() {
         rightsPath,
         (_) => const FakeReply(200, {
           'version': 3,
-          'permissions': {'incident.create': true},
+          'permissions': {'incident.create': true, PermissionKey.incidentCommentCreate: true},
         }),
       );
       server.on(

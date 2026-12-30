@@ -859,7 +859,7 @@ class SyncRepository {
     }
   });
 
-  Stream<List<IncidentResponse>> watchAllIncidents() {
+  Stream<List<IncidentResponse>> watchAllIncidents({bool includeComments = true}) {
     final query = _db.select(_db.incidents).join([
       leftOuterJoin(_db.boilerHouses, _db.boilerHouses.backendId.equalsExp(_db.incidents.boilerHouseId)),
     ])..orderBy([OrderingTerm(expression: _db.incidents.startedAt, mode: OrderingMode.desc)]);
@@ -872,7 +872,7 @@ class SyncRepository {
         _db.incidentPhotos,
         _db.affectedHouses,
         _db.savedLocations,
-        _db.incidentComments,
+        if (includeComments) _db.incidentComments,
       },
     ).watch()
       .asyncMap((_) async {
@@ -895,7 +895,7 @@ class SyncRepository {
           ])..where(_db.affectedHouses.incidentId.isIn(incidentIds))).get(),
           // Журналу и карте нужна только последняя реплика каждого чата.
           // Берём её по индексу в SQLite, не загружая все истории в Dart.
-          _db.customSelect('''
+          if (includeComments) _db.customSelect('''
             SELECT c.* FROM incidents AS i
             JOIN incident_comments AS c ON c.backend_id = (
               SELECT m.backend_id FROM incident_comments AS m
@@ -909,7 +909,7 @@ class SyncRepository {
         
         final allPhotos = results[0] as List<IncidentPhotoDb>;
         final allAffectedHouses = results[1] as List<TypedResult>;
-        final allComments = results[2] as List<IncidentCommentDb>;
+        final allComments = includeComments ? results[2] as List<IncidentCommentDb> : const <IncidentCommentDb>[];
 
         // Organize relations by incident ID for O(1) access
         final photosByIncident = <int, List<IncidentPhotoDb>>{};
@@ -983,7 +983,7 @@ class SyncRepository {
       });
   }
 
-  Stream<IncidentResponse?> watchIncidentById(int backendId) {
+  Stream<IncidentResponse?> watchIncidentById(int backendId, {bool includeComments = true}) {
     final incidentQuery = _db.select(_db.incidents).join([
       leftOuterJoin(_db.boilerHouses, _db.boilerHouses.backendId.equalsExp(_db.incidents.boilerHouseId)),
     ])..where(_db.incidents.backendId.equals(backendId));
@@ -998,7 +998,7 @@ class SyncRepository {
         _db.incidentPhotos,
         _db.affectedHouses,
         _db.savedLocations,
-        _db.incidentComments,
+        if (includeComments) _db.incidentComments,
       },
     ).watch()
       .asyncMap((_) async {
@@ -1017,7 +1017,7 @@ class SyncRepository {
         ])
               ..where(_db.affectedHouses.incidentId.equals(inc.backendId)))
             .get();
-        final latestCommentRow = await (_db.select(_db.incidentComments)
+        final latestCommentRow = !includeComments ? null : await (_db.select(_db.incidentComments)
               ..where((t) => t.incidentId.equals(inc.backendId))
               ..orderBy([
                 (t) => OrderingTerm(expression: t.createdAt, mode: OrderingMode.desc),
@@ -1433,6 +1433,13 @@ class SyncRepository {
     }
   });
 
+  Future<int?> localCommentAuthor(int tempId) async {
+    final row = await (_db.select(_db.incidentComments)
+          ..where((c) => c.backendId.equals(tempId)))
+        .getSingleOrNull();
+    return row?.userId;
+  }
+
   /// OFFLINE: комментарий без сети.
   ///
   /// Сразу появляется в чате (временный отрицательный id) и уходит в
@@ -1441,6 +1448,7 @@ class SyncRepository {
     required int incidentId,
     required String text,
     int? userId,
+    int? organizationId,
     String? authorName,
     String? authorAvatarUrl,
   }) => transaction(() async {
@@ -1463,7 +1471,10 @@ class SyncRepository {
       entityType: 'incident_comment',
       entityId: incidentId,
       actionType: 'create',
-      payload: {'text': text, 'temp_comment_id': tempId},
+      payload: {
+        'text': text, 'temp_comment_id': tempId,
+        'user_id': ?userId, 'organization_id': ?organizationId,
+      },
     );
   });
 
@@ -2582,6 +2593,35 @@ class SyncRepository {
           .write(update);
       return changed == 1 ? row.copyWithCompanion(update) : null;
     });
+  }
+
+  /// Проверка до POST не является попыткой отправки. При отзыве права
+  /// между захватом и POST возвращаем только что проставленные даты.
+  /// Отменённую или изменённую другой операцией запись не трогаем.
+  Future<void> holdUnsentComment(
+    PendingChangeDb previous,
+    PendingChangeDb expected, {
+    String? reason,
+  }) async {
+    final claimed = expected.syncStatus == 'syncing';
+    final body = decodePayload(expected);
+    final removeFirst = claimed && body.containsKey(firstAttemptField) &&
+        !decodePayload(previous).containsKey(firstAttemptField);
+    if (removeFirst) body.remove(firstAttemptField);
+    final attempt = expected.lastAttemptAt;
+    final payload = expected.payload;
+    await (_db.update(_db.pendingChanges)
+      ..where((t) => t.id.equals(expected.id) &
+          t.syncStatus.equals(expected.syncStatus) &
+          (attempt == null ? t.lastAttemptAt.isNull() : t.lastAttemptAt.equals(attempt)) &
+          (payload == null ? t.payload.isNull() : t.payload.equals(payload)))).write(
+      PendingChangesCompanion(
+        syncStatus: Value(reason == null ? 'pending' : 'failed'),
+        lastError: reason == null ? const Value.absent() : Value(reason),
+        lastAttemptAt: claimed ? Value(previous.lastAttemptAt) : const Value.absent(),
+        payload: removeFirst ? Value(encodePayload(body)) : const Value.absent(),
+      ),
+    );
   }
 
   Future<void> updatePendingStatus(

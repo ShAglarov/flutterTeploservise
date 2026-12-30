@@ -80,6 +80,7 @@ void main() {
       RetryInterceptor(dio: dio, delayFn: (duration) async => dioWaits.add(duration)),
     );
     sender = OutboxSyncService(
+      commentAccess: (_, _) => true,
       repository: repo,
       syncRepository: history,
       dio: dio,

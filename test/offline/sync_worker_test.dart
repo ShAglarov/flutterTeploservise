@@ -25,6 +25,8 @@ void main() {
   late FakeAdapter server;
   late SyncWorker worker;
   late bool reachable;
+  late DateTime fixedNow;
+  late bool Function() mayPost;
 
   setUp(() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -32,8 +34,10 @@ void main() {
     reachable = false;
     server = FakeAdapter();
     final dio = fakeDio(server);
-    final fixedNow = DateTime(2026, 12, 18, 12, 0, 0);
+    mayPost = () => true;
+    fixedNow = DateTime(2026, 12, 18, 12, 0, 0);
     worker = SyncWorker(
+      commentAccess: (user, org) => user == 7 && org == 10 && mayPost(),
       repository: repo,
       incidentService: IncidentService(dio, repo, DeviceIdService(SecureStorageService())),
       boilerHouseService: BoilerHouseService(dio, repo),
@@ -242,11 +246,37 @@ void main() {
     expect(pending.single.retryCount, 0);
   });
 
+  for (final revokeAfterClaim in [false, true]) {
+    test('Запрет до POST не старит ключ за 6 дней, после захвата=$revokeAfterClaim', () async {
+      await repo.addCommentOffline(incidentId: 55, text: 'Ремонт', userId: 7, organizationId: 10);
+      final original = (await all()).single;
+      final key = SyncRepository.decodePayload(original)[SyncRepository.idempotencyField];
+      var checks = 0;
+      fixedNow = fixedNow.add(const Duration(milliseconds: 321));
+      mayPost = () => revokeAfterClaim && ++checks == 1;
+      expect(await worker.syncNow(), 0);
+      expect(server.calls, isEmpty);
+      final held = (await all()).single;
+      expect(held.syncStatus, 'failed');
+      expect(held.lastAttemptAt, isNull);
+      expect(SyncRepository.decodePayload(held), SyncRepository.decodePayload(original));
+      fixedNow = fixedNow.add(const Duration(days: 6));
+      mayPost = () => true;
+      expect(await repo.retryPendingChange(held.id), isTrue);
+      server.on('POST', '/api/v1/incidents/55/comments/', (_) => const FakeReply(201, {
+        'id': 87, 'incident_id': 55, 'text': 'Ремонт', 'created_at': '2026-12-24T12:00:00Z',
+      }));
+      expect(await worker.syncNow(), 1);
+      expect(server.requests.single.headers['Idempotency-Key'], key);
+      expect(await all(), isEmpty);
+    });
+  }
+
   test('созданный без сети инцидент и комментарий к нему уходят за один проход', () async {
     final tempId = await repo.saveIncidentOffline(
       create: IncidentCreate(boilerHouseId: 1, title: 'Порыв'),
     );
-    await repo.addCommentOffline(incidentId: tempId, text: 'на месте');
+    await repo.addCommentOffline(incidentId: tempId, text: 'на месте', userId: 7, organizationId: 10);
 
     server.on('POST', '/api/v1/incidents/', (_) => const FakeReply(201, {'id': 500, 'title': 'Порыв'}));
     server.on('POST', '/api/v1/incidents/500/comments/', (_) => const FakeReply(201, {

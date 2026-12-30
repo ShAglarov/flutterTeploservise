@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/incident_access.dart';
+import '../widgets/incident_read_gate.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../providers/chat_providers.dart';
@@ -43,7 +45,11 @@ class IncidentChatScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) =>
-      _IncidentChatScreenBody(ChatDraftStorage.watchScope(ref, incidentId));
+      IncidentReadGate(
+        chat: true,
+        child: Consumer(builder: (_, ref, _) =>
+            _IncidentChatScreenBody(ChatDraftStorage.watchScope(ref, incidentId))),
+      );
 }
 
 class _IncidentChatScreenBody extends ConsumerStatefulWidget {
@@ -73,7 +79,7 @@ class _IncidentChatScreenState extends ConsumerState<_IncidentChatScreenBody> {
     super.initState();
     _unreadNotifier = ref.read(unreadCountsProvider.notifier);
     Future.microtask(() {
-      if (mounted) _unreadNotifier.enterIncident(widget.incidentId);
+      if (mounted && ref.read(canReadIncidentChatProvider)) _unreadNotifier.enterIncident(widget.incidentId);
     });
   }
 

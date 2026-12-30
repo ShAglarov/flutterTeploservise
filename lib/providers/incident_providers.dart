@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../database/offline_identity.dart';
 import '../models/incident_models.dart';
+import 'connectivity_provider.dart';
+import 'incident_access.dart';
 import '../models/telemetry_models.dart';
 import '../providers/boiler_digital_twin_provider.dart';
 import '../repositories/sync_repository.dart';
@@ -96,9 +98,11 @@ class IncidentFilter extends _$IncidentFilter {
 
 final allIncidentsProvider = StreamProvider<List<IncidentResponse>>((ref) {
   ref.keepAlive();
+  if (!ref.watch(canReadIncidentsProvider)) return Stream.value(const []);
+  final comments = ref.watch(canReadIncidentChatProvider);
   final syncRepo = ref.watch(syncRepositoryProvider);
   // 80ms trailing throttle: мгновенный отклик <100мс при защите от burst-пачек
-  return syncRepo.watchAllIncidents().transform(
+  return syncRepo.watchAllIncidents(includeComments: comments).transform(
     _ThrottleWithTrailingStreamTransformer(const Duration(milliseconds: 80)),
   );
 });
@@ -216,6 +220,7 @@ class IncidentViewModel {
 }
 
 final incidentViewModelsProvider = Provider<AsyncValue<List<IncidentViewModel>>>((ref) {
+  if (!ref.watch(canReadIncidentsProvider)) return const AsyncData([]);
   final filteredAsync = ref.watch(filteredIncidentsProvider);
   final usersMap = ref.watch(usersMapProvider).value ?? {};
   final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
@@ -499,6 +504,7 @@ String _computeColorStatus(IncidentResponse inc) {
 }
 
 final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((ref) {
+  if (!ref.watch(canReadIncidentsProvider)) return const AsyncData([]);
   final allAsync = ref.watch(allIncidentsProvider);
   final filter = ref.watch(incidentFilterProvider);
   final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
@@ -597,9 +603,16 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
 
 @riverpod
 Stream<IncidentResponse?> singleIncident(Ref ref, int id) {
+  if (!ref.watch(canReadIncidentsProvider)) return Stream.value(null);
   final syncRepo = ref.watch(syncRepositoryProvider);
-  if (id < 0) return syncRepo.watchIncidentById(id);
+  if (id < 0) return syncRepo.watchIncidentById(id, includeComments: false);
   final incidentService = ref.watch(incidentServiceProvider);
+
+  Future<void> refresh() async {
+    if (ref.mounted && ref.read(canReadIncidentsProvider) && !ref.read(isOfflineProvider)) {
+      await incidentService.getIncident(id);
+    }
+  }
 
   // КРИТИЧНО: Фоновый fetch с сервера для актуализации данных.
   // autoDispose (не keepAlive) — провайдер пересоздаётся при каждом
@@ -608,7 +621,7 @@ Stream<IncidentResponse?> singleIncident(Ref ref, int id) {
   // пока это устройство было офлайн.
   Future.microtask(() async {
     try {
-      await incidentService.getIncident(id);
+      await refresh();
     } catch (_) {
       // Не критично — локальные данные останутся
     }
@@ -623,6 +636,7 @@ Stream<IncidentResponse?> singleIncident(Ref ref, int id) {
         where: (e) => e.affectsId(id) || e.parentId == id,
       )
       .listen((events) {
+        if (!ref.mounted || !ref.read(canReadIncidentsProvider)) return;
         final deleted = events.any(
           (e) => e.entityType == 'incident' && e.action == RealtimeAction.delete && e.affectsId(id),
         );
@@ -632,11 +646,11 @@ Stream<IncidentResponse?> singleIncident(Ref ref, int id) {
         }
         Future.microtask(() async {
           try {
-            await incidentService.getIncident(id);
+            await refresh();
           } catch (_) {}
         });
       });
   ref.onDispose(sub.cancel);
 
-  return syncRepo.watchIncidentById(id);
+  return syncRepo.watchIncidentById(id, includeComments: false);
 }

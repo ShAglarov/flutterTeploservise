@@ -27,6 +27,7 @@ import '../services/user_service.dart';
 import '../models/user_role.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'package:intl/intl.dart';
+import '../providers/incident_access.dart';
 import '../utils/directory_search.dart';
 import '../models/location_models.dart';
 
@@ -449,7 +450,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   Widget _saveButton(IncidentFormController controller) {
     final compact = MediaQuery.sizeOf(context).width < 440;
     return FilledButton(
-      onPressed: _conflictCtrl?.canSave == false ? null : () => _save(controller),
+      onPressed: _conflictCtrl?.canSave == false ||
+              (widget.initialIncident == null && !ref.watch(canCreateIncidentProvider))
+          ? null : () => _save(controller),
       style: FilledButton.styleFrom(
         padding: EdgeInsets.symmetric(
           horizontal: compact ? 8 : 16,

@@ -20,6 +20,7 @@ import 'offline_media_cache.dart';
 import 'offline_mutation_router.dart';
 import 'offline_document_files.dart';
 import 'permission_service.dart';
+import 'comment_replay_access.dart';
 import 'retry_interceptor.dart';
 import 'server_reachability_service.dart';
 import '../providers/offline_edit_permission.dart';
@@ -43,6 +44,7 @@ final outboxSyncServiceProvider = Provider<OutboxSyncService>((ref) {
     dio: ref.watch(dioProvider),
     actorScope: () => ref.read(outboxActorScopeProvider),
     authorization: ref.watch(queueAuthorizationProvider),
+    commentAccess: commentReplayAccess(ref),
     isServerUnreachable: () => ref.read(isOfflineProvider),
     probeServer: () => ref.read(serverReachabilityProvider.notifier).probeNow(),
     syncRepository: ref.watch(syncRepositoryProvider),
@@ -77,6 +79,7 @@ class OutboxSyncService {
   final OfflineOutboxRepository _repository;
   final Dio _dio;
   final OutboxActorScope Function() _actorScope;
+  final CommentReplayAccess? commentAccess;
   final bool Function() _isServerUnreachable;
   final QueueAuthorization? _authorization;
   bool get _canSend => !_disposed && (_authorization?.canSend ?? true);
@@ -107,6 +110,7 @@ class OutboxSyncService {
     required OfflineOutboxRepository repository,
     required Dio dio,
     required OutboxActorScope Function() actorScope,
+    this.commentAccess,
     required bool Function() isServerUnreachable,
     QueueAuthorization? authorization,
     Future<bool> Function()? probeServer,
@@ -224,6 +228,9 @@ class OutboxSyncService {
           if (!_current(item)) break;
           final outcome = await guardDelivery(
             _dio, _authorization, () => _sendOne(item, bypassOffline: bypassOfflineCheck),
+            permission: item.operationType == OutboxOperationType.incidentChatMessage
+                ? () => commentAccess?.call(item.userId, item.organizationId)
+                : null,
           );
           if (outcome == _OutboxOutcome.synced) {
             syncedCount++;
@@ -266,6 +273,10 @@ class OutboxSyncService {
   }) async {
     try {
       final payload = OfflineOutboxRepository.decodePayload(item);
+      if (item.operationType == OutboxOperationType.incidentChatMessage &&
+          _chatAllowed(item, payload) == null) {
+        return _OutboxOutcome.deferred;
+      }
       final mutation = OutboxOperationType.isMutation(item.operationType);
       final fileImport = item.operationType == OutboxOperationType.fileImport;
       final templates = item.operationType == OutboxOperationType.templateUpload;
@@ -416,6 +427,9 @@ class OutboxSyncService {
       );
       return _OutboxOutcome.synced;
     } catch (e) {
+      if (deliveryPaused(e) && item.operationType == OutboxOperationType.incidentChatMessage) {
+        return _holdChat(item, _chatAllowed(item, OfflineOutboxRepository.decodePayload(item)));
+      }
       if (deliveryPaused(e) ||
           (e is DioException && e.type == DioExceptionType.cancel && !_canSend)) {
         await _repository.markPendingRetry(item.id, retryCount: item.retryCount,
@@ -466,11 +480,32 @@ class OutboxSyncService {
     return _OutboxOutcome.failedNeedsReview;
   }
 
+  bool? _chatAllowed(OfflineOutboxDb item, Map<String, dynamic> payload) {
+    if (!_current(item)) return null;
+    final allowed = commentAccess?.call(item.userId, item.organizationId);
+    if (allowed != true) return allowed;
+    return (payload['user_id'] == null || payload['user_id'] == item.userId) &&
+        (payload['organization_id'] == null || payload['organization_id'] == item.organizationId);
+  }
+
+  Future<_OutboxOutcome> _holdChat(OfflineOutboxDb item, bool? allowed) async {
+    if (allowed == false) {
+      await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
+          lastErrorRu: commentReviewMessage);
+      return _OutboxOutcome.failedNeedsReview;
+    }
+    await _repository.markPendingRetry(item.id, retryCount: item.retryCount,
+        lastErrorRu: item.lastErrorRu, nextRetryAt: item.nextRetryAt);
+    return _OutboxOutcome.deferred;
+  }
+
   Future<_OutboxOutcome> _sendChatMessage(
     OfflineOutboxDb item,
     Map<String, dynamic> payload, {
     required bool bypassOffline,
   }) async {
+    final allowed = _chatAllowed(item, payload);
+    if (allowed != true) return _holdChat(item, allowed);
     final localPath = payload['local_file_path'] as String?;
     final text = (payload['text'] as String?) ?? '';
     final clientMsgId =
@@ -499,11 +534,8 @@ class OutboxSyncService {
         ...fields,
       });
       // Reading a large attachment can span logout and a different tenant.
-      if (!_current(item)) {
-        await _repository.markPendingRetry(item.id, retryCount: item.retryCount,
-            lastErrorRu: item.lastErrorRu, nextRetryAt: item.nextRetryAt);
-        return _OutboxOutcome.deferred;
-      }
+      final stillAllowed = _chatAllowed(item, payload);
+      if (stillAllowed != true) return _holdChat(item, stillAllowed);
     }
     final resp = await _dio.post<dynamic>(
       item.endpoint,
@@ -521,6 +553,8 @@ class OutboxSyncService {
       ),
     );
 
+    final afterSend = _chatAllowed(item, payload);
+    if (afterSend != true) return _holdChat(item, afterSend);
     final sync = _syncRepository;
     if (sync == null || resp.data is! Map) {
       throw const FormatException('Нет подтверждения отправки сообщения');

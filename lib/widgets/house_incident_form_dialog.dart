@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import '../providers/incident_access.dart';
 import '../models/api_models.dart';
 import '../models/incident_models.dart';
 import '../models/location_models.dart';
@@ -45,6 +46,7 @@ class _HouseIncidentFormDialogState
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final controller =
           ref.read(incidentFormControllerProvider(null).notifier);
       final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
@@ -116,15 +118,16 @@ class _HouseIncidentFormDialogState
   }
 
   Future<void> _submit(IncidentFormController controller) async {
+    if (!ref.read(canCreateIncidentProvider)) return;
     if (_formKey.currentState?.validate() ?? false) {
       if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
         controller.updateBoilerHouse(null);
         controller.updateStopHotWater(false);
         controller.updateStopHeating(false);
       }
-      final success = await controller.save();
-      if (success && mounted) {
-        Navigator.pop(context, true);
+      final outcome = await controller.saveWithOutcome();
+      if (outcome != null && mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.pop(context, outcome);
       }
     }
   }
@@ -812,7 +815,8 @@ class _HouseIncidentFormDialogState
                   flex: 2,
                   child: FilledButton.icon(
                     onPressed:
-                        state.isSaving ? null : () => _submit(controller),
+                        state.isSaving || !ref.watch(canCreateIncidentProvider)
+                            ? null : () => _submit(controller),
                     icon: state.isSaving
                         ? const SizedBox(
                             width: 16,

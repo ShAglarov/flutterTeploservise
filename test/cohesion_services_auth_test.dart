@@ -322,6 +322,7 @@ void main() {
         expect(h.requests(path), hasLength(2));
         if (!replaced) {
           h.offline = true;
+          h.scope.invalidate(isOfflineProvider);
           final local = await h.http.get<List<int>>(
             path,
             options: Options(

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
@@ -304,6 +306,12 @@ void main() {
 
       final container = ProviderContainer(
         overrides: [
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {
+              PermissionKey.incidentRead: true,
+              PermissionKey.incidentCommentRead: true,
+            }),
+          ),
           realtimeServiceProvider.overrideWithValue(fakeWs),
         ],
       );

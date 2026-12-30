@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/offline_identity.dart';
 import '../providers/connectivity_provider.dart';
+import '../providers/incident_access.dart';
 import '../repositories/sync_repository.dart';
 import 'offline_cache_store.dart';
 import 'base_api_service.dart';
@@ -49,6 +50,7 @@ final chatReadServiceProvider = Provider<ChatReadService>((ref) {
     store: ref.watch(offlineCacheStoreProvider),
     latestSeen: ref.watch(syncRepositoryProvider).getMaxCommentId,
     offline: () => !ref.mounted || ref.read(isOfflineProvider),
+    canRead: () => ref.mounted && ref.read(canReadIncidentChatProvider),
   );
 });
 
@@ -82,6 +84,10 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
     ref.listen(offlineIdentityProvider, (before, after) {
       if (before != after) reset();
     });
+    if (!ref.watch(canReadIncidentChatProvider)) {
+      _resetSession();
+      return {};
+    }
     final realtime = ref.watch(realtimeServiceProvider);
     final bus = ref.watch(realtimeEventBusProvider);
     final sub = realtime.onChatRead.listen((payload) {
@@ -110,6 +116,7 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
   /// Пользователь открыл карточку инцидента или чат: помечаем прочитанным и
   /// запоминаем, что инцидент сейчас просматривается.
   Future<void> enterIncident(int incidentId) async {
+    if (!ref.mounted || !ref.read(canReadIncidentChatProvider)) return;
     _openIncidentRefs[incidentId] = (_openIncidentRefs[incidentId] ?? 0) + 1;
     await markAsRead(incidentId);
   }
@@ -136,13 +143,17 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
   }
 
   /// Сбросить локальное состояние (logout / смена организации).
-  void reset() {
+  void _resetSession() {
     _sessionEpoch++;
     _openIncidentRefs.clear();
     _pendingMarkRead.clear();
     _lastLocalMutationSeq.clear();
     _recentlyReadAt.clear();
     _seq = 0;
+  }
+
+  void reset() {
+    _resetSession();
     if (state.isNotEmpty) {
       state = {};
     }
@@ -150,12 +161,13 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
 
   /// Загрузить все счётчики с сервера (с защитой от гонок с WS и markAsRead).
   Future<void> fetchAll() async {
+    if (!ref.mounted || !ref.read(canReadIncidentChatProvider)) return;
     final epoch = _sessionEpoch;
     final fetchStartSeq = _seq;
     try {
       final service = ref.read(chatReadServiceProvider);
       final items = await service.getUnreadCounts();
-      if (!ref.mounted || epoch != _sessionEpoch) return;
+      if (!ref.mounted || epoch != _sessionEpoch || !ref.read(canReadIncidentChatProvider)) return;
 
       final now = DateTime.now();
       _recentlyReadAt.removeWhere((_, ts) => now.difference(ts).inSeconds >= 5);
@@ -206,6 +218,7 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
 
   /// Пометить инцидент как прочитанный
   Future<void> markAsRead(int incidentId) async {
+    if (!ref.mounted || !ref.read(canReadIncidentChatProvider)) return;
     final epoch = _sessionEpoch;
     _pendingMarkRead.add(incidentId);
     _lastLocalMutationSeq[incidentId] = ++_seq;
@@ -221,10 +234,10 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
     try {
       final service = ref.read(chatReadServiceProvider);
       await service.markAsRead(incidentId);
-      if (!ref.mounted || epoch != _sessionEpoch) return;
+      if (!ref.mounted || epoch != _sessionEpoch || !ref.read(canReadIncidentChatProvider)) return;
       _recentlyReadAt[incidentId] = DateTime.now();
     } catch (e) {
-      if (!ref.mounted || epoch != _sessionEpoch) return;
+      if (!ref.mounted || epoch != _sessionEpoch || !ref.read(canReadIncidentChatProvider)) return;
       // ignore: avoid_print
       print('❌ [ChatRead] Failed to mark as read: $e');
       _recentlyReadAt.remove(incidentId);
@@ -249,6 +262,7 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
 
   /// Увеличить счётчик (при получении нового комментария через WebSocket)
   void incrementUnread(int incidentId) {
+    if (!ref.mounted || !ref.read(canReadIncidentChatProvider)) return;
     _recentlyReadAt.remove(incidentId);
     _lastLocalMutationSeq[incidentId] = ++_seq;
     final newState = Map<int, int>.from(state);
@@ -265,7 +279,9 @@ class ChatReadService {
   final Future<int?> Function(int)? latestSeen;
   final bool Function()? offline;
 
-  ChatReadService(this._dio, {this.store, this.latestSeen, this.offline});
+  final bool Function()? canRead;
+
+  ChatReadService(this._dio, {this.store, this.latestSeen, this.offline, this.canRead});
 
   Future<void> _saveRead(int incidentId, int? cursor) async {
     if (cursor == null || cursor <= 0 || store == null) return;
@@ -286,7 +302,7 @@ class ChatReadService {
     }
     if (offline?.call() == true) return pending;
     for (final id in pending.keys.toList()) {
-      if (offline?.call() == true) break;
+      if (canRead?.call() == false || offline?.call() == true) break;
       try {
         // Нельзя повторять mark-read после сбоя: он захватил бы и сообщения,
         // которые пришли позже. Сервер двигает этот курсор только вперёд.
@@ -305,7 +321,9 @@ class ChatReadService {
 
   /// Получить непрочитанные для всех инцидентов
   Future<List<UnreadCountItem>> getUnreadCounts() async {
+    if (canRead?.call() == false) return const [];
     final pending = await _pending();
+    if (canRead?.call() == false) return const [];
     try {
       final response = await _dio.get('/chat/unread-counts');
       return (response.data as List)
@@ -320,8 +338,9 @@ class ChatReadService {
 
   /// Пометить все комментарии инцидента как прочитанные
   Future<void> markAsRead(int incidentId) async {
-    if (incidentId <= 0) return;
+    if (incidentId <= 0 || canRead?.call() == false) return;
     final cursor = await latestSeen?.call(incidentId);
+    if (canRead?.call() == false) return;
     if (offline?.call() == true) return _saveRead(incidentId, cursor);
     try {
       await _dio.post('/incidents/$incidentId/chat/mark-read');

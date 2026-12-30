@@ -18,6 +18,7 @@ import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/media_permission_helper.dart';
 import 'package:uuid/uuid.dart';
+import '../incident_read_gate.dart';
 import '../../utils/offline_write.dart';
 import '../fullscreen_image_viewer.dart';
 import '../pending_photo_image.dart';
@@ -267,18 +268,22 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   }
 
   void _openFullscreen(BuildContext context, int index) {
-    final changes = ref.read(syncRepositoryProvider).watchIncidentById(widget.incidentId)
+    final session = TenantService.sessionGeneration;
+    final changes = ref.read(syncRepositoryProvider).watchIncidentById(widget.incidentId, includeComments: false)
         .map((incident) => incident?.photos ?? const <PhotoInfo>[]);
     Navigator.push(
       context,
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 220),
         reverseTransitionDuration: const Duration(milliseconds: 180),
-        pageBuilder: (_, _, _) => FullscreenImageViewer(
-          photos: widget.photos,
-          changes: changes,
-          initialIndex: index,
-          title: 'Фото инцидента',
+        pageBuilder: (_, _, _) => IncidentReadGate(
+          session: session,
+          child: FullscreenImageViewer(
+            photos: widget.photos,
+            changes: changes,
+            initialIndex: index,
+            title: 'Фото инцидента',
+          ),
         ),
         transitionsBuilder: (_, animation, _, child) {
           final curved = CurvedAnimation(

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -43,12 +44,17 @@ import 'package:teploservice_flutter/widgets/sync_center_sheet.dart';
 
 import 'fake_adapter.dart';
 
-class _AlwaysPermittedNotifier extends PermissionStateNotifier {
+class _ChatPermissions extends PermissionStateNotifier {
+  void setLoaded(bool loaded) => state = state.copyWith(isLoaded: loaded);
+
   @override
   PermissionSnapshot build() => const PermissionSnapshot(
         isLoaded: true,
-        isAdmin: true,
-        permissions: {PermissionKey.incidentCommentCreate: true},
+        permissions: {
+          PermissionKey.incidentRead: true,
+          PermissionKey.incidentCommentRead: true,
+          PermissionKey.incidentCommentCreate: true,
+        },
       );
 }
 
@@ -132,13 +138,16 @@ void main() {
         addTearDown(realtime.closeTestStreams);
         const actor = OutboxActorScope(organizationId: 10, userId: 7);
         final container = ProviderContainer(overrides: [
+          offlineIdentityProvider.overrideWithBuild(
+            (_, _) => (org: 10, user: 7, suffix: '_test', folder: 'test'),
+          ),
           databaseProvider.overrideWithValue(db),
           dioProvider.overrideWithValue(dio),
           realtimeServiceProvider.overrideWithValue(realtime),
           isOfflineProvider.overrideWithValue(true),
           effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
           canEditOfflineProvider.overrideWithValue(true),
-          permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+          permissionStateProvider.overrideWith(_ChatPermissions.new),
           outboxActorScopeProvider.overrideWithValue(actor),
           currentUserIdProvider.overrideWithValue(7),
         ]);
@@ -164,11 +173,13 @@ void main() {
             'attachment_name':name, 'attachment_content_type':mime,
           });
         });
-        final service = OutboxSyncService(
-          repository: outboxRepo, dio: dio, actorScope: () => actor,
-          isServerUnreachable: () => false, syncRepository: syncRepo,
-        );
-        addTearDown(service.dispose);
+        final service = container.read(outboxSyncServiceProvider);
+        final rights = container.read(permissionStateProvider.notifier) as _ChatPermissions;
+        rights.setLoaded(false);
+        expect(await service.syncNow(), 0);
+        expect(adapter.requests.where((r) => r.method == 'POST'), isEmpty);
+        expect((await outboxRepo.blobs.get(key))?.bytes, bytes);
+        rights.setLoaded(true);
         expect(await service.syncNow(), 1);
         expect(await outboxRepo.blobs.get(key), isNull);
         expect(await service.syncNow(), 0);
@@ -234,13 +245,16 @@ void main() {
 
       final container = ProviderContainer(
         overrides: [
+          offlineIdentityProvider.overrideWithBuild(
+            (_, _) => (org: 10, user: 7, suffix: '_test', folder: 'test'),
+          ),
           databaseProvider.overrideWithValue(db),
           dioProvider.overrideWithValue(dio),
           realtimeServiceProvider.overrideWithValue(fakeRealtime),
           isOfflineProvider.overrideWithValue(true),
           effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
           canEditOfflineProvider.overrideWithValue(true),
-          permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+          permissionStateProvider.overrideWith(_ChatPermissions.new),
           outboxActorScopeProvider.overrideWithValue(
             const OutboxActorScope(organizationId: 10, userId: 7),
           ),
@@ -287,13 +301,7 @@ void main() {
       expect(emissions.last[1].attachmentName, 'leak.jpg');
 
       // 3. Связь вернулась → OutboxSyncService отправляет обе записи ровно 1 раз
-      final syncService = OutboxSyncService(
-        repository: outboxRepo,
-        dio: dio,
-        actorScope: () => const OutboxActorScope(organizationId: 10, userId: 7),
-        isServerUnreachable: () => false,
-        syncRepository: syncRepo,
-      );
+      final syncService = container.read(outboxSyncServiceProvider);
       final synced = await syncService.syncNow();
       expect(synced, 2);
       expect(textPosts, 1);
@@ -333,6 +341,7 @@ void main() {
         'client_message_id': req.data['client_message_id'],
       }));
       final sender = OutboxSyncService(
+        commentAccess: (user, org) => user == 7 && org == 10,
         repository: outboxRepo,
         dio: fakeDio(adapter),
         actorScope: () => const OutboxActorScope(organizationId: 10, userId: 7),
@@ -385,6 +394,9 @@ void main() {
           queueAuthorizationProvider.overrideWithValue(QueueAuthorization(
             gate: gate, isCurrent: () => true, verified: () => true, refresh: () async => true,
           )),
+          offlineIdentityProvider.overrideWithBuild(
+            (_, _) => (org: 10, user: 7, suffix: '_test', folder: 'test'),
+          ),
           databaseProvider.overrideWithValue(db),
           syncRepositoryProvider.overrideWithValue(syncRepo),
           dioProvider.overrideWithValue(dio),
@@ -392,7 +404,7 @@ void main() {
           isOfflineProvider.overrideWithValue(false),
           effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.online),
           canEditOfflineProvider.overrideWithValue(true),
-          permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+          permissionStateProvider.overrideWith(_ChatPermissions.new),
           outboxActorScopeProvider.overrideWithValue(actor),
           currentUserIdProvider.overrideWithValue(7),
         ]);
@@ -465,6 +477,7 @@ void main() {
         ]));
       }));
       final container = ProviderContainer.test(overrides: [
+        permissionStateProvider.overrideWith(_ChatPermissions.new),
         databaseProvider.overrideWithValue(db),
         syncRepositoryProvider.overrideWithValue(syncRepo),
         dioProvider.overrideWithValue(dio),
@@ -502,7 +515,7 @@ void main() {
 
     test('Комментарий к офлайн-инциденту не пропадает при сбое замены временного ID', () async {
       IncidentComment message(int id) => IncidentComment(
-        id: id, incidentId: 88, text: 'Комментарий', createdAt: '2026-12-28T12:01:00Z',
+        id: id, incidentId: 88, userId: 7, text: 'Комментарий', createdAt: '2026-12-28T12:01:00Z',
       );
       await syncRepo.upsertComments(88, [message(-1)]);
       final version = syncRepo.snapshotVersion('incident_comment:88');
@@ -511,6 +524,7 @@ void main() {
       );
       await expectLater(syncRepo.replaceOfflineComment(-1, message(8)), throwsA(anything));
       expect((await syncRepo.watchComments(88).first).single.id, -1);
+      expect(await syncRepo.localCommentAuthor(-1), 7);
       await db.customStatement('DROP TRIGGER reject_reply');
       await syncRepo.replaceOfflineComment(-1, message(8));
       expect((await syncRepo.watchComments(88).first).single.id, 8);
@@ -576,6 +590,7 @@ void main() {
     test('Подтверждение без client_message_id сохраняет ключ, чужой ключ отклоняется', () async {
       final adapter = FakeAdapter();
       final sender = OutboxSyncService(
+        commentAccess: (user, org) => user == 7 && org == 10,
         repository: outboxRepo, dio: fakeDio(adapter), syncRepository: syncRepo,
         actorScope: () => const OutboxActorScope(organizationId: 10, userId: 7),
         isServerUnreachable: () => false,
@@ -654,6 +669,7 @@ void main() {
           databaseProvider.overrideWithValue(db),
           dioProvider.overrideWithValue(fakeDio(adapter)),
           realtimeServiceProvider.overrideWithValue(fakeRealtime),
+          permissionStateProvider.overrideWith(_ChatPermissions.new),
           isOfflineProvider.overrideWithValue(false),
           effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.online),
           outboxActorScopeProvider.overrideWithValue(
@@ -735,7 +751,7 @@ void main() {
               const OutboxActorScope(organizationId: 10, userId: 7),
             ),
             currentUserIdProvider.overrideWithValue(7),
-            permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+            permissionStateProvider.overrideWith(_ChatPermissions.new),
           ],
           child: const MaterialApp(home: IncidentChatScreen(incidentId: 55)),
         ),
@@ -962,6 +978,7 @@ void main() {
               const OutboxActorScope(organizationId: 10, userId: 7),
             ),
             canEditOfflineProvider.overrideWithValue(true),
+            permissionStateProvider.overrideWith(_ChatPermissions.new),
             effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
             isOfflineProvider.overrideWithValue(true),
             syncActivityProvider.overrideWith(
@@ -1076,7 +1093,7 @@ void main() {
             outboxActorScopeProvider.overrideWithValue(
               const OutboxActorScope(organizationId: 10, userId: 7),
             ),
-            permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+            permissionStateProvider.overrideWith(_ChatPermissions.new),
             outboxSyncActivityProvider.overrideWith(
               (_) => const Stream<OutboxSyncActivity>.empty(),
             ),

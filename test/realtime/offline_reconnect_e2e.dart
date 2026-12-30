@@ -419,6 +419,7 @@ void main() {
         repository: queue,
         dio: dio,
         actorScope: () => actor,
+        commentAccess: (user, org) => user == actor.userId && org == actor.organizationId,
         syncRepository: sync,
         isServerUnreachable: offline,
       );

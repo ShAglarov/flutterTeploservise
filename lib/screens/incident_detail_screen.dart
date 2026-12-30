@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/incident_access.dart';
+import '../widgets/incident_read_gate.dart';
 import '../models/heating_network_models.dart';
 import '../finance/purchases/incident_block.dart';
 import '../models/incident_models.dart';
@@ -50,16 +52,25 @@ class _SheetHouseItem {
   const _SheetHouseItem({required this.name, this.residentsCount});
 }
 
-class IncidentDetailScreen extends ConsumerStatefulWidget {
+class IncidentDetailScreen extends StatelessWidget {
   final int incidentId;
 
   const IncidentDetailScreen({super.key, required this.incidentId});
 
   @override
-  ConsumerState<IncidentDetailScreen> createState() => _IncidentDetailScreenState();
+  Widget build(BuildContext context) =>
+      IncidentReadGate(child: _IncidentDetailBody(incidentId));
 }
 
-class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
+class _IncidentDetailBody extends ConsumerStatefulWidget {
+  const _IncidentDetailBody(this.incidentId);
+  final int incidentId;
+
+  @override
+  ConsumerState<_IncidentDetailBody> createState() => _IncidentDetailScreenState();
+}
+
+class _IncidentDetailScreenState extends ConsumerState<_IncidentDetailBody> {
   bool _refreshing = false;
   bool _togglingStatus = false;
   bool _resolvingTempRepair = false;
@@ -100,6 +111,10 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
 
   void _checkChatVisibility() {
     if (!mounted) return;
+    if (!ref.read(canReadIncidentChatProvider)) {
+      _setChatVisible(false);
+      return;
+    }
     if (_chatOnRight) {
       _setChatVisible(true);
       return;
@@ -147,7 +162,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   }
 
   @override
-  void didUpdateWidget(covariant IncidentDetailScreen oldWidget) {
+  void didUpdateWidget(covariant _IncidentDetailBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
       _emptyHousesExpanded = false;
@@ -202,12 +217,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   }
 
   Future<void> _refresh() async {
-    if (_refreshing || widget.incidentId < 0) return;
+    if (!mounted || _refreshing || widget.incidentId < 0 || !ref.read(canReadIncidentsProvider)) return;
     setState(() => _refreshing = true);
     try {
       final service = ref.read(incidentServiceProvider);
       final updated = await service.getIncident(widget.incidentId);
-      _syncDigitalTwinAndVerification(updated.boilerHouseId);
+      if (mounted && ref.read(canReadIncidentsProvider)) _syncDigitalTwinAndVerification(updated.boilerHouseId);
     } catch (_) {
     } finally {
       if (mounted) setState(() => _refreshing = false);
@@ -241,6 +256,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   }
 
   void _openFullScreenChat() {
+    if (!ref.read(canReadIncidentChatProvider)) return;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -998,6 +1014,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final canChat = ref.watch(canReadIncidentChatProvider);
+    if (!canChat) _setChatVisible(false);
     final incidentAsync = ref.watch(singleIncidentProvider(widget.incidentId));
     final currentIncident = incidentAsync.asData?.value;
     if (currentIncident != null) {
@@ -1176,7 +1194,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     ],
                   ),
                 ),
-                PopupMenuItem<String>(
+                if (canChat) PopupMenuItem<String>(
                   value: 'chat',
                   child: Row(
                     children: [
@@ -1302,7 +1320,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                   builder: (context, constraints) {
                     final isWide = constraints.maxWidth >= 1020;
                     final gisOnRight = isWide && incident.isGisAppeal;
-                    _chatOnRight = isWide && !gisOnRight;
+                    _chatOnRight = canChat && isWide && !gisOnRight;
                     _scheduleChatVisibilityCheck();
                     final hPad =
                         AppTheme.pageHorizontalPadding(constraints.maxWidth);
@@ -1514,7 +1532,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                         refreshToken: _verifRefreshToken,
                         onComplete: canEdit && !_togglingStatus ? () => _toggleStatus(incident) : null,
                       ),
-                      if (incident.isGisAppeal) ...[
+                      if (incident.isGisAppeal && (!gisOnRight || canChat)) ...[
                         const SizedBox(height: 14),
                         gisOnRight ? chatCard : gisCard(),
                       ],
@@ -1533,8 +1551,10 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     ];
 
                     final rightCards = <Widget>[
-                      gisOnRight ? gisCard() : chatCard,
-                      const SizedBox(height: 14),
+                      if (gisOnRight || canChat) ...[
+                        gisOnRight ? gisCard() : chatCard,
+                        const SizedBox(height: 14),
+                      ],
                       IncidentActivityCard(incidentId: widget.incidentId),
                     ];
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../widgets/incident_queue_preview.dart';
 import '../database/database.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
@@ -286,7 +287,7 @@ class SyncQueueScreen extends ConsumerWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  item.title.isNotEmpty ? item.title : item.operationType,
+                                  ref.outboxPreview(item),
                                   style: const TextStyle(
                                     fontWeight: FontWeight.w600,
                                     fontSize: 14,
@@ -295,7 +296,7 @@ class SyncQueueScreen extends ConsumerWidget {
                                 if (item.status == OutboxStatus.syncing)
                                   const Text('Отправляется · удаление недоступно',
                                       style: TextStyle(fontSize: 12))
-                                else if ((item.lastErrorRu ?? '').isNotEmpty)
+                                else if (ref.canPreviewOutbox(item) && (item.lastErrorRu ?? '').isNotEmpty)
                                   Text(
                                     item.lastErrorRu!,
                                     maxLines: 2,
@@ -422,8 +423,10 @@ class SyncQueueScreen extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(item.title.isEmpty ? item.operationType : item.title,
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              Consumer(builder: (_, dialogRef, _) => Text(
+                dialogRef.outboxPreview(item),
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              )),
               if (item.amount != null) Text('Сумма: ${formatRub(item.amount!)}'),
               if (item.accountNumber?.isNotEmpty == true) Text('ЛС: ${item.accountNumber}'),
               const SizedBox(height: 12),
@@ -848,13 +851,12 @@ class _ChangeTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final payload = SyncRepository.decodePayload(change);
     final entity = _entityNames[change.entityType] ?? change.entityType;
     final action = _actionNames[change.actionType] ?? change.actionType;
     final id = change.entityId ?? 0;
     final title = StringBuffer('$entity — $action');
     if (id > 0 && change.entityType == 'incident') title.write(' №$id');
-    final detail = _detail(payload);
+    final detail = ref.changePreview(change);
 
     final (Color color, IconData icon, String status) = switch (change.syncStatus) {
       'failed' => (AppTheme.red(context), Icons.error_outline_rounded, 'Сервер отклонил'),
@@ -913,7 +915,7 @@ class _ChangeTile extends ConsumerWidget {
                     ),
                   ],
                 ),
-                if (change.lastError != null && change.syncStatus != 'syncing') ...[
+                if (ref.canPreviewChange(change) && change.lastError != null && change.syncStatus != 'syncing') ...[
                   const SizedBox(height: 6),
                   Text(
                     change.lastError!,
@@ -943,11 +945,6 @@ class _ChangeTile extends ConsumerWidget {
     );
   }
 
-  String? _detail(Map<String, dynamic> p) {
-    final text = p['text'] ?? p['title'] ?? p['name'] ?? p['account_number'] ?? p['fio'];
-    return text?.toString();
-  }
-
   static String _time(DateTime d) {
     final l = d.toLocal();
     String two(int v) => v.toString().padLeft(2, '0');
@@ -964,13 +961,11 @@ class _ChangeTile extends ConsumerWidget {
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
     if (warnIfAccountAlreadySent(context, change)) return;
     final repo = ref.read(syncRepositoryProvider);
-    final payload = SyncRepository.decodePayload(change);
     final entity = _entityNames[change.entityType] ?? change.entityType;
     final action = _actionNames[change.actionType] ?? change.actionType;
     final id = change.entityId ?? 0;
     final title = StringBuffer('$entity — $action');
     if (id > 0 && change.entityType == 'incident') title.write(' №$id');
-    final detail = _detail(payload);
 
     final ok = await showDialog<bool>(
       context: context,
@@ -984,10 +979,14 @@ class _ChangeTile extends ConsumerWidget {
               title.toString(),
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
-            if (detail != null && detail.trim().isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(detail, style: const TextStyle(fontSize: 13)),
-            ],
+            Consumer(builder: (_, dialogRef, _) {
+              final detail = dialogRef.changePreview(change);
+              if (detail == null || detail.trim().isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(detail, style: const TextStyle(fontSize: 13)),
+              );
+            }),
             const SizedBox(height: 8),
             const Text(
               'Очередь перестанет отправлять правку. '

@@ -2,6 +2,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/widgets/incident_card.dart';
@@ -103,6 +105,12 @@ void main() {
     test('При смене организации старые счётчики и открытые чаты сбрасываются', () async {
       final fake = _FakeChatReadService();
       final container = ProviderContainer(overrides: [
+        permissionStateProvider.overrideWithBuild(
+          (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {
+            PermissionKey.incidentRead: true,
+            PermissionKey.incidentCommentRead: true,
+          }),
+        ),
         offlineIdentityProvider.overrideWith(_TestIdentity.new),
         chatReadServiceProvider.overrideWithValue(fake),
       ]);
@@ -128,6 +136,12 @@ void main() {
         ),
       ]);
       final container = ProviderContainer(overrides: [
+        permissionStateProvider.overrideWithBuild(
+          (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {
+            PermissionKey.incidentRead: true,
+            PermissionKey.incidentCommentRead: true,
+          }),
+        ),
         offlineIdentityProvider.overrideWith(_TestIdentity.new),
         chatReadServiceProvider.overrideWithValue(fake),
       ]);
@@ -149,6 +163,12 @@ void main() {
         ),
       ]);
       final container = ProviderContainer(overrides: [
+        permissionStateProvider.overrideWithBuild(
+          (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {
+            PermissionKey.incidentRead: true,
+            PermissionKey.incidentCommentRead: true,
+          }),
+        ),
         offlineIdentityProvider.overrideWith(_TestIdentity.new),
         chatReadServiceProvider.overrideWithValue(fake),
       ]);
@@ -177,6 +197,12 @@ void main() {
 
       final container = ProviderContainer(
         overrides: [
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {
+              PermissionKey.incidentRead: true,
+              PermissionKey.incidentCommentRead: true,
+            }),
+          ),
           chatReadServiceProvider.overrideWithValue(fakeService),
         ],
       );
@@ -226,6 +252,12 @@ void main() {
       );
       final container = ProviderContainer(
         overrides: [
+          permissionStateProvider.overrideWithBuild(
+            (_, _) => const PermissionSnapshot(isLoaded: true, permissions: {
+              PermissionKey.incidentRead: true,
+              PermissionKey.incidentCommentRead: true,
+            }),
+          ),
           chatReadServiceProvider.overrideWithValue(staleService),
         ],
       );
