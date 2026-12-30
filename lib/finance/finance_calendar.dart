@@ -203,7 +203,7 @@ class _CalendarState extends State<_Calendar> with FinanceLiveState<_Calendar> {
       if (warning) ...[
         if (value['limited'] == true)
           const Text(
-            'Часть разделов вам недоступна. Выплаты по ним не учтены.',
+            'Учтены только доступные вам разделы и договоры. Сверьте остальные выплаты с бухгалтером.',
           ),
         if (value['unopened'] > 0)
           const Text('Счета без подтверждённого остатка исключены.'),

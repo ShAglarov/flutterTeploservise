@@ -380,6 +380,27 @@ class _ArchiveState extends ConsumerState<_Archive> {
       _Amount('Поступления', report.totals.income),
       _Amount('Выплаты', report.totals.expense),
       _Periods(report),
+      if (row['version'] == data.latestVersion && !widget.offline)
+        _Action(
+          icon: Icons.auto_awesome_outlined,
+          label: 'Pulse AI по сохранённой версии',
+          onPressed: _blocked
+              ? null
+              : () {
+                  final request = FinanceInsightRequest(
+                    'activity',
+                    year: report.year,
+                    reportVersion: row['version'] as int,
+                  );
+                  if (_allowed() &&
+                      request.allowed(ref.read(permissionStateProvider))) {
+                    Navigator.of(context).pushNamed(
+                      FinanceInsightRequest.route,
+                      arguments: request,
+                    );
+                  }
+                },
+        ),
       for (final note in row['exceptions'] as List) Text('• $note'),
       if (widget.onExport != null)
         _Action(
