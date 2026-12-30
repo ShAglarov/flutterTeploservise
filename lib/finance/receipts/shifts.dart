@@ -198,7 +198,12 @@ class _ShiftListState extends ConsumerState<_ShiftList> {
         final starting = data['cashier_started'] == false;
         final accounts = _rows(data['accounts']);
         final all = _rows(data['shifts']);
-        final yearAccounts = _yearAccounts(accounts, all);
+        final yearAccounts = _yearAccounts(
+          data['year_accounts'] == null
+              ? accounts
+              : _rows(data['year_accounts']),
+          all,
+        );
         final active = all.where((s) => s['status'] == 'open');
         final own = active.where((s) => s['can_close'] == true).firstOrNull;
         final featured =

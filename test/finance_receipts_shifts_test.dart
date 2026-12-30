@@ -137,6 +137,7 @@ class _Api extends FinanceApi {
   final reads = <String>[];
   final writes = <(String, _Json)>[];
   _Json? queryParams;
+  bool reportOnly = false;
   bool loseReply = false;
   bool failRead = false;
   List<_Json> reviewers = [
@@ -150,10 +151,13 @@ class _Api extends FinanceApi {
     if (query != null) queryParams = query;
     return switch (path) {
       '/receipts/shifts' => {
-        'accounts': [
-          _account,
-          {'id': 9, 'name': 'Запасная', 'opening_date': null},
-        ],
+        if (reportOnly) 'year_accounts': [_account],
+        'accounts': reportOnly
+            ? []
+            : [
+                _account,
+                {'id': 9, 'name': 'Запасная', 'opening_date': null},
+              ],
         'reviewers': reviewers,
         'shifts': [?shift],
       },
@@ -300,6 +304,22 @@ Future<void> _tap(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'Итог кассы до первой смены доступен бухгалтеру без права открытия',
+    (tester) async {
+      final api = _Api(shift: null)..reportOnly = true;
+      await _show(
+        tester,
+        api,
+        home: const CashYearScreen(),
+        permissions: ['finance.read'],
+      );
+      expect(api.queryParams, {'account_id': 42});
+      expect(find.text('Остаток на сегодня'), findsOneWidget);
+      expect(api.writes, isEmpty);
+    },
+  );
+
   testWidgets(
     'Из поиска открывается итог назначенной кассы с проверкой доступа',
     (tester) async {

@@ -43,7 +43,10 @@ class _CashYearState extends State<_CashYear> {
 
   Future<Map<int, String>> _directory() async {
     final data = await widget.api.getFresh(_shiftPath) as _Row;
-    return _yearAccounts(_rows(data['accounts']), _rows(data['shifts']));
+    return _yearAccounts(
+      _rows(data['year_accounts'] ?? data['accounts']),
+      _rows(data['shifts']),
+    );
   }
 
   @override
