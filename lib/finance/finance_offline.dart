@@ -20,6 +20,31 @@ Object? _ordered(Object? value) {
   return value;
 }
 
+/// The vault and sync instance belong to a single owner and grant revision.
+/// Plain paths are also accepted by snapshotFor for unparameterized reads.
+String financeReadKey(String path, {Map<String, dynamic>? query}) =>
+    'get/${_hash(jsonEncode([path, _ordered(query ?? {})]))}';
+
+// Balances and totals cross module boundaries. Independent directories and
+// permissions remain available after recording a journal entry.
+String _snapshotGroup(String path) => switch (path) {
+  '/context' || '/staff' || '/policy' => path,
+  '/payroll/accountants' ||
+  '/purchases/catalog' ||
+  '/purchases/staff' ||
+  '/purchases/settings' => path,
+  _ => 'balances',
+};
+
+const _versionsKey = 'meta/snapshot-versions';
+
+bool _changesData(String method, String path) =>
+    method != 'POST' ||
+    !(path.endsWith('/preview') ||
+        path.endsWith('/seen') ||
+        path.endsWith('/assist/query') ||
+        path.endsWith('/check'));
+
 class _LocalFinance extends FinanceSync {
   _LocalFinance(
     this.api,
@@ -75,6 +100,7 @@ class _LocalFinance extends FinanceSync {
   final _stale = <String, DateTime>{};
   final _served = <String>{};
   String? _serverRevision;
+  bool _cacheBlocked = false;
   Timer? _noticeTimer;
 
   @override
@@ -87,6 +113,145 @@ class _LocalFinance extends FinanceSync {
   DateTime? get snapshotTime => _stale.isEmpty
       ? null
       : _stale.values.reduce((a, b) => a.isBefore(b) ? a : b);
+
+  @override
+  DateTime? snapshotFor(Iterable<String> keys) {
+    DateTime? oldest;
+    for (final request in keys) {
+      final key = request.startsWith('/') ? financeReadKey(request) : request;
+      final time = _stale[key];
+      if (time != null && (oldest == null || time.isBefore(oldest))) {
+        oldest = time;
+      }
+    }
+    return oldest;
+  }
+
+  /// A confirmed mutation invalidates both cached totals and previews. Queue
+  /// status, reconnect and a lost response do not count as an acknowledgement.
+  Future<void> _confirmed(String path, {String? checkKey}) async {
+    _guard();
+    final groups = {
+      'balances',
+      _snapshotGroup(path),
+      // /settings is read through /context. The configured time zone also
+      // determines today's date and the effective rules returned by /policy.
+      if (path == '/settings') ...['/context', '/policy'],
+      if (path == '/payroll/reassign' ||
+          path == '/payroll/contracts' ||
+          path.startsWith('/payroll/contracts/'))
+        '/payroll/accountants',
+    };
+    final publish = await FinanceVault.withSnapshots(() async {
+      try {
+        final versions = await vault.read(_versionsKey) ?? {};
+        // Remember only hashes, including after reopening a protected payroll
+        // receipt. A repeated lookup of the same result must not start a loop.
+        final recent =
+            (versions['confirmed'] as List?)?.whereType<String>() ?? const [];
+        if (checkKey != null && recent.contains(checkKey)) return false;
+        final token = const Uuid().v4();
+        await vault.write(_versionsKey, {
+          ...versions,
+          for (final group in groups) group: token,
+          if (checkKey != null) 'confirmed': [checkKey, ...recent.take(63)],
+        });
+      } catch (_) {
+        // A storage failure cannot turn a committed POST into a failed write.
+        // Remove old copies where possible, preserving all drafts and commands.
+        _cacheBlocked = true;
+        try {
+          for (final key in await vault.keys('get/')) {
+            await vault.remove(key);
+          }
+        } catch (_) {}
+      }
+      _revision++;
+      _serverRevision = null;
+      _served.clear();
+      return true;
+    });
+    _guard();
+    if (publish) changed();
+  }
+
+  // A positive server lookup can resolve a POST after a lost response,
+  // including when the secure receipt belongs to a previous app run.
+  Future<void> _verified(
+    String path,
+    Map<String, dynamic>? query,
+    dynamic value,
+  ) async {
+    final key = financeReadKey(path, query: query);
+    final request = query?['request_key'];
+    if (path.startsWith('/journal/results/') && value is Map) {
+      final original = value['request_id'];
+      if (original != null && original != path.split('/').last) {
+        throw const FormatException('Нет подтверждения операции');
+      }
+      // Account, period and document forms return id instead of entry_id.
+      final id = value['entry_id'] ?? value['id'];
+      if (id is int && id > 0) await _confirmed(path, checkKey: key);
+    } else if (path == '/payroll/payments' &&
+        request is String &&
+        request.isNotEmpty &&
+        value is List &&
+        value.isNotEmpty) {
+      if (!_confirmedResult(path, value) ||
+          value.any(
+            (row) => row['request_key'] != null && row['request_key'] != request,
+          )) {
+        throw const FormatException('Нет подтверждения выплаты');
+      }
+      await _confirmed(path, checkKey: key);
+    }
+    if (_stale.remove(key) != null || _unreachable) {
+      _unreachable = false;
+      notify();
+    }
+  }
+
+  bool _confirmedResult(String path, dynamic value) {
+    bool positive(Object? id) => id is int && id > 0;
+    if (path == '/journal/manual' ||
+        path == '/journal/transfers' ||
+        path.startsWith('/journal/transfers/') && path.endsWith('/confirm') ||
+        path.startsWith('/journal/entries/') && path.endsWith('/reverse')) {
+      return value is Map && positive(value['entry_id']);
+    }
+    if (path == '/payroll/payments' ||
+        RegExp(r'^/payroll/payments/[1-9]\d*/action$').hasMatch(path)) {
+      final rows = value is List ? value : [value];
+      final source = path.split('/');
+      final id = source.length == 5 ? int.tryParse(source[3]) : null;
+      return rows.isNotEmpty &&
+          rows.every(
+            (row) =>
+                row is Map &&
+                positive(row['id']) &&
+                (id == null || row['id'] == id),
+          );
+    }
+    return true;
+  }
+
+  String? _checkKey(String path, Object? data) {
+    final body = data is FormData ? Map.fromEntries(data.fields) : data;
+    if (body is! Map) return null;
+    if (path.startsWith('/journal/') && body['request_id'] is String) {
+      return financeReadKey('/journal/results/${body['request_id']}');
+    }
+    if ((path == '/payroll/payments' ||
+            path.endsWith('/action') &&
+                path.startsWith('/payroll/payments/')) &&
+        body['request_key'] is String) {
+      return financeReadKey(
+        '/payroll/payments',
+        query: {'request_key': body['request_key']},
+      );
+    }
+    return null;
+  }
 
   void _guard() {
     api._checkSession();
@@ -180,7 +345,6 @@ class _LocalFinance extends FinanceSync {
       await checkRights();
     } catch (_) {}
     if (_disposed || _blocked) return;
-    _stale.clear();
     notify();
     changed();
   }
@@ -270,9 +434,12 @@ class _LocalFinance extends FinanceSync {
           query: query,
         );
         _guard();
-        _revision++;
-        _served.clear();
-        _serverRevision = null;
+        if (_changesData(method, path)) {
+          if (!_confirmedResult(path, response)) {
+            throw const FormatException('Нет подтверждения операции');
+          }
+          await _confirmed(path, checkKey: _checkKey(path, data));
+        }
         return response;
       } on DioException catch (e) {
         _guard();
@@ -294,8 +461,8 @@ class _LocalFinance extends FinanceSync {
       }
       return api._remote(method, path, query: query, download: download);
     }
-    final key = 'get/${_hash(jsonEncode([path, _ordered(query ?? {})]))}';
-    if (_noNetwork) return _readOffline(key);
+    final key = financeReadKey(path, query: query);
+    if (_noNetwork) return _readOffline(path, key);
     // Reuse a verified list immediately, then revalidate. Mutation
     // prerequisites and individual forms always fetch fresh versions online.
     final preview = const {
@@ -312,7 +479,7 @@ class _LocalFinance extends FinanceSync {
         preview &&
         _serverRevision != null &&
         _served.add(key)) {
-      final cached = await _snapshot(key);
+      final cached = await _snapshot(path, key);
       _guard();
       if (cached != null &&
           cached['revision'] == _serverRevision &&
@@ -327,7 +494,7 @@ class _LocalFinance extends FinanceSync {
       _guard();
       if (!_fallback(e)) rethrow;
       _connection(false);
-      return _readOffline(key);
+      return _readOffline(path, key);
     }
   }
 
@@ -346,7 +513,7 @@ class _LocalFinance extends FinanceSync {
         changed();
       }
     } catch (e) {
-      if (_disposed || _blocked) return;
+      if (_disposed || _blocked || revision != _revision) return;
       if (_fallback(e)) {
         _connection(false);
         _stale[key] = DateTime.parse(cached['time']);
@@ -365,36 +532,68 @@ class _LocalFinance extends FinanceSync {
     final serial = _reading[key] = ++_readSerial;
     final generation = _revision;
     final cursor = _serverRevision;
+    final group = _snapshotGroup(path);
+    bool current() => _reading[key] == serial && generation == _revision;
     try {
+      String? version;
+      var cacheable = !_cacheBlocked;
+      try {
+        version = (await vault.read(_versionsKey))?[group] as String?;
+      } catch (_) {
+        cacheable = false;
+      }
+      _guard();
       final value = await api._remote('GET', path, query: query);
       _guard();
+      if (generation != _revision) {
+        throw const FinanceOfflineException(
+          'Данные изменились. Обновите страницу.',
+        );
+      }
+      if (!current()) return value;
+      if (cacheable && (value is Map || value is List)) {
+        await FinanceVault.withSnapshots(() async {
+          try {
+            if ((await vault.read(_versionsKey))?[group] != version) {
+              throw const FinanceOfflineException(
+                'Данные изменились. Обновите страницу.',
+              );
+            }
+            _guard();
+            if (!current()) return;
+            await vault.write(key, {
+              'value': value,
+              'revision': cursor,
+              'generation': version,
+              'time': DateTime.now().toUtc().toIso8601String(),
+            });
+          } on FinanceOfflineException {
+            rethrow;
+          } catch (_) {
+            if (!current() || _blocked || _disposed) return;
+            try {
+              await vault.remove(key);
+            } catch (_) {}
+          }
+        });
+      }
+      _guard();
+      if (generation != _revision) {
+        throw const FinanceOfflineException(
+          'Данные изменились. Обновите страницу.',
+        );
+      }
+      if (!current()) return value;
       if (_stale.remove(key) != null || _unreachable) {
         _unreachable = false;
         notify();
       }
-      if (_reading[key] == serial &&
-          generation == _revision &&
-          (value is Map || value is List)) {
-        try {
-          await vault.write(key, {
-            'value': value,
-            'revision': cursor,
-            'time': DateTime.now().toUtc().toIso8601String(),
-          });
-        } catch (_) {
-          // A verified online response remains usable if local storage is locked.
-          try {
-            await vault.remove(key);
-          } catch (_) {}
-        }
-      }
-      _guard();
       return value;
     } on DioException catch (e) {
       final code = e.response?.statusCode;
       if (code == 401 || (code == 403 && path == '/context')) {
         _deny();
-      } else if (code == 403 || code == 404) {
+      } else if (current() && (code == 403 || code == 404)) {
         try {
           await vault.remove(key);
         } catch (_) {}
@@ -405,10 +604,20 @@ class _LocalFinance extends FinanceSync {
     }
   }
 
-  Future<Map<String, dynamic>?> _snapshot(String key) async {
+  Future<Map<String, dynamic>?> _snapshot(String path, String key) async {
+    if (_cacheBlocked) return null;
+    final generation = _revision;
     Map<String, dynamic>? cached;
     try {
-      cached = await vault.read(key);
+      cached = await FinanceVault.withSnapshots(() async {
+        final data = await vault.read(key);
+        if (data == null) return null;
+        final versions = await vault.read(_versionsKey);
+        return data['generation'] == versions?[_snapshotGroup(path)]
+            ? data
+            : null;
+      });
+      if (_revision != generation || _cacheBlocked) return null;
     } catch (_) {
       return null;
     }
@@ -420,9 +629,9 @@ class _LocalFinance extends FinanceSync {
     return cached;
   }
 
-  Future<dynamic> _readOffline(String key) async {
+  Future<dynamic> _readOffline(String path, String key) async {
     _allowLocal();
-    final cached = await _snapshot(key);
+    final cached = await _snapshot(path, key);
     _allowLocal();
     if (cached == null) {
       throw const FinanceOfflineException(

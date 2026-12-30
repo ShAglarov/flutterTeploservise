@@ -28,6 +28,11 @@ class _OverviewState extends _ReadState<_Overview> {
   _Data dates = {};
 
   @override
+  Iterable<String> get readKeys => [
+    financeReadKey('/journal/overview', query: dates),
+  ];
+
+  @override
   Future<_Data> fetch() async =>
       await ref.read(financeApiProvider).get('/journal/overview', query: dates)
           as _Data;
@@ -283,7 +288,7 @@ class _OverviewState extends _ReadState<_Overview> {
         ),
     ];
     return [
-      FinanceSyncBar(api: api),
+      FinanceSyncBar(api: api, keys: readKeys),
       if (loading) const LinearProgressIndicator(),
       if (error != null) _Failure(error!, refresh),
       Wrap(

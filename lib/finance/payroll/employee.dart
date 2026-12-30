@@ -26,7 +26,8 @@ class _Employee extends StatelessWidget {
             cards.any((card) => _rows(card['terms']).isEmpty)) {
       return ListView(
         children: [
-          if (standalone) FinanceSyncBar(api: data.scope.api),
+          if (standalone)
+            FinanceSyncBar(api: data.scope.api, keys: [data.readKey]),
           const Center(child: Text('Карточка недоступна')),
         ],
       );
@@ -42,7 +43,7 @@ class _Employee extends StatelessWidget {
       key: PageStorageKey('employee-$userId'),
       padding: const EdgeInsets.all(14),
       children: [
-        if (standalone) FinanceSyncBar(api: scope.api),
+        if (standalone) FinanceSyncBar(api: scope.api, keys: [data.readKey]),
         _Panel(
           [
             PayrollHeading(

@@ -349,11 +349,18 @@ class _OperationState extends State<_Operation>
     await _loadOptions();
   }
 
+  final _options = <String>{};
+
+  Future<dynamic> _readOption(String path) {
+    _options.add(path);
+    return api.get(path);
+  }
+
   Future<void> _loadOptions() async {
     final lookupKind =
         op == 'settle' && _sourceKind == null && p['account_id'] != null;
     if (op == 'approve' || op == 'refund' || lookupKind) {
-      _allAccounts = _rows(await api.get('/accounts'));
+      _allAccounts = _rows(await _readOption('/accounts'));
       if (!mounted) return;
       if (lookupKind) {
         _sourceKind = _allAccounts
@@ -363,7 +370,7 @@ class _OperationState extends State<_Operation>
     }
     if (op == 'approve') {
       _buyers = _staff(
-        _rows(await api.get('/purchases/staff')),
+        _rows(await _readOption('/purchases/staff')),
         right: 'can_buy',
       );
       if (!mounted) return;
@@ -377,7 +384,7 @@ class _OperationState extends State<_Operation>
         }
       }
       try {
-        final purposes = await api.get('/purchases/cash-purposes');
+        final purposes = await _readOption('/purchases/cash-purposes');
         if (!mounted || purposes is! List) return;
         for (final row in _rows(purposes)) {
           final purpose = row['purpose'];
@@ -909,7 +916,7 @@ class _OperationState extends State<_Operation>
         return _FormPage(
           _actionLabels[op]!,
           [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(api: api, keys: [path, ..._options]),
             _Section(
               'Закупка № ${p['id']} · ${p['title']}',
               [
@@ -1174,7 +1181,15 @@ class _ExpensesState extends State<_Expenses> with FinanceLiveState<_Expenses> {
                       if (index == 0) {
                         return Column(
                           children: [
-                            FinanceSyncBar(api: widget.api),
+                            FinanceSyncBar(
+                              api: widget.api,
+                              keys: [
+                                financeReadKey(
+                                  '${widget.path}/expenses',
+                                  query: {'amount_cents': widget.total},
+                                ),
+                              ],
+                            ),
                             if (entries.isNotEmpty)
                               const Padding(
                                 padding: EdgeInsets.symmetric(horizontal: 12),

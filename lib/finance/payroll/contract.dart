@@ -75,7 +75,10 @@ class _NewContractState extends State<_NewContract>
         appBar: AppBar(title: const Text('Новый договор')),
         body: ListView(
           children: [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(
+              api: api,
+              keys: const ['/payroll/accountants', '/accounts', '/context'],
+            ),
             const Text('Нет действующих бухгалтеров с правом ведения расчётов'),
           ],
         ),
@@ -87,6 +90,7 @@ class _NewContractState extends State<_NewContract>
     final userId = person['user_id'] ?? person['id'];
     return _Editor(
       api: data.scope.api,
+      readKeys: [data.readKey, '/payroll/accountants', '/accounts', '/context'],
       onlineOnly: true,
       checkFresh: () => _fresh(result, userId),
       title: 'Новый договор',
@@ -427,6 +431,7 @@ Widget _changeForm(
       command == _Change.opening || command == _Change.adjustments;
   return _Editor(
     api: data.scope.api,
+    readKeys: [data.readKey],
     onlineOnly: onlineOnly,
     checkFresh: () => _currentContract(
       data,

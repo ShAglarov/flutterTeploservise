@@ -140,10 +140,13 @@ class _ReportPageState extends ConsumerState<_ReportPage>
   String _dimension = 'day';
   int? _selectedEntry;
 
-  bool get _online =>
+  List<String> _reportKeys = const [];
+  bool _verifiedReads(List<String> keys) =>
       !financeIsOffline(widget.api) &&
-      _sync?.snapshotTime == null &&
+      _sync?.snapshotFor(keys) == null &&
       _sync?.denied != true;
+
+  bool get _online => _verifiedReads(_reportKeys);
 
   bool get _canExport =>
       _online &&
@@ -332,16 +335,19 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         if (!_allowed()) return;
         _request = query;
       }
-      final result = await widget.api.get(
-        '/reports',
-        query: {
-          ...query,
-          if (append) 'snapshot': previous!.snapshot,
-          if (append) 'offset': previous!.rows.length,
-        },
-      );
+      final keys = <String>[if (append) ..._reportKeys];
+      Future<dynamic> fetchPage(_Json params) {
+        keys.add(financeReadKey('/reports', query: params));
+        return widget.api.get('/reports', query: params);
+      }
+
+      final result = await fetchPage({
+        ...query,
+        if (append) 'snapshot': previous!.snapshot,
+        if (append) 'offset': previous!.rows.length,
+      });
       if (!_allowed()) return;
-      var verified = _online;
+      var verified = _verifiedReads(keys);
       final data = _Report(result as _Json, query);
       if (!_safeReport(data, previous)) return;
       if (append) {
@@ -356,14 +362,16 @@ class _ReportPageState extends ConsumerState<_ReportPage>
         if (previous.snapshot == data.snapshot &&
             previous.totals.count == data.totals.count &&
             previous.rows.length > data.rows.length) {
+          keys.addAll(_reportKeys.skip(1));
+          verified = verified && _verifiedReads(keys);
           data.rows.addAll(previous.rows.skip(data.rows.length));
         } else {
           final target = min(previous.rows.length, data.totals.count);
           while (data.rows.length < target) {
-            final next = await widget.api.get(
-              '/reports',
-              query: {...data.frozen, 'offset': data.rows.length},
-            );
+            final next = await fetchPage({
+              ...data.frozen,
+              'offset': data.rows.length,
+            });
             if (!_allowed()) return;
             final page = _Report(next as _Json, data.query);
             if (!_safeReport(page, data)) return;
@@ -371,7 +379,7 @@ class _ReportPageState extends ConsumerState<_ReportPage>
               _pageChanged();
               return;
             }
-            verified = verified && _online;
+            verified = verified && _verifiedReads(keys);
             data.rows.addAll(page.rows);
           }
         }
@@ -384,6 +392,7 @@ class _ReportPageState extends ConsumerState<_ReportPage>
       }
       setState(() {
         _report = data;
+        _reportKeys = keys;
         if (!append) _request = query;
         _verified = verified && !_pending;
         _stale = false;
@@ -691,7 +700,10 @@ class _ReportPageState extends ConsumerState<_ReportPage>
                           controller: _scroll,
                           slivers: [
                             SliverToBoxAdapter(
-                              child: FinanceSyncBar(api: widget.api),
+                              child: FinanceSyncBar(
+                                api: widget.api,
+                                keys: _reportKeys,
+                              ),
                             ),
                             if (report != null &&
                                 rights.hasPermission('finance.export') &&

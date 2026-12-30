@@ -141,6 +141,8 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
         (!export || rights.hasPermission('finance.export'));
   }
 
+  String? _reportKey;
+
   Future<void> _load(int? year) async {
     if (_busy || !_allowed()) return;
     setState(() {
@@ -168,6 +170,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
       setState(() {
         if (year == null) _defaultYear = data.year;
         _year = data.year;
+        _reportKey = financeReadKey('/activity', query: {'year': ?explicit});
         _report = data;
       });
     } catch (error) {
@@ -285,7 +288,7 @@ class _PageState extends ConsumerState<_Page> with FinanceLiveState<_Page> {
     final status = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        FinanceSyncBar(api: widget.api),
+        FinanceSyncBar(api: widget.api, keys: [?_reportKey]),
         if (_busy) const LinearProgressIndicator(semanticsLabel: 'Загрузка'),
         if (_error != null)
           _LoadError(

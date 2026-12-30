@@ -15,6 +15,9 @@ class _EntryPageState extends _ReadState<_EntryPage> {
   bool get fullScreen => widget.close == null;
 
   @override
+  Iterable<String> get readKeys => ['/journal/entries/${widget.id}'];
+
+  @override
   Future<_Data> fetch() async =>
       await ref.read(financeApiProvider).get('/journal/entries/${widget.id}')
           as _Data;
@@ -132,7 +135,7 @@ class _EntryPageState extends _ReadState<_EntryPage> {
         ),
     ];
     return [
-      if (fullScreen) FinanceSyncBar(api: api),
+      if (fullScreen) FinanceSyncBar(api: api, keys: readKeys),
       if (loading) const LinearProgressIndicator(),
       if (error != null) _Failure(error!, refresh),
       JournalHeading(

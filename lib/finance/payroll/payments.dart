@@ -37,10 +37,10 @@ String _timestamp(DateTime date) {
 const _paymentsPath = '/payroll/payments';
 const _accountsPath = '/payroll/payment-accounts';
 
-bool _online(FinanceApi api) {
+bool _online(FinanceApi api, [Iterable<String> keys = const []]) {
   final sync = financeSyncFor(api);
   return sync == null ||
-      (!sync.offline && !sync.denied && sync.snapshotTime == null);
+      (!sync.offline && !sync.denied && sync.snapshotFor(keys) == null);
 }
 
 const _networkRequired =
@@ -171,6 +171,7 @@ class _Desk extends StatefulWidget {
 class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
   var _historyLoader = GlobalKey<_LoadState<_Rows>>();
   bool _checkQueued = false;
+  bool _foundByKey = false;
   bool _querying = false;
   bool _visible = true;
 
@@ -178,7 +179,7 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
   // consume the secure receipt. Only explicit online verification can do that.
   Future<void> _refreshPending() async {
     final command = _pending;
-    if (command == null || _reported) return;
+    if (command == null || _reported || _foundByKey) return;
     if (_querying || _unknown == null || !_visible || !_online(widget.api)) {
       _checkQueued = true;
       return;
@@ -187,7 +188,7 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
     _checkQueued = false;
     try {
       final rows = _rows(
-        await widget.api.get(
+        await widget.api.getFresh(
           _paymentsPath,
           query: {'request_key': command.body['request_key']},
         ),
@@ -201,6 +202,7 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
       }
       if (rows.isNotEmpty) {
         setState(() {
+          _foundByKey = true;
           _unknown =
               'Сервер нашёл запись. Проверьте результат по исходному номеру.';
           _notFound = false;
@@ -245,7 +247,7 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
       _leaveDraft = _draft = false;
       _pending = null;
       _unknown = _error = _checkedAt = null;
-      _checkQueued = _notFound = _reported = false;
+      _checkQueued = _notFound = _reported = _foundByKey = false;
       _selected = _retry = null;
       _action = null;
       _focus = {for (final row in changed ?? const <_Json>[]) row['id'] as int};
@@ -327,7 +329,7 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
     if (report && (!_notFound || command.body['action'] != 'paid')) return;
     setState(() {
       _unknown = _error = null;
-      _notFound = false;
+      _notFound = _foundByKey = false;
     });
     try {
       if (report) {
@@ -361,7 +363,7 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
         return;
       }
       final result = check
-          ? await widget.api.get(
+          ? await widget.api.getFresh(
               _paymentsPath,
               query: {'request_key': command.body['request_key']},
             )
@@ -601,7 +603,13 @@ class _DeskState extends State<_Desk> with FinanceLiveState<_Desk> {
 }
 
 class _List extends StatelessWidget {
-  const _List({super.key, required this.api, required this.children});
+  const _List({
+    super.key,
+    required this.api,
+    required this.children,
+    this.readKeys = const [],
+  });
+  final Iterable<String> readKeys;
   final FinanceApi api;
   final List<Widget> children;
 
@@ -620,7 +628,7 @@ class _List extends StatelessWidget {
           itemBuilder: (_, i) => i == 0
               ? Padding(
                   padding: const EdgeInsets.only(bottom: 6),
-                  child: FinanceSyncBar(api: api),
+                  child: FinanceSyncBar(api: api, keys: readKeys),
                 )
               : children[i - 1],
         ),
@@ -772,6 +780,19 @@ class _HistoryState extends State<_History> {
   bool _openOnly = false;
   final _sheets = <int>{};
 
+  _Json get _query {
+    final scope = widget.desk.scope;
+    return {
+      if (scope.entryId != null) 'entry_id': scope.entryId,
+      if (scope.paymentId != null)
+        'payment_id': widget.focus.length == 1
+            ? widget.focus.single
+            : scope.paymentId,
+      if (scope.userId != null) 'user_id': scope.userId,
+      if (scope.contractId != null) 'contract_id': scope.contractId,
+    };
+  }
+
   Future<_Rows> _load() async {
     final scope = widget.desk.scope;
     try {
@@ -781,20 +802,7 @@ class _HistoryState extends State<_History> {
       _storageUnavailable = true;
     }
     if (!mounted) return [];
-    final rows = _rows(
-      await widget.desk.api.get(
-        _paymentsPath,
-        query: {
-          if (scope.entryId != null) 'entry_id': scope.entryId,
-          if (scope.paymentId != null)
-            'payment_id': widget.focus.length == 1
-                ? widget.focus.single
-                : scope.paymentId,
-          if (scope.userId != null) 'user_id': scope.userId,
-          if (scope.contractId != null) 'contract_id': scope.contractId,
-        },
-      ),
-    );
+    final rows = _rows(await widget.desk.api.get(_paymentsPath, query: _query));
     if (mounted &&
         rows.isEmpty &&
         scope.entryId != null &&
@@ -879,6 +887,7 @@ class _HistoryState extends State<_History> {
       final focused = visible.where((row) => widget.focus.contains(row['id']));
       return _List(
         api: widget.desk.api,
+        readKeys: [financeReadKey(_paymentsPath, query: _query)],
         children: [
           if (!single && !journal)
             PayrollHeading(

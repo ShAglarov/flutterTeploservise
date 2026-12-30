@@ -23,7 +23,7 @@ String _decimal(int number, int places) {
 bool _rsoOnline(FinanceApi api) {
   final sync = financeSyncFor(api);
   return !financeIsOffline(api) &&
-      sync?.snapshotTime == null &&
+      sync?.snapshotFor(const [_rsoPath]) == null &&
       sync?.denied != true;
 }
 

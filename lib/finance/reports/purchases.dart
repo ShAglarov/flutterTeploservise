@@ -30,6 +30,7 @@ class _SelectionChanged implements Exception {
 }
 
 class _PurchasePage {
+  final keys = <String>[];
   _PurchasePage(_Json json)
     : organisation = json['organization_id'],
       snapshot = json['snapshot'],
@@ -191,15 +192,14 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport>
   }
 
   Future<_PurchasePage> _fetch(_Json query, [_PurchasePage? previous]) async {
-    final data = await widget.api.get(
-      '/reports/purchases',
-      query: {
-        ...query,
-        if (previous != null) 'offset': previous.rows.length,
-        if (previous != null) 'snapshot': previous.snapshot,
-      },
-    );
+    final params = {
+      ...query,
+      if (previous != null) 'offset': previous.rows.length,
+      if (previous != null) 'snapshot': previous.snapshot,
+    };
+    final data = await widget.api.get('/reports/purchases', query: params);
     final page = _PurchasePage(data);
+    page.keys.add(financeReadKey('/reports/purchases', query: params));
     if (page.organisation != widget.report.organisationId ||
         page.offset != (previous?.rows.length ?? 0) ||
         page.offset + page.rows.length > page.count ||
@@ -229,16 +229,19 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport>
       final page = await _fetch(query, append ? old : null);
       if (!_allowed()) return;
       if (append) {
-        page.rows.insertAll(0, old!.rows);
+        page.keys.insertAll(0, old!.keys);
+        page.rows.insertAll(0, old.rows);
       } else if (refresh && old != null) {
         // Keep the list and form mounted. Never mix pages of different snapshots.
         if (page.snapshot == old.snapshot && page.count == old.count) {
+          page.keys.addAll(old.keys.skip(1));
           page.rows.addAll(old.rows.skip(page.rows.length));
         } else {
           final target = min(old.rows.length, page.count);
           while (page.rows.length < target) {
             final next = await _fetch(query, page);
             if (!_allowed()) return;
+            page.keys.addAll(next.keys);
             page.rows.addAll(next.rows);
           }
         }
@@ -389,7 +392,10 @@ class _PurchaseReportState extends ConsumerState<_PurchaseReport>
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     slivers: [
                       SliverToBoxAdapter(
-                        child: FinanceSyncBar(api: widget.api),
+                        child: FinanceSyncBar(
+                          api: widget.api,
+                          keys: _page?.keys ?? const [],
+                        ),
                       ),
                       if (_draftError != null)
                         SliverToBoxAdapter(

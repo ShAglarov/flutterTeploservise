@@ -162,6 +162,7 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
 
   String get title;
   String get path;
+  Iterable<String> get _readKeys => [path, '/staff'];
   String get empty;
   bool permitted(PermissionSnapshot access) =>
       access.hasPermission('finance.read') ||
@@ -289,7 +290,7 @@ abstract class _DirectoryState<T extends ConsumerStatefulWidget>
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          FinanceSyncBar(api: _api),
+                          FinanceSyncBar(api: _api, keys: _readKeys),
                           if (data != null) ...[
                             ?guide(access),
                             if (mainAction != null)
@@ -354,6 +355,16 @@ class _AccountsState extends _DirectoryState<AccountsScreen> {
   String get title => _cashierOnly ? 'Пересчёт наличных' : 'Кассы и счета';
   @override
   String get path => '/journal/accounts';
+  @override
+  Iterable<String> get _readKeys {
+    final access = ref.read(permissionStateProvider);
+    return [
+      if (!_cashierOnly) ...super._readKeys,
+      if (access.hasPermission('finance.cashier') &&
+          !access.hasPermission('finance.manage'))
+        '/journal/counts',
+    ];
+  }
   @override
   String get empty => _cashierOnly
       ? 'Нет назначенных касс без подтверждённого начального остатка'
@@ -690,6 +701,13 @@ class _AccountEdit extends ConsumerStatefulWidget {
 }
 
 class _AccountEditState extends _EditState<_AccountEdit> {
+  @override
+  Iterable<String> get readKeys => [
+    '/context',
+    if (_setup) '/staff',
+    if (_account != null) '/journal/accounts',
+  ];
+
   _Row? get _account => widget.account;
   bool get _create => widget.action == 'create';
   bool get _setup => _create || widget.action == 'update';

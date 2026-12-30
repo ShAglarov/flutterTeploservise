@@ -155,19 +155,19 @@ class _PaymentListState extends ConsumerState<_PaymentList> {
     final canReconcile = ref
         .watch(permissionStateProvider)
         .hasPermission('finance.reconcile');
+    final query = {
+      'shift_id': ?shift,
+      if (review) 'review': true,
+      'offset': offset,
+      'limit': limit,
+    };
+    final keys = [financeReadKey(_paymentPath, query: query)];
     return _Page(
       api: api,
       key: ValueKey((review, offset)),
       title: shift == null ? 'Оплаты жильцов' : 'Оплаты смены № $shift',
-      load: () => api.get(
-        _paymentPath,
-        query: {
-          'shift_id': ?shift,
-          if (review) 'review': true,
-          'offset': offset,
-          'limit': limit,
-        },
-      ),
+      readKeys: keys,
+      load: () => api.get(_paymentPath, query: query),
       content: (data, reload) {
         final rows = _rows(data);
         return ListView.builder(
@@ -178,7 +178,7 @@ class _PaymentListState extends ConsumerState<_PaymentList> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FinanceSyncBar(api: api),
+                  FinanceSyncBar(api: api, keys: keys),
                   if (widget.showGuide)
                     const FinanceGuide(
                       topic: 'receipts',
@@ -342,6 +342,7 @@ class _PaymentDetail extends ConsumerWidget {
     return _Page(
       api: api,
       title: 'Оплата № $id',
+      readKeys: ['$_paymentPath/$id'],
       load: () => api.get('$_paymentPath/$id'),
       loadFresh: () => api.getFresh('$_paymentPath/$id'),
       content: (data, reload) {
@@ -386,7 +387,7 @@ class _PaymentDetail extends ConsumerWidget {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(api: api, keys: ['$_paymentPath/$id']),
             _PaymentSummary(row),
             if (row['needs_review'] == true)
               _Warning(row['review_reason'] ?? 'Требуется сверка'),
@@ -649,8 +650,16 @@ class _PaymentReviewState extends State<_PaymentReview> {
     final id = row['id'];
     final post = action == 'post';
     final reason = reasonInput.text.trim();
+    final keys = [
+      '$_paymentPath/$id',
+      if (row['can_post'] == true && row['method'] == 'cashier') ...[
+        '/context',
+        '/accounts',
+      ],
+    ];
     return _Page(
       api: api,
+      readKeys: keys,
       editPayment: row,
       title: 'Сверка оплаты № $id',
       load: _options,
@@ -666,7 +675,7 @@ class _PaymentReviewState extends State<_PaymentReview> {
             date.compareTo(data['today']) <= 0;
         return _Fields(
           children: [
-            FinanceSyncBar(api: api),
+            FinanceSyncBar(api: api, keys: keys),
             _PaymentSummary(row),
             Text('Лицевой счёт ${row['account_number'] ?? '—'}'),
             Text('Дата оплаты ${_stamp(row['payment_date'])}'),
@@ -882,11 +891,12 @@ class _DirectionFormState extends State<_DirectionForm> {
     return _Page(
       title: 'Распределение оплаты № ${row['id']}',
       api: widget.api,
+      readKeys: ['$_paymentPath/${row['id']}'],
       editPayment: row,
       load: () async => null,
       content: (_, _) => _Fields(
         children: [
-          FinanceSyncBar(api: widget.api),
+          FinanceSyncBar(api: widget.api, keys: ['$_paymentPath/${row['id']}']),
           _amount('Сумма чека', amount, bold: true),
           for (final service in _rows(row['services']))
             _amount(service['label'], service['amount_cents']),

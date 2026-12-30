@@ -258,6 +258,7 @@ Widget _confirmation(
   final closed = p['status'] == 'closed';
   return _Editor(
     api: data.scope.api,
+    readKeys: [data.readKey],
     onlineOnly: true,
     checkFresh: () => _currentContract(data, c, period: p),
     title: act ? 'Приёмка результата' : 'Подтверждение расчёта',
@@ -457,6 +458,7 @@ Widget _confirmation(
 
 Widget _decline(_Data data, _Row c, _Row p) => _Editor(
   api: data.scope.api,
+  readKeys: [data.readKey],
   onlineOnly: true,
   checkFresh: () => _currentContract(data, c, period: p),
   title: 'Отказ от приёмки',

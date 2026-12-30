@@ -88,6 +88,10 @@ class _OperationsState extends _ReadState<_Operations> {
     ..remove('snapshot');
   late int offset = widget.position?.page ?? 0;
   int? _pageSnapshot;
+  String? _loadedKey;
+
+  @override
+  Iterable<String> get readKeys => [?_loadedKey];
   int? selected;
   late final _scroll = ScrollController(
     keepScrollOffset: false,
@@ -109,20 +113,21 @@ class _OperationsState extends _ReadState<_Operations> {
   Future<_Data> fetch() async {
     final request = _request;
     try {
+      final params = {
+        ...query,
+        'limit': _limit,
+        'offset': offset,
+        'snapshot': ?_pageSnapshot,
+      };
       final result =
           await ref
                   .read(financeApiProvider)
-                  .get(
-                    '/journal/entries',
-                    query: {
-                      ...query,
-                      'limit': _limit,
-                      'offset': offset,
-                      'snapshot': ?_pageSnapshot,
-                    },
-                  )
+                  .get('/journal/entries', query: params)
               as _Data;
-      if (mounted && request == _request) _pageSnapshot = null;
+      if (mounted && request == _request) {
+        _loadedKey = financeReadKey('/journal/entries', query: params);
+        _pageSnapshot = null;
+      }
       return result;
     } on DioException catch (error) {
       // После изменения состава журнала явное обновление начинает новую
@@ -263,7 +268,7 @@ class _OperationsState extends _ReadState<_Operations> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FinanceSyncBar(api: api),
+                  FinanceSyncBar(api: api, keys: readKeys),
                   FinanceGuide(
                     topic: 'journal',
                     from: DateTime.tryParse(

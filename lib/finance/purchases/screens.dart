@@ -98,7 +98,7 @@ class PurchaseSettingsScreen extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(12),
                 children: [
-                  FinanceSyncBar(api: session.api),
+                  FinanceSyncBar(api: session.api, keys: const ['/context']),
                   for (final (icon, title, hint, page) in [
                     (
                       Icons.account_balance_wallet_outlined,

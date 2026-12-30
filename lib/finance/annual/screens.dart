@@ -448,9 +448,16 @@ class _ArchiveState extends ConsumerState<_Archive>
     }
   }
 
+  final _reads = Expando<List<String>>();
+
+  Future<_Json> _readTemplate(_Json params) async {
+    final data = await session.api.get('/annual', query: params) as _Json;
+    _reads[data] = [financeReadKey('/annual', query: params)];
+    return data;
+  }
+
   Future<_Json> _template(int? year) async {
-    final template =
-        await session.api.get('/annual', query: {'year': ?year}) as _Json;
+    final template = await _readTemplate({'year': ?year});
     if ((_report != null &&
             template['organization_id'] != _report!.organizationId) ||
         (year != null && template['year'] != year)) {
@@ -470,6 +477,7 @@ class _ArchiveState extends ConsumerState<_Archive>
     final latest = template['latest_id'] as int?;
     if (latest != null) {
       saved = await api.get('/annual/versions/$latest') as _Json;
+      _reads[template]?.add('/annual/versions/$latest');
       if (!_active) return null;
       if (saved['id'] != latest) throw const FormatException();
       final source = saved['report'] as _Json;
@@ -482,7 +490,8 @@ class _ArchiveState extends ConsumerState<_Archive>
           key: source[key],
       };
       if (params.keys.any((key) => params[key] != template[key])) {
-        final selected = await api.get('/annual', query: params) as _Json;
+        final selected = await _readTemplate(params);
+        _reads[selected]?.addAll(_reads[template] ?? const []);
         if (!_active) return null;
         if (selected['latest_id'] != latest) {
           setState(() => _error = 'Вышла новая версия. Обновите данные.');
@@ -668,22 +677,15 @@ class _ArchiveState extends ConsumerState<_Archive>
     }
     if (!_active || report != _report) return;
     await _run(() async {
-      final template =
-          await session.api.get(
-                '/annual',
-                query: {
-                  'year': report.year,
-                  'mode': mode ?? report.mode,
-                  for (final key in ['capital', 'cashflow'])
-                    key:
-                        !simple ||
-                        (mode == null &&
-                            (key == addon
-                                ? enabled
-                                : report.template[key] == true)),
-                },
-              )
-              as _Json;
+      final template = await _readTemplate({
+        'year': report.year,
+        'mode': mode ?? report.mode,
+        for (final key in ['capital', 'cashflow'])
+          key:
+              !simple ||
+              (mode == null &&
+                  (key == addon ? enabled : report.template[key] == true)),
+      });
       if (!_active) return;
       if (template['organization_id'] != report.organizationId ||
           template['year'] != report.year) {
@@ -1066,7 +1068,12 @@ class _ArchiveState extends ConsumerState<_Archive>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          FinanceSyncBar(api: session.api),
+                          FinanceSyncBar(
+                            api: session.api,
+                            keys: report == null
+                                ? const []
+                                : _reads[report.template] ?? const [],
+                          ),
                           if (_error != null) ...[
                             _Notice(_error!, error: true),
                             if (report != null && _error!.startsWith('Строка '))
