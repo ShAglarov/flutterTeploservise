@@ -251,13 +251,16 @@ class QrPaymentsService {
   }
 }
 
+bool isQrBankDisconnected(Object error) {
+  if (error is! DioException || error.response?.statusCode != 503) return false;
+  final data = error.response?.data;
+  return data is Map &&
+      data['detail'] == 'Банковская сверка по QR для организации не подключена';
+}
+
 String qrFailure(Object error) {
   if (error is DioException) {
-    final data = error.response?.data;
-    if (error.response?.statusCode == 503 &&
-        data is Map &&
-        data['detail'] ==
-            'Банковская сверка по QR для организации не подключена') {
+    if (isQrBankDisconnected(error)) {
       return 'Банковская сверка по QR не подключена. Для перевода используйте '
           'QR-код в обычной квитанции. Сейчас поступление нужно проверить вручную. '
           'Автоматическое зачисление в кассу начнётся только после подключения '

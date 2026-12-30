@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../services/qr_payments_service.dart';
 import '../../utils/money_format.dart';
+import 'qr_guidance.dart';
 
 class QrReviewScreen extends ConsumerStatefulWidget {
   const QrReviewScreen({super.key});
@@ -17,6 +18,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
   int _offset = 0;
   bool _busy = false;
   String? _error;
+  bool _bankDisconnected = false;
   QrTransferPage? _page;
 
   @override
@@ -36,6 +38,7 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _bankDisconnected = false;
       _page = null;
       _offset = offset ?? _offset;
     });
@@ -43,7 +46,11 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
       final result = await _api.reviews(_offset);
       if (mounted) setState(() => _page = result);
     } catch (e) {
-      if (mounted) setState(() => _error = qrFailure(e));
+      if (mounted)
+        setState(() {
+          _bankDisconnected = isQrBankDisconnected(e);
+          _error = qrFailure(e);
+        });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -102,7 +109,9 @@ class _QrReviewScreenState extends ConsumerState<QrReviewScreen> {
               padding: const EdgeInsets.all(16),
               children: [
                 if (_busy) const LinearProgressIndicator(),
-                if (warning != null)
+                if (valid && !offline && _bankDisconnected)
+                  const QrBankNotice()
+                else if (warning != null)
                   Text(
                     warning,
                     style: TextStyle(
