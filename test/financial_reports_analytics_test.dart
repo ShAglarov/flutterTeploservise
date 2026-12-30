@@ -12,6 +12,8 @@ import 'package:teploservice_flutter/screens/reports_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
+import 'support/action_rights.dart';
+
 void main() {
   Widget wrap(Widget child) {
     return MaterialApp(
@@ -962,9 +964,13 @@ void main() {
   testWidgets('ReportsScreen: empty state «Статистика льгот» имеет кнопку «Добавить льготу» -> BenefitsScreen',
       (tester) async {
     final mockDio = createMockReportsDio();
+    final rights = ActionRights({PermissionKey.accountRead});
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [dioProvider.overrideWithValue(mockDio)],
+        overrides: [
+          dioProvider.overrideWithValue(mockDio),
+          permissionStateProvider.overrideWith(() => rights),
+        ],
         child: MaterialApp(
           theme: AppTheme.darkTheme,
           home: const ReportsScreen(),
@@ -979,6 +985,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Нет активных льгот'), findsOneWidget);
+    expect(find.text('Открыть льготы'), findsOneWidget);
+    expect(find.text('Добавить льготу'), findsNothing);
+    rights.change({PermissionKey.accountRead, PermissionKey.accountCreate});
+    await tester.pumpAndSettle();
     expect(find.text('Добавить льготу'), findsOneWidget);
 
     await tester.ensureVisible(find.text('Добавить льготу'));

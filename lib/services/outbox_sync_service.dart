@@ -226,11 +226,18 @@ class OutboxSyncService {
 
           if (await _repository.isBlocked(item)) continue;
           if (!_current(item)) break;
+          bool? Function()? checkPermission;
+          if (item.operationType == OutboxOperationType.incidentChatMessage) {
+            checkPermission = () => commentAccess?.call(item.userId, item.organizationId);
+          } else if (_allowMutation != null &&
+              isBillingCreationMutation(item.operationType, item.method)) {
+            // Между проверкой в _sendOne и POST есть асинхронный захват команды.
+            checkPermission = () => _current(item) &&
+                _allowMutation(OfflineOutboxRepository.decodePayload(item)) == true;
+          }
           final outcome = await guardDelivery(
             _dio, _authorization, () => _sendOne(item, bypassOffline: bypassOfflineCheck),
-            permission: item.operationType == OutboxOperationType.incidentChatMessage
-                ? () => commentAccess?.call(item.userId, item.organizationId)
-                : null,
+            permission: checkPermission,
           );
           if (outcome == _OutboxOutcome.synced) {
             syncedCount++;

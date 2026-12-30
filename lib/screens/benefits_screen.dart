@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../services/billing_creation.dart';
 import '../services/list_revalidation.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
@@ -9,6 +10,7 @@ import '../utils/error_message_mapper.dart';
 import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/billing_creation_guard.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
@@ -24,9 +26,9 @@ class BenefitsScreen extends ConsumerStatefulWidget {
 }
 
 class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
-    with RealtimeScreenMixin<BenefitsScreen> {
+    with RealtimeScreenMixin<BenefitsScreen>, BillingCreationGuard<BenefitsScreen> {
   List<Map<String, dynamic>> _benefits = [];
-  List<Map<String, dynamic>> _categories = [];
+  final _categories = ValueNotifier<AsyncValue<Map<String, String>>>(const AsyncLoading());
   bool _isLoading = true;
   String? _error;
   String? _filterCategory;
@@ -87,16 +89,79 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     );
   }
 
+  bool _loadingCategories = false;
   Future<void> _loadCategories() async {
+    if (!billingSessionCurrent || _loadingCategories) return;
+    _loadingCategories = true;
+    _categories.value = const AsyncLoading();
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/benefits/categories');
-      if (resp.statusCode == 200 && mounted) {
-        setState(() =>
-            _categories = (resp.data as List).cast<Map<String, dynamic>>());
+      if (!billingSessionCurrent) return;
+      if (!identical(dio, ref.read(dioProvider))) {
+        throw StateError('Подключение изменилось');
       }
-    } catch (_) {}
+      if (resp.statusCode != 200 || resp.data is! List) {
+        throw const FormatException('Некорректный справочник льгот');
+      }
+      final labels = <String, String>{};
+      for (final item in resp.data as List) {
+        if (item is! Map || item['code'] is! String || item['label'] is! String) {
+          throw const FormatException('Некорректная категория льготы');
+        }
+        final code = (item['code'] as String).trim();
+        final label = (item['label'] as String).trim();
+        if (code.isEmpty || label.isEmpty || labels.containsKey(code)) {
+          throw const FormatException('Некорректная категория льготы');
+        }
+        labels[code] = label;
+      }
+      _categories.value = AsyncData(labels);
+    } catch (e, stack) {
+      if (billingSessionCurrent) _categories.value = AsyncError(e, stack);
+    } finally {
+      _loadingCategories = false;
+    }
   }
+
+  Widget _categoryStatus(AsyncValue<Map<String, String>> value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        children: [
+          Text(value.isLoading
+              ? 'Загрузка категорий льгот…'
+              : value.hasError
+                  ? 'Не удалось загрузить категории льгот'
+                  : 'Категорий льгот пока нет'),
+          if (!value.isLoading)
+            TextButton(onPressed: _loadCategories, child: const Text('Повторить')),
+        ],
+      ),
+    );
+  }
+
+  Widget _categoryFilter() => ValueListenableBuilder(
+    valueListenable: _categories,
+    builder: (_, value, _) {
+      final labels = value.asData?.value;
+      if (labels == null || labels.isEmpty) return _categoryStatus(value);
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(children: [
+            _chip(null, 'Все', Icons.grid_view_rounded),
+            for (final entry in labels.entries)
+              _chip(entry.key, entry.value, categoryIcons[entry.key] ?? Icons.category_rounded),
+          ]),
+        ),
+      );
+    },
+  );
 
   static const int _pageSize = 500;
   bool _hasMore = false;
@@ -107,6 +172,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
 
   @override
   void dispose() {
+    _categories.dispose();
     _listRead?.cancel();
     super.dispose();
   }
@@ -187,7 +253,9 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
 
   @override
   Widget build(BuildContext context) {
+    final creation = watchCreation(ref);
     return Scaffold(
+      bottomNavigationBar: creation.notice,
       appBar: AppBar(
         title: const Text(
           'Льготы',
@@ -195,7 +263,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          IosCircleIconButton(
+          if (creation.allowedNow) IosCircleIconButton(
             icon: Icons.add_rounded,
             tooltip: 'Добавить льготу',
             onPressed: () => _edit(null),
@@ -207,25 +275,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
         child: IosAdaptiveBody(
           child: Column(
             children: [
-              if (_categories.isNotEmpty)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    child: Row(
-                      children: [
-                        _chip(null, 'Все', Icons.grid_view_rounded),
-                        ..._categories.map((c) {
-                          final code = c['code'] as String;
-                          return _chip(code, c['label'] as String,
-                              categoryIcons[code] ?? Icons.category_rounded);
-                        }),
-                      ],
-                    ),
-                  ),
-                ),
+              _categoryFilter(),
               Expanded(child: _buildBody(context)),
             ],
           ),
@@ -470,7 +520,9 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
 
   Future<void> _edit(Map<String, dynamic>? existing) async {
     final isNew = existing == null;
-    String category = (existing?['category'] as String?) ?? 'veteran';
+    if (isNew && !mayCreateBilling) return;
+    String? category = existing?['category'] as String?;
+    bool validCategory() => _categories.value.asData?.value.containsKey(category) == true;
     final pctCtrl = TextEditingController(
       text: isNew ? '50' : existing['discount_percent']?.toString() ?? '',
     );
@@ -497,6 +549,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     final formKey = GlobalKey<FormState>();
     bool saving = false;
     Future<void> save(BuildContext ctx, LiveConflictController guard) async {
+      if (!billingSessionCurrent || isNew && (!mayCreateBilling || !validCategory())) return;
       if (!validateBillingForm(formKey)) return;
       if (isNew && accountId == null) {
         if (mounted) {
@@ -511,7 +564,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
       }
 
       final body = <String, dynamic>{
-        'category': category,
+        'category': ?category,
         'discount_percent': billingDecimal(pctCtrl.text)!,
         'beneficiaries_count': billingPositiveInt(countCtrl.text)!,
         'document_number': docNumCtrl.text.isEmpty ? null : docNumCtrl.text,
@@ -526,7 +579,8 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
       try {
         final dio = ref.read(dioProvider);
         if (isNew) {
-          await dio.post('/benefits/', data: body);
+          await postBillingCreation(dio, '/benefits/', data: body,
+              permitted: () => mayCreateBilling);
         } else {
           await dio.put(
             '/benefits/${existing['id']}',
@@ -560,7 +614,9 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     await showControlledDialog<bool>(
       controllers: [pctCtrl, countCtrl, docNumCtrl, fromCtrl, toCtrl, noteCtrl],
       context: context,
-      builder: (ctx) => LiveBillingForm(
+      builder: (ctx) => guardCreationForm(isNew, ValueListenableBuilder(
+        valueListenable: _categories,
+        builder: (_, catalog, _) => LiveBillingForm(
         entity: 'benefit',
         path: 'benefits',
         record: existing,
@@ -598,11 +654,14 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                         ),
                         onTap: () => _pickAccount(
                           ctx,
-                          (id, label) => ss(() {
-                            accountId = id;
-                            accountLabel = label;
-                            normFormula = null;
-                          }),
+                          (id, label) {
+                            if (!ctx.mounted || !mayCreateBilling) return;
+                            ss(() {
+                              accountId = id;
+                              accountLabel = label;
+                              normFormula = null;
+                            });
+                          },
                         ),
                         child: InputDecorator(
                           decoration: const InputDecoration(
@@ -623,37 +682,51 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                       ),
                       const SizedBox(height: 12),
                     ],
-                    DropdownButtonFormField<String>(
-                      initialValue: category,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Категория',
-                        isDense: true,
-                        prefixIcon: Icon(Icons.category_rounded, size: 19),
-                      ),
-                      items: _categories
-                          .map(
-                            (c) => DropdownMenuItem(
-                              value: c['code'] as String,
-                              child: Text(
-                                c['label'] as String,
-                                style: const TextStyle(fontSize: 14),
-                              ),
+                    if (catalog.asData?.value.isNotEmpty != true) ...[
+                      if (!isNew && category != null)
+                        Text('Категория: ${existing['category_label'] ?? category}'),
+                      _categoryStatus(catalog),
+                    ] else
+                      DropdownButtonFormField<String>(
+                        key: ValueKey(category),
+                        initialValue: category,
+                        hint: const Text('Выберите категорию'),
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Категория',
+                          isDense: true,
+                          prefixIcon: Icon(Icons.category_rounded, size: 19),
+                        ),
+                        items: [
+                          if (!isNew && category != null && !validCategory())
+                            DropdownMenuItem(
+                              value: category,
+                              child: Text(existing['category_label']?.toString() ?? category!),
                             ),
-                          )
-                          .toList(),
-                      onChanged: (v) => ss(() {
-                        category = v!;
-                        normFormula = null;
-                      }),
-                    ),
+                          for (final item in catalog.requireValue.entries)
+                            DropdownMenuItem(
+                              value: item.key,
+                              child: Text(item.value, style: const TextStyle(fontSize: 14)),
+                            ),
+                        ],
+                        onChanged: (v) => ss(() {
+                          category = v;
+                          normFormula = null;
+                        }),
+                      ),
                     const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton.icon(
-                        onPressed: (accountId == null || calculatingNorms)
+                        onPressed: (accountId == null || !validCategory() || calculatingNorms || saving)
                             ? null
                             : () async {
+                                if (!ctx.mounted || !billingSessionCurrent || calculatingNorms ||
+                                    saving || accountId == null || !validCategory() ||
+                                    isNew && !mayCreateBilling) {
+                                  return;
+                                }
+                                final selected = (accountId, category);
                                 ss(() => calculatingNorms = true);
                                 try {
                                   final dio = ref.read(dioProvider);
@@ -664,7 +737,10 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                                       'category': category,
                                     },
                                   );
-                                  if (!ctx.mounted) return;
+                                  if (!ctx.mounted || !billingSessionCurrent ||
+                                      selected != (accountId, category)) {
+                                    return;
+                                  }
                                   final data =
                                       resp.data as Map<String, dynamic>;
                                   final discount = data['discount_percent'];
@@ -673,17 +749,17 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                                   }
                                   ss(() {
                                     normFormula = data['formula']?.toString();
-                                    calculatingNorms = false;
                                   });
                                 } catch (e) {
                                   if (!ctx.mounted) return;
-                                  ss(() => calculatingNorms = false);
                                   ScaffoldMessenger.of(ctx).showSnackBar(
                                     SnackBar(
                                       content: Text('Ошибка расчёта: $e'),
                                       backgroundColor: AppTheme.red(ctx),
                                     ),
                                   );
+                                } finally {
+                                  if (ctx.mounted) ss(() => calculatingNorms = false);
                                 }
                               },
                         icon: calculatingNorms
@@ -827,12 +903,17 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
             ),
             FilledButton(
               onPressed:
-                  !guard.canSave ||
+                  isNew && !validCategory() ||
+                      !guard.canSave ||
                       guard.hasConflict ||
                       calculatingNorms ||
                       saving
                   ? null
                   : () async {
+                      if (!ctx.mounted || saving || calculatingNorms ||
+                          isNew && (!validCategory() || !mayCreateBilling)) {
+                        return;
+                      }
                       ss(() => saving = true);
                       try {
                         await save(ctx, guard);
@@ -844,12 +925,13 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
             ),
           ],
         ),
-      ),
+      ))),
     );
   }
 
   Future<void> _pickAccount(
       BuildContext ctx, void Function(int, String) onPick) async {
+    if (!ctx.mounted || !mayCreateBilling) return;
     final dio = ref.read(dioProvider);
     final searchCtrl = TextEditingController();
     Timer? debounce;
@@ -864,9 +946,10 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     await showControlledDialog(
       controllers: [searchCtrl],
       context: ctx,
-      builder: (dlg) => StatefulBuilder(
+      builder: (dlg) => guardCreationForm(true, StatefulBuilder(
         builder: (dlg, ss) {
           Future<void> fetch({bool append = false}) async {
+            if (!dlg.mounted || !mayCreateBilling) return;
             if (append && (loadingMore || loading || !hasMore)) return;
             final id = ++reqId;
             final query = searchCtrl.text.trim();
@@ -1064,7 +1147,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
             ],
           );
         },
-      ),
+      )),
     );
     debounce?.cancel();
   }

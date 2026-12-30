@@ -4,6 +4,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/services/billing_creation.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/offline_mutation_router.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
@@ -61,6 +62,21 @@ void main() {
     await worker.whenIdle;
     dio.close();
     await db.close();
+  });
+
+  test('Отзыв после резерва тарифа отменяет отправку и снимает квитанцию', () async {
+    var permitted = true;
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) async {
+      expect(await pending(), hasLength(1));
+      permitted = false;
+      handler.next(options);
+    }));
+    await expectLater(postBillingCreation(
+      dio, '/tariffs/', data: {'rate': 6}, permitted: () => permitted,
+    ), throwsA(isA<DioException>()));
+    expect(permitted, isFalse);
+    expect(await pending(), isEmpty);
+    expect(server.calls, isEmpty);
   });
 
   test('Касса: после аварийного выхода проверяется только квитанция', () async {

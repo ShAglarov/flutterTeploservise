@@ -7,6 +7,7 @@ import '../services/resource_billing_service.dart';
 import 'accountant_help_screen.dart';
 import 'resource_rules_screen.dart';
 import '../services/base_api_service.dart';
+import '../services/billing_creation.dart';
 import '../utils/api_json.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
@@ -17,6 +18,7 @@ import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/house_selection_dialog.dart';
 import '../widgets/house_kind_filter.dart';
+import '../widgets/billing_creation_guard.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
@@ -33,7 +35,7 @@ class TariffsScreen extends ConsumerStatefulWidget {
 }
 
 class _TariffsScreenState extends ConsumerState<TariffsScreen>
-    with RealtimeScreenMixin<TariffsScreen> {
+    with RealtimeScreenMixin<TariffsScreen>, BillingCreationGuard<TariffsScreen> {
   List<Map<String, dynamic>> _tariffs = [];
   bool _isLoading = true;
   String? _error;
@@ -195,6 +197,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
 
   @override
   Widget build(BuildContext context) {
+    final creation = watchCreation(ref);
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 440;
     final canPop = Navigator.of(context).canPop();
@@ -205,6 +208,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     final gap = tightHeader ? 6.0 : 8.0;
 
     return Scaffold(
+      bottomNavigationBar: creation.notice,
       appBar: AppBar(
         centerTitle: compact ? false : null,
         leadingWidth: compact && canPop ? 44 : null,
@@ -239,7 +243,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             },
           ),
           SizedBox(width: gap),
-          IosCircleIconButton(
+          if (creation.allowedNow) IosCircleIconButton(
             icon: Icons.add_rounded,
             tooltip: 'Новый тариф',
             size: btnSize,
@@ -254,7 +258,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
           child: Column(
             children: [
               _buildServiceFilter(context),
-              Expanded(child: _buildBody(context)),
+              Expanded(child: _buildBody(context, creation)),
             ],
           ),
         ),
@@ -342,7 +346,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     );
   }
 
-  Widget _buildBody(BuildContext context) {
+  Widget _buildBody(BuildContext context, BillingCreation creation) {
     final secondaryColor = _secondaryTextColor(context);
     if (_isLoading) {
       return const Center(child: CircularProgressIndicator());
@@ -370,7 +374,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             : 'Нет тарифов',
         subtitle: 'Добавьте тариф для расчёта начислений по услугам',
         subtitleColor: secondaryColor,
-        action: FilledButton.icon(
+        action: !creation.allowedNow ? null : FilledButton.icon(
           onPressed: () => _editTariff(null),
           icon: const Icon(Icons.add_rounded, size: 18),
           label: const Text('Добавить тариф'),
@@ -632,6 +636,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
 
   Future<void> _editTariff(Map<String, dynamic>? existing) async {
     final isNew = existing == null;
+    if (isNew && !mayCreateBilling) return;
     String selectedService = (existing?['service'] as String?) ?? 'heating';
     String selectedUnit = (existing?['unit'] as String?) ?? 'per_sqm';
     final initialMonthly = parseMonthlyRates(existing?['monthly_rates']);
@@ -718,7 +723,8 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       try {
         final dio = ref.read(dioProvider);
         if (isNew) {
-          await dio.post('/tariffs/', data: body);
+          await postBillingCreation(dio, '/tariffs/', data: body,
+              permitted: () => mayCreateBilling);
         } else {
           await dio.put(
             '/tariffs/${existing['id']}',
@@ -758,7 +764,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         ...monthCtrls.values,
       ],
       context: context,
-      builder: (ctx) => LiveBillingForm(
+      builder: (ctx) => guardCreationForm(isNew, LiveBillingForm(
         entity: 'tariff',
         path: 'tariffs',
         record: existing,
@@ -1042,6 +1048,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                               id,
                               name,
                             ) {
+                              if (!ctx.mounted || !mayCreateBilling) return;
                               setDialogState(() {
                                 selectedLocationId = id;
                                 selectedLocationName = name;
@@ -1218,6 +1225,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
               onPressed: !guard.canSave || guard.hasConflict || saving
                   ? null
                   : () async {
+                      if (!ctx.mounted || saving || isNew && !mayCreateBilling) return;
                       setDialogState(() => saving = true);
                       try {
                         await save(ctx, setDialogState, guard);
@@ -1229,7 +1237,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             ),
           ],
         ),
-      ),
+      )),
     );
   }
 

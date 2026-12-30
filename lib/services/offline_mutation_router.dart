@@ -17,14 +17,27 @@ import 'offline_cache_interceptor.dart';
 import 'offline_cache_store.dart';
 import 'offline_document_files.dart';
 import 'permission_service.dart';
+import 'queue_authorization.dart';
 import 'retry_interceptor.dart';
+import 'tenant_service.dart';
 import 'user_service.dart' show currentUserProvider;
 
+const billingCreationSessionKey = 'billing_creation_session';
 const offlineQueuedExtraKey = 'offline_queued';
 const offlineReplayExtraKey = 'offline_replay';
 const _originKey = 'offline_mutation_origin';
 
 typedef _Json = Map<String, dynamic>;
+
+const _billingCollections = {
+  OfflineCollections.tariff,
+  OfflineCollections.extraService,
+  OfflineCollections.benefit,
+  OfflineCollections.subsidy,
+};
+
+bool isBillingCreationMutation(String operationType, String method) =>
+    method == 'POST' && _billingCollections.any((name) => operationType == 'mutation:$name');
 
 /// Only routes with a known RBAC policy, replay contract and response are
 /// eligible. Authentication, previews, mass billing and external sends stay
@@ -45,6 +58,8 @@ class _Route {
     this.fields = const {},
     this.alternative,
   });
+
+  bool get isBillingCreation => id == null && _billingCollections.contains(collection);
 
   bool get isList => const {
     OfflineCollections.houseWork,
@@ -424,6 +439,7 @@ class OfflineMutationInterceptor extends Interceptor {
   final bool Function(String) hasPermission;
   final void Function()? onQueued;
   final bool Function()? isAdmin;
+  final bool Function()? permissionsLoaded;
   final bool preferQueue;
 
   OfflineMutationInterceptor({
@@ -435,6 +451,7 @@ class OfflineMutationInterceptor extends Interceptor {
     required this.hasPermission,
     this.onQueued,
     this.isAdmin,
+    this.permissionsLoaded,
     this.preferQueue = false,
   });
 
@@ -447,6 +464,7 @@ class OfflineMutationInterceptor extends Interceptor {
         offline: () => ref.read(isOfflineProvider),
         canEdit: () => ref.mounted && ref.read(outboxRequestAccessProvider).canEdit(),
         isAdmin: () => ref.read(permissionStateProvider).isAdmin,
+        permissionsLoaded: () => ref.mounted && ref.read(permissionStateProvider).isLoaded,
         hasPermission: (key) =>
             ref.read(permissionStateProvider).hasPermission(key),
         onQueued: () => scaffoldMessengerKey.currentState?.showSnackBar(
@@ -523,6 +541,18 @@ class OfflineMutationInterceptor extends Interceptor {
     return _Route.match(path, options.method, data);
   }
 
+  void _checkBillingCreation(RequestOptions options, _Route route) {
+    if (!route.isBillingCreation) return;
+    ensureDeliveryCurrent(options);
+    final session = options.extra.putIfAbsent(
+      billingCreationSessionKey, () => TenantService.sessionGeneration,
+    );
+    if (session != TenantService.sessionGeneration || permissionsLoaded?.call() == false ||
+        !hasPermission(route.permission)) {
+      throw _denied(options, 'Нет права на создание записи в текущем сеансе');
+    }
+  }
+
   bool _allowed(_Route route) =>
       canEdit() &&
       (route.collection == 'custom_report_preset' &&
@@ -569,6 +599,9 @@ class OfflineMutationInterceptor extends Interceptor {
     final route = _match(options);
     if (route == null) return handler.next(options);
     try {
+      // Для этих POST полномочие обязательно и при прямой отправке.
+      // Автономный доступ нужен только для очереди.
+      _checkBillingCreation(options, route);
       final scope = actor();
       if (scope.userId <= 0 || scope.organizationId <= 0 || !_allowed(route)) {
         if (offline()) return handler.reject(_denied(options));
@@ -636,15 +669,15 @@ class OfflineMutationInterceptor extends Interceptor {
     }
   }
 
-  DioException _denied(RequestOptions request) => DioException(
+  DioException _denied(RequestOptions request, [String message = offlineNotPermittedMessage]) => DioException(
     requestOptions: request,
     type: DioExceptionType.badResponse,
     response: Response(
       requestOptions: request,
       statusCode: 403,
-      data: {'detail': offlineNotPermittedMessage},
+      data: {'detail': message},
     ),
-    message: offlineNotPermittedMessage,
+    message: message,
   );
 
   DioException _failure(RequestOptions options, Object error) => DioException(
@@ -664,7 +697,19 @@ class OfflineMutationInterceptor extends Interceptor {
     final key = options.headers['Idempotency-Key'] as String;
     final body = options.data;
     final path = OfflineCacheInterceptor.normalizePath(options);
+    void checkQueueAccess() {
+      if (!route.isBillingCreation) return;
+      _checkBillingCreation(options, route);
+      final current = actor();
+      if (!canEdit() ||
+          options.extra[_originKey] != (repository(), current.organizationId, current.userId) ||
+          options.extra[_originKey] != (repo, scope.organizationId, scope.userId)) {
+        throw _denied(options);
+      }
+    }
+
     final data = await repo.transaction(() async {
+      checkQueueAccess();
       final preview = route.collection == OutboxOperationType.fileImport;
       final templates = route.collection == OutboxOperationType.templateUpload;
       if ((preview || templates) && body is FormData) {
@@ -733,7 +778,7 @@ class OfflineMutationInterceptor extends Interceptor {
           'results': results,
         };
       }
-      return _project(
+      final result = await _project(
         repo,
         store,
         scope,
@@ -742,7 +787,11 @@ class OfflineMutationInterceptor extends Interceptor {
         route,
         body,
         key,
+        beforeEnqueue: checkQueueAccess,
       );
+      // Отзыв во время записи откатывает и команду, и локальную запись.
+      checkQueueAccess();
+      return result;
     });
     try {
       onQueued?.call();
@@ -765,8 +814,9 @@ class OfflineMutationInterceptor extends Interceptor {
     String endpoint,
     _Route route,
     dynamic body,
-    String key,
-  ) async {
+    String key, {
+    void Function()? beforeEnqueue,
+  }) async {
     final collection = route.collection;
     final fields = body is FormData
         ? _Json.fromEntries(body.fields)
@@ -872,6 +922,7 @@ class OfflineMutationInterceptor extends Interceptor {
       projection.putIfAbsent('is_active', () => true);
     }
     final query = _Json.from(options.queryParameters)..remove('device_id');
+    beforeEnqueue?.call();
     final saved = await repo.enqueue(
       userId: scope.userId,
       organizationId: scope.organizationId,

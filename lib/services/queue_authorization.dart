@@ -156,7 +156,10 @@ Future<T> guardDelivery<T>(
   bool? Function()? permission,
 }) {
   if (access == null && permission == null) return action();
-  if (!dio.interceptors.any((item) => item is _DeliveryInterceptor)) {
+  // После первого запроса клиент мог получить дополнительные асинхронные
+  // перехватчики. Проверка должна остаться последней и не дублироваться.
+  if (dio.interceptors.lastOrNull is! _DeliveryInterceptor) {
+    dio.interceptors.removeWhere((item) => item is _DeliveryInterceptor);
     dio.interceptors.add(_DeliveryInterceptor());
   }
   final generation = access?._gate.generation;

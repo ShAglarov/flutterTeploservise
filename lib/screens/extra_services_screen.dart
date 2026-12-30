@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/list_revalidation.dart';
 import '../services/base_api_service.dart';
+import '../services/billing_creation.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
@@ -9,6 +10,7 @@ import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/house_selection_dialog.dart';
+import '../widgets/billing_creation_guard.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
@@ -26,7 +28,7 @@ class ExtraServicesScreen extends ConsumerStatefulWidget {
 }
 
 class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
-    with RealtimeScreenMixin<ExtraServicesScreen> {
+    with RealtimeScreenMixin<ExtraServicesScreen>, BillingCreationGuard<ExtraServicesScreen> {
   List<Map<String, dynamic>> _services = [];
   List<Map<String, dynamic>> _portalCatalog = [];
   bool _isLoading = true;
@@ -139,8 +141,10 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
 
   @override
   Widget build(BuildContext context) {
+    final creation = watchCreation(ref);
     final secondary = _secondaryTextColor(context);
     return Scaffold(
+      bottomNavigationBar: creation.notice,
       appBar: AppBar(
         title: const Text(
           'Дополнительные услуги',
@@ -156,7 +160,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
           const SizedBox(width: 12),
         ],
       ),
-      floatingActionButton: _services.isEmpty ? null : FloatingActionButton.extended(
+      floatingActionButton: _services.isEmpty || !creation.allowedNow ? null : FloatingActionButton.extended(
         onPressed: () => _editService(null),
         icon: const Icon(Icons.add_rounded),
         label: const Text('Услуга'),
@@ -198,7 +202,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                                   subtitle:
                                       'Заведите дополнительную услугу, подключите её лицевым счетам и задайте тариф',
                                   subtitleColor: secondary,
-                                  action: FilledButton.icon(
+                                  action: !creation.allowedNow ? null : FilledButton.icon(
                                     onPressed: () => _editService(null),
                                     icon: const Icon(Icons.add_rounded, size: 18),
                                     label: const Text('Добавить услугу'),
@@ -398,6 +402,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
 
   Future<void> _editService(Map<String, dynamic>? existing) async {
     final isNew = existing == null;
+    if (isNew && !mayCreateBilling) return;
     final codeCtrl = TextEditingController(text: existing?['code'] ?? '');
     final nameCtrl = TextEditingController(text: existing?['name'] ?? '');
     final noteCtrl = TextEditingController(text: existing?['note'] ?? '');
@@ -405,11 +410,12 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     String unit = existing?['unit'] ?? 'fixed';
     bool isActive = existing?['is_active'] ?? true;
     String? saveError;
+    bool saving = false;
 
     final saved = await showControlledDialog<bool>(
       controllers: [codeCtrl, nameCtrl, noteCtrl],
       context: context,
-      builder: (ctx) => LiveBillingForm(
+      builder: (ctx) => guardCreationForm(isNew, LiveBillingForm(
         entity: 'extra_service',
         path: 'extra-services',
         record: existing,
@@ -534,7 +540,8 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
               child: const Text('Отмена'),
             ),
             FilledButton(
-              onPressed: !guard.canSave || guard.hasConflict ? null : () async {
+              onPressed: saving || !guard.canSave || guard.hasConflict ? null : () async {
+                if (!ctx.mounted || saving || isNew && !mayCreateBilling) return;
                 if (nameCtrl.text.trim().isEmpty || portalName == null) {
                   setDialogState(() {
                     saveError = 'Заполните название и наименование в ГИС ЖКХ';
@@ -556,10 +563,12 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                   if (isNew) 'code': codeCtrl.text.trim().toLowerCase(),
                   if (!isNew) 'is_active': isActive,
                 };
+                setDialogState(() => saving = true);
                 try {
                   final dio = ref.read(dioProvider);
                   if (isNew) {
-                    await dio.post('/extra-services/', data: body);
+                    await postBillingCreation(dio, '/extra-services/', data: body,
+                        permitted: () => mayCreateBilling);
                   } else {
                     await dio.put(
                       '/extra-services/${existing['id']}',
@@ -575,13 +584,15 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                   if (ctx.mounted) {
                     setDialogState(() => saveError = ErrorMessageMapper.map(e));
                   }
+                } finally {
+                  if (ctx.mounted) setDialogState(() => saving = false);
                 }
               },
               child: Text(isNew ? 'Создать' : 'Сохранить'),
             ),
           ],
         ),
-      ),
+      )),
     );
 
     if (mounted && saved == true) {
